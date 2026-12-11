@@ -55,6 +55,17 @@ namespace render::gpudriven
         uint32_t meshletPrimitiveOffset = 0;
         uint32_t meshletPrimitiveCount = 0;
 
+        // VK-1740: the surface-only (no skirt) meshlet count of the data uploaded into THIS
+        // allocation. The GPU tile record takes it from here, never from the CPU tile, whose LOD
+        // data outlives the allocation. 0 = unknown (meshlet caches read from disk lack it).
+        uint32_t surfaceMeshletCount = 0;
+
+        // VK-1742: stamped from TerrainGPUAdapter::nextUploadRevision_ on every upload into this
+        // LOD. A re-upload after an edit can land at the same offsets with the same counts (a
+        // sculpt) or the same offsets with fewer indices (a hole), so the ray-tracing BLAS keys
+        // its rebuild on this as well as on the offsets and counts.
+        uint64_t uploadRevision = 0;
+
         bool isAllocated = false;
     };
 
@@ -135,6 +146,10 @@ namespace render::gpudriven
         uint32_t layerEnabledMask_ = terrain::ALL_TERRAIN_LAYERS_ENABLED;
         uint32_t maskVersion_ = 1;
 
+        // VK-1742: source of TerrainLODAllocation::uploadRevision. Never reset, so a revision is
+        // never reused for different geometry, not even across clear().
+        uint64_t nextUploadRevision_ = 0;
+
         void populateGPUTile(TerrainTileGPUData& gpuTile,
                              const TerrainTileAllocation& alloc,
                              const terrain::TerrainTile& tile,
@@ -183,9 +198,12 @@ namespace render::gpudriven
 
         void markGPUTileDataDirty() { gpuTileDataDirty_ = true; }
 
-        // Acceleration structure callbacks — invoked when tile LOD geometry is uploaded or removed
+        // Acceleration structure callbacks — invoked when tile LOD geometry is uploaded or removed.
+        // onTileLODReady names the tile's finest allocated LOD; geometryRevision is that LOD's
+        // TerrainLODAllocation::uploadRevision (VK-1742). onTileRemoved fires when the tile's last
+        // LOD allocation is freed, and for every tile on clear().
         std::function<void(const std::string& tileKey, uint32_t vertexOffset, uint32_t vertexCount,
-                           uint32_t indexOffset, uint32_t indexCount)> onTileLODReady;
+                           uint32_t indexOffset, uint32_t indexCount, uint64_t geometryRevision)> onTileLODReady;
         std::function<void(const std::string& tileKey)> onTileRemoved;
 
         void setSelectedTile(int32_t coordX, int32_t coordZ);

@@ -6,6 +6,7 @@
 #include "../../events/render/CloudEvents.hpp"
 #include "../../events/render/AtmosphereEvents.hpp"
 #include "../../events/render/PostProcessEvents.hpp"
+#include "../../events/render/RenderEvents.hpp"
 #include "../../events/vegetation/GrassEvents.hpp"
 #include "../../events/audio/AudioEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
@@ -37,6 +38,8 @@ namespace services
 
     WeatherServiceImpl::~WeatherServiceImpl()
     {
+        if (cameraPositionToken.isValid())
+            ::events::EventDispatcher::instance().unsubscribe(cameraPositionToken);
         if (rainController) rainController->cleanup();
         if (snowController) snowController->cleanup();
         audioController.cleanup();
@@ -46,6 +49,16 @@ namespace services
     {
         registerWeatherCommands();
         registerWeatherQueries();
+
+        // VK-1724: the fallback viewer position for a scene without a CameraComponent.
+        cameraPositionToken = ::events::EventDispatcher::instance()
+            .subscribe<::events::render::CameraPositionUpdatedNotification>(
+                [this](const ::events::render::CameraPositionUpdatedNotification& notification)
+                {
+                    std::lock_guard<std::mutex> lock(viewportCameraMutex);
+                    viewportCameraPos = notification.position;
+                    hasViewportCameraPos = true;
+                });
     }
 
     void WeatherServiceImpl::registerWeatherCommands()
@@ -180,6 +193,14 @@ namespace services
             }
         }
         catch (...) {}
+
+        // VK-1724: no game camera (an Edit-mode scene with only the editor camera is normal):
+        // follow the viewport's camera, quietly.
+        {
+            std::lock_guard<std::mutex> lock(viewportCameraMutex);
+            if (hasViewportCameraPos)
+                return viewportCameraPos;
+        }
         return cachedCameraPos;
     }
 

@@ -1,5 +1,7 @@
 #include "CoreTools.hpp"
+#include "MaterialParameterCheck.hpp"
 #include "PathSandbox.hpp"
+#include "TerrainToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/McpUndo.hpp"
 #include "../undo/McpUndoCommands.hpp"
@@ -9,6 +11,9 @@
 #include "events/project/ProjectEvents.hpp"
 #include "events/render/MaterialEvents.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
+#include "material/MaterialAsset.hpp"
+#include "material/MaterialInstanceAsset.hpp"
+#include "material/MaterialParameterSet.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -142,6 +147,50 @@ namespace mcp::tools
             throw ArgError("parameter '" + name + "' must be a number or an array of 2-4 numbers");
         }
 
+        // VK-1720: the value parameters (graph Parameter nodes) one material file declares. A
+        // .vfMatInstance declares its parent's. A file that does not load declares nothing.
+        void addDeclaredParameters(const std::string& materialPath, DeclaredMaterialParameters& out)
+        {
+            std::string graphPath = materialPath;
+            if (lowercase(genericPathToUtf8(fs::path(materialPath).extension())) == ".vfmatinstance")
+            {
+                const auto instance = ::material::MaterialInstanceAsset::load(materialPath);
+                if (!instance.has_value() || !instance->parentMaterialRef.isValid())
+                {
+                    return;
+                }
+                graphPath = instance->parentMaterialRef.resolve();
+            }
+
+            const auto material = ::material::MaterialAsset::load(graphPath);
+            if (!material.has_value())
+            {
+                return;
+            }
+            for (const ::material::ParameterDesc& parameter : ::material::collectParameters(material->graph).values)
+            {
+                out[parameter.name].insert(parameter.type);
+            }
+        }
+
+        // Every material the entity renders with: its default material and its per-submesh ones.
+        DeclaredMaterialParameters declaredParametersOf(const services::MaterialData& data)
+        {
+            DeclaredMaterialParameters declared;
+            if (data.defaultMaterialRef.isValid())
+            {
+                addDeclaredParameters(data.defaultMaterialRef.resolve(), declared);
+            }
+            for (const auto& [subMesh, ref] : data.subMeshMaterials)
+            {
+                if (ref.isValid())
+                {
+                    addDeclaredParameters(ref.resolve(), declared);
+                }
+            }
+            return declared;
+        }
+
         nlohmann::json materialState(const services::EntityHandle& entity, const fs::path& root)
         {
             events::material::GetMaterialDataQuery query;
@@ -187,12 +236,17 @@ namespace mcp::tools
             tool.title = "Create material asset";
             tool.description =
                 "Create a new default material asset (.vfMat with only a PBR Output node — edit its graph in "
-                "the Material Editor) in a project folder. 'directory' is relative to the project asset root "
-                "(created if missing). When '<name>.vfMat' exists, '<name>_<n>.vfMat' is used. "
-                "Returns {path} (project-relative), usable with material_assign.";
+                "the Material Editor) in a project folder. 'directory' is relative to the MCP root (the project's "
+                "working directory; default: the project's assets folder) and created if missing. When "
+                "'<name>.vfMat' exists, '<name>_<n>.vfMat' is used. "
+                "Returns {path, parameters, note}: the project-relative path, usable with material_assign, and "
+                "the material's parameters, which are none for a new material, so material_set has nothing to "
+                "override until Parameter nodes are added in the Material Editor.";
             tool.inputSchema = schema::object({
                 {"name", schema::string("Material name (file name without extension; no path separators)")},
-                {"directory", schema::string("Folder relative to the asset root, e.g. 'materials'. Default: the root.")}
+                {"directory", schema::string("Folder relative to the MCP root (the project's working directory), "
+                                             "e.g. 'materials'. Default: the project's assets folder "
+                                             "(project_info.assetFolder).")}
             }, {"name"});
             tool.handler = [](const nlohmann::json& args) -> ToolResult
             {
@@ -206,7 +260,11 @@ namespace mcp::tools
 
                 const fs::path root = assetsRoot();
                 std::string error;
-                auto directory = resolveInside(root, reader.optString("directory", "."), error);
+                // VK-1721: without 'directory', the project's assets folder (the MCP root itself only in
+                // launcher-created projects).
+                auto directory = reader.has("directory")
+                    ? resolveInside(root, reader.requireString("directory"), error)
+                    : std::optional<fs::path>(mcpAssetFolderUnder(root));
                 if (!directory)
                 {
                     throw ArgError(error);
@@ -228,7 +286,26 @@ namespace mcp::tools
                     return ToolResult::error("material_create failed: " + result.error);
                 }
 
-                return ToolResult::ok({{"path", projectRelative(root, pathFromUtf8(result.path))}});
+                // VK-1720: say up front that material_set has nothing to override yet.
+                DeclaredMaterialParameters declared;
+                addDeclaredParameters(result.path, declared);
+                nlohmann::json parameters = nlohmann::json::array();
+                for (const auto& [parameterName, types] : declared)
+                {
+                    for (::material::ParameterType type : types)
+                    {
+                        parameters.push_back({{"name", parameterName}, {"type", materialParameterTypeName(type)}});
+                    }
+                }
+                nlohmann::json reply{{"path", projectRelative(root, pathFromUtf8(result.path))},
+                                     {"parameters", parameters}};
+                if (parameters.empty())
+                {
+                    reply["note"] = "The new material declares no parameters (its graph has only a PBR Output "
+                                    "node). Add Parameter nodes in the Material Editor before overriding them "
+                                    "with material_set.";
+                }
+                return ToolResult::ok(std::move(reply));
             };
             registry.add(std::move(tool));
         }
@@ -327,9 +404,11 @@ namespace mcp::tools
             tool.description =
                 "Set per-entity runtime overrides of named material parameters (the material graph's Parameter "
                 "nodes; materials are node graphs, so there are no fixed albedo/metallic fields). Values are a "
-                "number (scalar) or [x,y], [x,y,z], [x,y,z,w] (vectors / RGBA colors). 'clear' removes the "
-                "named overrides, 'clearAll' removes every override; clears apply before 'parameters'. The "
-                "entity must already have a material (material_assign). Returns the entity's material state.";
+                "number (scalar) or [x,y], [x,y,z], [x,y,z,w] (vectors / RGBA colors). Each name must be a "
+                "parameter the entity's material(s) declare, with a value of its type; otherwise the call "
+                "fails and the error lists the declared parameters. 'clear' removes the named overrides, "
+                "'clearAll' removes every override; clears apply before 'parameters'. The entity must already "
+                "have a material (material_assign). Returns the entity's material state.";
             tool.inputSchema = schema::object({
                 {"entity", schema::entity()},
                 {"parameters", schema::anyObject("Map of parameter name -> number | [2-4 numbers]")},
@@ -377,6 +456,25 @@ namespace mcp::tools
                 {
                     return ToolResult::error("Entity " + std::to_string(static_cast<uint32_t>(entity.id)) +
                                              " has no material; call material_assign first");
+                }
+
+                // VK-1720: an override of a parameter the material does not declare, or with a value
+                // of another shape, is skipped at draw time, so accepting it reported a success that
+                // changed nothing. Checked before any mutation.
+                if (!values.empty())
+                {
+                    events::material::GetMaterialDataQuery dataQuery;
+                    dataQuery.entity = entity;
+                    const std::optional<services::MaterialData> data = dispatcher.query(dataQuery);
+                    const DeclaredMaterialParameters declared =
+                        data.has_value() ? declaredParametersOf(*data) : DeclaredMaterialParameters{};
+                    for (const auto& [name, value] : values)
+                    {
+                        if (const auto problem = checkMaterialParameterOverride(name, value, declared))
+                        {
+                            throw ArgError(*problem);
+                        }
+                    }
                 }
 
                 if (clearAll)

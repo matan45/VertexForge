@@ -1,0 +1,30 @@
+VertexForge crash report
+Time            : 2026-12-11 09:25:09
+Exception       : 0xc0000005 (ACCESS_VIOLATION)
+Fault address   : 0x00007FF6FDEE8CD6
+Access          : read at 0x7473655449
+
+Call stack:
+  [ 0] Editor.exe!fmt::v12::detail::buffer<char>::append<char> + 0x176  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\base.h:1868)
+  [ 1] Editor.exe!fmt::v12::detail::copy<char,char const *,fmt::v12::basic_appender<char>,0> + 0x5c  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\base.h:2085)
+  [ 2] Editor.exe!fmt::v12::detail::copy_noinline<char,char const *,fmt::v12::basic_appender<char> > + 0x50  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format.h:574)
+  [ 3] Editor.exe!fmt::v12::detail::write<char,fmt::v12::basic_appender<char> > + 0x71  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format.h:3584)
+  [ 4] Editor.exe!fmt::v12::detail::default_arg_formatter<char>::operator()<fmt::v12::basic_string_view<char>,0> + 0x5b  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format.h:3661)
+  [ 5] Editor.exe!fmt::v12::basic_format_arg<fmt::v12::context>::visit<fmt::v12::detail::default_arg_formatter<char> > + 0x226  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\base.h:2560)
+  [ 6] Editor.exe!fmt::v12::detail::format_handler<char>::on_replacement_field + 0x94  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format.h:3781)
+  [ 7] Editor.exe!fmt::v12::detail::parse_replacement_field<char,fmt::v12::detail::format_handler<char> &> + 0xd9  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\base.h:1621)
+  [ 8] Editor.exe!fmt::v12::detail::parse_format_string<char,fmt::v12::detail::format_handler<char> > + 0xc5  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\base.h:1664)
+  [ 9] Editor.exe!fmt::v12::detail::vformat_to + 0x15e  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format-inl.h:1456)
+  [10] Editor.exe!fmt::v12::vformat + 0x126  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format-inl.h:1445)
+  [11] Editor.exe!fmt::v12::format<std::basic_string<char,std::char_traits<char>,std::allocator<char> > const &,std::basic_string<char,std::char_traits<char>,std::allocator<char> > &> + 0x10e  (C:\matan\VertexForge\dependencies\spdlog\include\spdlog\fmt\bundled\format.h:4349)
+  [12] Editor.exe!util::logWarning<std::basic_string<char,std::char_traits<char>,std::allocator<char> > const &,std::basic_string<char,std::char_traits<char>,std::allocator<char> > &> + 0xb3  (C:\matan\VertexForge\VFEngine\utilities\print\Log.hpp:197)
+  [13] Editor.exe!plugin::PluginManager::loadPlugin + 0x511  (C:\matan\VertexForge\VFEngine\plugin\core\PluginManager.cpp:628)
+  [14] Editor.exe!plugin::PluginManager::loadAll + 0xd51  (C:\matan\VertexForge\VFEngine\plugin\core\PluginManager.cpp:260)
+  [15] Editor.exe!handlers::EditorHandler::init + 0x489  (C:\matan\VertexForge\VFEngine\editor\handlers\EditorHandler.cpp:121)
+  [16] Editor.exe!main + 0x1849  (C:\matan\VertexForge\VFEngine\editor\run\Main.cpp:357)
+  [17] Editor.exe!invoke_main + 0x39  (F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl:79)
+  [18] Editor.exe!__scrt_common_main_seh + 0x132  (F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl:288)
+  [19] Editor.exe!__scrt_common_main + 0xe  (F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl:331)
+  [20] Editor.exe!mainCRTStartup + 0xe  (F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_main.cpp:17)
+  [21] KERNEL32.DLL!BaseThreadInitThunk + 0x17
+  [22] ntdll.dll!RtlUserThreadStart + 0x2c

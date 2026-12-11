@@ -1,9 +1,11 @@
 #include "AccelerationStructureManager.hpp"
+#include "TerrainBlasPolicy.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/RenderManager.hpp"
 #include "../gpudriven/scene/MergedMeshBuffer.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 
 // Windows defines MemoryBarrier as a macro - undefine it to use vk::MemoryBarrier
 #ifdef MemoryBarrier
@@ -856,21 +858,43 @@ namespace render::raytracing
 
     void AccelerationStructureManager::notifyTerrainTileReady(const std::string& tileKey,
                                                                uint32_t vertexOffset, uint32_t vertexCount,
-                                                               uint32_t indexOffset, uint32_t indexCount)
+                                                               uint32_t indexOffset, uint32_t indexCount,
+                                                               uint64_t geometryRevision)
     {
         if (!initialized) return;
         if (vertexCount == 0 || indexCount == 0) return;
 
         std::lock_guard<std::mutex> lock(pendingMutex);
 
-        // If tile already has a BLAS (LOD change), destroy old one first
-        auto it = terrainBlasCache.find(tileKey);
-        if (it != terrainBlasCache.end() && it->second.deviceAddress != 0)
-        {
-            // Check if geometry actually changed
-            if (it->second.lod0VertexOffset == vertexOffset && it->second.lod0IndexOffset == indexOffset)
-                return; // Same geometry, skip
+        const TerrainBlasGeometry incoming{vertexOffset, vertexCount, indexOffset, indexCount, geometryRevision};
 
+        // VK-1742: compare with the newest geometry the tile already has: a build still queued for
+        // it, else its built BLAS. Offsets alone missed an edited LOD re-uploaded at the same place.
+        auto pendingIt = std::find_if(pendingTerrainBLASBuilds.begin(), pendingTerrainBLASBuilds.end(),
+            [&tileKey](const PendingBLAS& p) { return p.key == tileKey; });
+        auto it = terrainBlasCache.find(tileKey);
+        const bool hasBuilt = it != terrainBlasCache.end() && it->second.deviceAddress != 0;
+
+        TerrainBlasGeometry current{};
+        const TerrainBlasGeometry* currentPtr = nullptr;
+        if (pendingIt != pendingTerrainBLASBuilds.end())
+        {
+            current = {pendingIt->vertexOffset, pendingIt->vertexCount,
+                       pendingIt->indexOffset, pendingIt->indexCount, pendingIt->geometryRevision};
+            currentPtr = &current;
+        }
+        else if (hasBuilt)
+        {
+            current = {it->second.lod0VertexOffset, it->second.lod0VertexCount,
+                       it->second.lod0IndexOffset, it->second.lod0IndexCount, it->second.geometryRevision};
+            currentPtr = &current;
+        }
+        if (!terrainBlasNeedsRebuild(currentPtr, incoming))
+            return; // Same geometry, skip
+
+        // The tile's BLAS (LOD change or edited content) is replaced: destroy the old one first
+        if (hasBuilt)
+        {
             // Remove old reverse mapping
             uint64_t oldKey = makeGeometryOffsetKey(it->second.lod0VertexOffset, it->second.lod0IndexOffset);
             terrainOffsetToTileKey.erase(oldKey);
@@ -885,7 +909,17 @@ namespace render::raytracing
         pending.vertexCount = vertexCount;
         pending.indexOffset = indexOffset;
         pending.indexCount = indexCount;
-        pendingTerrainBLASBuilds.push_back(std::move(pending));
+        pending.geometryRevision = geometryRevision;
+        if (pendingIt != pendingTerrainBLASBuilds.end())
+        {
+            // One queued build per tile: the newer geometry replaces the one not built yet.
+            terrainOffsetToTileKey.erase(makeGeometryOffsetKey(pendingIt->vertexOffset, pendingIt->indexOffset));
+            *pendingIt = std::move(pending);
+        }
+        else
+        {
+            pendingTerrainBLASBuilds.push_back(std::move(pending));
+        }
 
         uint64_t offsetKey = makeGeometryOffsetKey(vertexOffset, indexOffset);
         terrainOffsetToTileKey[offsetKey] = tileKey;
@@ -1012,6 +1046,7 @@ namespace render::raytracing
             entry.lod0IndexOffset = pending.indexOffset;
             entry.lod0VertexCount = pending.vertexCount;
             entry.lod0IndexCount = pending.indexCount;
+            entry.geometryRevision = pending.geometryRevision;
 
             {
                 core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());

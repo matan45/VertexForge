@@ -1,4 +1,5 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "SectorPhysicsSubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -26,6 +27,7 @@
 #include "resource/VirtualFileSystem.hpp"
 #include "../common/ProjectPaths.hpp"
 #include "print/Log.hpp"
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -158,92 +160,112 @@ namespace services
                     ::events::EventDispatcher::instance().publish(meshNotif);
                 }
 
-                // Create physics body if entity has physics components (for play-mode streaming)
-                if (sceneEntity.hasComponent<components::RigidBodyComponent>())
+                // Create physics bodies for entities with physics components (for play-mode streaming).
+                // VK-1746: the root AND every descendant with a RigidBody or a Collider -- this
+                // callback fires for the payload root only, so a root-only body left child colliders
+                // (a streamed road's chunks) without collision. Each body is then placed at its
+                // entity's transform, as PhysicsPlayModeHandler::enterPlayMode places the Play-entry
+                // bodies: Add*Command alone creates the body at the world origin.
+                auto& physicsRegistry = scene::EntityRegistry::getRegistry();
+                auto& physicsDispatcher = ::events::EventDispatcher::instance();
+                for (const entt::entity bodyEntity : collectSectorPhysicsBodyEntities(physicsRegistry, entity))
                 {
-                    const auto& rigidBody = sceneEntity.getComponent<components::RigidBodyComponent>();
-                    const auto& transform = sceneEntity.getComponent<components::TransformComponent>();
+                    if (!physicsRegistry.all_of<components::TransformComponent>(bodyEntity))
+                        continue;
 
-                    ::events::physics::AddRigidBodyCommand cmd;
-                    cmd.entity = internal::toHandle(entity);
+                    scene::Entity bodySceneEntity(bodyEntity);
+                    // Copies: the commands below run handlers that may touch the registry.
+                    const components::TransformComponent transform =
+                        bodySceneEntity.getComponent<components::TransformComponent>();
+                    const services::EntityHandle bodyHandle = internal::toHandle(bodyEntity);
 
-                    switch (rigidBody.type)
+                    // The collider's mesh fallback is the entity's OWN mesh. For the root this is the
+                    // meshPath the loader passed (it resolves the same MeshComponent).
+                    std::string bodyMeshPath;
+                    if (bodySceneEntity.hasComponent<components::MeshComponent>())
+                        bodyMeshPath = bodySceneEntity.getComponent<components::MeshComponent>().meshRef.resolve();
+
+                    auto fillCollider = [&](services::ColliderData& out, const components::ColliderComponent& collider)
                     {
-                    case components::RigidBodyType::Static:   cmd.rigidBody.type = services::RigidBodyData::Type::Static; break;
-                    case components::RigidBodyType::Kinematic: cmd.rigidBody.type = services::RigidBodyData::Type::Kinematic; break;
-                    default:                                   cmd.rigidBody.type = services::RigidBodyData::Type::Dynamic; break;
-                    }
-                    cmd.rigidBody.mass = rigidBody.mass;
-                    cmd.rigidBody.linearDamping = rigidBody.linearDamping;
-                    cmd.rigidBody.angularDamping = rigidBody.angularDamping;
-
-                    // Restore velocity and sleep state from snapshot if available
-                    auto snapIt = physicsSnapshots.find(uuid);
-                    if (snapIt != physicsSnapshots.end())
-                    {
-                        cmd.rigidBody.linearVelocity = snapIt->second.linearVelocity;
-                        cmd.rigidBody.angularVelocity = snapIt->second.angularVelocity;
-                        cmd.rigidBody.activateOnAdd = !snapIt->second.wasSleeping;
-                        physicsSnapshots.erase(snapIt);
-                    }
-
-                    if (sceneEntity.hasComponent<components::ColliderComponent>())
-                    {
-                        const auto& collider = sceneEntity.getComponent<components::ColliderComponent>();
                         switch (collider.shape)
                         {
-                        case components::ColliderShape::Box:          cmd.collider.shape = services::ColliderData::Shape::Box; break;
-                        case components::ColliderShape::Sphere:       cmd.collider.shape = services::ColliderData::Shape::Sphere; break;
-                        case components::ColliderShape::Capsule:      cmd.collider.shape = services::ColliderData::Shape::Capsule; break;
-                        case components::ColliderShape::ConvexMesh:   cmd.collider.shape = services::ColliderData::Shape::ConvexMesh; break;
-                        case components::ColliderShape::TriangleMesh: cmd.collider.shape = services::ColliderData::Shape::TriangleMesh; break;
+                        case components::ColliderShape::Box:          out.shape = services::ColliderData::Shape::Box; break;
+                        case components::ColliderShape::Sphere:       out.shape = services::ColliderData::Shape::Sphere; break;
+                        case components::ColliderShape::Capsule:      out.shape = services::ColliderData::Shape::Capsule; break;
+                        case components::ColliderShape::ConvexMesh:   out.shape = services::ColliderData::Shape::ConvexMesh; break;
+                        case components::ColliderShape::TriangleMesh: out.shape = services::ColliderData::Shape::TriangleMesh; break;
                         }
-                        cmd.collider.size = collider.size * glm::abs(transform.scale);
-                        cmd.collider.height = collider.height;
-                        cmd.collider.isTrigger = collider.isTrigger;
-                        cmd.collider.offset = collider.offset;
-                        cmd.collider.collisionLayer = collider.collisionLayer;
-                        cmd.collider.submeshIndex = collider.submeshIndex;
+                        out.size = collider.size * glm::abs(transform.scale);
+                        out.height = collider.height;
+                        out.isTrigger = collider.isTrigger;
+                        out.offset = collider.offset;
+                        out.collisionLayer = collider.collisionLayer;
+                        out.submeshIndex = collider.submeshIndex;
                         if (collider.meshRef.isValid())
-                            cmd.collider.meshPath = collider.meshRef.resolve();
-                        else if (!meshPath.empty())
-                            cmd.collider.meshPath = meshPath;
-                    }
-                    else
+                            out.meshPath = collider.meshRef.resolve();
+                        else if (!bodyMeshPath.empty())
+                            out.meshPath = bodyMeshPath;
+                    };
+
+                    if (bodySceneEntity.hasComponent<components::RigidBodyComponent>())
                     {
-                        cmd.collider.shape = services::ColliderData::Shape::Box;
-                        cmd.collider.size = glm::abs(transform.scale);
+                        const auto& rigidBody = bodySceneEntity.getComponent<components::RigidBodyComponent>();
+
+                        ::events::physics::AddRigidBodyCommand cmd;
+                        cmd.entity = bodyHandle;
+
+                        switch (rigidBody.type)
+                        {
+                        case components::RigidBodyType::Static:   cmd.rigidBody.type = services::RigidBodyData::Type::Static; break;
+                        case components::RigidBodyType::Kinematic: cmd.rigidBody.type = services::RigidBodyData::Type::Kinematic; break;
+                        default:                                   cmd.rigidBody.type = services::RigidBodyData::Type::Dynamic; break;
+                        }
+                        cmd.rigidBody.mass = rigidBody.mass;
+                        cmd.rigidBody.linearDamping = rigidBody.linearDamping;
+                        cmd.rigidBody.angularDamping = rigidBody.angularDamping;
+
+                        // Restore velocity and sleep state from snapshot if available
+                        if (const auto* bodyUuid = physicsRegistry.try_get<components::UUIDComponent>(bodyEntity))
+                        {
+                            auto snapIt = physicsSnapshots.find(bodyUuid->id.getValue());
+                            if (snapIt != physicsSnapshots.end())
+                            {
+                                cmd.rigidBody.linearVelocity = snapIt->second.linearVelocity;
+                                cmd.rigidBody.angularVelocity = snapIt->second.angularVelocity;
+                                cmd.rigidBody.activateOnAdd = !snapIt->second.wasSleeping;
+                                physicsSnapshots.erase(snapIt);
+                            }
+                        }
+
+                        if (bodySceneEntity.hasComponent<components::ColliderComponent>())
+                        {
+                            fillCollider(cmd.collider, bodySceneEntity.getComponent<components::ColliderComponent>());
+                        }
+                        else
+                        {
+                            cmd.collider.shape = services::ColliderData::Shape::Box;
+                            cmd.collider.size = glm::abs(transform.scale);
+                        }
+
+                        physicsDispatcher.execute(cmd);
                     }
-
-                    ::events::EventDispatcher::instance().execute(cmd);
-                }
-                else if (sceneEntity.hasComponent<components::ColliderComponent>())
-                {
-                    const auto& collider = sceneEntity.getComponent<components::ColliderComponent>();
-                    const auto& transform = sceneEntity.getComponent<components::TransformComponent>();
-
-                    ::events::physics::AddColliderCommand cmd;
-                    cmd.entity = internal::toHandle(entity);
-                    switch (collider.shape)
+                    else // a ColliderComponent alone: a static body
                     {
-                    case components::ColliderShape::Box:          cmd.collider.shape = services::ColliderData::Shape::Box; break;
-                    case components::ColliderShape::Sphere:       cmd.collider.shape = services::ColliderData::Shape::Sphere; break;
-                    case components::ColliderShape::Capsule:      cmd.collider.shape = services::ColliderData::Shape::Capsule; break;
-                    case components::ColliderShape::ConvexMesh:   cmd.collider.shape = services::ColliderData::Shape::ConvexMesh; break;
-                    case components::ColliderShape::TriangleMesh: cmd.collider.shape = services::ColliderData::Shape::TriangleMesh; break;
+                        ::events::physics::AddColliderCommand cmd;
+                        cmd.entity = bodyHandle;
+                        fillCollider(cmd.collider, bodySceneEntity.getComponent<components::ColliderComponent>());
+                        physicsDispatcher.execute(cmd);
                     }
-                    cmd.collider.size = collider.size * glm::abs(transform.scale);
-                    cmd.collider.height = collider.height;
-                    cmd.collider.isTrigger = collider.isTrigger;
-                    cmd.collider.offset = collider.offset;
-                    cmd.collider.collisionLayer = collider.collisionLayer;
-                    cmd.collider.submeshIndex = collider.submeshIndex;
-                    if (collider.meshRef.isValid())
-                        cmd.collider.meshPath = collider.meshRef.resolve();
-                    else if (!meshPath.empty())
-                        cmd.collider.meshPath = meshPath;
 
-                    ::events::EventDispatcher::instance().execute(cmd);
+                    ::events::physics::SetPhysicsPositionCommand positionCmd;
+                    positionCmd.entity = bodyHandle;
+                    positionCmd.position = transform.position;
+                    physicsDispatcher.execute(positionCmd);
+
+                    ::events::physics::SetPhysicsRotationCommand rotationCmd;
+                    rotationCmd.entity = bodyHandle;
+                    rotationCmd.rotation = glm::quat(glm::radians(transform.rotation));
+                    physicsDispatcher.execute(rotationCmd);
                 }
 
                 // Queue animation state restore (applied after animator init in RuntimeAnimatorSystem)
@@ -327,44 +349,57 @@ namespace services
             services::EntityHandle handle{ entityHandleId };
             auto& dispatcher = ::events::EventDispatcher::instance();
 
-            ::events::physics::HasRigidBodyQuery hasBodyQuery;
-            hasBodyQuery.entity = handle;
-            auto hasBody = dispatcher.query(hasBodyQuery);
-            if (hasBody)
+            // VK-1746: the payload's descendants got bodies at load too (see the post-load
+            // callback), and only the root reaches this callback, so the whole subtree is visited.
             {
-                // Capture velocity and sleep state for dynamic bodies before removal
-                auto ent = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
                 auto& registry = scene::EntityRegistry::getRegistry();
-                if (registry.valid(ent) && registry.any_of<components::RigidBodyComponent>(ent))
+                const auto root = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
+                std::vector<entt::entity> bodyEntities = collectSectorPhysicsBodyEntities(registry, root);
+                // The root is always asked, components or not, as before VK-1746 (pre-order puts
+                // it first when it qualifies).
+                if (bodyEntities.empty() || bodyEntities.front() != root)
+                    bodyEntities.insert(bodyEntities.begin(), root);
+                for (const entt::entity ent : bodyEntities)
                 {
-                    const auto& rb = registry.get<components::RigidBodyComponent>(ent);
-                    if (rb.type == components::RigidBodyType::Dynamic)
+                    const services::EntityHandle bodyHandle = internal::toHandle(ent);
+
+                    ::events::physics::HasRigidBodyQuery hasBodyQuery;
+                    hasBodyQuery.entity = bodyHandle;
+                    if (!dispatcher.query(hasBodyQuery))
+                        continue;
+
+                    // Capture velocity and sleep state for dynamic bodies before removal
+                    if (registry.valid(ent) && registry.any_of<components::RigidBodyComponent>(ent))
                     {
-                        auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
-                        if (uuidComp)
+                        const auto& rb = registry.get<components::RigidBodyComponent>(ent);
+                        if (rb.type == components::RigidBodyType::Dynamic)
                         {
-                            PhysicsSnapshot snap;
+                            auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
+                            if (uuidComp)
+                            {
+                                PhysicsSnapshot snap;
 
-                            ::events::physics::GetLinearVelocityQuery linVelQuery;
-                            linVelQuery.entity = handle;
-                            snap.linearVelocity = dispatcher.query(linVelQuery);
+                                ::events::physics::GetLinearVelocityQuery linVelQuery;
+                                linVelQuery.entity = bodyHandle;
+                                snap.linearVelocity = dispatcher.query(linVelQuery);
 
-                            ::events::physics::GetAngularVelocityQuery angVelQuery;
-                            angVelQuery.entity = handle;
-                            snap.angularVelocity = dispatcher.query(angVelQuery);
+                                ::events::physics::GetAngularVelocityQuery angVelQuery;
+                                angVelQuery.entity = bodyHandle;
+                                snap.angularVelocity = dispatcher.query(angVelQuery);
 
-                            ::events::physics::IsBodySleepingQuery sleepQuery;
-                            sleepQuery.entity = handle;
-                            snap.wasSleeping = dispatcher.query(sleepQuery);
+                                ::events::physics::IsBodySleepingQuery sleepQuery;
+                                sleepQuery.entity = bodyHandle;
+                                snap.wasSleeping = dispatcher.query(sleepQuery);
 
-                            physicsSnapshots[uuidComp->id.getValue()] = snap;
+                                physicsSnapshots[uuidComp->id.getValue()] = snap;
+                            }
                         }
                     }
-                }
 
-                ::events::physics::RemoveRigidBodyCommand removeCmd;
-                removeCmd.entity = handle;
-                dispatcher.execute(removeCmd);
+                    ::events::physics::RemoveRigidBodyCommand removeCmd;
+                    removeCmd.entity = bodyHandle;
+                    dispatcher.execute(removeCmd);
+                }
             }
 
             // Capture animation state before entity destruction

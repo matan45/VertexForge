@@ -37,7 +37,7 @@ Read this whole page before writing a script. The rules below come from the mTyp
 
 ## 1. Files and folders
 
-- The scripts root is `<project asset root>/scripts`. Every `script_*` tool path and every `vf://scripts/...` URI is relative to it.
+- The scripts root is `<project working directory (the MCP root)>/scripts`. Every `script_*` tool path and every `vf://scripts/...` URI is relative to it.
 - `game/**/*.mt` are the game scripts: the only files `scripts_build` compiles (scripts.mtproj `<Include>game/**/*.mt</Include>`) and the only files `script_attach` accepts. Create them with `script_write`, e.g. path `game/WasdMover.mt`.
 - `lib/**/*.mt` is the engine scripting API and is read-only. Read one module's signatures with `vf://docs/mtype-api/<module>` (e.g. `vf://docs/mtype-api/engine/Physics`) or its commented source with `script_read` (path `lib/engine/Physics.mt`).
 

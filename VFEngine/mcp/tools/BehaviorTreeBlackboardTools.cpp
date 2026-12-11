@@ -249,7 +249,8 @@ namespace mcp::tools::bttool
                 "initial, else default) and, in Play mode, live (the running tree's value); staleValues lists stored "
                 "values that no longer fit the tree. Works in any mode.";
             tool.inputSchema = closedObject({
-                {"path", schema::string(".vfBehaviorTree path relative to the project's asset folder")},
+                {"path", schema::string(".vfBehaviorTree path relative to the MCP root (the project's working "
+                                        "directory)")},
                 {"entity", schema::entity("Entity whose BehaviorTree component to read instead")}
             });
             tool.readOnly = true;
@@ -434,7 +435,7 @@ namespace mcp::tools::bttool
                 "mode only) writes the running tree's blackboard instead: type-checked, not undoable, gone when Play "
                 "stops. Returns the keys, or the values with warnings.";
             tool.inputSchema = closedObject({
-                {"path", schema::string(".vfBehaviorTree path relative to the project's asset folder (key definitions)")},
+                {"path", schema::string(".vfBehaviorTree path relative to the MCP root (key definitions)")},
                 {"keys", schema::array(schema::anyObject("{name, type, default?}"), "Key definitions to add or replace")},
                 {"removeKeys", schema::array(schema::string("Key name"), "Keys to remove")},
                 {"expectedContentHash", schema::string("contentHash from bt_get: refuse when the file changed since")},
@@ -489,7 +490,7 @@ namespace mcp::tools::bttool
             tool.title = "Assign behavior tree";
             tool.description =
                 "Give an entity a behavior tree: adds its BehaviorTree component (or updates the existing one) with "
-                "'tree' (a .vfBehaviorTree path relative to the asset folder), enabled (default true) and per-entity "
+                "'tree' (a .vfBehaviorTree path relative to the MCP root), enabled (default true) and per-entity "
                 "start values 'blackboard' {key: value} (each must fit the type of the tree's key; Entity values as an "
                 "entity id or {entity}; merged into the stored values, and stored values that do not fit the new tree "
                 "are dropped). The tree attaches when Play starts. Warns when the tree moves the entity (MoveTo, "
@@ -499,7 +500,8 @@ namespace mcp::tools::bttool
                 "warnings}.";
             tool.inputSchema = closedObject({
                 {"entity", schema::entity("Entity that runs the tree")},
-                {"tree", schema::string(".vfBehaviorTree path relative to the project's asset folder")},
+                {"tree", schema::string(".vfBehaviorTree path relative to the MCP root (the project's working "
+                                        "directory)")},
                 {"enabled", schema::boolean("Run the tree when Play starts. Default true.")},
                 {"blackboard", schema::anyObject("Start values: key -> value (Entity values as an entity id)")}
             }, {"entity", "tree"});

@@ -226,7 +226,9 @@ and section 12 of vf://docs/mtype-api).
 1. `bt_list_node_types`: the node types and parameters, the project's EQS templates (`eqsQueries`) and ScriptTask
    scripts (`scriptTasks`).
 2. Custom behaviour: `script_write game/ai/<Name>.mt` (a ScriptTask, section 9), then `scripts_build` until it builds.
-3. `bt_create {path: "ai/<Name>.vfBehaviorTree", tree}` (paths are relative to the project's asset folder).
+3. `bt_create {path: "ai/<Name>.vfBehaviorTree", tree}`. Paths are relative to the project's working directory (the
+   MCP root); keep trees in the project's assets folder, `project_info.assetFolder`: "" (the root itself, as in
+   launcher-created projects) or "assets" (older projects), i.e. `assets/ai/<Name>.vfBehaviorTree` there.
 4. Movement needs a baked navmesh and an agent: `navmesh_bake`, `component_add {type: "NavmeshAgent"}`, patrol routes
    with `route_create` (vf://docs/navigation).
 5. `bt_assign {entity, tree, blackboard: {target: <entity id>, route: <route id>}}`: the tree and this entity's start

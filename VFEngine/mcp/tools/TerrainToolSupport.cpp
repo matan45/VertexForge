@@ -1,5 +1,7 @@
 #include "TerrainToolSupport.hpp"
+#include "McpAssetFolder.hpp"
 #include "PathSandbox.hpp"
+#include "asset/AssetDatabase.hpp"
 
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorModeEvents.hpp"
@@ -148,6 +150,18 @@ namespace mcp::tools
         }
         // workingDirectory is built with path::string() (narrow) by ProjectServiceImpl.
         return fs::absolute(fs::path(project->workingDirectory));
+    }
+
+    fs::path mcpAssetFolderUnder(const fs::path& root)
+    {
+        // resolveAssetPath reads the database's project root under its own lock.
+        const std::string engineAssets = asset::AssetDatabase::instance().resolveAssetPath("assets");
+        return chooseMcpAssetFolder(root, engineAssets.empty() ? fs::path() : pathFromUtf8(engineAssets));
+    }
+
+    fs::path mcpAssetFolder()
+    {
+        return mcpAssetFolderUnder(terrainProjectRoot());
     }
 
     std::optional<fs::path> tryTerrainProjectRoot()
@@ -612,7 +626,9 @@ namespace mcp::tools
                 taken.emplace_back(terrain.data.savePath);
             }
         }
-        return uniqueFilePath(root / "terrains", strutil::toSafeFileStem(terrainName, "Terrain"), ".vfTerrain", taken);
+        // VK-1721: in the project's assets folder (mcpAssetFolderUnder).
+        return uniqueFilePath(mcpAssetFolderUnder(root) / "terrains", strutil::toSafeFileStem(terrainName, "Terrain"),
+                              ".vfTerrain", taken);
     }
 
     TerrainSaveReport saveTerrainTargets(const std::vector<TerrainSaveTarget>& targets,

@@ -57,8 +57,9 @@ namespace mcp::tools
 
         nlohmann::json pathSchema()
         {
-            return schema::string(".vfBehaviorTree path relative to the project's asset folder, e.g. "
-                                  "\"ai/EnemyAI.vfBehaviorTree\"");
+            return schema::string(".vfBehaviorTree path relative to the project's working directory (the MCP "
+                                  "root), e.g. \"ai/EnemyAI.vfBehaviorTree\", or "
+                                  "\"assets/ai/EnemyAI.vfBehaviorTree\" when project_info.assetFolder is \"assets\"");
         }
 
         nlohmann::json hashSchema()

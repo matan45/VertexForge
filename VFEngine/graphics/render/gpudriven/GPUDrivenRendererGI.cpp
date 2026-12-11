@@ -775,8 +775,10 @@ namespace render::gpudriven
         {
             terrain.adapter->onTileLODReady = [this](const std::string& tileKey,
                                                       uint32_t vOff, uint32_t vCount,
-                                                      uint32_t iOff, uint32_t iCount) {
-                if (accelStructManager) accelStructManager->notifyTerrainTileReady(tileKey, vOff, vCount, iOff, iCount);
+                                                      uint32_t iOff, uint32_t iCount,
+                                                      uint64_t geometryRevision) {
+                if (accelStructManager)
+                    accelStructManager->notifyTerrainTileReady(tileKey, vOff, vCount, iOff, iCount, geometryRevision);
             };
             terrain.adapter->onTileRemoved = [this](const std::string& tileKey) {
                 if (accelStructManager) accelStructManager->notifyTerrainTileRemoved(tileKey);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TerrainGPUAdapter.hpp"
+#include "TerrainStreamPolicy.hpp"
 #include "terrain/TerrainTile.hpp"
 #include "terrain/TerrainSerializer.hpp"
 #include <glm/glm.hpp>
@@ -103,11 +104,19 @@ namespace render::gpudriven
         bool valid = false;
     };
 
+    struct TerrainEditedTileBounds
+    {
+        glm::vec3 worldMin{0.0f};
+        glm::vec3 worldMax{0.0f};
+    };
+
     struct PendingTileLoad
     {
         TerrainTileKey key;
         std::future<TileLODLoadResult> future;
         size_t estimatedMemory = 0;
+        // VK-1743: TerrainStreamManager::editSequence when the load was submitted.
+        uint64_t submitEditSequence = 0;
     };
 
     class TerrainStreamManager
@@ -138,6 +147,18 @@ namespace render::gpudriven
         std::vector<PendingTileLoad> pendingLoads;
         std::unordered_set<TerrainTileKey, TerrainTileKeyHash> pendingLoadKeys;
         size_t pendingMemoryReserved = 0;
+
+        // VK-1743: an edit's GPU-dirty flags are cleared once it is uploaded, after which the tile
+        // looks unedited. Each upload of an edit stamps the tile with a new sequence number, and a
+        // load submitted before that stamp is dropped instead of reverting the edit. Only needed
+        // while a load is in flight, so the map is emptied whenever none is.
+        uint64_t editSequence = 0;
+        std::unordered_map<TerrainTileKey, uint64_t, TerrainTileKeyHash> lastEditSequence;
+
+        // VK-1741: world bounds of the tiles whose RESIDENT geometry this update replaced (an
+        // edit's re-upload in updateGPUDirtyLODs). Plain streaming uploads add a LOD but change
+        // no shadow already rendered, so they are not listed. Cleared at the start of every update.
+        std::vector<TerrainEditedTileBounds> editedTileBounds;
 
         std::unordered_map<TerrainTileKey, TerrainTileStreamInfo, TerrainTileKeyHash> tileInfos;
         std::priority_queue<StreamPriorityEntry> uploadQueue;
@@ -179,6 +200,10 @@ namespace render::gpudriven
         void setTileLoadContextProvider(TileLoadContextProvider provider) { tileLoadContextProvider = std::move(provider); }
 
         const TerrainStreamingStats& getStats() const { return stats; }
+
+        // VK-1741: tiles whose on-GPU geometry the last update() replaced after an edit; the
+        // renderer re-renders the cached shadow pages they overlap.
+        const std::vector<TerrainEditedTileBounds>& getEditedTileBounds() const { return editedTileBounds; }
 
         void clear();
 

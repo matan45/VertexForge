@@ -924,6 +924,14 @@ namespace render::gpudriven
         if (terrain.streamManager)
         {
             terrain.streamManager->update(visibleTiles, cameraPosition);
+
+            // VK-1741: a sculpt or hole edit replaces a tile's geometry in place, and cached VSM
+            // pages only re-render when the light view moves. Re-render the pages it overlaps.
+            if (shadowSystem && terrain.castShadows)
+            {
+                for (const TerrainEditedTileBounds& edited : terrain.streamManager->getEditedTileBounds())
+                    shadowSystem->invalidateWorldRegion(edited.worldMin, edited.worldMax);
+            }
         }
         else
         {

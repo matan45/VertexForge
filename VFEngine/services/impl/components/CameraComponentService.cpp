@@ -118,6 +118,7 @@ namespace services {
 
             const auto& comp = view.get<components::CameraComponent>(entity);
             if (comp.isPrimary) {
+                missingPrimaryCameraLogged.store(false, std::memory_order_relaxed);
                 return internal::toHandle(entity);
             }
         }
@@ -130,10 +131,15 @@ namespace services {
                     continue;
                 }
             }
+            missingPrimaryCameraLogged.store(false, std::memory_order_relaxed);
             return internal::toHandle(entity);
         }
 
-        vfLogWarning("[CameraComponentService] getPrimaryCamera() fell through: no active CameraComponent in registry");
+        // VK-1724: once until a camera shows up again (see missingPrimaryCameraLogged).
+        if (!missingPrimaryCameraLogged.exchange(true, std::memory_order_relaxed)) {
+            vfLogWarning("[CameraComponentService] getPrimaryCamera() fell through: no active CameraComponent "
+                         "in registry (logged once until a camera is found)");
+        }
         return std::nullopt;
     }
 

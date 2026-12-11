@@ -9,6 +9,7 @@
 #include "terrain/WeightBrushApplicator.hpp"
 #include "terrain/HoleBrushApplicator.hpp"
 #include "terrain/TerrainMaterialTypes.hpp"
+#include "terrain/TerrainSeamColliderTiles.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/TerrainRuntimeEditEvents.hpp"
@@ -441,23 +442,11 @@ namespace services
             // four -- so their colliders would otherwise go stale. The editor brushes have the same
             // latent gap; here it would be immediately visible as a collision cliff at a tile border
             // under a one-shot crater, so the neighbours are included.
+            // VK-1745: the same rule the editor brushes use (TerrainSeamColliderTiles.hpp).
             std::vector<terrain::TileCoord> colliderTiles;
             colliderTiles.reserve(tiles.heightTiles.size() * 3 + tiles.holeTiles.size() * 5);
-
-            for (const auto& coord : tiles.heightTiles)
-            {
-                addUniqueTile(colliderTiles, coord);
-                addUniqueTile(colliderTiles, terrain::TileCoord{coord.x + 1, coord.z});
-                addUniqueTile(colliderTiles, terrain::TileCoord{coord.x, coord.z + 1});
-            }
-            for (const auto& coord : tiles.holeTiles)
-            {
-                addUniqueTile(colliderTiles, coord);
-                addUniqueTile(colliderTiles, terrain::TileCoord{coord.x + 1, coord.z});
-                addUniqueTile(colliderTiles, terrain::TileCoord{coord.x - 1, coord.z});
-                addUniqueTile(colliderTiles, terrain::TileCoord{coord.x, coord.z + 1});
-                addUniqueTile(colliderTiles, terrain::TileCoord{coord.x, coord.z - 1});
-            }
+            terrain::appendSeamColliderTiles(colliderTiles, tiles.heightTiles, terrain::SeamWeld::Heights);
+            terrain::appendSeamColliderTiles(colliderTiles, tiles.holeTiles, terrain::SeamWeld::Holes);
 
             glm::vec3 worldMin(std::numeric_limits<float>::max());
             glm::vec3 worldMax(std::numeric_limits<float>::lowest());

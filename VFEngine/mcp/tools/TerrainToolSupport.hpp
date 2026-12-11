@@ -36,9 +36,18 @@ namespace mcp::tools
     // Project paths
     // ------------------------------------------------------------------
 
-    // The project's asset root (ProjectConfig::workingDirectory), absolute. Throws
-    // std::runtime_error when no project is loaded.
+    // The MCP root (ProjectConfig::workingDirectory, the content browser root), absolute: every agent
+    // path is relative to it. Throws std::runtime_error when no project is loaded.
     std::filesystem::path terrainProjectRoot();
+
+    // Main thread. VK-1721: the project's assets folder inside the MCP root, absolute - the root itself
+    // in launcher-created projects, its "assets" subfolder in older ones whose workingDirectory is the
+    // project folder (McpAssetFolder.hpp). Folders a tool picks by itself (navmesh/<scene>, terrains/,
+    // a new material) go here. Throws like terrainProjectRoot.
+    std::filesystem::path mcpAssetFolder();
+
+    // Any thread. The same for an MCP root the caller already has.
+    std::filesystem::path mcpAssetFolderUnder(const std::filesystem::path& root);
 
     // The asset root, or nullopt when no project is loaded (or no project handler is registered).
     std::optional<std::filesystem::path> tryTerrainProjectRoot();

@@ -1,7 +1,9 @@
 #include "CoreTools.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../protocol/McpServer.hpp"
+#include "McpAssetFolder.hpp"
 #include "PathSandbox.hpp"
+#include "TerrainToolSupport.hpp"
 
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorModeEvents.hpp"
@@ -129,9 +131,13 @@ namespace mcp::tools
             tool.name = "project_info";
             tool.title = "Project info";
             tool.description =
-                "Full configuration of the loaded project: name, version, workingDirectory (asset root; "
-                "relative paths in other tools resolve against it), startupScene, fontFallbackChain, "
-                "inputMapping, engineVersion, pluginApiVersion, and the .vfproject path. Errors when no project is loaded.";
+                "Full configuration of the loaded project: name, version, workingDirectory (the MCP root: "
+                "relative paths in every other tool resolve against it), assetFolder (where the project keeps "
+                "its assets, relative to workingDirectory: \"\" when it is workingDirectory itself, as in "
+                "launcher-created projects, \"assets\" in older projects whose workingDirectory is the project "
+                "folder; put asset paths such as ai/<Name>.vfBehaviorTree under it), startupScene, "
+                "fontFallbackChain, inputMapping, engineVersion, pluginApiVersion, and the .vfproject path. "
+                "Errors when no project is loaded.";
             tool.inputSchema = schema::object(nlohmann::json::object());
             tool.readOnly = true;
             tool.handler = [](const nlohmann::json&) -> ToolResult
@@ -146,6 +152,17 @@ namespace mcp::tools
                 nlohmann::json out = projectToJson(*project);
                 auto path = dispatcher.query(events::project::GetProjectPathQuery{});
                 out["path"] = path.has_value() ? nlohmann::json(*path) : nlohmann::json(nullptr);
+                // VK-1721: the one place an agent learns where asset paths go inside the MCP root.
+                if (!project->workingDirectory.empty())
+                {
+                    std::error_code ec;
+                    const std::filesystem::path root =
+                        std::filesystem::absolute(std::filesystem::path(project->workingDirectory), ec);
+                    if (!ec)
+                    {
+                        out["assetFolder"] = mcpAssetFolderPrefix(root, mcpAssetFolderUnder(root));
+                    }
+                }
                 return ToolResult::ok(std::move(out));
             };
             registry.add(std::move(tool));

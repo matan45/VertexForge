@@ -36,6 +36,8 @@ namespace render::raytracing
         uint32_t lod0IndexOffset = 0;
         uint32_t lod0VertexCount = 0;
         uint32_t lod0IndexCount = 0;
+        // Terrain only (VK-1742): the upload revision of the geometry this BLAS was built from.
+        uint64_t geometryRevision = 0;
     };
 
     struct ASMemoryBudget
@@ -78,10 +80,12 @@ namespace render::raytracing
                        uint32_t objectCount,
                        const gpudriven::MergedMeshBuffer& mergedBuffer);
 
-        // Terrain BLAS support
+        // Terrain BLAS support. geometryRevision = TerrainLODAllocation::uploadRevision of the LOD
+        // named by the offsets (VK-1742): a new revision rebuilds even at unchanged offsets.
         void notifyTerrainTileReady(const std::string& tileKey,
                                     uint32_t vertexOffset, uint32_t vertexCount,
-                                    uint32_t indexOffset, uint32_t indexCount);
+                                    uint32_t indexOffset, uint32_t indexCount,
+                                    uint64_t geometryRevision);
         void notifyTerrainTileRemoved(const std::string& tileKey);
         void buildPendingTerrainBLAS(vk::CommandBuffer cmd,
                                      vk::Buffer terrainVertexBuffer, uint32_t vertexStride,
@@ -127,6 +131,7 @@ namespace render::raytracing
             uint32_t vertexCount;
             uint32_t indexOffset;
             uint32_t indexCount;
+            uint64_t geometryRevision = 0; // terrain only (VK-1742)
         };
         std::vector<PendingBLAS> pendingBLASBuilds;
 

@@ -10,6 +10,7 @@
 #include "terrain/SurfaceMaskBrushApplicator.hpp"
 #include "terrain/HoleBrushApplicator.hpp"
 #include "terrain/SegmentCorridor.hpp"
+#include "terrain/TerrainSeamColliderTiles.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
@@ -397,10 +398,13 @@ namespace services
         // VK-1653: the editor brush keeps its immediate per-dab rebuild. An authoring stroke runs
         // every dab inside one call, so it settles each tile's collider once, when the stroke
         // finalizes, exactly like the hydraulic brush does across a held drag.
+        // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
+        const std::vector<terrain::TileCoord> colliderTiles =
+            terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights);
         if (colliders == ColliderTiming::PerDab)
-            rebuildModifiedColliders(targetEntity, grid, modifiedTiles);
+            rebuildModifiedColliders(targetEntity, grid, colliderTiles);
         else
-            deferStrokeColliders(targetEntity, modifiedTiles);
+            deferStrokeColliders(targetEntity, colliderTiles);
 
         return outcome;
     }
@@ -729,7 +733,9 @@ namespace services
         if (!modifiedTiles.empty())
         {
             syncHoleBoundaries(grid, modifiedTiles);
-            rebuildModifiedColliders(*targetEntity, grid, modifiedTiles);
+            // VK-1745: with the four neighbours the hole seam sync above wrote.
+            rebuildModifiedColliders(*targetEntity, grid,
+                                     terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Holes));
 
             events::holeBrush::HoleBrushAppliedNotification notification;
             notification.position = worldPosition;
@@ -985,7 +991,9 @@ namespace services
         notification.type = terrain::BrushType::Ramp;
         events::EventDispatcher::instance().publish(notification);
 
-        rebuildModifiedColliders(targetEntity, grid, modifiedTiles);
+        // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
+        rebuildModifiedColliders(targetEntity, grid,
+                                 terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights));
     }
 
     void TerrainService::syncBrushBoundaryHeights(terrain::TerrainGrid* grid, const std::vector<terrain::TileCoord>& modifiedTiles)
@@ -1259,7 +1267,8 @@ namespace services
         if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
             registry.get<components::TerrainComponent>(ent).saveDirty = true;
 
-        deferStrokeColliders(targetEntity, touched);
+        // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
+        deferStrokeColliders(targetEntity, terrain::seamColliderTiles(touched, terrain::SeamWeld::Heights));
     }
 
     // VK-1653: extracted from applyHydraulicErosion so the authoring strokes (ColliderTiming::

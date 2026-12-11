@@ -733,6 +733,18 @@ namespace render
 
         if (!needsMeshPass)
         {
+            // VK-1719: nothing to draw still has to produce this frame's scene image. Under MSAA the
+            // ClearColor pass clears only the multisampled targets, and the single-sample scene color
+            // is written by this pass's resolve alone, so skipping the pass kept showing an old frame:
+            // the last particles of a stopped VFX preview (or of a removed component, or of a cleared
+            // scene) froze on screen. An empty pass resolves the cleared targets, as the VFX-only branch
+            // below does before it draws.
+            if (meshPipelineInitialized)
+            {
+                meshPipeline->beginRenderPassGraphManaged(commandBuffer, imageIndex);
+                meshPipeline->endRenderPassGraphManaged(commandBuffer, imageIndex);
+            }
+
             if (decalRenderingEnabled && decalPipeline && decalPipeline->isInitialized() && decalPipeline->hasDecals())
             {
                 decalPipeline->setCameraData(currentView, currentProjection, currentNearPlane, currentFarPlane);

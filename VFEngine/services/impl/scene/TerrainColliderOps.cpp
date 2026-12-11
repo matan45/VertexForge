@@ -304,7 +304,20 @@ namespace services
             {
                 std::vector<float> physicsHeights;
                 auto info = buildTileColliderInfo(*tile, targetEntity, physicsHeights);
-                physicsProvider->rebuildTerrainTileCollider(targetEntity, info);
+
+                // VK-1745: the async path, as the runtime edit drain uses. The synchronous
+                // rebuildTerrainTileCollider replaced the body while an async build of the same tile
+                // (streaming, a physics LOD change) could still be in flight and later install the
+                // pre-edit shape over it; and it left colliderStreamInfos at LOD 255 with no memory,
+                // so the tile dropped out of physics LOD transitions and eviction for good. The
+                // async submit supersedes any older build, refreshes the stream info and keeps the
+                // old body until the new shape is ready.
+                const float tileExtent = tile->config.getVertexSpacing()
+                    * static_cast<float>(tile->config.getVertexCount() - 1);
+                const glm::vec3 tileCenter = tile->worldOrigin
+                    + glm::vec3(tileExtent * 0.5f, 0.0f, tileExtent * 0.5f);
+                physicsProvider->submitAsyncTerrainTileCollider(
+                    targetEntity, info, glm::length(lastColliderCameraPosition - tileCenter));
 
                 if (registry.valid(terrainEnt) &&
                     registry.all_of<components::ChildrenComponent>(terrainEnt))

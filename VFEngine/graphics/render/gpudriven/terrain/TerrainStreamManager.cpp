@@ -11,6 +11,9 @@
 
 namespace render::gpudriven
 {
+    // TerrainTileStreamInfo::loadedLODMask is a uint8_t.
+    static_assert(TERRAIN_LOD_LEVEL_COUNT <= 8, "loadedLODMask holds one bit per terrain LOD");
+
     TerrainStreamManager::TerrainStreamManager(TerrainMeshBuffer& terrainBuf,
                                                TerrainGPUAdapter& gpuAdapter)
         : terrainBuffer(terrainBuf), adapter(gpuAdapter) {}
@@ -20,6 +23,9 @@ namespace render::gpudriven
     void TerrainStreamManager::update(const std::vector<terrain::TerrainTile*>& visibleTiles,
                                       const glm::vec3& cameraPosition)
     {
+        // Before the early-out: a settled pass replaced nothing.
+        editedTileBounds.clear();
+
         // Early-out: when the previous pass finished with no work left (no
         // uploads, no evictions, nothing in flight), the camera hasn't moved
         // and no tile was marked dirty, the streaming state cannot change —
@@ -151,6 +157,12 @@ namespace render::gpudriven
             TerrainTileKey key{tile->coord.x, tile->coord.z};
             auto infoIt = tileInfos.find(key);
 
+            // VK-1743: the GPU-dirty flags this loop clears are the last trace of the edit, so a
+            // load already in flight must learn here that it is older than the tile's LODs.
+            if (!pendingLoads.empty())
+                lastEditSequence[key] = ++editSequence;
+
+            bool residentGeometryReplaced = false;
             for (uint8_t lod = 0; lod < TERRAIN_LOD_LEVEL_COUNT; ++lod)
             {
                 if (!tile->isLODGPUDirty(lod)) continue;
@@ -163,6 +175,8 @@ namespace render::gpudriven
                         fileReadsThisFrame++;
                     }
                     evictTileLOD(key, lod);
+                    // Evicted above whatever the upload does next: the old geometry is gone.
+                    residentGeometryReplaced = true;
                     if (adapter.uploadTileAddLOD(*tile, lod))
                     {
                         auto& info = tileInfos[key];
@@ -176,6 +190,11 @@ namespace render::gpudriven
                 }
                 tile->clearLODGPUDirty(lod);
             }
+
+            // worldBounds only grows during an edit (TerrainGrid::regenerateDirtyTiles), so it
+            // covers the old shape as well as the new one.
+            if (residentGeometryReplaced)
+                editedTileBounds.push_back({tile->worldBounds.min, tile->worldBounds.max});
         }
     }
 
@@ -370,13 +389,13 @@ namespace render::gpudriven
 
         if (info.loadedLODMask == 0)
         {
-            info.currentLoadedLOD = 255;
+            info.currentLoadedLOD = kNoLoadedTerrainLOD;
             info.state = TerrainTileStreamState::NotLoaded;
         }
         else
         {
-            for (uint8_t lod = 0; lod < 4; ++lod)
-                if (info.hasLODLoaded(lod)) { info.currentLoadedLOD = lod; break; }
+            // VK-1744: over every LOD, so a tile left with only LOD 4 or 5 reports it.
+            info.currentLoadedLOD = lowestLoadedTerrainLOD(info.loadedLODMask, TERRAIN_LOD_LEVEL_COUNT);
             info.state = (info.currentLoadedLOD == FALLBACK_LOD)
                 ? TerrainTileStreamState::FallbackOnly : TerrainTileStreamState::Streaming;
         }
@@ -401,6 +420,7 @@ namespace render::gpudriven
         while (!uploadQueue.empty()) uploadQueue.pop();
         pendingLoads.clear();
         pendingLoadKeys.clear();
+        lastEditSequence.clear();
         pendingMemoryReserved = 0;
         currentMemoryUsage = 0;
         stats = TerrainStreamingStats{};
@@ -414,7 +434,9 @@ namespace render::gpudriven
         cancelPendingLoadsForTile(key);
         auto infoIt = tileInfos.find(key);
         if (infoIt == tileInfos.end()) return;
-        for (uint8_t lod = 0; lod < 4; ++lod)
+        // VK-1744: every LOD. Stopping at LOD 3 left LOD 4 and 5 allocated while the stream info
+        // that tracks them was erased below, so nothing ever freed them.
+        for (uint8_t lod = 0; lod < TERRAIN_LOD_LEVEL_COUNT; ++lod)
             if (infoIt->second.hasLODLoaded(lod))
                 evictTileLOD(key, lod);
         tileInfos.erase(infoIt);
@@ -436,21 +458,27 @@ namespace render::gpudriven
             pendingMemoryReserved -= std::min(it->estimatedMemory, pendingMemoryReserved);
             pendingLoadKeys.erase(it->key);
 
-            if (!result.success)
-            {
-                it = pendingLoads.erase(it);
-                continue;
-            }
-
             auto tileIt = tileMap_.find(result.key);
-            if (tileIt == tileMap_.end() || !tileIt->second)
+            terrain::TerrainTile* tile = (tileIt != tileMap_.end()) ? tileIt->second : nullptr;
+
+            CompletedTerrainTileLoad load;
+            load.loadSucceeded = result.success;
+            load.tileResident = tile != nullptr;
+            load.uploadBudgetLeft = uploadsThisPoll < config.maxUploadsPerFrame;
+            load.submitEditSequence = it->submitEditSequence;
+            if (auto editIt = lastEditSequence.find(result.key); editIt != lastEditSequence.end())
+                load.lastEditSequence = editIt->second;
+            if (tile)
             {
-                it = pendingLoads.erase(it);
-                continue;
+                load.tileHasGPUDirtyLOD = tile->hasAnyGPUDirtyLOD();
+                load.tileOwesRegeneration = terrainTileOwesRegeneration(
+                    tile->isDirty, tile->edgeSyncDirty, tile->dirtyLODMask);
             }
 
-            auto* tile = tileIt->second;
-            if (tile->hasAnyGPUDirtyLOD() || uploadsThisPoll >= config.maxUploadsPerFrame)
+            // VK-1743: a load that an edit overtook would put the file's old LODs and hole mask
+            // back over the edit, so it is dropped like a failed one. A LOD it was meant to fill
+            // stays empty and is requested again by the normal streaming pass.
+            if (decideCompletedTerrainTileLoad(load) != CompletedTerrainTileLoadAction::Apply)
             {
                 it = pendingLoads.erase(it);
                 continue;
@@ -495,6 +523,10 @@ namespace render::gpudriven
 
             it = pendingLoads.erase(it);
         }
+
+        // No load left that an edit could overtake: the stamps have nothing to guard.
+        if (pendingLoads.empty())
+            lastEditSequence.clear();
     }
 
     void TerrainStreamManager::submitAsyncLoad(const TerrainTileKey& key, size_t memEstimate)
@@ -548,7 +580,7 @@ namespace render::gpudriven
             return result;
         });
 
-        pendingLoads.push_back({key, std::move(future), memEstimate});
+        pendingLoads.push_back({key, std::move(future), memEstimate, editSequence});
         pendingLoadKeys.insert(key);
         pendingMemoryReserved += memEstimate;
     }

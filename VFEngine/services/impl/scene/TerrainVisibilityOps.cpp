@@ -14,6 +14,9 @@ namespace services
     {
         std::vector<terrain::TerrainTile*> result;
 
+        // VK-1745: the editor brushes rebuild colliders between ticks, through the same async path.
+        lastColliderCameraPosition = cameraPosition;
+
         // VK-1624: drain script-driven terrain edits first. This is the once-per-frame terrain tick
         // and the only place the grid is mutated, so the seam weld and the collider submission the
         // edits deferred belong here rather than on the Scripts task that issued them; it is also

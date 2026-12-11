@@ -983,8 +983,17 @@ namespace gameExport
 				pluginsDir = cwd / "../../plugins";
 			}
 
-			if (!fs::exists(pluginsDir) || !fs::is_directory(pluginsDir))
+			std::error_code dirEc;
+			if (!fs::is_directory(pluginsDir, dirEc))
 			{
+				// VK-1733: say so, rather than ship a game without its plugins in silence. The
+				// editor passes its own plugin list (pluginSourcesFromHost); this scan of the
+				// working directory is only the fallback without a plugin manager.
+				const std::u8string shown = pluginsDir.lexically_normal().u8string();
+				const std::string message = "No plugins folder at '" + std::string(shown.begin(), shown.end()) +
+					"' (the working directory's plugins or ../../plugins): the game ships without plugins";
+				vfLogWarning("{}", message);
+				result.warnings.push_back(message);
 				return true;
 			}
 

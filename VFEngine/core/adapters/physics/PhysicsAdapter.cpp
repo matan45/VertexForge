@@ -604,6 +604,9 @@ namespace core
                                                      const services::TerrainTileColliderInfo& tile)
     {
         if (!physicsWorld) return;
+        // VK-1745: an async build still in flight holds the tile's previous heights; left alone it
+        // would replace this body with that stale shape when it completes.
+        physicsWorld->getTerrainManager().cancelPendingCollider(tile.tileX, tile.tileZ);
         physicsWorld->removeTerrainTileBody(entity.id, tile.tileX, tile.tileZ);
 
         auto info = toTerrainCreateInfo(tile);

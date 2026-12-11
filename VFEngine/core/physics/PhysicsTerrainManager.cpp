@@ -30,7 +30,7 @@ namespace core::physics
                 pending.shapeFuture.wait();
         }
         pendingColliders.clear();
-        pendingColliderKeys.clear();
+        pendingColliderTickets.clear();
         colliderStreamInfos.clear();
         currentPhysicsMemory = 0;
         pendingMemoryReserved = 0;
@@ -170,9 +170,17 @@ namespace core::physics
                     colliderStreamInfos.erase(infoIt);
                 }
 
-                pendingColliderKeys.erase(tileKey);
+                pendingColliderTickets.cancel(tileKey);
             }
             terrainBodies.erase(entityIt);
+        }
+
+        // A build still in flight for a tile that had no body yet would add one after the
+        // collider was removed.
+        for (const auto& pending : pendingColliders)
+        {
+            if (pending.entityId == entityId)
+                pendingColliderTickets.cancel(makeTileKey(pending.tileX, pending.tileZ));
         }
 
         // Also remove all cave bodies for this entity
@@ -435,7 +443,8 @@ namespace core::physics
             });
 
         pendingMemoryReserved += estMemory;
-        pendingColliderKeys.insert(key);
+        // VK-1745: this build supersedes every earlier build of the tile still in flight.
+        pending.ticket = pendingColliderTickets.issue(key);
 
         // Cache full-res data for LOD transitions
         auto& streamInfo = colliderStreamInfos[key];
@@ -451,9 +460,9 @@ namespace core::physics
     void PhysicsTerrainManager::cancelPendingCollider(int32_t tileX, int32_t tileZ)
     {
         TileCoordKey key = makeTileKey(tileX, tileZ);
-        pendingColliderKeys.erase(key);
+        pendingColliderTickets.cancel(key);
         // The background thread still runs to completion — only the result is discarded
-        // when pollColliderCompletions sees the key is no longer in pendingColliderKeys.
+        // when pollColliderCompletions finds its ticket is no longer the tile's live one.
     }
 
     void PhysicsTerrainManager::pollColliderCompletions()
@@ -480,15 +489,15 @@ namespace core::physics
             TileCoordKey key = makeTileKey(it->tileX, it->tileZ);
             pendingMemoryReserved -= std::min(pendingMemoryReserved, it->estimatedMemory);
 
-            // Check if tile was cancelled (streamed out while shape was building)
-            if (pendingColliderKeys.find(key) == pendingColliderKeys.end())
+            // Drop a build that was cancelled (tile streamed out, collider removed) or superseded by
+            // a newer build of the same tile (VK-1745: an edit submitted after this one started).
+            if (!pendingColliderTickets.complete(key, it->ticket))
             {
                 it = pendingColliders.erase(it);
                 continue;
             }
 
             JPH::Ref<JPH::Shape> shape = it->shapeFuture.get();
-            pendingColliderKeys.erase(key);
 
             if (shape != nullptr)
             {

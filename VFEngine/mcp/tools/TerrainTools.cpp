@@ -1073,7 +1073,7 @@ namespace mcp::tools
                 }
                 else
                 {
-                    const fs::path directory = root / "terrains" / "heightmaps";
+                    const fs::path directory = mcpAssetFolderUnder(root) / "terrains" / "heightmaps"; // VK-1721
                     const std::string stem = parsed.request.preset + "_" + std::to_string(parsed.request.seed);
                     output = parsed.request.overwrite ? directory / pathFromUtf8(stem + ".vfImage")
                                                       : uniqueFilePath(directory, stem, ".vfImage");
@@ -1452,12 +1452,13 @@ namespace mcp::tools
                 const bool created = terrain.data.terrainMaterialPath.empty();
                 if (created)
                 {
-                    const fs::path directory = root / "terrains";
+                    const fs::path directory = mcpAssetFolderUnder(root) / "terrains"; // VK-1721
                     std::error_code ec;
                     fs::create_directories(directory, ec);
                     if (ec)
                     {
-                        return ToolResult::error("Cannot create folder 'terrains': " + ec.message());
+                        return ToolResult::error("Cannot create folder '" + pathToUtf8(directory) + "': " +
+                                                 ec.message());
                     }
 
                     events::terrainMaterial::CreateTerrainMaterialAssetCommand create;

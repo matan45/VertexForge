@@ -1,4 +1,5 @@
 #include "SceneGeometryCollector.hpp"
+#include "MeshNavGeometry.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/foliage/FoliageEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -48,8 +49,9 @@ namespace services
             return body && body->type == components::RigidBodyType::Dynamic;
         }
 
-        // LOD 0 of every submesh of `meshRef`, transformed by `modelMatrix`.
-        void appendMeshLod0(const asset::AssetRef& meshRef, const glm::mat4& modelMatrix,
+        // LOD 0 of the submesh(es) of `meshRef` selected by `submeshIndex` (-1 = all; VK-1716),
+        // transformed by `modelMatrix`.
+        void appendMeshLod0(const asset::AssetRef& meshRef, int32_t submeshIndex, const glm::mat4& modelMatrix,
                             navigation::NavmeshInputGeometry& outGeometry, int& totalVerts, int& totalTris)
         {
             auto meshFuture = resource::ResourceManager::loadMeshAsync(meshRef);
@@ -57,30 +59,7 @@ namespace services
             if (!meshesData || meshesData->meshes.empty())
                 return;
 
-            for (const auto& submesh : meshesData->meshes)
-            {
-                if (submesh.lodLevels.empty())
-                    continue;
-
-                const auto& lod = submesh.lodLevels[0];
-                int baseVertex = outGeometry.getVertexCount();
-
-                for (const auto& vertex : lod.vertices)
-                {
-                    outGeometry.addVertex(glm::vec3(modelMatrix * glm::vec4(vertex.position, 1.0f)));
-                }
-
-                for (size_t i = 0; i + 2 < lod.indices.size(); i += 3)
-                {
-                    outGeometry.addTriangle(
-                        baseVertex + static_cast<int>(lod.indices[i]),
-                        baseVertex + static_cast<int>(lod.indices[i + 1]),
-                        baseVertex + static_cast<int>(lod.indices[i + 2]));
-                }
-
-                totalVerts += static_cast<int>(lod.vertices.size());
-                totalTris += static_cast<int>(lod.indices.size() / 3);
-            }
+            appendMeshLod0Geometry(*meshesData, submeshIndex, modelMatrix, outGeometry, totalVerts, totalTris);
         }
 
         void generateBoxGeometry(const glm::mat4& modelMatrix, const glm::vec3& halfSize,
@@ -239,7 +218,7 @@ namespace services
                 if (!mesh.meshRef.isValid())
                     continue;
 
-                appendMeshLod0(mesh.meshRef, modelMatrix, outGeometry, totalVerts, totalTris);
+                appendMeshLod0(mesh.meshRef, mesh.submeshIndex, modelMatrix, outGeometry, totalVerts, totalTris);
             }
 
             if (!bounds && totalVerts > 0)
@@ -287,7 +266,8 @@ namespace services
                     if (!collider.meshRef.isValid())
                         continue;
 
-                    appendMeshLod0(collider.meshRef, modelMatrix, outGeometry, totalVerts, totalTris);
+                    appendMeshLod0(collider.meshRef, collider.submeshIndex, modelMatrix, outGeometry, totalVerts,
+                                   totalTris);
                 }
             }
 

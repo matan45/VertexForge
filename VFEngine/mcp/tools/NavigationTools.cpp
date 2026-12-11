@@ -117,7 +117,8 @@ namespace mcp::tools
         };
 
         // 'directory' (sandboxed in the project), else the folder of the scene's current navmesh, else
-        // navmesh/<scene file name> (agent paths are relative to the project's assets folder).
+        // navmesh/<scene file name> in the project's assets folder (agent paths are relative to the MCP root,
+        // the working directory; VK-1721).
         BakeFolder chooseFolder(const ArgReader& reader, const events::navmesh::NavmeshStatus& status)
         {
             const fs::path root = terrainProjectRoot();
@@ -149,8 +150,9 @@ namespace mcp::tools
                 events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{});
             const fs::path stem = scenePath.empty() ? fs::path() : fs::path(scenePath).stem();
             const bool untitled = stem.empty();
-            // root = ProjectConfig::workingDirectory, which IS the project's assets folder.
-            return {root / "navmesh" / (untitled ? fs::path("untitled") : stem), untitled};
+            // VK-1721: in the project's assets folder, which is the MCP root itself only in
+            // launcher-created projects (mcpAssetFolder).
+            return {mcpAssetFolder() / "navmesh" / (untitled ? fs::path("untitled") : stem), untitled};
         }
 
         // The folder as an engine path (narrow, like every engine path). Checked before the bake starts, so an

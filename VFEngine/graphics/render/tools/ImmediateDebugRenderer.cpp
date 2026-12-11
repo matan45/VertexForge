@@ -4,6 +4,9 @@
 #include "../../core/Shader.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/PipelineUtilities.hpp"
+#include "../../core/RenderManager.hpp"
+#include "../../core/DeferredDeletionQueue.hpp"
+#include <cstring>
 
 namespace render::mesh
 {
@@ -30,7 +33,7 @@ namespace render::mesh
     void ImmediateDebugRenderer::cleanUp()
     {
         destroyPipelineAndLayout(pipeline, pipelineLayout);
-        destroyVertexBuffer();
+        destroyVertexBuffers();
         initialized = false;
     }
 
@@ -88,11 +91,31 @@ namespace render::mesh
         pipelineLayout = result.pipelineLayout;
     }
 
-    void ImmediateDebugRenderer::destroyVertexBuffer()
+    // Shutdown only (cleanUp): nothing is in flight any more, so the buffers go at once.
+    void ImmediateDebugRenderer::destroyVertexBuffers()
     {
-        destroyBufferPair(vertexBuffer, vertexAllocation);
+        for (VertexSlot& slot : vertexSlots)
+        {
+            destroyBufferPair(slot.buffer, slot.allocation);
+            slot.capacity = 0;
+        }
+        currentSlot = 0;
         currentVertexCount = 0;
-        currentBufferSize = 0;
+    }
+
+    // VK-1718: a slot outgrown at runtime. Nothing reads it any more (see VertexSlot), but the
+    // deferred deletion queue frees it only after the frames in flight have retired, whatever the
+    // frame pacing turns out to be.
+    void ImmediateDebugRenderer::retireVertexSlot(VertexSlot& slot)
+    {
+        if (slot.buffer || slot.allocation)
+        {
+            if (auto* deletionQueue = core::RenderManager::getGlobalDeletionQueue())
+                deletionQueue->queueBuffer(slot.buffer, slot.allocation, device.getMemoryManager());
+            else
+                destroyBufferPair(slot.buffer, slot.allocation);
+        }
+        slot = VertexSlot{};
     }
 
     void ImmediateDebugRenderer::updateDrawList(const ImmediateDebugDrawList& drawList)
@@ -103,39 +126,46 @@ namespace render::mesh
             return;
         }
 
-        currentVertexCount = static_cast<uint32_t>(drawList.vertexCount());
-        vk::DeviceSize bufferSize = static_cast<vk::DeviceSize>(currentVertexCount * sizeof(DebugLineVertex));
+        const uint32_t vertexCount = static_cast<uint32_t>(drawList.vertexCount());
+        const vk::DeviceSize bufferSize = static_cast<vk::DeviceSize>(vertexCount) * sizeof(DebugLineVertex);
 
-        if (bufferSize > currentBufferSize)
+        // The oldest slot: the one render() used MAX_FRAMES_IN_FLIGHT + 1 frames ago.
+        const uint32_t slotIndex = (currentSlot + 1) % VERTEX_SLOT_COUNT;
+        VertexSlot& slot = vertexSlots[slotIndex];
+
+        if (bufferSize > slot.capacity || !slot.allocation.mappedPtr)
         {
-            destroyVertexBuffer();
+            retireVertexSlot(slot);
 
-            vk::DeviceSize allocSize = bufferSize + bufferSize / 2;
+            const vk::DeviceSize allocSize = bufferSize + bufferSize / 2;
 
             core::BufferInfoRequest request(device.getLogicalDevice(), device.getPhysicalDevice());
             request.size = allocSize;
-            request.usage = vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, vertexBuffer, vertexAllocation, device.getMemoryManager());
+            request.usage = vk::BufferUsageFlagBits::eVertexBuffer;
+            request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
+                                 vk::MemoryPropertyFlagBits::eHostCoherent;
+            core::BufferUtilities::createBuffer(request, slot.buffer, slot.allocation, device.getMemoryManager());
 
-            currentBufferSize = allocSize;
+            if (!slot.buffer || !slot.allocation.mappedPtr)
+            {
+                retireVertexSlot(slot);
+                currentVertexCount = 0;
+                return;
+            }
+            slot.capacity = allocSize;
         }
 
-        core::BufferUtilities::copyToBuffer(
-            device.getLogicalDevice(),
-            device.getPhysicalDevice(),
-            device.getGraphicsQueue(),
-            device.getStagingCommandPool(),
-            vertexBuffer,
-            drawList.lineVertices.data(),
-            bufferSize
-        );
+        // Host-coherent: visible to the vertex fetch of the next queue submission, no flush needed.
+        std::memcpy(slot.allocation.mappedPtr, drawList.lineVertices.data(), static_cast<size_t>(bufferSize));
+        currentSlot = slotIndex;
+        currentVertexCount = vertexCount;
     }
 
     void ImmediateDebugRenderer::render(const vk::CommandBuffer& commandBuffer,
                                          const glm::mat4& view,
                                          const glm::mat4& projection) const
     {
+        const vk::Buffer vertexBuffer = vertexSlots[currentSlot].buffer;
         if (!initialized || currentVertexCount == 0 || !pipeline || !vertexBuffer)
         {
             return;

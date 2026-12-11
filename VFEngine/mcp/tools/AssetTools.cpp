@@ -101,7 +101,8 @@ namespace mcp::tools
                 "List assets registered in the project asset database (imported/engine assets: .vfMesh, "
                 ".vfImage, .vfMat, .vfAnim (animation clips, type Animation), .vfAnimator, .vfVFX (effects, type VFX), "
                 ".vfVFXSequence (effect combos, type VFXSequence), .vfScene, .vfPrefab, ...). "
-                "Paths are relative to the project asset root and are the form the other project-path tools (e.g. "
+                "Paths are relative to the MCP root (the project's working directory, project_info) and are the "
+                "form the other project-path tools (e.g. "
                 "material_assign) accept. For clips that fit a character's skeleton use animation_list_clips; for "
                 "effects with their authored values vfx_list_assets. Files copied into the project outside the editor "
                 "are listed after assets_rescan. Returns {assets:[{path, type, guid}], total, truncated}.";
@@ -178,14 +179,16 @@ namespace mcp::tools
                 "Import source files (any format the editor's Import dialog accepts: models, images, audio, "
                 "fonts, ...) into the project with default import settings, like the editor's Import dialog. "
                 "'files' are absolute paths anywhere on disk; 'targetDir' is a folder "
-                "relative to the project asset root (created if missing). Blocks until the import finishes. "
+                "relative to the MCP root (the project's working directory; keep imports in the project's assets "
+                "folder, project_info.assetFolder) and created if missing. Blocks until the import finishes. "
                 "A model with animations (FBX, GLB, DAE, ...) also writes one <model>_<take>.vfAnim clip per "
                 "animation take next to its meshes, each listed as its own result with assetType Animation. "
                 "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount} "
                 "with project-relative output paths.";
             tool.inputSchema = schema::object({
                 {"files", schema::array(schema::string("Absolute source file path"), "Source files to import (max 64)")},
-                {"targetDir", schema::string("Destination folder relative to the asset root, e.g. 'models/props'")}
+                {"targetDir", schema::string("Destination folder relative to the MCP root, e.g. 'models/props' "
+                                             "(under project_info.assetFolder)")}
             }, {"files", "targetDir"});
             tool.affinity = ThreadAffinity::Worker;
             tool.timeout = std::chrono::milliseconds(120000);

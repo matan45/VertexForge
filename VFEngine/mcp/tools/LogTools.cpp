@@ -45,6 +45,7 @@ namespace mcp::tools
                 "Read the editor console log (engine + script output, oldest first). Poll incrementally by "
                 "passing the previous result's lastSeq as sinceSeq. Without sinceSeq the most recent 'max' "
                 "matching entries are returned. Script compile errors are logged with an '[Script]' prefix. "
+                "The log keeps the newest 50000 entries; the editor Console's Clear only hides lines there. "
                 "Returns {entries:[{seq, level, message}], lastSeq, truncated}; truncated=true means more "
                 "matching entries exist than were returned (with sinceSeq: call again with the new lastSeq).";
             tool.inputSchema = schema::object({

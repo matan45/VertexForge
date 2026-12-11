@@ -102,16 +102,16 @@ namespace mcp::tools::bttool
     {
         std::filesystem::path file;
         std::string enginePath;  // what the authoring events take (absolute, narrow)
-        std::string relative;    // the agent's form: relative to the project asset folder ('/'), else the full path
+        std::string relative;    // the agent's form: relative to the MCP root ('/'), else the full path
     };
 
-    // A path argument: relative to the project asset folder (ProjectConfig::workingDirectory, like scene_save's
+    // A path argument: relative to the MCP root (ProjectConfig::workingDirectory, like scene_save's
     // "scenes/...") or absolute, inside that folder, with the .vfBehaviorTree extension. An existing file may also
     // be named as the engine spells it (relative to the project folder, "assets/behaviortrees/Guard.vfBehaviorTree").
     // Throws ArgError starting with `label` ("argument 'path'"); std::runtime_error without a project.
     TreeFile resolveTreeArgument(const std::string& text, const std::string& label, bool mustExist);
 
-    // A tree path the engine stored (absolute or project-folder-relative); it may lie outside the asset folder.
+    // A tree path the engine stored (absolute or project-folder-relative); it may lie outside the MCP root.
     TreeFile treeFileFromEnginePath(const std::string& enginePath);
 
     // The read tools' {path} | {entity} (the tree of its BehaviorTree component); exactly one must be given.
@@ -133,7 +133,7 @@ namespace mcp::tools::bttool
         bt::ScriptTaskInfo info;
     };
 
-    // A ScriptTask script argument: a game/**/*.mt file under <asset folder>/scripts whose first @Script class
+    // A ScriptTask script argument: a game/**/*.mt file under <MCP root>/scripts whose first @Script class
     // declares tick(float). nullopt with `error` set otherwise.
     std::optional<ScriptTaskFile> resolveScriptTask(const std::string& text, std::string& error);
 

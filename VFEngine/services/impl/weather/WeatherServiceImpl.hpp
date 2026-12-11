@@ -7,7 +7,9 @@
 #include "weather/LightningGenerator.hpp"
 #include "weather/WeatherZoneEvaluator.hpp"
 #include "weather/WeatherAudioController.hpp"
+#include "../../events/EventTypes.hpp"
 #include <memory>
+#include <mutex>
 
 namespace services
 {
@@ -68,5 +70,14 @@ namespace services
         weather::WeatherZoneEvaluator zoneEvaluator;
         weather::WeatherAudioController audioController;
         glm::vec3 cachedCameraPos{0.0f};
+
+        // VK-1724: where the viewport renders from (the editor camera in Edit mode), from the
+        // CameraPositionUpdatedNotification it publishes every frame on the main thread. Weather
+        // follows it when the scene has no CameraComponent. The Weather frame task runs on a
+        // worker, hence the mutex.
+        std::mutex viewportCameraMutex;
+        glm::vec3 viewportCameraPos{0.0f};
+        bool hasViewportCameraPos = false;
+        ::events::SubscriptionToken cameraPositionToken;
     };
 }
