@@ -395,10 +395,10 @@ namespace render::upscaling
             // eye adaptation and manual exposure. Streamline 2.11.1 reads this flag only when it creates the NGX
             // feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size and presets only) and
             // forces auto exposure if the exposure tag is missing on that frame, so keep it a constant: a runtime
-            // toggle would silently wait for the next mode / size / preset change. Re-sending identical options (the
-            // Weather service re-applies the post-process settings every frame) is a plain store. preExposure and
-            // exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the tonemapper applies the
-            // exposure after the upscaler).
+            // toggle would silently wait for the next mode / size / preset change. Re-sending identical options (every
+            // full post-process apply does; the Weather service no longer applies them per frame, VK-1804) is a plain
+            // store. preExposure and exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the
+            // tonemapper applies the exposure after the upscaler).
             dlssOptions.useAutoExposure = sl::Boolean::eFalse;
 
             // Force transformer-based (DLTSS) presets for all quality modes.
@@ -699,8 +699,16 @@ namespace render::upscaling
         {
             reflexActive = false;
             activeReflexMode = ::postprocess::ReflexMode::Off;
+            reflexRequestGate.reset();
             return;
         }
+
+        // VK-1804: every full post-process apply ends here (OffScreenController::applyPostProcessSettings),
+        // whether Reflex changed or not. Only a request that differs from the one Streamline last accepted
+        // goes to slReflexSetOptions and into the log; reflexActive / activeReflexMode already describe the
+        // accepted request. A refused request is not remembered, so the next apply sends it again.
+        const ReflexRequest request = reflexRequestFor(settings);
+        if (!reflexRequestGate.shouldSend(request)) return;
 
         sl::ReflexOptions options{};
         if (!settings.enabled)
@@ -727,10 +735,14 @@ namespace render::upscaling
             reflexActive = false;
             activeReflexMode = ::postprocess::ReflexMode::Off;
         }
-        vfLogInfo("Streamline Reflex: mode={} ({})",
-                  !settings.enabled ? "Off"
-                      : (settings.mode == ::postprocess::ReflexMode::OnBoost ? "On+Boost" : "On"),
-                  slResultToString(result));
+        // VK-1804: an accepted request is always logged; the same request failing again is logged once.
+        if (reflexRequestGate.record(request, result == sl::Result::eOk))
+        {
+            vfLogInfo("Streamline Reflex: mode={} ({})",
+                      !settings.enabled ? "Off"
+                          : (settings.mode == ::postprocess::ReflexMode::OnBoost ? "On+Boost" : "On"),
+                      slResultToString(result));
+        }
 #endif
     }
 

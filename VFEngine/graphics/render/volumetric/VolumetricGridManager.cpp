@@ -168,17 +168,19 @@ namespace render::volumetric
 
     void VolumetricGridManager::createImages()
     {
-        create3DImage(scatteringImage, scatteringAllocation, scatteringView,
-                      vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled);
+        // eTransferDst: transitionImagesToGeneral clears every volume once (VK-1805).
+        const vk::ImageUsageFlags volumeUsage = vk::ImageUsageFlagBits::eStorage
+                                              | vk::ImageUsageFlagBits::eSampled
+                                              | vk::ImageUsageFlagBits::eTransferDst;
+
+        create3DImage(scatteringImage, scatteringAllocation, scatteringView, volumeUsage);
 
         for (int i = 0; i < 2; ++i)
         {
-            create3DImage(historyImages[i], historyAllocation[i], historyViews[i],
-                          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled);
+            create3DImage(historyImages[i], historyAllocation[i], historyViews[i], volumeUsage);
         }
 
-        create3DImage(integratedImage, integratedAllocation, integratedView,
-                      vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled);
+        create3DImage(integratedImage, integratedAllocation, integratedView, volumeUsage);
     }
 
     void VolumetricGridManager::transitionImagesToGeneral()
@@ -196,7 +198,7 @@ namespace render::volumetric
         barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barriers[0].image = scatteringImage;
         barriers[0].subresourceRange = subRange;
-        barriers[0].dstAccessMask = vk::AccessFlagBits::eShaderWrite;
+        barriers[0].dstAccessMask = vk::AccessFlagBits::eTransferWrite;
 
         barriers[1].oldLayout = vk::ImageLayout::eUndefined;
         barriers[1].newLayout = vk::ImageLayout::eGeneral;
@@ -204,7 +206,7 @@ namespace render::volumetric
         barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barriers[1].image = historyImages[0];
         barriers[1].subresourceRange = subRange;
-        barriers[1].dstAccessMask = vk::AccessFlagBits::eShaderWrite;
+        barriers[1].dstAccessMask = vk::AccessFlagBits::eTransferWrite;
 
         barriers[2].oldLayout = vk::ImageLayout::eUndefined;
         barriers[2].newLayout = vk::ImageLayout::eGeneral;
@@ -212,7 +214,7 @@ namespace render::volumetric
         barriers[2].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barriers[2].image = historyImages[1];
         barriers[2].subresourceRange = subRange;
-        barriers[2].dstAccessMask = vk::AccessFlagBits::eShaderWrite;
+        barriers[2].dstAccessMask = vk::AccessFlagBits::eTransferWrite;
 
         barriers[3].oldLayout = vk::ImageLayout::eUndefined;
         barriers[3].newLayout = vk::ImageLayout::eGeneral;
@@ -220,14 +222,36 @@ namespace render::volumetric
         barriers[3].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barriers[3].image = integratedImage;
         barriers[3].subresourceRange = subRange;
-        barriers[3].dstAccessMask = vk::AccessFlagBits::eShaderWrite;
+        barriers[3].dstAccessMask = vk::AccessFlagBits::eTransferWrite;
 
         cmd->pipelineBarrier(
             vk::PipelineStageFlagBits::eTopOfPipe,
-            vk::PipelineStageFlagBits::eComputeShader,
+            vk::PipelineStageFlagBits::eTransfer,
             vk::DependencyFlags{},
             {}, {},
             barriers);
+
+        // VK-1805: give every volume defined contents before anything samples it. The images used to stay
+        // undefined until the first compute dispatch, so a composite that ran first multiplied the scene by
+        // whatever the fresh allocation held (zero transmittance = a black viewport), and the first temporal
+        // pass blended an undefined history. Integrated = no in-scatter, full transmittance, which composites
+        // as "no fog"; scattering and history = empty.
+        const vk::ClearColorValue emptyVolume{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}};
+        const vk::ClearColorValue noFog{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
+        cmd->clearColorImage(scatteringImage, vk::ImageLayout::eGeneral, emptyVolume, subRange);
+        cmd->clearColorImage(historyImages[0], vk::ImageLayout::eGeneral, emptyVolume, subRange);
+        cmd->clearColorImage(historyImages[1], vk::ImageLayout::eGeneral, emptyVolume, subRange);
+        cmd->clearColorImage(integratedImage, vk::ImageLayout::eGeneral, noFog, subRange);
+
+        const vk::MemoryBarrier clearedBarrier{
+            vk::AccessFlagBits::eTransferWrite,
+            vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite
+        };
+        cmd->pipelineBarrier(
+            vk::PipelineStageFlagBits::eTransfer,
+            vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+            vk::DependencyFlags{},
+            clearedBarrier, {}, {});
 
         core::Utilities::endSingleTimeCommands(device, cmd);
     }

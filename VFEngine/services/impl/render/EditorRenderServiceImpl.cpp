@@ -10,6 +10,7 @@
 #include "../../events/render/PostProcessEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "FontFallbackChainResolver.hpp"
+#include "WeatherPostProcessHandler.hpp"
 #include <exception>
 #include <filesystem>
 
@@ -543,6 +544,9 @@ namespace services
                     postProcessProvider->applyPostProcessSettings(cmd.settings);
                 }
             });
+
+        // VK-1804: the Weather service's narrow per-frame write (shared with the Runtime).
+        registerWeatherPostProcessHandler(dispatcher, postProcessProvider);
 
         dispatcher.registerQueryHandler<events::postprocess::GetPostProcessSettingsQuery>(
             [this](const events::postprocess::GetPostProcessSettingsQuery&)

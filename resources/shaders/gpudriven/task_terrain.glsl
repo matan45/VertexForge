@@ -39,7 +39,8 @@ layout(std430, set = 11, binding = 1) buffer TerrainStatsBuffer {
     uint lodCount4;
     uint lodCount5;
     uint culledByOcclusion;
-    uint padding[3];
+    uint mainViewHeartbeat;   // VK-1807 draw canary: never reset, see TerrainDrawCanary.hpp
+    uint padding[2];
 } stats;
 
 // Hi-Z texture for meshlet occlusion culling (from depth prepass)
@@ -73,6 +74,7 @@ const uint TERRAIN_CULL_FRUSTUM_BIT = 0x100u;
 const uint TERRAIN_CULL_BACKFACE_BIT = 0x200u;
 const uint TERRAIN_DEBUG_FORCE_LOD0_BIT = 0x400u;
 const uint TERRAIN_CULL_OCCLUSION_BIT = 0x800u;
+const uint TERRAIN_MAIN_VIEW_BIT = 0x1000u;   // main viewport only (not render-texture views)
 
 struct TerrainMeshletPayload {
     uint tileIndex;
@@ -132,27 +134,33 @@ void main() {
 
     if (gl_LocalInvocationID.x == 0) {
         sharedVisibleCount = 0;
+
+        // VK-1807 draw canary: proof that this stage ran for the main view, written before any culling.
+        // The CPU raises an error when the terrain draw keeps being recorded and this never moves.
+        if ((pc.viewMode & TERRAIN_MAIN_VIEW_BIT) != 0u) {
+            atomicAdd(stats.mainViewHeartbeat, 1);
+        }
     }
     barrier();
 
-    if (tileIndex >= pc.tileCount) {
-        if (gl_LocalInvocationID.x == 0) {
-            payload.meshletCount = 0;
-            EmitMeshTasksEXT(0, 1, 1);
-        }
-        return;
-    }
+    // VK-1807: every invocation runs to the single EmitMeshTasksEXT at the end of main, and main has
+    // no early return. GL_EXT_mesh_shader leaves the behaviour undefined when an invocation ends
+    // without calling it or calls it under non-uniform control flow, and the call implies a barrier().
+    // The old shape (after a barrier(), invocation 0 emits and the others return) stopped running on
+    // NVIDIA 621.24. Skipped work is expressed with the two work-group-uniform flags below instead.
+    // tileInRange depends only on the work group id and a push constant.
+    bool tileInRange = tileIndex < pc.tileCount;
 
-    TerrainTileGPUData tile = tiles[tileIndex];
+    TerrainTileGPUData tile = tiles[tileInRange ? tileIndex : 0u];
 
     // Only thread 0 does tile-level work
     uint selectedLOD = 0;
     uint meshletOffset = 0;
     uint meshletCount = 0;
     uint baseVertexOffset = 0;
-    bool tileVisible = true;
+    bool tileVisible = tileInRange;
 
-    if (gl_LocalInvocationID.x == 0) {
+    if (gl_LocalInvocationID.x == 0 && tileInRange) {
         atomicAdd(stats.totalTiles, 1);
 
         // Stage 1: Tile-level frustum culling using AABB
@@ -231,13 +239,8 @@ void main() {
     }
     barrier();
 
-    if (!tileVisible || meshletCount == 0) {
-        if (gl_LocalInvocationID.x == 0) {
-            payload.meshletCount = 0;
-            EmitMeshTasksEXT(0, 1, 1);
-        }
-        return;
-    }
+    // Uniform across the work group: both values were read back from the broadcast above.
+    bool drawTile = tileVisible && meshletCount > 0;
 
     // Stage 3: Meshlet-level culling within the tile (surface + cave)
     // Combine surface and cave meshlet counts for unified processing
@@ -245,7 +248,10 @@ void main() {
     uint caveMeshletCount = tile.caveMeshletData.y;
     uint totalMeshletCount = meshletCount + caveMeshletCount;
 
-    uint meshletsPerThread = (totalMeshletCount + TASK_WORKGROUP_SIZE - 1) / TASK_WORKGROUP_SIZE;
+    // Zero iterations for a tile that is not drawn, so sharedVisibleCount stays 0 for the emit below.
+    uint meshletsPerThread = drawTile
+        ? (totalMeshletCount + TASK_WORKGROUP_SIZE - 1) / TASK_WORKGROUP_SIZE
+        : 0u;
 
     for (uint i = 0; i < meshletsPerThread; i++) {
         uint localMeshletIndex = gl_LocalInvocationID.x + i * TASK_WORKGROUP_SIZE;
@@ -309,10 +315,11 @@ void main() {
 
     barrier();
 
-    // Thread 0 builds the payload and emits work
-    if (gl_LocalInvocationID.x == 0) {
-        uint visibleCount = min(sharedVisibleCount, MAX_MESHLETS_PER_PAYLOAD);
+    // Read after the barrier, so every invocation sees the same count (0 for a tile that is not drawn).
+    uint visibleCount = min(sharedVisibleCount, MAX_MESHLETS_PER_PAYLOAD);
 
+    // Thread 0 builds the payload
+    if (gl_LocalInvocationID.x == 0) {
         payload.tileIndex = tileIndex;
         payload.lodLevel = selectedLOD;
         payload.baseVertexOffset = baseVertexOffset;
@@ -321,7 +328,8 @@ void main() {
         for (uint i = 0; i < visibleCount; i++) {
             payload.meshletIndices[i] = sharedMeshletIndices[i];
         }
-
-        EmitMeshTasksEXT(visibleCount, 1, 1);
     }
+
+    // Every invocation emits, once, under uniform control flow (see the note at the top of main).
+    EmitMeshTasksEXT(visibleCount, 1, 1);
 }

@@ -952,7 +952,12 @@ namespace render::gpudriven
         // A1: fill the shadow system's reused dynamic-caster-bounds buffer from resolved GPU
         // object data (world matrix + local AABB + flags) so it marks only overlapped pages.
         void gatherDynamicShadowCasterBounds();
-        void dispatchVolumetricFog(vk::CommandBuffer cmd);
+        // `sunShadowsValid`: the sun's shadow map was rendered this frame (see VolumetricFogComputePlan.hpp).
+        void dispatchVolumetricFog(vk::CommandBuffer cmd, bool sunShadowsValid);
+        // VK-1805: the fog integration of a frame without mesh objects and terrain tiles. Prepares only the
+        // light data the inject pass reads. `runLightCulling` is false on the async-compute path, where
+        // dispatchAsyncCompute already culls the lights on its own queue.
+        void dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling);
         void dispatchGIProbeUpdate(vk::CommandBuffer cmd);
 
         static uint64_t makeTileKey(int32_t x, int32_t z);

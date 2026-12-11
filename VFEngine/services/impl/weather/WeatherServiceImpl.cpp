@@ -13,6 +13,7 @@
 #include "../../events/scene/ComponentPhysicsLightEvents.hpp"
 #include "../../providers/vfx/IVFXRuntimeProvider.hpp"
 #include "weather/WeatherPresets.hpp"
+#include "postprocess/WeatherPostProcessState.hpp"
 #include <glm/glm.hpp>
 #include <cmath>
 #include <optional>
@@ -160,11 +161,10 @@ namespace services
 
         applyCloudWeather(effectiveWeather);
         applyAtmosphereWeather(effectiveWeather);
-        applyFogWeather(effectiveWeather);
+        applyPostProcessWeather(effectiveWeather);
         applyWindWeather(effectiveWeather);
 
         updateAccumulation(deltaTime, effectiveWeather);
-        updateScreenEffects(effectiveWeather);
         updateLightning(deltaTime, effectiveWeather);
         audioController.update(deltaTime, effectiveWeather);
 
@@ -298,21 +298,24 @@ namespace services
         catch (...) {}
     }
 
-    void WeatherServiceImpl::applyFogWeather(const weather::WeatherState& ws)
+    void WeatherServiceImpl::applyPostProcessWeather(const weather::WeatherState& ws)
     {
+        // VK-1804: everything weather drives in the post-process settings (fog density and colour,
+        // rain droplets) goes out as ONE narrow command per frame, without reading the settings
+        // first. It used to be two read-modify-write round trips of the WHOLE settings per frame,
+        // and every full apply also re-ran the upscaler, frame generation and Reflex in the
+        // renderer. The renderer patches its live settings with these values and skips the work
+        // when they already hold them.
+        const bool isRain = ws.precipType == weather::PrecipitationType::Rain;
         try
         {
-            auto& dispatcher = ::events::EventDispatcher::instance();
-            auto settings = dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{});
-            settings.volumetricFog.uniformDensity = ws.fogDensity;
-            settings.volumetricFog.heightFogDensity = ws.heightFogDensity;
-            settings.volumetricFog.fogColor[0] = ws.atmosphereTint.x;
-            settings.volumetricFog.fogColor[1] = ws.atmosphereTint.y;
-            settings.volumetricFog.fogColor[2] = ws.atmosphereTint.z;
-
-            events::postprocess::ApplyPostProcessSettingsCommand cmd;
-            cmd.settings = settings;
-            dispatcher.execute(cmd);
+            events::postprocess::ApplyWeatherPostProcessCommand cmd;
+            cmd.state.fogUniformDensity = ws.fogDensity;
+            cmd.state.fogHeightDensity = ws.heightFogDensity;
+            cmd.state.fogColor = {ws.atmosphereTint.x, ws.atmosphereTint.y, ws.atmosphereTint.z};
+            cmd.state.rainDropletsEnabled = isRain && ws.precipIntensity > 0.01f;
+            cmd.state.rainDropletsIntensity = isRain ? ws.precipIntensity : 0.0f;
+            ::events::EventDispatcher::instance().execute(cmd);
         }
         catch (...) {}
     }
@@ -375,23 +378,6 @@ namespace services
         catch (...) {}
     }
 
-    void WeatherServiceImpl::updateScreenEffects(const weather::WeatherState& state)
-    {
-        bool isRain = state.precipType == weather::PrecipitationType::Rain;
-        try
-        {
-            auto& dispatcher = ::events::EventDispatcher::instance();
-            auto settings = dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{});
-            settings.rainDroplets.enabled = isRain && state.precipIntensity > 0.01f;
-            settings.rainDroplets.intensity = isRain ? state.precipIntensity : 0.0f;
-
-            events::postprocess::ApplyPostProcessSettingsCommand cmd;
-            cmd.settings = settings;
-            dispatcher.execute(cmd);
-        }
-        catch (...) {}
-    }
-
     void WeatherServiceImpl::updateLightning(float deltaTime, const weather::WeatherState& state)
     {
         lightningGenerator.update(deltaTime, state, cachedCameraPos);
@@ -446,18 +432,6 @@ namespace services
 
         audioController.update(0.0f, clearState);
 
-        try
-        {
-            auto& dispatcher = ::events::EventDispatcher::instance();
-            auto settings = dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{});
-            settings.rainDroplets.enabled = false;
-            settings.rainDroplets.intensity = 0.0f;
-            events::postprocess::ApplyPostProcessSettingsCommand cmd;
-            cmd.settings = settings;
-            dispatcher.execute(cmd);
-        }
-        catch (...) {}
-
         if (basesAtmosCaptured)
         {
             try
@@ -476,9 +450,9 @@ namespace services
         }
 
         // VK-1654: weather only overrides the LIVE fog and clouds, so turning it off restores the
-        // scene's authored values for exactly the fields applyFogWeather / applyCloudWeather write
-        // instead of zeroing them. Without a scene-settings handler (e.g. some tests) fall back to
-        // the old clear values.
+        // scene's authored values for exactly the fog fields applyPostProcessWeather writes and the
+        // fields applyCloudWeather writes instead of zeroing them. Without a scene-settings handler
+        // (e.g. some tests) fall back to the old clear values.
         std::optional<types::RenderSettings> authored;
         try
         {
@@ -486,26 +460,30 @@ namespace services
         }
         catch (...) {}
 
+        // VK-1804: ONE narrow command gives the fog back and switches the rain droplets off (they
+        // are driven by weather only and are never authored). It used to be two full post-process
+        // applies, each of which also re-ran the upscaler, frame generation and Reflex.
         try
         {
             auto& dispatcher = ::events::EventDispatcher::instance();
-            auto settings = dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{});
+            events::postprocess::ApplyWeatherPostProcessCommand cmd;
             if (authored)
             {
                 const auto& authoredFog = authored->postProcess.volumetricFog;
-                settings.volumetricFog.uniformDensity = authoredFog.uniformDensity;
-                settings.volumetricFog.heightFogDensity = authoredFog.heightFogDensity;
-                settings.volumetricFog.fogColor[0] = authoredFog.fogColor[0];
-                settings.volumetricFog.fogColor[1] = authoredFog.fogColor[1];
-                settings.volumetricFog.fogColor[2] = authoredFog.fogColor[2];
+                cmd.state.fogUniformDensity = authoredFog.uniformDensity;
+                cmd.state.fogHeightDensity = authoredFog.heightFogDensity;
+                cmd.state.fogColor = {authoredFog.fogColor[0], authoredFog.fogColor[1], authoredFog.fogColor[2]};
             }
             else
             {
-                settings.volumetricFog.uniformDensity = 0.0f;
-                settings.volumetricFog.heightFogDensity = 0.0f;
+                // The clear values: both densities zero, the live colour kept.
+                const auto live = dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{});
+                cmd.state = ::postprocess::weatherStateOf(live);
+                cmd.state.fogUniformDensity = 0.0f;
+                cmd.state.fogHeightDensity = 0.0f;
             }
-            events::postprocess::ApplyPostProcessSettingsCommand cmd;
-            cmd.settings = settings;
+            cmd.state.rainDropletsEnabled = false;
+            cmd.state.rainDropletsIntensity = 0.0f;
             dispatcher.execute(cmd);
         }
         catch (...) {}

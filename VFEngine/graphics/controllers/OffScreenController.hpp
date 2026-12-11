@@ -7,6 +7,7 @@
 #include "terrain/BrushTypes.hpp"
 #include "terrain/TerrainHydraulicErosion.hpp"
 #include "postprocess/PostProcessTypes.hpp"
+#include "postprocess/WeatherPostProcessState.hpp"
 #include "../render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "cloud/CloudSettings.hpp"
@@ -130,6 +131,11 @@ namespace controllers
         render::gi::GISettings pendingGISettings;
         bool hasPendingGISettings = false;
         bool hasPendingVolumetricFog = false;
+
+        // VK-1804: the last applyWeatherPostProcess write reached the post-process pipeline. While
+        // false (the render handler does not exist yet), the next weather write is delivered even
+        // when it changes nothing.
+        bool weatherPostProcessDelivered = false;
 
     public:
         explicit OffScreenController();
@@ -273,6 +279,10 @@ namespace controllers
         }
 
         void applyPostProcessSettings(const postprocess::PostProcessSettings& settings);
+        // VK-1804: the Weather service's per-frame write. Patches the weather-driven values (fog
+        // density and colour, rain droplets) into the live settings and pushes them to the fog and
+        // the post-process pipeline only; never the upscaler, frame generation or Reflex.
+        void applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state);
         // Volumetric-fog part of applyPostProcessSettings; returns false until the GPU-driven
         // renderer is initialized.
         bool applyVolumetricFogInternal(const postprocess::VolumetricFogSettings& fog);

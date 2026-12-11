@@ -344,7 +344,8 @@ namespace
             return id;
         }
 
-        // WeatherServiceImpl::applyFogWeather: while enabled, weather owns the live fog density and colour.
+        // The fog part of WeatherServiceImpl::applyPostProcessWeather: while enabled, weather owns the live fog
+        // density and colour.
         void applyFogWeather()
         {
             ::postprocess::VolumetricFogSettings& fog = livePostProcess.volumetricFog;

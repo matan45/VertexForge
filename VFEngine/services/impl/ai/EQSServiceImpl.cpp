@@ -1,4 +1,5 @@
 #include "EQSServiceImpl.hpp"
+#include "EQSOverlayPlan.hpp"
 #include "../../events/ai/EQSEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
@@ -7,6 +8,7 @@
 #include "eqs/EQSQuerySpec.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cctype>
 #include <exception>
@@ -41,6 +43,13 @@ namespace services
         constexpr float kLift = 0.1f; // above the ground the candidates usually lie on
         const glm::vec4 kDroppedColor{0.5f, 0.5f, 0.5f, 0.6f};
         const glm::vec4 kBestColor{0.2f, 0.9f, 1.0f, 1.0f};
+
+        // VK-1806: a cross marker is one segment per axis. The array's size is the line count the overlay
+        // plan charges for a cross (DebugDrawBudget::kCrossLines).
+        const std::array<glm::vec3, DebugDrawBudget::kCrossLines> kCrossAxes{
+            glm::vec3{1.0f, 0.0f, 0.0f},
+            glm::vec3{0.0f, 1.0f, 0.0f},
+            glm::vec3{0.0f, 0.0f, 1.0f}};
     }
 
     EQSServiceImpl::EQSServiceImpl(IEQSProvider* provider, TemplateFolderProvider folderProvider)
@@ -222,24 +231,10 @@ namespace services
         try
         {
             auto& dispatcher = ::events::EventDispatcher::instance();
-            for (const auto& candidate : overlay->candidates)
-            {
-                events::debugdraw::DrawSphereCommand sphere;
-                sphere.center = candidate.position + glm::vec3(0.0f, kLift, 0.0f);
-                if (candidate.filteredByTest >= 0)
-                {
-                    sphere.radius = kDroppedRadius;
-                    sphere.color = kDroppedColor;
-                }
-                else
-                {
-                    const float t = bestTotal > 0.0f ? std::clamp(candidate.total / bestTotal, 0.0f, 1.0f) : 1.0f;
-                    sphere.radius = kKeptRadius;
-                    sphere.color = glm::vec4(1.0f - t, t, 0.2f, 0.9f);
-                }
-                dispatcher.execute(sphere);
-            }
 
+            // VK-1806: the best marker goes FIRST. When the debug-draw budget is full, whatever is drawn
+            // later is dropped, and the answer must never be the marker that is missing (drawn last, it
+            // always was for a query at the candidate cap).
             if (overlay->result.hasResults())
             {
                 events::debugdraw::DrawSphereCommand best;
@@ -247,6 +242,42 @@ namespace services
                 best.radius = kBestRadius;
                 best.color = kBestColor;
                 dispatcher.execute(best);
+            }
+
+            // VK-1806: spheres for a small overlay, crosses for one whose spheres would not fit the
+            // overlay's share of the budget (EQSOverlayPlan.hpp).
+            const EQSOverlayMarker marker = planEQSOverlayMarker(overlay->candidates.size());
+            for (const auto& candidate : overlay->candidates)
+            {
+                const glm::vec3 center = candidate.position + glm::vec3(0.0f, kLift, 0.0f);
+                float radius = kDroppedRadius;
+                glm::vec4 color = kDroppedColor;
+                if (candidate.filteredByTest < 0)
+                {
+                    const float t = bestTotal > 0.0f ? std::clamp(candidate.total / bestTotal, 0.0f, 1.0f) : 1.0f;
+                    radius = kKeptRadius;
+                    color = glm::vec4(1.0f - t, t, 0.2f, 0.9f);
+                }
+
+                if (marker == EQSOverlayMarker::Sphere)
+                {
+                    events::debugdraw::DrawSphereCommand sphere;
+                    sphere.center = center;
+                    sphere.radius = radius;
+                    sphere.color = color;
+                    dispatcher.execute(sphere);
+                    continue;
+                }
+
+                // Cross: the same centre and colour, each segment as long as the sphere would be wide.
+                for (const glm::vec3& axis : kCrossAxes)
+                {
+                    events::debugdraw::DrawLineCommand line;
+                    line.start = center - axis * radius;
+                    line.end = center + axis * radius;
+                    line.color = color;
+                    dispatcher.execute(line);
+                }
             }
         }
         catch (const std::exception& e)

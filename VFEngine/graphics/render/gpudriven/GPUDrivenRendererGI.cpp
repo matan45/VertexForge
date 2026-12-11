@@ -2,6 +2,7 @@
 #include "SelectionMaskPipeline.hpp"
 #include "../occlusion/DepthPrepass.hpp"
 #include "../gi/GIRebuildPolicy.hpp"
+#include "../volumetric/VolumetricFogComputePlan.hpp"
 // VK-1443: full manager types (forward-declared in GPUDrivenRenderer.hpp) needed here
 // because this TU dispatches GI probe + RT shadow work and defines upsampleLayeredRTShadow.
 #include "../gi/ProbeTracePipeline.hpp"
@@ -514,7 +515,18 @@ namespace render::gpudriven
         bool hasTerrainTiles = terrain.renderingEnabled && terrain.pipeline &&
                                terrain.pipeline->getCurrentTileCount() > 0;
 
-        if (!hasMeshObjects && !hasTerrainTiles) return;
+        // VK-1805: same rule as dispatchCompute. Light culling is not repeated here: dispatchAsyncCompute
+        // runs it on the async queue in every frame, with or without geometry.
+        const volumetric::FogComputePlan fogPlan = volumetric::planFogCompute(
+            isVolumetricFogEnabled(), hasMeshObjects || hasTerrainTiles,
+            GPUDrivenRenderer::isThreadLocalRTTContext());
+
+        if (!hasMeshObjects && !hasTerrainTiles)
+        {
+            if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
+                dispatchFogWithoutGeometry(cmd, false);
+            return;
+        }
 
         if (hasMeshObjects)
         {
@@ -566,7 +578,8 @@ namespace render::gpudriven
         dispatchShadowBinCull(cmd);
         batchManager->insertBarriersAfterCompute(cmd);
         recordShadowPasses(cmd, hasMeshObjects, hasTerrainTiles);
-        dispatchVolumetricFog(cmd);
+        if (fogPlan.mode == volumetric::FogComputeMode::WithGeometry)
+            dispatchVolumetricFog(cmd, fogPlan.sunShadowsValid);
 
         if (lightStreamManager)
         {

@@ -1,5 +1,6 @@
 #pragma once
 #include "postprocess/PostProcessTypes.hpp"
+#include "postprocess/WeatherPostProcessState.hpp"
 #include <cstdint>
 
 namespace services
@@ -36,5 +37,8 @@ namespace services
         virtual void setPostProcessEnabled(bool enabled) = 0;
         virtual bool isPostProcessEnabled() const = 0;
         virtual UpscaleStatus getUpscaleStatus() const = 0;
+        // VK-1804: patches only the values the Weather service drives into the live settings.
+        // Unlike applyPostProcessSettings it never touches the upscaler, frame generation or Reflex.
+        virtual void applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state) = 0;
     };
 }

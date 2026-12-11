@@ -80,6 +80,11 @@ namespace plugin {
     //      (it crosses the boundary by value through GetCurrentProjectQuery / UpdateProjectConfigCommand),
     //      ExportSettings (EditorPreferences, GetEditorSettingsQuery) gains `portableBuild`, and
     //      ExportGameCommand gains `portableBuild`. Every plugin rebuilds.
+    // VK-1804 (no bump): new types only (postprocess::WeatherPostProcessState,
+    //      events::postprocess::ApplyWeatherPostProcessCommand) and one virtual appended to
+    //      services::IPostProcessProvider, which a plugin can neither obtain nor implement (PluginContext
+    //      exposes only the dispatcher). No SDK-exported layout changes: postprocess::PostProcessSettings
+    //      and the other post-process events are untouched.
     constexpr uint32_t VF_PLUGIN_API_VERSION = 26;
 
 }

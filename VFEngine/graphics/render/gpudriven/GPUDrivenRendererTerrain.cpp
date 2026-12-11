@@ -1171,6 +1171,9 @@ namespace render::gpudriven
         uint32_t viewMode = culling.currentViewMode;
         if (culling.meshletFrustumCullingEnabled) viewMode |= TERRAIN_CULL_FRUSTUM_BIT;
         if (culling.meshletBackfaceCullingEnabled) viewMode |= TERRAIN_CULL_BACKFACE_BIT;
+        // VK-1807: the main viewport passes no size; a render-texture view always passes its own. Only the
+        // main view feeds the draw canary.
+        if (screenWidth == 0 && screenHeight == 0) viewMode |= TERRAIN_MAIN_VIEW_BIT;
 
         terrain.pipeline->dispatch(
             cmd,

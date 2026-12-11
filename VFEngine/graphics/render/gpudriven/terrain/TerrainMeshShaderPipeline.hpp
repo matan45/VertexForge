@@ -8,6 +8,7 @@
 #include <array>
 #include "../GPUDrivenTypes.hpp"
 #include "TerrainCompositePermutation.hpp"
+#include "TerrainDrawCanary.hpp"
 #include "TerrainParallaxParams.hpp"
 #include "TerrainSurfaceMaskTexture.hpp"
 
@@ -51,6 +52,9 @@ namespace render::gpudriven
     constexpr uint32_t TERRAIN_CULL_FRUSTUM_BIT = 0x100;
     constexpr uint32_t TERRAIN_CULL_BACKFACE_BIT = 0x200;
     constexpr uint32_t TERRAIN_CULL_OCCLUSION_BIT = 0x800;
+    // VK-1807: set for the main view only. The task shader bumps the draw canary's heartbeat under it;
+    // the fragment stage reads `viewMode & 0xFF`, so the bit does not reach the debug view modes.
+    constexpr uint32_t TERRAIN_MAIN_VIEW_BIT = 0x1000;
 
     class TerrainMeshShaderPipeline
     {
@@ -79,6 +83,8 @@ namespace render::gpudriven
         vk::Buffer statsBuffer;
         core::VulkanAllocation statsBufferAllocation;
         TerrainCullingStats cachedStats{};
+        // VK-1807: reports a main-view terrain draw that is recorded but never executes.
+        TerrainDrawCanary drawCanary;
 
         void* tileDataBufferMapped = nullptr;
 

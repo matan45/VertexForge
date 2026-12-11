@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ResolutionManager.hpp"
+#include "ReflexRequestGate.hpp"
 #include "../../../utilities/postprocess/PostProcessTypes.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
@@ -229,6 +230,10 @@ namespace render::upscaling
         bool reflexSupported = false;
         bool reflexActive = false;
         ::postprocess::ReflexMode activeReflexMode = ::postprocess::ReflexMode::Off;
+        // VK-1804: applyReflexSettings runs at the end of every full post-process apply. The gate
+        // lets only a request that differs from the one Streamline last accepted reach
+        // slReflexSetOptions and the log.
+        ReflexRequestGate reflexRequestGate;
 
         // Shared per-frame Streamline frame token. The main thread is the authority:
         // it mints a token each frame (monotonic index) and publishes the index it

@@ -37,11 +37,12 @@ namespace services
 
         void applyCloudWeather(const weather::WeatherState& ws);
         void applyAtmosphereWeather(const weather::WeatherState& ws);
-        void applyFogWeather(const weather::WeatherState& ws);
+        // VK-1804: the fog density and colour plus the rain droplets, in ONE narrow command
+        // (ApplyWeatherPostProcessCommand). Never a full post-process apply: weather runs every frame.
+        void applyPostProcessWeather(const weather::WeatherState& ws);
         void applyWindWeather(const weather::WeatherState& ws);
 
         void updateAccumulation(float deltaTime, const weather::WeatherState& state);
-        void updateScreenEffects(const weather::WeatherState& state);
         void updateLightning(float deltaTime, const weather::WeatherState& state);
         void cleanupEffects();
 

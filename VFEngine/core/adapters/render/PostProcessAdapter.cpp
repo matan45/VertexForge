@@ -68,4 +68,12 @@ namespace core
         }
         return status;
     }
+
+    void PostProcessAdapter::applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state)
+    {
+        if (offScreen)
+        {
+            offScreen->applyWeatherPostProcess(state);
+        }
+    }
 }

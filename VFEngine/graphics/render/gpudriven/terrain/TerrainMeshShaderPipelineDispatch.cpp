@@ -332,6 +332,26 @@ namespace render::gpudriven
 
         cmd.drawMeshTasksEXT(currentTileCount, 1, 1);
         render::FrameDrawStats::count(render::DrawCategory::Terrain);
+
+        // VK-1807: the draw above can be recorded, pass validation and still never run on the GPU. The
+        // heartbeat is written by the task shader for the main view only, so render-texture draws (which
+        // also come through here, possibly from another recording thread) neither feed nor mask the canary.
+        // A plain read of the mapped word is enough: it only has to move eventually.
+        if ((viewMode & TERRAIN_MAIN_VIEW_BIT) != 0u && statsBufferAllocation.mappedPtr)
+        {
+            uint32_t heartbeat = 0;
+            std::memcpy(&heartbeat,
+                        static_cast<const uint8_t*>(statsBufferAllocation.mappedPtr)
+                            + offsetof(TerrainCullingStats, mainViewHeartbeat),
+                        sizeof(heartbeat));
+            if (drawCanary.onMainViewDispatch(heartbeat))
+            {
+                vfLogError("TerrainMeshShaderPipeline: the terrain draw was recorded for {} main-view frames but "
+                           "its task shader did not run (the GPU heartbeat has not moved). Terrain is not being "
+                           "drawn. See VK-1807.",
+                           TerrainDrawCanary::kSilentDispatchLimit);
+            }
+        }
     }
 
     TerrainCullingStats TerrainMeshShaderPipeline::readStats()

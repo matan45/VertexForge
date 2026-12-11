@@ -1,6 +1,7 @@
 #pragma once
 #include "../EventTypes.hpp"
 #include "postprocess/PostProcessTypes.hpp"
+#include "postprocess/WeatherPostProcessState.hpp"
 #include "../../providers/render/IPostProcessProvider.hpp"
 
 namespace events::postprocess
@@ -10,6 +11,17 @@ namespace events::postprocess
         ::postprocess::PostProcessSettings settings;
 
         std::string_view getName() const override { return "ApplyPostProcessSettings"; }
+    };
+
+    // VK-1804: the Weather service's per-frame write. It carries only the values weather drives
+    // (fog density and colour, rain droplets); the renderer patches its live settings with them
+    // and leaves the upscaler, frame generation and Reflex alone, which the full
+    // ApplyPostProcessSettingsCommand re-applies on every call.
+    struct ApplyWeatherPostProcessCommand : ICommand<>
+    {
+        ::postprocess::WeatherPostProcessState state;
+
+        std::string_view getName() const override { return "ApplyWeatherPostProcess"; }
     };
 
     struct GetPostProcessSettingsQuery : IQuery<::postprocess::PostProcessSettings>

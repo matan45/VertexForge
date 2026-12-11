@@ -32,7 +32,7 @@ namespace render::volumetric
 
     struct alignas(16) GPUVolumetricParams
     {
-        glm::uvec4 gridDimensions{0};       // xyz = width, height, depth
+        glm::uvec4 gridDimensions{0};       // xyz = width, height, depth, w = 1: skip the sun shadow lookup (VK-1805)
         glm::vec4 depthParams{0.0f};         // x = near, y = far, z = log(far/near), w = 1/log(far/near)
         glm::mat4 invViewProjection{1.0f};   // 64 bytes
         glm::mat4 prevViewProjection{1.0f};  // 64 bytes

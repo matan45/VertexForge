@@ -8,6 +8,11 @@ namespace controllers {
 		offScreenController->applyPostProcessSettings(settings);
 	}
 
+	void OffScreen::applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state)
+	{
+		offScreenController->applyWeatherPostProcess(state);
+	}
+
 	postprocess::PostProcessSettings OffScreen::getPostProcessSettings() const
 	{
 		return offScreenController->getPostProcessSettings();

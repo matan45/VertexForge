@@ -106,10 +106,20 @@ namespace render::volumetric
              shadowDataLayout, shadowTextureLayout, fogVolumeLayout, giSamplingLayout);
     }
 
+    bool VolumetricPipeline::canIntegrate(vk::DescriptorSet shadowDataDescSet,
+                                          vk::DescriptorSet shadowTextureDescSet) const
+    {
+        return initialized && enabled && gridManager
+            && lightInjection && lightInjection->canDispatch(shadowDataDescSet, shadowTextureDescSet)
+            && temporalFilter && temporalFilter->isInitialized()
+            && rayMarch && rayMarch->isInitialized();
+    }
+
     void VolumetricPipeline::update(
         const glm::mat4& viewProj, const glm::mat4& invViewProj,
         const glm::vec3& cameraPos, float nearPlane, float farPlane,
-        const ::postprocess::VolumetricFogSettings& settings)
+        const ::postprocess::VolumetricFogSettings& settings,
+        bool sunShadowsValid)
     {
         if (!initialized || !gridManager)
             return;
@@ -117,7 +127,9 @@ namespace render::volumetric
         const auto& dims = gridManager->getDimensions();
 
         GPUVolumetricParams params{};
-        params.gridDimensions = glm::uvec4(dims.width, dims.height, dims.depth, 0);
+        // VK-1805: w = 1 tells volumetric_inject.glsl to skip the sun's clipmap lookup. The field was unused,
+        // so the UBO layout is unchanged.
+        params.gridDimensions = glm::uvec4(dims.width, dims.height, dims.depth, sunShadowsValid ? 0u : 1u);
         params.depthParams = glm::vec4(nearPlane, farPlane, glm::log(farPlane / nearPlane), 1.0f / glm::log(farPlane / nearPlane));
         params.invViewProjection = invViewProj;
         params.prevViewProjection = prevViewProjection;
@@ -168,7 +180,9 @@ namespace render::volumetric
         vk::DescriptorSet fogVolumeDescSet,
         vk::DescriptorSet giSamplingDescSet)
     {
-        if (!initialized || !enabled)
+        // VK-1805: all three passes or none. The inject pass used to return on its own without the shadow
+        // sets while the temporal and ray-march passes still ran on a scattering image nobody had written.
+        if (!canIntegrate(shadowDataDescSet, shadowTextureDescSet))
             return;
 
         auto gridDescSet = gridManager->getDescriptorSet();
@@ -249,6 +263,9 @@ namespace render::volumetric
                 0, nullptr,
                 0, nullptr);
         }
+
+        // The integrated volume now belongs to this frame; the composite's gate waits for this.
+        ++integratedSerial;
     }
 
     vk::ImageView VolumetricPipeline::getIntegratedVolumeImageView() const

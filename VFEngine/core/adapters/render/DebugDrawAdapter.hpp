@@ -1,9 +1,11 @@
 #pragma once
 
 #include "../../services/providers/render/IDebugDrawProvider.hpp"
+#include "../../services/providers/render/DebugDrawBudget.hpp"
 #include "../../graphics/render/tools/ImmediateDebugTypes.hpp"
 #include <glm/glm.hpp>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 
@@ -17,11 +19,15 @@ namespace core
         mutable std::mutex mutex;
         render::mesh::ImmediateDebugDrawList drawList;
         std::atomic<bool> enabled{true};
-        bool budgetWarned = false;
+        // VK-1806: admits or drops each primitive whole and reports an overflow once per episode, not once
+        // per frame. Guarded by `mutex`. The budget and the primitive sizes live in DebugDrawBudget.hpp.
+        services::DebugDrawBudget budget;
 
-        static constexpr size_t MAX_LINE_VERTICES = 128 * 1024; // 64K line segments = 128K vertices
+        // Caller holds `mutex`. True when the whole primitive fits this frame's budget; the first drop of an
+        // overflow episode is logged.
+        bool admitPrimitive(std::size_t primitiveVertices);
 
-        // Caller holds `mutex`.
+        // Caller holds `mutex` and has admitted the primitive this line belongs to.
         void addLine(const glm::vec3& start, const glm::vec3& end, const glm::vec4& color);
 
     public:

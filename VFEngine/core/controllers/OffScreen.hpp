@@ -16,6 +16,7 @@
 #include "terrain/BrushTypes.hpp"
 #include "terrain/TerrainHydraulicErosion.hpp"
 #include "postprocess/PostProcessTypes.hpp"
+#include "postprocess/WeatherPostProcessState.hpp"
 #include "../../graphics/render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "../../graphics/render/lighting/LightStreamManager.hpp"
@@ -188,6 +189,8 @@ namespace controllers
         void setUIViewportOffset(const glm::vec2& offset, const glm::vec2& panelSize);
 
         void applyPostProcessSettings(const postprocess::PostProcessSettings& settings);
+        // VK-1804: the Weather service's per-frame write (fog density and colour, rain droplets only).
+        void applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state);
         postprocess::PostProcessSettings getPostProcessSettings() const;
         void setPostProcessEnabled(bool enabled);
         bool isPostProcessEnabled() const;

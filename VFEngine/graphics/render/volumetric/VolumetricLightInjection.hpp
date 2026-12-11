@@ -72,6 +72,15 @@ namespace render::volumetric
 
         [[nodiscard]] bool isInitialized() const { return initialized; }
 
+        // VK-1805: true when dispatch() would record the pass. The shader statically uses the shadow sets
+        // (sun light shafts), so it never dispatches without them. VolumetricPipeline asks first, so that a
+        // skipped inject pass skips the whole integration instead of filtering a volume nobody wrote.
+        [[nodiscard]] bool canDispatch(vk::DescriptorSet shadowDataDescSet,
+                                       vk::DescriptorSet shadowTextureDescSet) const
+        {
+            return initialized && computePipeline && shadowDataDescSet && shadowTextureDescSet;
+        }
+
     private:
         void createPipelineLayout();
         void createComputePipeline();

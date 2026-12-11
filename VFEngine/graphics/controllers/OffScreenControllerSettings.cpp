@@ -349,6 +349,32 @@ namespace controllers
         }
     }
 
+    void OffScreenController::applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state)
+    {
+        // VK-1804: the Weather service calls this on every frame while weather is enabled, so it stays
+        // narrow. It must NOT go through applyPostProcessSettings: that also re-applies the upscaler,
+        // frame generation, Reflex, the jitter extents and SSR, none of which weather changes, and the
+        // Reflex part was a Streamline call plus an INFO log line on every call.
+        //
+        // The state is compared with the LIVE settings, not with the previous weather write: when an
+        // editor window applies a stale copy of the settings and so overwrites the rain droplets or the
+        // fog, the next weather frame sees the difference and writes them again.
+        const bool changed = postprocess::applyWeatherState(currentPostProcessSettings, state);
+        if (!changed && weatherPostProcessDelivered) return;
+
+        // Same retry contract as applyPostProcessSettings: render() retries until the fog lands.
+        hasPendingVolumetricFog = !applyVolumetricFogInternal(currentPostProcessSettings.volumetricFog);
+
+        auto* renderHandler = offScreen->getRenderPassHandler();
+        auto* pipeline = renderHandler ? renderHandler->getPostProcessPipeline() : nullptr;
+        if (pipeline)
+            pipeline->applySettings(currentPostProcessSettings);
+
+        // Without a pipeline nothing was delivered, so the next weather frame tries again even when
+        // the values are unchanged.
+        weatherPostProcessDelivered = (pipeline != nullptr);
+    }
+
     void OffScreenController::retryPendingVolumetricFog()
     {
         if (!hasPendingVolumetricFog) return;

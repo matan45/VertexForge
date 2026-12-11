@@ -725,9 +725,16 @@ namespace render
 
         bool hasBillboardsToRender = gpuDrivenRenderer && gpuDrivenRenderer->isBillboardRenderingEnabled();
 
+        // VK-1805: the fog volume is integrated by the GPU-driven compute dispatch, so a frame with fog on
+        // takes the GPU-driven branch even when nothing else asks for it. That branch already runs with no
+        // meshes and no terrain for a water-only or billboard-only scene. Without this, a scene holding
+        // only a light and a camera never integrated the volume and the composite had nothing to apply.
+        bool hasFogToCompute = gpuDrivenRendererInitialized && gpuDrivenRenderer
+            && gpuDrivenRenderer->isEnabled() && gpuDrivenRenderer->isVolumetricFogEnabled();
+
         bool needsMeshPass = meshPipelineInitialized && (!currentMeshDrawList.empty() || hasCustomShaderMeshes
             || hasDebugItems || hasVFX || hasTerrainToRender || hasWaterToRender || hasPluginDraws
-            || hasBillboardsToRender);
+            || hasBillboardsToRender || hasFogToCompute);
 
         updateGPUDrivenSceneData();
 
@@ -760,7 +767,8 @@ namespace render
 
         bool hasMeshesToRender = !currentMeshDrawList.empty();
 
-        if ((hasMeshesToRender || hasTerrainToRender || hasWaterToRender || hasPluginDraws || hasBillboardsToRender)
+        if ((hasMeshesToRender || hasTerrainToRender || hasWaterToRender || hasPluginDraws || hasBillboardsToRender
+                || hasFogToCompute)
             && gpuDrivenRendererInitialized && gpuDrivenRenderer->isEnabled())
         {
             drawGPUDrivenMeshPassGraphManaged(commandBuffer, imageIndex, debugRendererPtr, hasCustomShaderMeshes, hasVFX);

@@ -323,9 +323,14 @@ namespace render::gpudriven
         uint32_t lodCount4;
         uint32_t lodCount5;
         uint32_t culledByOcclusion;
-        uint32_t padding[3];
+        // VK-1807: bumped by task_terrain.glsl for every main-view work group, before any culling, and
+        // never reset. Read by TerrainDrawCanary. Takes the first of the three former padding words, so
+        // the layout the shader sees is unchanged.
+        uint32_t mainViewHeartbeat;
+        uint32_t padding[2];
     };
     static_assert(sizeof(TerrainCullingStats) == 64);
+    static_assert(offsetof(TerrainCullingStats, mainViewHeartbeat) == 48);
 
     struct alignas(16) PerDrawData
     {
