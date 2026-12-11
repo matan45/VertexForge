@@ -45,6 +45,56 @@ namespace render::upscaling
         return sl::DLSSMode::eMaxQuality;
     }
 
+    // The one place that fills sl::DLSSOptions: applySettings (the full post-process apply) and
+    // refreshSizeDependentOptions (VK-1808, the resize path) both send what this builds.
+    static sl::DLSSOptions makeDLSSOptions(const DLSSRequest& request)
+    {
+        sl::DLSSOptions dlssOptions{};
+        dlssOptions.mode = qualityToDLSSMode(request.quality);
+        dlssOptions.outputWidth = request.outputWidth;
+        dlssOptions.outputHeight = request.outputHeight;
+        dlssOptions.colorBuffersHDR = sl::Boolean::eTrue;
+        // VK-1663: DLSS-SR uses the engine's exposure, not its own. evaluate() tags a 1x1 kBufferTypeExposure
+        // texel every frame holding the LINEAR multiplier the tonemapper applies this frame (DLSS SR guide §3.9:
+        // "typically the same value provided to the renderer's tonemapper"), so DLSS history follows the engine's
+        // eye adaptation and manual exposure. Streamline 2.11.1 reads this flag only when it creates the NGX
+        // feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size and presets only) and
+        // forces auto exposure if the exposure tag is missing on that frame, so keep it a constant: a runtime
+        // toggle would silently wait for the next mode / size / preset change. Re-sending identical options (every
+        // full post-process apply does; the Weather service no longer applies them per frame, VK-1804) is a plain
+        // store. preExposure and exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the
+        // tonemapper applies the exposure after the upscaler). VK-1808: a new output size, sent by the resize
+        // path, is what makes Streamline recreate the feature for the new display size.
+        dlssOptions.useAutoExposure = sl::Boolean::eFalse;
+
+        // Force transformer-based (DLTSS) presets for all quality modes.
+        // Without this, Blackwell GPUs auto-select DLUnified (encoder/decoder)
+        // for Performance/UltraPerf which requires denoiser inputs we don't provide.
+        // VK-1663: presets J and K are also the only ones that read the exposure texel (DLSS SR guide §3.9;
+        // preset L always auto-exposes), so keep K while useAutoExposure is eFalse.
+        dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.qualityPreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.balancedPreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.performancePreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetK;
+        return dlssOptions;
+    }
+
+    // The one place that fills sl::DLSSGOptions (applyFrameGenSettings and refreshSizeDependentOptions).
+    // The flags, formats, dynamic-resolution sizes and queue mode keep their Streamline defaults, as before.
+    static sl::DLSSGOptions makeDLSSGOptions(const DLSSGRequest& request)
+    {
+        sl::DLSSGOptions options{};
+        options.mode = request.enabled ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+        options.numFramesToGenerate = request.numFramesToGenerate;
+        options.numBackBuffers = request.numBackBuffers;
+        options.colorWidth = request.colorWidth;
+        options.colorHeight = request.colorHeight;
+        options.mvecDepthWidth = request.mvecDepthWidth;
+        options.mvecDepthHeight = request.mvecDepthHeight;
+        return options;
+    }
+
     static const char* slResultToString(sl::Result r)
     {
         switch (r)
@@ -375,45 +425,84 @@ namespace render::upscaling
         // additionally configures its own DLSS-D options per-frame in evaluate(). (VK-1245)
         if (activeMode == ::postprocess::UpscaleMode::DLSS)
         {
-            sl::DLSSOptions dlssOptions{};
+            // Always sent, even when Streamline already holds these options: the state-change branch of the
+            // full post-process apply re-sends on purpose after a recreate. The outcome is recorded so the
+            // resize path (refreshSizeDependentOptions, VK-1808) compares against what Streamline holds.
+            DLSSRequest request{};
+            request.quality = settings.quality;
+            request.outputWidth = outputWidth;
+            request.outputHeight = outputHeight;
 
-            switch (settings.quality)
+            const sl::Result result = slDLSSSetOptions(sl::ViewportHandle{0}, makeDLSSOptions(request));
+            const bool ok = (result == sl::Result::eOk);
+            if (dlssRequestGate.record(request, ok) && !ok)
             {
-            case ::postprocess::UpscaleQuality::Native:          dlssOptions.mode = sl::DLSSMode::eDLAA; break;
-            case ::postprocess::UpscaleQuality::Quality:         dlssOptions.mode = sl::DLSSMode::eMaxQuality; break;
-            case ::postprocess::UpscaleQuality::Balanced:        dlssOptions.mode = sl::DLSSMode::eBalanced; break;
-            case ::postprocess::UpscaleQuality::Performance:     dlssOptions.mode = sl::DLSSMode::eMaxPerformance; break;
-            case ::postprocess::UpscaleQuality::UltraPerformance:dlssOptions.mode = sl::DLSSMode::eUltraPerformance; break;
+                vfLogWarning("DLSS: options for {}x{} refused ({})",
+                             outputWidth, outputHeight, slResultToString(result));
             }
-
-            dlssOptions.outputWidth = outputWidth;
-            dlssOptions.outputHeight = outputHeight;
-            dlssOptions.colorBuffersHDR = sl::Boolean::eTrue;
-            // VK-1663: DLSS-SR uses the engine's exposure, not its own. evaluate() tags a 1x1 kBufferTypeExposure
-            // texel every frame holding the LINEAR multiplier the tonemapper applies this frame (DLSS SR guide §3.9:
-            // "typically the same value provided to the renderer's tonemapper"), so DLSS history follows the engine's
-            // eye adaptation and manual exposure. Streamline 2.11.1 reads this flag only when it creates the NGX
-            // feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size and presets only) and
-            // forces auto exposure if the exposure tag is missing on that frame, so keep it a constant: a runtime
-            // toggle would silently wait for the next mode / size / preset change. Re-sending identical options (every
-            // full post-process apply does; the Weather service no longer applies them per frame, VK-1804) is a plain
-            // store. preExposure and exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the
-            // tonemapper applies the exposure after the upscaler).
-            dlssOptions.useAutoExposure = sl::Boolean::eFalse;
-
-            // Force transformer-based (DLTSS) presets for all quality modes.
-            // Without this, Blackwell GPUs auto-select DLUnified (encoder/decoder)
-            // for Performance/UltraPerf which requires denoiser inputs we don't provide.
-            // VK-1663: presets J and K are also the only ones that read the exposure texel (DLSS SR guide §3.9;
-            // preset L always auto-exposes), so keep K while useAutoExposure is eFalse.
-            dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.qualityPreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.balancedPreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.performancePreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetK;
-
-            slDLSSSetOptions(sl::ViewportHandle{0}, dlssOptions);
         }
+#endif
+    }
+
+    bool UpscaleManager::refreshSizeDependentOptions(uint32_t backBufferCount)
+    {
+#ifdef VF_STREAMLINE_ENABLED
+        if (!deviceSet || activeMode != ::postprocess::UpscaleMode::DLSS) return false;
+
+        // The sizes evaluate() tags with, so the options always agree with the tagged resources.
+        const vk::Extent2D display = resolutionManager.getDisplayResolution();
+        const vk::Extent2D render = resolutionManager.getRenderResolution();
+        if (display.width == 0 || display.height == 0) return false;
+
+        bool outputResized = false;
+
+        DLSSRequest dlssRequest{};
+        dlssRequest.quality = activeQuality;
+        dlssRequest.outputWidth = display.width;
+        dlssRequest.outputHeight = display.height;
+        if (dlssRequestGate.shouldSend(dlssRequest))
+        {
+            const sl::Result result = slDLSSSetOptions(sl::ViewportHandle{0}, makeDLSSOptions(dlssRequest));
+            const bool ok = (result == sl::Result::eOk);
+            if (dlssRequestGate.record(dlssRequest, ok))
+            {
+                if (ok)
+                    vfLogDebug("DLSS: output size {}x{}", display.width, display.height);
+                else
+                    vfLogWarning("DLSS: output size {}x{} refused ({})",
+                                 display.width, display.height, slResultToString(result));
+            }
+            outputResized = ok;
+        }
+
+        // Frame Generation is switched on and off only by the full apply; this only follows the sizes.
+        if (frameGenActive)
+        {
+            const DLSSGRequest dlssGRequest = dlssGRequestFor(appliedFrameGenSettings, backBufferCount,
+                                                              display.width, display.height,
+                                                              render.width, render.height);
+            if (dlssGRequestGate.shouldSend(dlssGRequest))
+            {
+                const sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(dlssGRequest));
+                const bool ok = (result == sl::Result::eOk);
+                if (dlssGRequestGate.record(dlssGRequest, ok))
+                {
+                    if (ok)
+                        vfLogDebug("DLSS Frame Generation: colour {}x{}, depth/motion vectors {}x{}, {} back buffers",
+                                   display.width, display.height, render.width, render.height, backBufferCount);
+                    else
+                        vfLogWarning("DLSS Frame Generation: options for colour {}x{}, depth/motion vectors {}x{} "
+                                     "refused ({})",
+                                     display.width, display.height, render.width, render.height,
+                                     slResultToString(result));
+                }
+            }
+        }
+
+        return outputResized;
+#else
+        (void)backBufferCount;
+        return false;
 #endif
     }
 
@@ -893,21 +982,19 @@ namespace render::upscaling
             if (settings.enabled)
                 vfLogWarning("DLSS Frame Generation not supported on this GPU");
             frameGenActive = false;
+            dlssGRequestGate.reset();
             return;
         }
 
         // Reflex is configured by the caller (OffScreenController) after this call,
         // which forces Reflex On when Frame Gen ends up active. We only configure DLSS-G here.
-        sl::DLSSGOptions options{};
-        options.mode = settings.enabled ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
-        options.numFramesToGenerate = std::clamp(settings.numFramesToGenerate, 1u, 3u);
-        options.numBackBuffers = backBufferCount;
-        options.colorWidth = displayWidth;
-        options.colorHeight = displayHeight;
-        options.mvecDepthWidth = renderWidth;
-        options.mvecDepthHeight = renderHeight;
+        // Always sent, like before; the outcome and the settings are kept for the resize path (VK-1808).
+        const DLSSGRequest request = dlssGRequestFor(settings, backBufferCount,
+                                                     displayWidth, displayHeight, renderWidth, renderHeight);
+        appliedFrameGenSettings = settings;
 
-        sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, options);
+        sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(request));
+        dlssGRequestGate.record(request, result == sl::Result::eOk);
         frameGenActive = (result == sl::Result::eOk && settings.enabled);
 
         if (settings.enabled)

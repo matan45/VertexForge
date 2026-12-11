@@ -7,6 +7,7 @@
 #include "print/Log.hpp"
 #include "terrain/TerrainMaterialTypes.hpp"
 #include <array>
+#include <cstddef>
 
 namespace render::gpudriven
 {
@@ -356,6 +357,44 @@ namespace render::gpudriven
                            TerrainDrawCanary::kSilentDispatchLimit);
             }
         }
+    }
+
+    void TerrainMeshShaderPipeline::resetStats(vk::CommandBuffer cmd)
+    {
+        if (!statsBuffer) return;
+
+        // VK-1809: only the counters (totalTiles .. culledByOcclusion). mainViewHeartbeat at offset 48 is the
+        // VK-1807 draw canary: never reset, and dispatch() reads it from the mapped memory without a wait.
+        constexpr vk::DeviceSize kCounterBytes = offsetof(TerrainCullingStats, mainViewHeartbeat);
+        static_assert(kCounterBytes % 4 == 0, "vkCmdFillBuffer needs a size that is a multiple of 4");
+
+        // One buffer serves every frame in flight, consecutive offscreen submits share no semaphore, and
+        // render-texture views submit their terrain draws earlier in the frame: order every earlier task-stage
+        // atomicAdd on these words before the clear (write after write).
+        vk::BufferMemoryBarrier beforeClear{};
+        beforeClear.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+        beforeClear.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+        beforeClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.buffer = statsBuffer;
+        beforeClear.offset = 0;
+        beforeClear.size = kCounterBytes;
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTaskShaderEXT, vk::PipelineStageFlagBits::eTransfer,
+                            {}, {}, beforeClear, {});
+
+        cmd.fillBuffer(statsBuffer, 0, kCounterBytes, 0);
+
+        // The clear before this frame's task-stage atomics (read-modify-write).
+        vk::BufferMemoryBarrier afterClear{};
+        afterClear.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+        afterClear.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+        afterClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        afterClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        afterClear.buffer = statsBuffer;
+        afterClear.offset = 0;
+        afterClear.size = kCounterBytes;
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTaskShaderEXT,
+                            {}, {}, afterClear, {});
     }
 
     TerrainCullingStats TerrainMeshShaderPipeline::readStats()

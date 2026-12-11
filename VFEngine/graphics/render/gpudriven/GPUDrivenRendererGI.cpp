@@ -508,6 +508,8 @@ namespace render::gpudriven
 
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
+        // VK-1809: same per-frame terrain reset as dispatchCompute (main view only, before the early return).
+        if (terrain.pipeline && !GPUDrivenRenderer::isThreadLocalRTTContext()) terrain.pipeline->resetStats(cmd);
 
         updateLightCullingState(cmd);
 

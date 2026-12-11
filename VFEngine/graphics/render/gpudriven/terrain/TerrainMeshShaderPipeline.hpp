@@ -480,6 +480,10 @@ namespace render::gpudriven
                       float errorThreshold = 2.0f,
                       float textureScale = 0.1f);
 
+        // VK-1809: clears the per-frame counters, every byte before mainViewHeartbeat. Record it outside any
+        // render pass, before the frame's first terrain draw. The VK-1807 heartbeat is never cleared.
+        void resetStats(vk::CommandBuffer cmd);
+
         TerrainCullingStats readStats();
 
         vk::DescriptorSetLayout getTerrainDataLayout() const { return terrainDataLayout; }

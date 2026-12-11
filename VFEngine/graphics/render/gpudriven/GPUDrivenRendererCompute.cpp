@@ -475,6 +475,10 @@ namespace render::gpudriven
 
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
+        // VK-1809: per-frame terrain counters, reset by the main view only. Render-texture and probe views
+        // also come through here but submit earlier in the frame, so this clears what they added and Culling
+        // Stats shows the main view. Before the early return below, so a frame without terrain reads 0.
+        if (terrain.pipeline && !GPUDrivenRenderer::isThreadLocalRTTContext()) terrain.pipeline->resetStats(cmd);
 
         updateLightCullingState(cmd);
 

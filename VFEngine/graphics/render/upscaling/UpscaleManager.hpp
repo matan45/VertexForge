@@ -2,6 +2,7 @@
 
 #include "ResolutionManager.hpp"
 #include "ReflexRequestGate.hpp"
+#include "StreamlineRequestGate.hpp"
 #include "../../../utilities/postprocess/PostProcessTypes.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
@@ -178,6 +179,14 @@ namespace render::upscaling
         void applySettings(const ::postprocess::UpscaleSettings& settings,
                            uint32_t outputWidth, uint32_t outputHeight);
 
+        /// VK-1808: re-sends the size-dependent Streamline options after a size change, for the sizes the
+        /// ResolutionManager now holds: the DLSS output size and, while Frame Generation is active, its
+        /// colour and depth/motion-vector sizes and back-buffer count. Only what differs from the request Streamline
+        /// last accepted is sent. Never switches a feature on or off and never re-arms Ray Reconstruction:
+        /// that stays with the full post-process apply. Returns true when a new DLSS output size was
+        /// accepted (the caller restarts temporal accumulation).
+        bool refreshSizeDependentOptions(uint32_t backBufferCount);
+
         /// Evaluate the upscaler for the current frame. Returns true on success.
         bool evaluate(vk::CommandBuffer cmd, uint32_t frameIndex,
                       const UpscaleInputs& inputs);
@@ -252,6 +261,14 @@ namespace render::upscaling
         // fields (pointer + index) must be read/written as a unit, so guard them with
         // a small mutex — this is off the per-draw hot path (a handful of calls/frame).
         std::mutex reflexTokenMutex;
+
+        // VK-1808: the DLSS and DLSS-G options Streamline last accepted. The full post-process apply always
+        // sends and records; refreshSizeDependentOptions (the resize path) sends only what differs.
+        StreamlineRequestGate<DLSSRequest> dlssRequestGate;
+        StreamlineRequestGate<DLSSGRequest> dlssGRequestGate;
+        // The Frame Generation settings of the last applyFrameGenSettings call: the frame count the resize
+        // path re-sends with the new sizes.
+        ::postprocess::FrameGenSettings appliedFrameGenSettings{};
 
         // Resolve the FrameToken (void*) for a given monotonic frame index, fetching
         // and caching it in the ring if absent. Returns nullptr when Streamline is down.

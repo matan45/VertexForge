@@ -438,6 +438,14 @@ namespace render
 
         renderPassHandler->recreate();
 
+        // VK-1808: every size change ends here (window resize, display settings, dynamic resolution, the
+        // full post-process apply), and the ResolutionManager holds the new sizes. Streamline keeps the DLSS
+        // output size and the Frame Generation sizes it was last given, so hand it the new ones: only what
+        // changed is sent. A new output size also restarts temporal accumulation, as the dynamic-resolution
+        // and post-process paths do after their recreate.
+        if (upscaleManager && upscaleManager->refreshSizeDependentOptions(swapChain.getImageCount()))
+            renderPassHandler->resetUpscaleFirstFrame();
+
         skipAsyncComputeFrames = core::MAX_FRAMES_IN_FLIGHT;
     }
 

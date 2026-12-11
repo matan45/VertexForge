@@ -940,6 +940,20 @@ namespace render::gpudriven
 
     void MeshShaderPipeline::resetStats(vk::CommandBuffer cmd)
     {
+        // VK-1809: one stats buffer serves every frame in flight and consecutive offscreen submits share no
+        // semaphore, so order every earlier task-stage atomicAdd before the clear (write after write), as
+        // TerrainMeshShaderPipeline::resetStats does.
+        vk::BufferMemoryBarrier beforeClear{};
+        beforeClear.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+        beforeClear.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+        beforeClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.buffer = statsBuffer;
+        beforeClear.offset = 0;
+        beforeClear.size = sizeof(MeshletCullingStats);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTaskShaderEXT, vk::PipelineStageFlagBits::eTransfer,
+                            {}, {}, beforeClear, {});
+
         cmd.fillBuffer(statsBuffer, 0, sizeof(MeshletCullingStats), 0);
 
         vk::BufferMemoryBarrier barrier{};
