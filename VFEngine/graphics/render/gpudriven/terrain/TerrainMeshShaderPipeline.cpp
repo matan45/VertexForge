@@ -98,7 +98,7 @@ namespace render::gpudriven
         vk::Device vkDevice = device.getLogicalDevice();
 
         // Binding 2 is VK-1611's material-global anti-tiling block. It lives on THIS set, and not
-        // on set 11 as the story originally specified, because this is the only descriptor set
+        // on the terrain-data set as the story originally specified, because this is the only descriptor set
         // the RVT bake pipeline also binds — TerrainRVTBaker::init takes
         // {weightMapLayout, bindlessLayout, terrainDataLayout} and GPUDrivenRendererTerrain hands
         // it this very same vk::DescriptorSet object. Anything the shared generated composite
@@ -330,7 +330,7 @@ namespace render::gpudriven
         core::BufferUtilities::destroyBuffer(vkDevice, terrainAntiTilingBuffer, terrainAntiTilingBufferAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(vkDevice, stampDummyBuffer, stampDummyAllocation, device.getMemoryManager());
 
-        // VK-1625 parallax params UBO (set 11, binding 7). Same ordering rule as the surface mask
+        // VK-1625 parallax params UBO (terrain-data set, binding 7). Same ordering rule as the surface mask
         // below: released before cleanupDescriptorResources so the set that references it outlives it.
         core::BufferUtilities::destroyBuffer(vkDevice, parallaxParamsBuffer, parallaxParamsAllocation,
                                              device.getMemoryManager());
@@ -417,7 +417,7 @@ namespace render::gpudriven
         bindings[4].stageFlags = vk::ShaderStageFlagBits::eFragment;
 
         // Bindings 5/6 (VK-1614): terrain surface mask sampler + params UBO (fragment only).
-        // Set 11 is the right home precisely because it does NOT exist in the RVT bake pipeline —
+        // This set is the right home precisely because the RVT bake pipeline never reads these bindings —
         // TerrainRVTBaker binds {weightMap, bindless, terrainData} and its shader declares only
         // binding 0 of the last one — and the weather mask must never reach the bake. That is the
         // exact inverse of VK-1611's anti-tiling block, which had to live on the weight-map set so
@@ -787,11 +787,16 @@ namespace render::gpudriven
 
         // Set 5 is the empty placeholder unless RVT is active, in which case it carries the
         // RVT page table / atlases / feedback / params (VK-1209). OFF keeps the empty set layout.
+        // VK-1807: the terrain-data set (tiles, stats) is read by the TASK stage, so it sits at set 1.
+        // At set 11 the task stage read nothing from it on NVIDIA 621.24 (tiles.length() == 0, stores to
+        // the stats buffer lost) while the mesh and fragment stages read it fine, and the same set bound at
+        // set 0 of the terrain shadow pipeline is readable from that task stage. Every task stage in the
+        // engine reads sets 0..4 only. The weight-map set (fragment only) moved to set 11 in exchange.
         std::vector<vk::DescriptorSetLayout> setLayouts = {
-            iblLayout, weightMapLayout, bindlessTextureLayout, meshletDataLayout,
+            iblLayout, terrainDataLayout, bindlessTextureLayout, meshletDataLayout,
             vertexDataLayout, (rvtSampleEnabled ? rvtSampleLayout : emptyLayout),
             lightDataLayout, clusterGridLayout,
-            cullingOutputLayout, shadowDataLayout, shadowTextureLayout, terrainDataLayout
+            cullingOutputLayout, shadowDataLayout, shadowTextureLayout, weightMapLayout
         };
 
         pipelineHasSet12 = false;

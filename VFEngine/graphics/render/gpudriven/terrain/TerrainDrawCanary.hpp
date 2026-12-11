@@ -4,13 +4,15 @@
 
 namespace render::gpudriven
 {
-    // VK-1807: notices a terrain draw that is recorded every frame but never executes on the GPU.
+    // VK-1807: notices a terrain draw that is recorded every frame but whose task stage does nothing.
     //
     // That failure is invisible from the CPU: every check before `drawMeshTasksEXT` passes, the draw is in
     // the command buffer, validation is silent, and the only symptom is missing terrain. The task shader
     // bumps a heartbeat word (TerrainStatsBuffer.mainViewHeartbeat, never reset) as its very first statement
     // for the main view, before any culling. So "the main view keeps dispatching and the heartbeat does not
-    // move" means the task stage is not running, whatever the cause (driver, shader shape, pipeline state).
+    // move" means the task stage's write never landed: the stage did not run, or it could not reach the
+    // stats buffer. VK-1807 was the second: with the terrain-data set at set 11 the task stage read nothing
+    // from it (driver 621.24), while the mesh and fragment stages could; it now sits at set 1.
     //
     // Only the main view feeds the canary: render-texture views draw terrain through the same pipeline and
     // would otherwise keep a shared counter moving while the main view is dead.

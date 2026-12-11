@@ -1,7 +1,8 @@
 // VK-1807: terrain was not drawn although every CPU-side check passed and the draw was recorded each
-// frame; its task shader never ran on the GPU. TerrainDrawCanary turns that silent state into one error:
-// the task shader bumps a never-reset heartbeat for the main view, and the pipeline feeds the canary the
-// value it reads back with every main-view dispatch.
+// frame; its task stage could not read the terrain-data set at set 11, so it emitted nothing and its
+// stats writes were lost. TerrainDrawCanary turns that silent state into one error: the task shader bumps
+// a never-reset heartbeat for the main view, and the pipeline feeds the canary the value it reads back
+// with every main-view dispatch.
 #include "doctest.h"
 
 #include <render/gpudriven/GPUDrivenTypes.hpp>

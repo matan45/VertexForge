@@ -190,9 +190,10 @@ namespace render::gpudriven
                                        depthPrepassPipeline->getTerrainPipelineLayout(),
                                        3, terrainMeshletVertexSets, {});
 
+                // Set 1 (VK-1807): DepthPrepassPipeline::createTerrainPipeline.
                 cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
                                        depthPrepassPipeline->getTerrainPipelineLayout(),
-                                       11, tileDataDescSet, {});
+                                       1, tileDataDescSet, {});
 
                 occlusion::TerrainDepthPrepassPushConstants terrainPC{};
                 terrainPC.tileCount = terrain.pipeline->getCurrentTileCount();

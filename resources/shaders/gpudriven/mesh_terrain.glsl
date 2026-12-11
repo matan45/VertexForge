@@ -26,7 +26,7 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     CameraData camera;
 };
 
-layout(std430, set = 11, binding = 0) readonly buffer TerrainTileBuffer {
+layout(std430, set = 1, binding = 0) readonly buffer TerrainTileBuffer {
     TerrainTileGPUData tiles[];
 };
 
@@ -220,18 +220,18 @@ vec3 iblRotateY(vec3 v, vec2 cs) {
     return vec3(cs.x * v.x + cs.y * v.z, v.y, -cs.y * v.x + cs.x * v.z);
 }
 
-layout(std430, set = 11, binding = 0) readonly buffer TerrainTileBuffer {
+layout(std430, set = 1, binding = 0) readonly buffer TerrainTileBuffer {
     TerrainTileGPUData tiles[];
 };
 
-layout(std430, set = 11, binding = 2) readonly buffer StampOverlayData {
+layout(std430, set = 1, binding = 2) readonly buffer StampOverlayData {
     float stampHeights[];
 };
 
 #ifdef WORLD_MASK_ENABLED
 // Plugin world-space mask (VK-1359): XZ-projected over worldMinMax bounds.
-layout(set = 11, binding = 3) uniform sampler2D worldMaskTexture;
-layout(set = 11, binding = 4) uniform WorldMaskUBO {
+layout(set = 1, binding = 3) uniform sampler2D worldMaskTexture;
+layout(set = 1, binding = 4) uniform WorldMaskUBO {
     vec4 worldMinMax;          // minX, minZ, maxX, maxZ
     float terrainDimMin;
     float entityDiscardBelow;
@@ -242,13 +242,14 @@ layout(set = 11, binding = 4) uniform WorldMaskUBO {
 
 #ifdef TERRAIN_WEATHER_MASK
 // VK-1614 world-anchored wetness/snow mask: R = wetness, G = snow, XZ-projected over worldMinMax.
-// Bindings 5/6 of set 11, mirroring the plugin world mask at 3/4 — set 11 is the right home here
-// precisely because it does NOT exist in the RVT bake pipeline (TerrainRVTBaker binds
-// {weightMap, bindless, terrainData} as its sets 0/1/2), and the mask must not reach the bake.
+// Bindings 5/6 of the terrain-data set (set 1 since VK-1807), mirroring the plugin world mask at 3/4 —
+// that set is the right home here precisely because the RVT bake never reads these bindings
+// (TerrainRVTBaker binds {weightMap, bindless, terrainData} as its sets 0/1/2 and declares only
+// binding 0 of the last), and the mask must not reach the bake.
 // That is the inverse of VK-1611's anti-tiling block, which had to go on the weight-map set for
 // exactly the opposite reason.
-layout(set = 11, binding = 5) uniform sampler2D terrainWeatherMaskTexture;
-layout(set = 11, binding = 6) uniform TerrainWeatherMaskUBO {
+layout(set = 1, binding = 5) uniform sampler2D terrainWeatherMaskTexture;
+layout(set = 1, binding = 6) uniform TerrainWeatherMaskUBO {
     vec4 worldMinMax;          // minX, minZ, maxX, maxZ — AUTHORED, never derived from live grid bounds
     float wetnessScale;        // authored strength multiplier on the R channel
     float snowScale;           // authored strength multiplier on the G channel
@@ -258,12 +259,12 @@ layout(set = 11, binding = 6) uniform TerrainWeatherMaskUBO {
 #endif
 
 #ifdef TERRAIN_PARALLAX
-// VK-1625 POM-lite parameters. Binding 7 of set 11, continuing the plugin world mask at 3/4 and the
-// VK-1614 weather mask at 5/6 — and on this set for the same reason they are: set 11 does not exist
-// in the RVT bake pipeline (TerrainRVTBaker binds {weightMap, bindless, terrainData} and its shader
+// VK-1625 POM-lite parameters. Binding 7 of the terrain-data set (set 1), continuing the plugin world
+// mask at 3/4 and the VK-1614 weather mask at 5/6 — and on this set for the same reason they are: the
+// RVT bake never reads it (TerrainRVTBaker binds {weightMap, bindless, terrainData} and its shader
 // declares only binding 0 of the last one), so a view-dependent parameter cannot reach the bake even
 // by accident. The offset these drive is applied at final shading to BOTH sampling paths instead.
-layout(set = 11, binding = 7) uniform TerrainParallaxUBO {
+layout(set = 1, binding = 7) uniform TerrainParallaxUBO {
     float depthMetres;         // displacement volume depth; 0 = off (the permutation is then not compiled)
     float fadeStart;           // metres from the camera
     float fadeEnd;             // metres; kept strictly past fadeStart, smoothstep with equal edges is undefined
@@ -275,7 +276,7 @@ layout(set = 11, binding = 7) uniform TerrainParallaxUBO {
 } parallax;
 #endif
 
-layout(std430, set = 1, binding = 0) readonly buffer WeightMapBuffer {
+layout(std430, set = 11, binding = 0) readonly buffer WeightMapBuffer {
     uint weightMapData[];
 };
 
@@ -308,16 +309,16 @@ float sampleTileWeight(uint tileOffset, uint res, uint channel, vec2 uv) {
     return mix(mix(w00, w10, sx), mix(w01, w11, sx), sz);
 }
 
-layout(std430, set = 1, binding = 1) readonly buffer TerrainLayerBuffer {
+layout(std430, set = 11, binding = 1) readonly buffer TerrainLayerBuffer {
     TerrainLayerGPUData terrainLayers[];
 };
 
-// VK-1611 material-global anti-tiling. Binding 2 of the weight-map set is the ONE home reachable
-// from both composite consumers: terrain_rvt_bake.glsl binds this very same descriptor set as its
-// set 0 (TerrainRVTBaker::init takes {weightMap, bindless, terrainData} and nothing else), so the
-// generated snippet reads identical values in the live and baked paths. Set 11 — which the story
-// originally called for — does not exist in the bake pipeline at all.
-layout(std430, set = 1, binding = 2) readonly buffer TerrainAntiTilingBuffer {
+// VK-1611 material-global anti-tiling. Binding 2 of the weight-map set (set 11 here since VK-1807) is
+// the ONE home reachable from both composite consumers: terrain_rvt_bake.glsl binds this very same
+// descriptor set as its set 0 (TerrainRVTBaker::init takes {weightMap, bindless, terrainData} and
+// nothing else), so the generated snippet reads identical values in the live and baked paths. The
+// terrain-data set — which the story originally called for — is read by the bake at binding 0 only.
+layout(std430, set = 11, binding = 2) readonly buffer TerrainAntiTilingBuffer {
     TerrainAntiTilingGPUData terrainAntiTiling;
 };
 

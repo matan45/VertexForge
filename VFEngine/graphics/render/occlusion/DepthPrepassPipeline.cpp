@@ -159,11 +159,13 @@ namespace render::occlusion
         vk::DescriptorSetLayoutCreateInfo emptyLayoutInfo{};
         vk::DescriptorSetLayout emptyLayout = vkDevice.createDescriptorSetLayout(emptyLayoutInfo);
 
-        std::vector<vk::DescriptorSetLayout> layouts(12, emptyLayout);
+        // VK-1807: the terrain-data set is read by the TASK stage, so it sits at set 1. It was set 11, where
+        // the main terrain pass's task stage read nothing from it on NVIDIA 621.24. Task stages use 0..4 only.
+        std::vector<vk::DescriptorSetLayout> layouts(5, emptyLayout);
         layouts[0] = info.cameraLayout;
+        layouts[1] = info.terrainDataLayout;
         layouts[3] = info.meshletDataLayout;
         layouts[4] = info.vertexDataLayout;
-        layouts[11] = info.terrainDataLayout;
 
         // Terrain reuses the normal-only fragment (no ALBEDO_PREPASS), but must match the
         // shared prepass render pass attachment count, so it declares the same color

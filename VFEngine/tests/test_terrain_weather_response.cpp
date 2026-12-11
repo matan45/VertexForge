@@ -561,11 +561,12 @@ TEST_SUITE("TerrainWeatherResponse")
             CHECK(bake.find(macro) == std::string::npos);
         }
 
-        // The mask rides set 11, the one set the bake pipeline does not bind at all. (VK-1611's
-        // anti-tiling block had to go on the weight-map set for exactly the opposite reason.)
-        CHECK(live.find("set = 11, binding = 5) uniform sampler2D terrainWeatherMaskTexture")
+        // The mask rides the terrain-data set (set 1 live since VK-1807), whose bindings past 0 the
+        // bake never reads. (VK-1611's anti-tiling block had to go on the weight-map set for exactly
+        // the opposite reason.)
+        CHECK(live.find("set = 1, binding = 5) uniform sampler2D terrainWeatherMaskTexture")
               != std::string::npos);
-        CHECK(live.find("set = 11, binding = 6) uniform TerrainWeatherMaskUBO") != std::string::npos);
+        CHECK(live.find("set = 1, binding = 6) uniform TerrainWeatherMaskUBO") != std::string::npos);
     }
 
     TEST_CASE("with local weather off, mesh_terrain still makes the two original calls verbatim")

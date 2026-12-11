@@ -52,7 +52,8 @@ namespace render::gpudriven
     constexpr uint32_t TERRAIN_CULL_FRUSTUM_BIT = 0x100;
     constexpr uint32_t TERRAIN_CULL_BACKFACE_BIT = 0x200;
     constexpr uint32_t TERRAIN_CULL_OCCLUSION_BIT = 0x800;
-    // VK-1807: set for the main view only. The task shader bumps the draw canary's heartbeat under it;
+    // VK-1807: set for the main view only. The task shader bumps the draw canary's heartbeat under it (a
+    // heartbeat that never moves means the task stage did not run or could not reach the stats buffer);
     // the fragment stage reads `viewMode & 0xFF`, so the bit does not reach the debug view modes.
     constexpr uint32_t TERRAIN_MAIN_VIEW_BIT = 0x1000;
 
@@ -67,7 +68,7 @@ namespace render::gpudriven
         vk::PipelineLayout pipelineLayout;
 
         // VK-1614: the surface mask's image, sampler and params UBO live here because this class owns
-        // set 11, and bindings 5/6 must be written before the set is ever bound. Declared after
+        // the terrain-data set (set 1), and bindings 5/6 must be written before it is ever bound. Declared after
         // `device` so the reference is bound before this member is constructed.
         TerrainSurfaceMaskTexture surfaceMask{device};
 
@@ -158,7 +159,7 @@ namespace render::gpudriven
         std::array<bool, core::MAX_SWAPCHAIN_IMAGES> rtMaskSlotDirty{};
         void markAllRTMaskSlotsDirty() { rtMaskSlotDirty.fill(true); }
 
-        // Plugin world-space mask (Set 11 bindings 3/4 — sampler + params UBO).
+        // Plugin world-space mask (terrain-data set, set 1, bindings 3/4 — sampler + params UBO).
         // The bindings always exist in terrainDataLayout; the WORLD_MASK_ENABLED macro
         // (and thus the shader cost) is only compiled in once a mask is bound.
         bool worldMaskEnabled = false;
@@ -180,17 +181,17 @@ namespace render::gpudriven
         // resident page is invalidated when an artist drags the depth slider.
         bool parallaxEnabled = false;
 
-        // Weight map + layer info descriptor (Set 1)
+        // Weight map + layer info descriptor (set 11 of the main pass since VK-1807; set 0 of the RVT bake)
         vk::DescriptorSetLayout weightMapLayout;
         vk::DescriptorPool weightMapPool;
         vk::DescriptorSet weightMapDescriptorSet;
 
-        // Terrain layer info buffer (Set 1, binding 1) - host-visible for easy updates
+        // Terrain layer info buffer (weight-map set, binding 1) - host-visible for easy updates
         vk::Buffer terrainLayerBuffer;
         core::VulkanAllocation terrainLayerBufferAllocation;
         void* terrainLayerBufferMapped = nullptr;
 
-        // VK-1611 material-global anti-tiling scalars (Set 1, binding 2 — the one set the RVT
+        // VK-1611 material-global anti-tiling scalars (weight-map set, binding 2 — the one set the RVT
         // bake pipeline also binds, so the shared generated composite reads the same values in
         // the baked and live paths).
         vk::Buffer terrainAntiTilingBuffer;
@@ -222,7 +223,7 @@ namespace render::gpudriven
         float terrainMaxDrawDistSq = 0.0f;
         glm::mat4 viewProjection{1.0f};
 
-        // VK-1625 parallax params UBO (set 11, binding 7). Owned here rather than by a helper class
+        // VK-1625 parallax params UBO (terrain-data set, binding 7). Owned here rather than by a helper class
         // because, unlike the weather block, it has no image and no dummy to manage — the height it
         // marches comes from the layer ORM textures the composite already binds, so the whole feature
         // is one 32-byte buffer.
@@ -315,7 +316,7 @@ namespace render::gpudriven
         void ensureRTMaskSlot(uint32_t imageIndex);
 
         // Plugin world mask: enables the WORLD_MASK_ENABLED macro on the next (re)create
-        // and writes the sampler + params UBO into set 11 bindings 3/4.
+        // and writes the sampler + params UBO into the terrain-data set, bindings 3/4.
         void setWorldMaskEnabled(bool enabled) { worldMaskEnabled = enabled; }
         bool isWorldMaskEnabled() const { return worldMaskEnabled; }
 
@@ -406,7 +407,7 @@ namespace render::gpudriven
                                       vk::Buffer feedbackBuffer, const void* params, vk::DeviceSize paramsSize);
         void updateWorldMaskResources(vk::ImageView maskView, vk::Sampler maskSampler,
                                       vk::Buffer paramsBuffer, vk::DeviceSize paramsSize);
-        // VK-1614: set 11 bindings 5/6. Unlike the world mask above this is written EAGERLY at set
+        // VK-1614: terrain-data set bindings 5/6. Unlike the world mask above this is written EAGERLY at set
         // creation (with the owner's 1x1 dummy) and rewritten on every resource change, because the
         // layout has eUpdateAfterBind but not ePartiallyBound.
         void updateSurfaceMaskResources(vk::ImageView maskView, vk::Sampler maskSampler,
@@ -448,7 +449,7 @@ namespace render::gpudriven
         }
         bool isParallaxEnabled() const { return parallaxEnabled; }
 
-        // VK-1625 - upload the resolved parallax scalars to set 11, binding 7. Cheap enough to call
+        // VK-1625 - upload the resolved parallax scalars to the terrain-data set, binding 7. Cheap enough to call
         // every frame: the buffer is host-visible/coherent and 32 bytes, and the write is skipped when
         // nothing changed. The descriptor itself never needs rewriting — the buffer is created once
         // and written eagerly at set creation, which this layout requires (createUpdateAfterBindLayout
@@ -456,7 +457,7 @@ namespace render::gpudriven
         // hold a valid descriptor).
         void setParallaxParams(const TerrainParallaxUBOData& params);
 
-        // VK-1614 surface-mask resource access. The pipeline owns the texture (it owns set 11), so
+        // VK-1614 surface-mask resource access. The pipeline owns the texture (it owns the terrain-data set), so
         // the renderer drives it through here rather than holding a second reference.
         TerrainSurfaceMaskTexture& getSurfaceMask() { return surfaceMask; }
         // Rewrites bindings 5/6 if — and only if — the owner reports a resource change. Cheap to call

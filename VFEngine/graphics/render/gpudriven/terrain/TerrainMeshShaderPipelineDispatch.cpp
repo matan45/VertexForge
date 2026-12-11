@@ -123,7 +123,7 @@ namespace render::gpudriven
             : "emptyDescriptorSet5 (set 5)";
         const std::array<std::pair<vk::DescriptorSet, const char*>, 12> descriptors = {{
             {iblDescriptorSet, "iblDescriptorSet (set 0)"},
-            {weightMapDescriptorSet, "weightMapDescriptorSet (set 1)"},
+            {terrainDataDescriptorSet, "terrainDataDescriptorSet (set 1)"},
             {bindlessDescriptorSet, "bindlessDescriptorSet (set 2)"},
             {terrainMeshletDescriptorSet, "terrainMeshletDescriptorSet (set 3)"},
             {terrainVertexDescriptorSet, "terrainVertexDescriptorSet (set 4)"},
@@ -133,7 +133,7 @@ namespace render::gpudriven
             {cullingOutputDescriptorSet, "cullingOutputDescriptorSet (set 8)"},
             {shadowDataDescriptorSet, "shadowDataDescriptorSet (set 9)"},
             {shadowTextureDescriptorSet, "shadowTextureDescriptorSet (set 10)"},
-            {terrainDataDescriptorSet, "terrainDataDescriptorSet (set 11)"}
+            {weightMapDescriptorSet, "weightMapDescriptorSet (set 11)"}
         }};
 
         static bool warnedMissing = false;
@@ -295,12 +295,13 @@ namespace render::gpudriven
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
 
         // Set 5 = RVT sample set when RVT active (VK-1209), else the empty placeholder.
+        // Set 1 = terrain data, set 11 = weight map: the order of createTerrainGraphicsPipeline (VK-1807).
         std::vector<vk::DescriptorSet> currentSets = {
-            iblDescriptorSet, weightMapDescriptorSet, bindlessDescriptorSet,
+            iblDescriptorSet, terrainDataDescriptorSet, bindlessDescriptorSet,
             terrainMeshletDescriptorSet, terrainVertexDescriptorSet,
             (rvtSampleEnabled ? rvtSampleDescriptorSet : emptyDescriptorSet5),
             lightDataDescriptorSet, clusterGridDescriptorSet, cullingOutputDescriptorSet,
-            shadowDataDescriptorSet, shadowTextureDescriptorSet, terrainDataDescriptorSet
+            shadowDataDescriptorSet, shadowTextureDescriptorSet, weightMapDescriptorSet
         };
 
         if (pipelineHasSet12)
@@ -333,10 +334,12 @@ namespace render::gpudriven
         cmd.drawMeshTasksEXT(currentTileCount, 1, 1);
         render::FrameDrawStats::count(render::DrawCategory::Terrain);
 
-        // VK-1807: the draw above can be recorded, pass validation and still never run on the GPU. The
-        // heartbeat is written by the task shader for the main view only, so render-texture draws (which
-        // also come through here, possibly from another recording thread) neither feed nor mask the canary.
-        // A plain read of the mapped word is enough: it only has to move eventually.
+        // VK-1807: the draw above can be recorded and pass validation while its task stage draws nothing:
+        // the stage did not run, or it could not reach its descriptor sets (VK-1807 itself: at set 11 the
+        // terrain data was invisible to the task stage). The heartbeat is written by the task shader for the
+        // main view only, so render-texture draws (which also come through here, possibly from another
+        // recording thread) neither feed nor mask the canary. A plain read of the mapped word is enough: it
+        // only has to move eventually.
         if ((viewMode & TERRAIN_MAIN_VIEW_BIT) != 0u && statsBufferAllocation.mappedPtr)
         {
             uint32_t heartbeat = 0;
@@ -347,8 +350,9 @@ namespace render::gpudriven
             if (drawCanary.onMainViewDispatch(heartbeat))
             {
                 vfLogError("TerrainMeshShaderPipeline: the terrain draw was recorded for {} main-view frames but "
-                           "its task shader did not run (the GPU heartbeat has not moved). Terrain is not being "
-                           "drawn. See VK-1807.",
+                           "the task stage's heartbeat never reached the stats buffer: the terrain task stage "
+                           "either did not run or could not read its descriptor sets (VK-1807: the terrain data "
+                           "at set 11 was invisible to it). Terrain is probably not being drawn.",
                            TerrainDrawCanary::kSilentDispatchLimit);
             }
         }

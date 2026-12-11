@@ -16,7 +16,9 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     CameraData camera;
 };
 
-layout(std430, set = 11, binding = 0) readonly buffer TerrainTileBuffer {
+// Set 1 (VK-1807): the main terrain task stage read nothing from the terrain-data set at set 11 on
+// NVIDIA 621.24; every task stage in the engine reads sets 0..4 only (test_task_shader_set_indices).
+layout(std430, set = 1, binding = 0) readonly buffer TerrainTileBuffer {
     TerrainTileGPUData tiles[];
 };
 

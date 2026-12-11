@@ -17,8 +17,10 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     CameraData camera;
 };
 
-// Set 11 - terrain-specific data
-layout(std430, set = 11, binding = 0) readonly buffer TerrainTileBuffer {
+// Set 1 - terrain-specific data. VK-1807: keep it at a low set index. At set 11 this TASK stage read
+// nothing from it on NVIDIA 621.24 (tiles.length() == 0) while the mesh and fragment stages could; every
+// task stage in the engine reads sets 0..4 only (pinned by test_task_shader_set_indices).
+layout(std430, set = 1, binding = 0) readonly buffer TerrainTileBuffer {
     TerrainTileGPUData tiles[];
 };
 
@@ -26,7 +28,7 @@ layout(std430, set = 3, binding = 0) readonly buffer MeshletBuffer {
     GPUMeshlet meshlets[];
 };
 
-layout(std430, set = 11, binding = 1) buffer TerrainStatsBuffer {
+layout(std430, set = 1, binding = 1) buffer TerrainStatsBuffer {
     uint totalTiles;
     uint culledTiles;
     uint totalMeshlets;
@@ -135,19 +137,21 @@ void main() {
     if (gl_LocalInvocationID.x == 0) {
         sharedVisibleCount = 0;
 
-        // VK-1807 draw canary: proof that this stage ran for the main view, written before any culling.
-        // The CPU raises an error when the terrain draw keeps being recorded and this never moves.
+        // VK-1807 draw canary: proof that this stage ran for the main view and reached the stats buffer,
+        // written before any culling. The CPU raises an error when the terrain draw keeps being recorded
+        // and this never moves.
         if ((pc.viewMode & TERRAIN_MAIN_VIEW_BIT) != 0u) {
             atomicAdd(stats.mainViewHeartbeat, 1);
         }
     }
     barrier();
 
-    // VK-1807: every invocation runs to the single EmitMeshTasksEXT at the end of main, and main has
-    // no early return. GL_EXT_mesh_shader leaves the behaviour undefined when an invocation ends
-    // without calling it or calls it under non-uniform control flow, and the call implies a barrier().
-    // The old shape (after a barrier(), invocation 0 emits and the others return) stopped running on
-    // NVIDIA 621.24. Skipped work is expressed with the two work-group-uniform flags below instead.
+    // Every invocation runs to the single EmitMeshTasksEXT at the end of main, and main has no early
+    // return. GL_EXT_mesh_shader leaves the behaviour undefined when an invocation ends without calling
+    // it or calls it under non-uniform control flow, and the call implies a barrier(). The old shape
+    // (after a barrier(), invocation 0 emits and the others return) was rewritten while VK-1807 was
+    // diagnosed; it was NOT that bug's cause (the terrain-data set at set 11 was, see the top of the file).
+    // Skipped work is expressed with the two work-group-uniform flags below instead.
     // tileInRange depends only on the work group id and a push constant.
     bool tileInRange = tileIndex < pc.tileCount;
 

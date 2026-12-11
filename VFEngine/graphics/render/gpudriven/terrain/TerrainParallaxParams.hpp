@@ -5,9 +5,9 @@
 namespace render::gpudriven
 {
     // VK-1625 — the GPU side of terrain POM-lite. Mirrors TerrainParallaxUBO in mesh_terrain.glsl,
-    // bound at set 11, binding 7.
+    // bound in the terrain-data set (set 1 since VK-1807), binding 7.
     //
-    // Set 11 is the right home for the same reason VK-1614's weather params are: it does NOT exist in
+    // The terrain-data set is the right home for the same reason VK-1614's weather params are: it is not read by
     // the RVT bake pipeline (TerrainRVTBaker binds {weightMap, bindless, terrainData} and its shader
     // declares only binding 0 of the last one), so a view-dependent parameter cannot reach a
     // view-independent bake even by accident. It is also the only place left: the terrain draw's push

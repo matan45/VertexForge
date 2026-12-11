@@ -17,7 +17,7 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     CameraData camera;
 };
 
-layout(std430, set = 11, binding = 0) readonly buffer TerrainTileBuffer {
+layout(std430, set = 1, binding = 0) readonly buffer TerrainTileBuffer {
     TerrainTileGPUData tiles[];
 };
 
