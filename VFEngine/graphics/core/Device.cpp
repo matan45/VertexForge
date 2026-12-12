@@ -216,6 +216,14 @@ namespace core
         // low-latency semaphore and dereferenced it: the first Reflex sleep crashed every validated build (Frame
         // Generation forces Reflex on). Turn the wrapping off; when the layer offers no way to, record it so
         // UpscaleManager reports Reflex as unsupported instead. The setting storage lives until createInstanceUnique.
+        //
+        // Only the settings structure is chained: VK_EXT_layer_settings / VK_EXT_validation_features are NOT added to
+        // ppEnabledExtensionNames. Streamline's vkCreateInstance proxy (sl.interposer) checks every requested
+        // extension against the global vkEnumerateInstanceExtensionProperties(NULL) list and returns
+        // VK_ERROR_EXTENSION_NOT_PRESENT for one only a layer provides, so enabling them failed instance creation.
+        // The proxy forwards pNext unchanged, and the layer's settings library finds VkLayerSettingsCreateInfoEXT in
+        // the chain whether or not the extension is enabled. Asking the layer whether it offers the extension only
+        // tells us that it is new enough to understand the structure.
         const vk::Bool32 uniqueHandlesValue = VK_FALSE;
         const vk::LayerSettingEXT uniqueHandlesSetting{
             validationLayers[0], "unique_handles", vk::LayerSettingTypeEXT::eBool32, 1, &uniqueHandlesValue};
@@ -233,7 +241,6 @@ namespace core
 
             if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
             {
-                extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
                 createInfo.pNext = &layerSettings;
                 vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
                           "Reflex reaches the driver below the layer). A vkconfig or environment setting for the "
@@ -242,7 +249,6 @@ namespace core
             }
             else if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME))
             {
-                extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
                 createInfo.pNext = &validationFeatures;
                 vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
                           "Reflex reaches the driver below the layer). A vkconfig or environment setting for the "

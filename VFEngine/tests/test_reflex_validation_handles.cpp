@@ -10,8 +10,9 @@
 // Generation turned on (it forces Reflex on). The validation layer wraps every Vulkan handle (its unique_handles
 // setting); Streamline 2.11's Reflex reaches the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver
 // received the layer's wrapped low-latency semaphore (0x30000000003 in all three dumps) and dereferenced it.
-// core::Device now turns the wrapping off when it enables the layer, and UpscaleManager turns Reflex and DLSS-G off
-// when it could not. Device.cpp and UpscaleManager.cpp need Vulkan and the Streamline SDK, which Tests does not build
+// core::Device now turns the wrapping off when it enables the layer (VkLayerSettingsCreateInfoEXT chained, the
+// extension not enabled: Streamline's instance proxy rejects layer-only extensions), and UpscaleManager turns Reflex
+// and DLSS-G off when it could not. Device.cpp and UpscaleManager.cpp need Vulkan and the Streamline SDK, which Tests does not build
 // against, so both are pinned as source text.
 
 namespace
@@ -47,10 +48,8 @@ TEST_SUITE("ReflexValidationHandles")
 
         const size_t function = code.find("voidDevice::createInstance()");
         const size_t layersOn = code.find("createInfo.ppEnabledLayerNames=validationLayers.data();");
-        const size_t settingsWay = code.find("extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);"
-                                             "createInfo.pNext=&layerSettings;");
-        const size_t featuresWay = code.find("extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);"
-                                             "createInfo.pNext=&validationFeatures;");
+        const size_t settingsWay = code.find("createInfo.pNext=&layerSettings;");
+        const size_t featuresWay = code.find("createInfo.pNext=&validationFeatures;");
         const size_t neitherWay = code.find("validationHandleWrapping=true;");
         const size_t extensionCount = code.find("createInfo.enabledExtensionCount=static_cast<uint32_t>(extensions.size());");
         const size_t create = code.find("instance=vk::createInstanceUnique(createInfo);");
@@ -68,6 +67,12 @@ TEST_SUITE("ReflexValidationHandles")
                                      "\"unique_handles\",vk::LayerSettingTypeEXT::eBool32,1,&uniqueHandlesValue};") == 1);
         CHECK(countOccurrences(code, "constvk::LayerSettingsCreateInfoEXTlayerSettings{1,&uniqueHandlesSetting};") == 1);
         CHECK(countOccurrences(code, "vk::ValidationFeatureDisableEXT::eUniqueHandles;") == 1);
+
+        // Only the structure is chained, never the extension name: Streamline's vkCreateInstance proxy rejects an
+        // instance extension that only a layer provides (VK_ERROR_EXTENSION_NOT_PRESENT; every validated instance,
+        // the editor's and the GPU tests', failed to create when it was enabled).
+        CHECK(code.find("push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)") == std::string::npos);
+        CHECK(code.find("push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)") == std::string::npos);
 
         // Inside createInstance, after the layer is enabled; the extension count is taken after the extension is
         // added, and all of it before the instance is created.
