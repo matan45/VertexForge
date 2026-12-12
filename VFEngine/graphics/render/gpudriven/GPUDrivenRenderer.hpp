@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GPUDrivenTypes.hpp"
+#include "CullingStatsSnapshot.hpp"
 // VK-1443: the 8 private subsystem-state structs live here (render::gpudriven::detail).
 // Including it also transitively provides the terrain/water/vegetation/billboard manager
 // and GPU-type headers those structs use by value, so the main class still sees them.
@@ -138,6 +139,7 @@ namespace render::gpudriven
     class TerrainRVTBaker;   // VK-1209
     class SVTManager;        // VK-1209 (material SVT)
     class ToonProfileGpuTable; // VK-1493 (toon profile table)
+    class CullingStatsReadback; // VK-1813 (culling counters read back per frame slot)
     class SelectionMaskPipeline; // VK-1490 editor selection outline
 
     class GPUDrivenRenderer
@@ -151,6 +153,8 @@ namespace render::gpudriven
 
         std::unique_ptr<MergedMeshBuffer> mergedBuffer;
         std::unique_ptr<IndirectBatchManager> batchManager;
+        // VK-1813: the culling counters, read back per frame slot instead of by waiting for the device.
+        std::unique_ptr<CullingStatsReadback> cullingStatsReadback;
         std::unique_ptr<BindlessTextureManager> bindlessTextures;
         std::unique_ptr<GPUCullLODPipeline> cullPipeline;
         std::unique_ptr<GPUDrivenCameraBuffer> cameraBuffer;
@@ -582,9 +586,14 @@ namespace render::gpudriven
 
         const GPUDrivenStats& getStats() const { return stats; }
 
-        void updateStatsFromGPU();
-
-        MeshletCullingStats getMeshletCullingStats();
+        // VK-1813: the main view copies the meshlet, terrain and batch draw counters into the readback buffer of
+        // its frame slot (imageIndex % MAX_FRAMES_IN_FLIGHT). Record after the scene pass, outside any render pass;
+        // a render-texture view records nothing.
+        void recordCullingStatsReadback(vk::CommandBuffer cmd, uint32_t imageIndex);
+        // Right after the fence of `slot` was waited (OffScreenViewPort::render).
+        void onCullingStatsFenceWaited(uint32_t slot);
+        // The counters of the most recent completed main-view frame. No GPU access, any thread.
+        CullingStatsSnapshot getCullingStatsSnapshot() const;
 
         void setMaterialTextureCache(mesh::MaterialTextureCache* cache) { materials.textureCache = cache; }
 
@@ -876,7 +885,6 @@ namespace render::gpudriven
         float getWaterUpdateUs() const { return water.updateUs; }
         float getWaterRenderUs() const { return water.renderUs; }
         const TerrainStreamingStats* getTerrainStreamingStats() const;
-        TerrainCullingStats getTerrainCullingStats();
 
     private:
         bool registerMaterialTextures(const std::string& materialPath);

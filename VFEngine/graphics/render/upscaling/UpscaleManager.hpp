@@ -103,9 +103,6 @@ namespace render::upscaling
         /// Shut down Streamline. Call before device destruction.
         void shutdown();
 
-        /// Free DLSS feature resources. Call before resolution change.
-        void freeFeatureResources();
-
         /// Check feature availability (call after setVulkanDevice).
         bool isDLSSSupported() const { return dlssSupported; }
         bool isDLSSGSupported() const { return dlssGSupported; }
@@ -264,11 +261,16 @@ namespace render::upscaling
 
         // VK-1808: the DLSS and DLSS-G options Streamline last accepted. The full post-process apply always
         // sends and records; refreshSizeDependentOptions (the resize path) sends only what differs.
+        // VK-1811: the full apply asks dlssGRequestGate before it sends, and logs Frame Generation only when
+        // the request or its outcome changed.
         StreamlineRequestGate<DLSSRequest> dlssRequestGate;
         StreamlineRequestGate<DLSSGRequest> dlssGRequestGate;
         // The Frame Generation settings of the last applyFrameGenSettings call: the frame count the resize
         // path re-sends with the new sizes.
         ::postprocess::FrameGenSettings appliedFrameGenSettings{};
+        // VK-1811: "DLSS Frame Generation not supported on this GPU" was written. Support is decided once,
+        // when the device is set (queryFeatureSupport), so the warning is written once per process.
+        bool frameGenUnsupportedLogged = false;
 
         // Resolve the FrameToken (void*) for a given monotonic frame index, fetching
         // and caching it in the ring if absent. Returns nullptr when Streamline is down.

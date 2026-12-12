@@ -287,21 +287,6 @@ namespace render::upscaling
 #endif
     }
 
-    void UpscaleManager::freeFeatureResources()
-    {
-#ifdef VF_STREAMLINE_ENABLED
-        if (deviceSet)
-        {
-            slFreeResources(sl::kFeatureDLSS_G, sl::ViewportHandle{0});
-            slFreeResources(sl::kFeatureDLSS, sl::ViewportHandle{0});
-            if (dlssRRSupported)
-                slFreeResources(sl::kFeatureDLSS_RR, sl::ViewportHandle{0});
-            frameGenActive = false;
-            vfLogInfo("Streamline: freed feature resources for resolution change");
-        }
-#endif
-    }
-
     void UpscaleManager::queryFeatureSupport()
     {
 #ifdef VF_STREAMLINE_ENABLED
@@ -979,8 +964,13 @@ namespace render::upscaling
 #ifdef VF_STREAMLINE_ENABLED
         if (!deviceSet || !dlssGSupported)
         {
-            if (settings.enabled)
+            // VK-1811: every full post-process apply ends here while Frame Generation is requested, so the
+            // warning is written once.
+            if (settings.enabled && !frameGenUnsupportedLogged)
+            {
                 vfLogWarning("DLSS Frame Generation not supported on this GPU");
+                frameGenUnsupportedLogged = true;
+            }
             frameGenActive = false;
             dlssGRequestGate.reset();
             return;
@@ -993,20 +983,32 @@ namespace render::upscaling
                                                      displayWidth, displayHeight, renderWidth, renderHeight);
         appliedFrameGenSettings = settings;
 
-        sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(request));
-        dlssGRequestGate.record(request, result == sl::Result::eOk);
-        frameGenActive = (result == sl::Result::eOk && settings.enabled);
+        // VK-1811: asked before the send. False only when Streamline already holds this exact request (an
+        // unchanged full apply, or sizes the resize path already sent), and then the line is not logged again.
+        const bool changed = dlssGRequestGate.shouldSend(request);
 
-        if (settings.enabled)
+        const sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(request));
+        const bool ok = (result == sl::Result::eOk);
+        frameGenActive = ok && settings.enabled;
+
+        // record() always runs (left of &&). It allows the log after every success and after a failure that
+        // is not the one logged last; a success is logged only when the request changed.
+        if (dlssGRequestGate.record(request, ok) && (changed || !ok))
         {
-            vfLogInfo("DLSS Frame Generation: {} ({}), {}x frames",
-                      frameGenActive ? "active" : "failed",
-                      slResultToString(result),
-                      settings.numFramesToGenerate + 1);
-        }
-        else
-        {
-            vfLogInfo("DLSS Frame Generation: disabled");
+            if (!ok)
+            {
+                vfLogWarning("DLSS Frame Generation: switching {} refused ({})",
+                             settings.enabled ? "on" : "off", slResultToString(result));
+            }
+            else if (settings.enabled)
+            {
+                vfLogInfo("DLSS Frame Generation: active ({}), {}x frames",
+                          slResultToString(result), request.numFramesToGenerate + 1);
+            }
+            else
+            {
+                vfLogInfo("DLSS Frame Generation: disabled");
+            }
         }
 #else
         frameGenActive = false;

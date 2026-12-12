@@ -1256,13 +1256,4 @@ namespace render::gpudriven
         }
         return nullptr;
     }
-
-    TerrainCullingStats GPUDrivenRenderer::getTerrainCullingStats()
-    {
-        if (terrain.pipeline)
-        {
-            return terrain.pipeline->readStats();
-        }
-        return {};
-    }
 }

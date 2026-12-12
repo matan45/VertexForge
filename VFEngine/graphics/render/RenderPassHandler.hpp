@@ -561,6 +561,9 @@ namespace render
         void clearVisibleLights();
         void readBackLightOcclusionResults();
         void readBackTerrainRaycastResults();
+        // VK-1813: right after the frame slot's fence was waited (OffScreenViewPort::render); publishes the culling
+        // counters the main view copied in that slot.
+        void onCullingStatsFenceWaited(uint32_t slot);
 
         void setRaycastCursorUV(const glm::vec2& uv);
         void clearRaycastCursor();

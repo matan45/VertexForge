@@ -83,7 +83,6 @@ namespace render::gpudriven
 
         vk::Buffer statsBuffer;
         core::VulkanAllocation statsBufferAllocation;
-        TerrainCullingStats cachedStats{};
         // VK-1807: reports a main-view terrain draw that is recorded but never executes.
         TerrainDrawCanary drawCanary;
 
@@ -484,7 +483,9 @@ namespace render::gpudriven
         // render pass, before the frame's first terrain draw. The VK-1807 heartbeat is never cleared.
         void resetStats(vk::CommandBuffer cmd);
 
-        TerrainCullingStats readStats();
+        // VK-1813: the counters buffer, copied into the culling stats readback after the main scene pass. The
+        // CPU reads only the VK-1807 heartbeat from it (dispatch), never the counters.
+        vk::Buffer getStatsBuffer() const { return statsBuffer; }
 
         vk::DescriptorSetLayout getTerrainDataLayout() const { return terrainDataLayout; }
         vk::DescriptorSet getTerrainDataDescriptorSet() const { return terrainDataDescriptorSet; }

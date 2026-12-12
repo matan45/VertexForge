@@ -119,6 +119,14 @@ namespace render
         }
     }
 
+    void RenderPassHandler::onCullingStatsFenceWaited(uint32_t slot)
+    {
+        if (gpuDrivenRenderer && gpuDrivenRendererInitialized)
+        {
+            gpuDrivenRenderer->onCullingStatsFenceWaited(slot);
+        }
+    }
+
     // --- Terrain raycast ---
 
     void RenderPassHandler::readBackTerrainRaycastResults()

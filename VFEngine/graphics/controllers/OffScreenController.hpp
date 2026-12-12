@@ -137,6 +137,11 @@ namespace controllers
         // when it changes nothing.
         bool weatherPostProcessDelivered = false;
 
+        // VK-1810: the "Frame Generation requested but Reflex is unavailable" warning was written in the
+        // last full post-process apply. Every apply re-evaluates the condition, so it is logged only when
+        // it starts to hold.
+        bool frameGenReflexWarningLogged = false;
+
     public:
         explicit OffScreenController();
         ~OffScreenController();

@@ -24,6 +24,7 @@
 #include "terrain/TerrainRVTBaker.hpp"
 #include "../virtualtexture/svt/SVTManager.hpp"
 #include "scene/ToonProfileGpuTable.hpp" // VK-1493: complete type for the unique_ptr member/deleter
+#include "CullingStatsReadback.hpp" // VK-1813: complete type for the unique_ptr member/deleter
 #include "../vegetation/GrassMeshShaderPipeline.hpp"
 #include "../vegetation/WindSystem.hpp"
 #include "../vegetation/VegetationBufferManager.hpp"
@@ -87,6 +88,15 @@ namespace render::gpudriven
                     "GPUDrivenRenderer: Even minimal batch configuration failed - GPU-driven rendering unavailable");
                 batchManager.reset();
             }
+        }
+
+        // VK-1813: one readback buffer per frame slot, sized for this batch manager's draw counts (fixed once it
+        // is initialized). Without it the culling counters stay at zero; nothing else depends on it.
+        if (batchManager)
+        {
+            cullingStatsReadback = std::make_unique<CullingStatsReadback>(device);
+            if (!cullingStatsReadback->init(batchManager->getCombinedDrawCountBufferSize()))
+                cullingStatsReadback.reset();
         }
 
         bindlessTextures = std::make_unique<BindlessTextureManager>(device);
@@ -388,6 +398,7 @@ namespace render::gpudriven
         if (cameraBuffer) cameraBuffer->cleanup();
         if (cullPipeline) cullPipeline->cleanup();
         if (bindlessTextures) bindlessTextures->cleanup();
+        if (cullingStatsReadback) { cullingStatsReadback->cleanup(); cullingStatsReadback.reset(); } // VK-1813
         if (batchManager) batchManager->cleanup();
         if (mergedBuffer) mergedBuffer->cleanup();
 

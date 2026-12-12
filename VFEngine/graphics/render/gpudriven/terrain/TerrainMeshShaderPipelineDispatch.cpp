@@ -396,16 +396,4 @@ namespace render::gpudriven
         cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTaskShaderEXT,
                             {}, {}, afterClear, {});
     }
-
-    TerrainCullingStats TerrainMeshShaderPipeline::readStats()
-    {
-        if (!statsBuffer) return cachedStats;
-
-        device.waitGraphicsIdle();
-
-        vk::Device vkDevice = device.getLogicalDevice();
-        std::memcpy(&cachedStats, statsBufferAllocation.mappedPtr, sizeof(TerrainCullingStats));
-
-        return cachedStats;
-    }
 }

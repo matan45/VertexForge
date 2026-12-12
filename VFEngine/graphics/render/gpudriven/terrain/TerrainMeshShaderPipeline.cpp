@@ -374,7 +374,9 @@ namespace render::gpudriven
 
         core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
         request.size = sizeof(TerrainCullingStats);
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        // eTransferSrc: copied into the culling stats readback every main-view frame (VK-1813).
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                        vk::BufferUsageFlagBits::eTransferSrc;
         request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
 
         core::BufferUtilities::createBuffer(request, statsBuffer, statsBufferAllocation, device.getMemoryManager());

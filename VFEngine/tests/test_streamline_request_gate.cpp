@@ -15,6 +15,10 @@
 // that sends only what differs from the request Streamline last accepted. UpscaleManager.cpp needs the
 // Streamline SDK, which Tests does not build against, so the decision is pinned here and the call sites are
 // pinned as source text.
+//
+// VK-1811: the full apply still sends slDLSSGSetOptions every time, but it asks the gate first and writes its
+// Frame Generation log line only when the request or its outcome changed (it used to log on every apply, and every
+// mType post-process setter is a full apply). The unsupported-GPU warning is written once.
 
 using postprocess::FrameGenSettings;
 using postprocess::UpscaleQuality;
@@ -59,6 +63,14 @@ namespace
         REQUIRE_MESSAGE(start != std::string::npos, "missing " << signature);
         const size_t end = code.find(next, start + signature.size());
         return code.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    }
+
+    // VK-1811: the log decision of UpscaleManager::applyFrameGenSettings. Ask before the send, record the outcome
+    // (always), and log when the gate allows it and the request changed or was refused.
+    bool fullApplyLogs(StreamlineRequestGate<DLSSGRequest>& gate, const DLSSGRequest& request, bool ok)
+    {
+        const bool changed = gate.shouldSend(request);
+        return gate.record(request, ok) && (changed || !ok);
     }
 
     DLSSRequest dlss(UpscaleQuality quality, uint32_t width, uint32_t height)
@@ -196,9 +208,42 @@ TEST_SUITE("StreamlineRequestGate")
         CHECK(countOccurrences(code, "slDLSSSetOptions(sl::ViewportHandle{0},makeDLSSOptions(") == 2);
         CHECK(countOccurrences(code, "slDLSSGSetOptions(") == 2);
         CHECK(countOccurrences(code, "slDLSSGSetOptions(sl::ViewportHandle{0},makeDLSSGOptions(") == 2);
+
+        // VK-1811: freeFeatureResources had no caller and left both gates holding requests Streamline had freed.
+        CHECK(countOccurrences(code, "freeFeatureResources") == 0);
     }
 
-    TEST_CASE("the full post-process apply always sends and records the outcome")
+    TEST_CASE("VK-1811: a full apply logs Frame Generation only when the request or its outcome changed")
+    {
+        const FrameGenSettings x2{true, 1};
+        const FrameGenSettings x3{true, 2};
+        StreamlineRequestGate<DLSSGRequest> gate;
+
+        const DLSSGRequest first = dlssGRequestFor(x2, 3, 1920, 1080, 1280, 720);
+        CHECK(fullApplyLogs(gate, first, true));        // switched on: logged
+        CHECK_FALSE(fullApplyLogs(gate, first, true));  // the same apply again (a script setter every frame): silent
+        CHECK_FALSE(fullApplyLogs(gate, first, true));
+
+        const DLSSGRequest triple = dlssGRequestFor(x3, 3, 1920, 1080, 1280, 720);
+        CHECK(fullApplyLogs(gate, triple, true));       // the multiplier changed: logged
+
+        // The resize path already sent and recorded the new sizes (at Debug level); the next full apply sends the
+        // same request and stays silent.
+        const DLSSGRequest resized = dlssGRequestFor(x3, 3, 2560, 1440, 1706, 960);
+        REQUIRE(gate.shouldSend(resized));
+        gate.record(resized, true);
+        CHECK_FALSE(fullApplyLogs(gate, resized, true));
+
+        CHECK(fullApplyLogs(gate, resized, false));       // refused: logged
+        CHECK_FALSE(fullApplyLogs(gate, resized, false)); // the same refusal again: silent
+        CHECK(fullApplyLogs(gate, resized, true));        // accepted again: the outcome changed, logged
+
+        const DLSSGRequest off = dlssGRequestFor(FrameGenSettings{}, 0, 0, 0, 0, 0);
+        CHECK(fullApplyLogs(gate, off, true));          // switched off: logged once
+        CHECK_FALSE(fullApplyLogs(gate, off, true));
+    }
+
+    TEST_CASE("the full post-process apply always sends and records the outcome; Frame Generation logs only a change")
     {
         const std::string code = compactUpscaleManagerSource();
 
@@ -214,9 +259,31 @@ TEST_SUITE("StreamlineRequestGate")
         CHECK(applyFrameGen.find("dlssGRequestGate.record(request,") != std::string::npos);
         CHECK(applyFrameGen.find("appliedFrameGenSettings=settings;") != std::string::npos);
         CHECK(applyFrameGen.find("dlssGRequestGate.reset();") != std::string::npos);
-        CHECK(applyFrameGen.find("shouldSend(") == std::string::npos);
-        // Its INFO log is unchanged by VK-1808.
-        CHECK(applyFrameGen.find("vfLogInfo(\"DLSSFrameGeneration:") != std::string::npos);
+        CHECK(applyFrameGen.find("frameGenActive=ok&&settings.enabled;") != std::string::npos);
+
+        // VK-1811: asked before the send, recorded after it, and logged only when that allows it. The send itself
+        // is never skipped: nothing returns between asking and sending.
+        const size_t ask = applyFrameGen.find("constboolchanged=dlssGRequestGate.shouldSend(request);");
+        const size_t send = applyFrameGen.find("slDLSSGSetOptions(");
+        const size_t record = applyFrameGen.find("if(dlssGRequestGate.record(request,ok)&&(changed||!ok))");
+        const size_t log = applyFrameGen.find("vfLogInfo(\"DLSSFrameGeneration:");
+        REQUIRE(ask != std::string::npos);
+        REQUIRE(send != std::string::npos);
+        REQUIRE(record != std::string::npos);
+        REQUIRE(log != std::string::npos);
+        CHECK(ask < send);
+        CHECK(send < record);
+        CHECK(record < log);
+        CHECK(countOccurrences(applyFrameGen, "shouldSend(") == 1);
+        CHECK(applyFrameGen.substr(ask, send - ask).find("return") == std::string::npos);
+
+        // The multiplier in the log is the clamped one that was sent.
+        CHECK(applyFrameGen.find("request.numFramesToGenerate+1") != std::string::npos);
+        CHECK(applyFrameGen.find("settings.numFramesToGenerate+1") == std::string::npos);
+
+        // The unsupported-GPU warning is written once, not on every apply.
+        CHECK(applyFrameGen.find("if(settings.enabled&&!frameGenUnsupportedLogged)") != std::string::npos);
+        CHECK(applyFrameGen.find("frameGenUnsupportedLogged=true;") != std::string::npos);
     }
 
     TEST_CASE("refreshSizeDependentOptions sends only what changed and switches nothing on or off")

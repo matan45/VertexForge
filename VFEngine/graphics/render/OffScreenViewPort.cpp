@@ -98,6 +98,10 @@ namespace render
         // has been waited — move the pixels to the CPU before the slot is reused.
         viewportReadback.onFenceWaited(currentFrame);
 
+        // VK-1813: the culling counters the main view copied in this slot are complete too.
+        if (renderPassHandler)
+            renderPassHandler->onCullingStatsFenceWaited(currentFrame);
+
         // VK-1531: run the adaptive dynamic-resolution controller here — after this frame-in-flight
         // slot's fence is signaled (so its GPU work is done and recreate()'s waitIdle is safe) and
         // BEFORE any command recording below. A scale step reallocates the offscreen targets in

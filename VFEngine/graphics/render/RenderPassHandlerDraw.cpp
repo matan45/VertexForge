@@ -907,6 +907,11 @@ namespace render
             recordInlineScenePassGraphManaged(commandBuffer, imageIndex, iblDescriptorSet,
                                               debugRendererPtr, hasCustomShaderMeshes, wboitActive);
 
+        // VK-1813: every main-view write to the culling counters is recorded by now (the opaque meshlet stats, the
+        // terrain stats and the batch draw counts; transparent and WBOIT draws use their own buffers). Copy them
+        // for Debug > Culling Stats, read once this frame slot's fence has been waited.
+        gpuDrivenRenderer->recordCullingStatsReadback(commandBuffer, imageIndex);
+
         // VK-1480: one aux scope spanning both feedback copies (skipped when neither VT
         // path is active this frame).
         const bool vtFeedbackActive = gpuDrivenRenderer->isTerrainRVTActive() || gpuDrivenRenderer->isSVTActive();

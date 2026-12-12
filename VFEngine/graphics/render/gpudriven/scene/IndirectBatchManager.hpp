@@ -152,8 +152,6 @@ namespace render::gpudriven {
             return batchCount * shaderGroupCount * commandsPerSection * sizeof(PerDrawData);
         }
 
-        GPUDrivenStats readBackAggregatedStats();
-        
         static vk::DeviceSize calculateRequiredMemory(uint32_t batchCount,
                                                        uint32_t commandsPerBatch,
                                                        uint32_t shaderGroupCount);
@@ -161,7 +159,6 @@ namespace render::gpudriven {
     private:
         bool createBuffers();
         void destroyBuffers();
-        std::vector<BatchDrawStats> readBackAllStats();
     };
 
 }

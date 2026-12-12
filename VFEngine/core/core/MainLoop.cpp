@@ -72,6 +72,12 @@ namespace core {
 
 			mainWindow->pollEvents();
 
+			// VK-1812: a swapchain the render thread found out of date (or suboptimal at a stale size) is
+			// recreated here, through the regular resize path: main thread, render thread idle since
+			// beginFrame(), no frame task running yet. A window resize reported by this poll is left to the
+			// WindowState task, which resizes through the same path.
+			renderController->recreateSwapchainIfStale(mainWindow->isWindowResized());
+
 			engineTime::Timer::update();
 
 			// The frame callback orchestrates the entire frame pipeline

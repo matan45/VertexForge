@@ -94,8 +94,9 @@ TEST_SUITE("TerrainStatsReset")
     TEST_CASE("TerrainMeshShaderPipeline::resetStats clears the counters only, fenced on both sides")
     {
         const std::string code = compactSource(gpuDrivenDir() / "terrain" / "TerrainMeshShaderPipelineDispatch.cpp");
+        // Up to the next member definition, or the end of the file (VK-1813 removed readStats, which followed).
         const std::string body = bodyOf(code, "voidTerrainMeshShaderPipeline::resetStats(vk::CommandBuffercmd)",
-                                        "TerrainMeshShaderPipeline::readStats()");
+                                        "TerrainMeshShaderPipeline::");
 
         // Up to the heartbeat, never the whole buffer.
         CHECK(body.find("constexprvk::DeviceSizekCounterBytes=offsetof(TerrainCullingStats,mainViewHeartbeat);")
@@ -120,7 +121,7 @@ TEST_SUITE("TerrainStatsReset")
     {
         const std::string code = compactSource(gpuDrivenDir() / "scene" / "MeshShaderPipeline.cpp");
         const std::string body = bodyOf(code, "voidMeshShaderPipeline::resetStats(vk::CommandBuffercmd)",
-                                        "MeshShaderPipeline::readStats()");
+                                        "MeshShaderPipeline::");
 
         checkClearIsFencedOnBothSides(body);
         CHECK(body.find("beforeClear.srcAccessMask=vk::AccessFlagBits::eShaderWrite;") != std::string::npos);

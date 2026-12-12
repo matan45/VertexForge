@@ -2,6 +2,7 @@
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
 #include "GraphicsConstants.hpp"
+#include "SwapchainRecreatePolicy.hpp"
 #include <memory>
 #include <vector>
 #include <functional>
@@ -63,6 +64,15 @@ namespace core {
 		inline static std::atomic<bool> skipNextImguiRender{false};
 		inline static DeferredDeletionQueue* globalDeletionQueue;
 
+		// VK-1812: the worst acquire/present result since the main thread last took it. Raised on the render
+		// thread, taken on the main thread (RenderController::recreateSwapchainIfStale), which recreates the
+		// swapchain through its regular resize path. The render thread never recreates anything itself.
+		std::atomic<SwapchainStatus> pendingSwapchainStatus{ SwapchainStatus::Ok };
+		// A failed acquire other than out-of-date/suboptimal was logged (render thread only).
+		bool acquireFailureLogged = false;
+
+		void raiseSwapchainStatus(SwapchainStatus status);
+
 		void drawPresentClear(const vk::CommandBuffer& commandBuffer, uint32_t imageIdx) const;
 
 	public:
@@ -74,6 +84,10 @@ namespace core {
 		void render(const std::function<void()>& preRenderCallback = {});
 
 		void recreate(uint32_t width, uint32_t height);
+
+		/// VK-1812: returns the worst swapchain status reported since the last call and clears it.
+		/// Main thread, while the render thread is idle.
+		SwapchainStatus takeSwapchainStatus();
 
 		static uint32_t getImageIndex() { return imageIndex.load(std::memory_order_acquire); }
 		static DeferredDeletionQueue* getGlobalDeletionQueue() { return globalDeletionQueue; }

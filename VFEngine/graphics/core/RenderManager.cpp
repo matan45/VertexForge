@@ -88,7 +88,23 @@ namespace core {
 		);
 
 		if (result == vk::Result::eErrorOutOfDateKHR) {
-			recreate(window->getHeight(), window->getWidth());
+			// VK-1812: the main thread recreates the swapchain at the top of the next frame
+			// (RenderController::recreateSwapchainIfStale, through the regular resize path). Nothing was
+			// acquired or signalled and the fence is not reset yet, so skipping this frame is safe.
+			raiseSwapchainStatus(SwapchainStatus::OutOfDate);
+			return;
+		}
+		if (result == vk::Result::eSuboptimalKHR) {
+			// The image is acquired and its semaphore will signal: render and present it, recreate afterwards.
+			raiseSwapchainStatus(SwapchainStatus::Suboptimal);
+		}
+		else if (result != vk::Result::eSuccess) {
+			// Surface or device lost: nothing will signal imageAvailableSemaphores, so a submit waiting on it
+			// would hang the queue. Skip the frame; the fence is not reset yet.
+			if (!acquireFailureLogged) {
+				vfLogError("failed to acquire a swapchain image: {}", vk::to_string(result));
+				acquireFailureLogged = true;
+			}
 			return;
 		}
 
@@ -378,9 +394,27 @@ namespace core {
 			result = device.getPresentQueue().presentKHR(&presentInfo);
 		}
 
-		if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
-			recreate(window->getHeight(), window->getWidth());
+		// VK-1812: only reported here; the main thread recreates at the top of the next frame.
+		if (result == vk::Result::eErrorOutOfDateKHR) {
+			raiseSwapchainStatus(SwapchainStatus::OutOfDate);
 		}
+		else if (result == vk::Result::eSuboptimalKHR) {
+			raiseSwapchainStatus(SwapchainStatus::Suboptimal);
+		}
+	}
+
+	void RenderManager::raiseSwapchainStatus(SwapchainStatus status)
+	{
+		SwapchainStatus current = pendingSwapchainStatus.load(std::memory_order_relaxed);
+		while (worse(current, status) != current &&
+		       !pendingSwapchainStatus.compare_exchange_weak(current, status, std::memory_order_relaxed))
+		{
+		}
+	}
+
+	SwapchainStatus RenderManager::takeSwapchainStatus()
+	{
+		return pendingSwapchainStatus.exchange(SwapchainStatus::Ok, std::memory_order_relaxed);
 	}
 
 }

@@ -9,6 +9,7 @@
 #include "../render/gpudriven/GPUDrivenRenderer.hpp"
 #include "../render/shadow/ShadowSystem.hpp"
 #include "../render/upscaling/UpscaleManager.hpp"
+#include "../render/upscaling/FrameGenDecision.hpp"
 #include "../render/postprocess/PostProcessPipeline.hpp"
 #include "../render/volumetric/VolumetricFogComposite.hpp"
 #include "offscreen/CullingStatsCollector.hpp"
@@ -290,10 +291,14 @@ namespace controllers
                 }
             }
 
-            // Apply Frame Generation settings (requires DLSS SR)
+            // Frame Generation runs only on top of DLSS SR. VK-1810: it is switched off whenever DLSS SR is not
+            // active, not only when its own checkbox is cleared, and comes back when DLSS SR does.
             bool dlssSRActive = upscaleManager->isActive() &&
                                 upscaleManager->getActiveMode() == postprocess::UpscaleMode::DLSS;
-            if (settings.frameGen.enabled && dlssSRActive)
+            switch (render::upscaling::frameGenActionFor(settings.frameGen.enabled, dlssSRActive,
+                                                          upscaleManager->isFrameGenActive()))
+            {
+            case render::upscaling::FrameGenAction::Apply:
             {
                 auto dispExtent = swapChain.getDisplayExtent();
                 auto renRes = upscaleManager->getResolutionManager().getRenderResolution();
@@ -301,29 +306,30 @@ namespace controllers
                     swapChain.getImageCount(),
                     dispExtent.width, dispExtent.height,
                     renRes.width, renRes.height);
+                break;
             }
-            else if (!settings.frameGen.enabled && upscaleManager->isFrameGenActive())
-            {
-                postprocess::FrameGenSettings offSettings{};
-                upscaleManager->applyFrameGenSettings(offSettings, 0, 0, 0, 0, 0);
+            case render::upscaling::FrameGenAction::SwitchOff:
+                upscaleManager->applyFrameGenSettings(postprocess::FrameGenSettings{}, 0, 0, 0, 0, 0);
+                break;
+            case render::upscaling::FrameGenAction::Keep:
+                break;
             }
 
-            // Reflex. DLSS Frame Generation REQUIRES Reflex, so force it On when Frame Gen
-            // ended up active even if the user left Reflex off. Otherwise honor the user's
-            // standalone Reflex setting. applyReflexSettings is a no-op when unsupported.
-            postprocess::ReflexSettings effectiveReflex = settings.reflex;
-            if (upscaleManager->isFrameGenActive() && !effectiveReflex.enabled)
-            {
-                effectiveReflex.enabled = true;
-                effectiveReflex.mode = postprocess::ReflexMode::On;
-            }
-            if (settings.frameGen.enabled && !upscaleManager->isFrameGenActive()
-                && !upscaleManager->isReflexSupported())
+            // Reflex. DLSS Frame Generation REQUIRES Reflex, so it is forced On while Frame Gen is
+            // active even if the user left Reflex off. Otherwise the user's standalone Reflex setting
+            // applies. applyReflexSettings is a no-op when unsupported. VK-1810: the warning below is
+            // written once per episode, not on every full apply.
+            const bool frameGenBlockedByReflex = settings.frameGen.enabled && dlssSRActive
+                                                 && !upscaleManager->isFrameGenActive()
+                                                 && !upscaleManager->isReflexSupported();
+            if (frameGenBlockedByReflex && !frameGenReflexWarningLogged)
             {
                 vfLogWarning("Frame Generation requested but Reflex is unavailable on this "
                              "adapter; Frame Generation will not be enabled.");
             }
-            upscaleManager->applyReflexSettings(effectiveReflex);
+            frameGenReflexWarningLogged = frameGenBlockedByReflex;
+            upscaleManager->applyReflexSettings(
+                render::upscaling::effectiveReflexFor(settings.reflex, upscaleManager->isFrameGenActive()));
         }
 
         // VK-1655: jitter follows the upscaler that actually runs (DLSS needs temporal jitter) rather than the

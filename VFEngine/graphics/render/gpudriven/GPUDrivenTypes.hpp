@@ -309,6 +309,19 @@ namespace render::gpudriven
     static_assert(offsetof(TerrainAntiTilingGPUData, rescaleStrength) == 16);
     static_assert(offsetof(TerrainAntiTilingGPUData, rescaleWidthLog2) == 28);
 
+    // Counters task_gpudriven.glsl adds to (set 3 binding 3, CullingStatsBuffer); cleared every main-view frame
+    // (MeshShaderPipeline::resetStats, VK-1809). Lives here, beside TerrainCullingStats, so the CPU-only Tests
+    // project sees the type the culling stats readback copies (VK-1813).
+    struct MeshletCullingStats
+    {
+        uint32_t totalMeshlets;
+        uint32_t culledByFrustum;
+        uint32_t culledByBackface;
+        uint32_t visibleMeshlets;
+        uint32_t culledByOcclusion;
+    };
+    static_assert(sizeof(MeshletCullingStats) == 20);
+
     struct alignas(16) TerrainCullingStats
     {
         uint32_t totalTiles;
