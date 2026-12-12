@@ -26,7 +26,13 @@ namespace handlers
     {
         frameTaskGraph = std::make_unique<services::FrameTaskGraph>();
 
-        frameTaskGraph->addTask("Scene", [this]() {
+        // VK-1820: NOT a graph task. A scene load, clear, Play->Stop restore or additive load creates and
+        // destroys entities and EnTT pools; as a root task it ran beside Plugins, AssetLifecycle, WorldSector,
+        // Input, WindowState and Destruction, and RTSGameplay's fog view creating its pool in the same frame
+        // as the startup load corrupted the registry's pool map. The exclusive stage runs first inside
+        // execute(), on the main thread (after the MCP drain), before any task starts. Never name it in an
+        // addDependency.
+        frameTaskGraph->addExclusiveStage("Scene", [this]() {
             if (sceneService) sceneService->update();
         });
 
@@ -268,10 +274,8 @@ namespace handlers
             }
         });
 
-        frameTaskGraph->addDependency("Weather", "Scene");
         frameTaskGraph->addDependency("Ocean", "Weather");
         frameTaskGraph->addDependency("SunSync", "Weather");
-        frameTaskGraph->addDependency("PhysicsKick", "Scene");
         frameTaskGraph->addDependency("PhysicsKick", "Input");
         frameTaskGraph->addDependency("PhysicsKick", "WindowState");
         frameTaskGraph->addDependency("PhysicsSync", "PhysicsKick");

@@ -148,6 +148,9 @@ namespace handlers
                 mcpHost->drain();
             }
 
+            // VK-1820: execute() first runs the exclusive "Scene" stage (scene loads, clears, Play->Stop
+            // restores) inline on this thread, still with no task in flight and the render thread idle,
+            // so a load queued by the drain above runs this frame; only then does it start the tasks.
             frameTaskGraph->execute();
 
             // Phase 4c: execute() blocks until every task (including the worker that
@@ -164,8 +167,8 @@ namespace handlers
                 events::EventDispatcher::instance().execute(stopCmd);
             }
 
-            // VK-1682: also here, after execute(): the startup scene loads inside this frame's Scene
-            // task, so by now it has finished (or failed) and no task touches the watch.
+            // VK-1682: also here, after execute(): the startup scene loads inside this frame's exclusive
+            // Scene stage, so by now it has finished (or failed) and no task touches the watch.
             pollStartupWatch();
         });
 

@@ -597,7 +597,12 @@ namespace {
 
         // Runtime is always in play mode - all tasks are unconditional
 
-        frameTaskGraph->addTask("Scene", [this]() {
+        // VK-1820: NOT a graph task (see the editor's note in EditorFrameTaskGraph). The incremental load
+        // creates entities and EnTT pools every loading frame, which raced Plugins, AssetLifecycle,
+        // WorldSector, Input and WindowState as a root task. The exclusive stage runs first inside execute(),
+        // on the main thread, before any task starts; Scripts still runs after it. Never name it in an
+        // addDependency.
+        frameTaskGraph->addExclusiveStage("Scene", [this]() {
             if (sceneService) sceneService->update();
         });
 
@@ -757,10 +762,8 @@ namespace {
         });
 
         // Dependencies
-        frameTaskGraph->addDependency("Weather", "Scene");
         frameTaskGraph->addDependency("Ocean", "Weather");
         frameTaskGraph->addDependency("SunSync", "Weather");
-        frameTaskGraph->addDependency("PhysicsKick", "Scene");
         frameTaskGraph->addDependency("PhysicsKick", "Input");
         frameTaskGraph->addDependency("PhysicsKick", "WindowState");
         frameTaskGraph->addDependency("PhysicsSync", "PhysicsKick");

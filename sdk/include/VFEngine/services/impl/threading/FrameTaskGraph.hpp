@@ -35,6 +35,13 @@ namespace services {
 		// Declare dependency: dependent runs after dependency
 		void addDependency(const std::string& dependent, const std::string& dependency);
 
+		// VK-1820: work that must never overlap any task of the graph (a scene load creates and destroys
+		// entities and EnTT pools, and EnTT has no locking). execute() runs every stage inline on its
+		// calling thread (the main thread: TaskGraph::execute is main-thread-only), in registration order,
+		// before it starts any task of the graph. A stage is not part of the DAG: name it in no dependency.
+		// The profile records it as a thread-0 entry under its name.
+		void addExclusiveStage(const std::string& name, std::function<void()> fn);
+
 		// Build the graph from the registered tasks and dependencies.
 		// Must be called after all addTask/addDependency calls.
 		bool compile();
@@ -56,6 +63,10 @@ namespace services {
 	private:
 		std::vector<FrameTask> tasks;
 		std::vector<FrameTaskDependency> dependencies;
+		std::vector<FrameTask> exclusiveStages;
+
+		// Scratch for a profiled frame: the stages' entries, then the graph's.
+		std::vector<threading::TaskProfileEntry> frameProfile;
 
 		std::unique_ptr<threading::TaskGraph> graph;
 		threading::FrameProfileSnapshot latestProfile;

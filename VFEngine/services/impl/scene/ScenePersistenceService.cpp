@@ -34,8 +34,10 @@
 #include "atmosphere/SunEntitySync.hpp"
 #include "launch/ProjectPathRules.hpp"
 #include "launch/Utf8Path.hpp"
+#include "threading/JobSystem.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <fstream>
 #include <filesystem>
@@ -748,6 +750,24 @@ namespace services
 
     void ScenePersistenceService::update()
     {
+#if defined(DEBUG) || defined(VF_DEVELOPMENT)
+        // VK-1820: main-thread-only. A load, clear, Play->Stop restore or incremental step creates and
+        // destroys entities and EnTT pools, and EnTT has no locking. Both hosts call this from
+        // FrameTaskGraph's exclusive "Scene" stage: the main thread, before any frame task starts. This
+        // catches a caller that moves it back onto a worker. isMainThread() is true while the JobSystem is
+        // not initialised (Tests.exe). Logged once.
+        {
+            static std::atomic<bool> offThreadReported{false};
+            if (!threading::JobSystem::instance().isMainThread() &&
+                !offThreadReported.exchange(true, std::memory_order_relaxed))
+            {
+                vfLogError("[ScenePersistence] update() ran OFF the main thread. It must run in the frame "
+                           "graph's exclusive 'Scene' stage (FrameTaskGraph::addExclusiveStage), never as a "
+                           "task: entity and EnTT pool changes here race every other frame task.");
+            }
+        }
+#endif
+
         // Drive an in-progress incremental load before anything else; only one
         // scene load runs at a time, so hold off other work until it finishes.
         if (incrementalActive)
