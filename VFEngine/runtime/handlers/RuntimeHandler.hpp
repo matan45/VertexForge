@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <filesystem>
 #include <memory>
 
@@ -125,6 +126,13 @@ namespace handlers {
         // baked settings, so the player's choice wins and survives scene transitions.
         events::SubscriptionToken sceneLoadedSubscription;
 
+        // VK-1834: App::quit(code) from a script. The RequestAppQuitCommand handler (on the frame-task worker that runs
+        // the script) only records it; the frame callback closes the window once the frame has finished, and main()
+        // returns exitCode.
+        std::atomic<bool> appQuitRequested{false};
+        std::atomic<int> appQuitExitCode{0};
+        int exitCode = 0;
+
     public:
         explicit RuntimeHandler(std::filesystem::path gameStateRoot);
         ~RuntimeHandler();
@@ -136,6 +144,9 @@ namespace handlers {
         void run() const;
         void cleanUp();
         bool loadProject(const std::string& projectPath);
+
+        // VK-1834: the code a script passed to App::quit (0 when the game was closed any other way).
+        int getExitCode() const { return exitCode; }
 
     private:
         void initializeServices();

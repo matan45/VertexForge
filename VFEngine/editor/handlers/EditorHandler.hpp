@@ -243,6 +243,12 @@ namespace handlers {
 		// route to the crash handler.
 		std::atomic<bool> playFatalErrorRequested{false};
 
+		// VK-1834: set by the RequestAppQuitCommand handler when a script calls App::quit(code) (the native runs on a
+		// frame-task worker). The frame callback stops Play mode at the top of the next frame; the editor never exits,
+		// the code is only logged.
+		std::atomic<bool> appQuitRequested{false};
+		std::atomic<int> appQuitExitCode{0};
+
 		// VK-1682: handed to the ProjectServiceImpl in initializeServices(); moves the editor lock.
 		services::ProjectServiceImpl::OpenGuard projectOpenGuard;
 		// VK-1682: armed by watchStartup(), polled after each frame's task graph, then cleared.

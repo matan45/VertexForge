@@ -159,6 +159,15 @@ namespace {
 
         bootstrap->setFrameCallback([this]() {
             frameTaskGraph->execute();
+
+            // VK-1834: a script called App::quit(code) during this frame. The frame has finished; close the window
+            // (the main loop ends after this iteration) and keep the code for main() to return.
+            if (appQuitRequested.exchange(false, std::memory_order_acquire)) {
+                exitCode = appQuitExitCode.load(std::memory_order_relaxed);
+                vfLogInfo("[App] A script called App::quit({}): closing the game", exitCode);
+                events::application::CloseCommand closeCmd;
+                events::EventDispatcher::instance().execute(closeCmd);
+            }
         });
         
         setupEventSubscriptions();
@@ -570,6 +579,14 @@ namespace {
             [](const events::scene::SceneLoadedNotification&) {
                 applyPersistedGraphicsOverride();
             });
+
+        // VK-1834: App::quit from a script. Runs on the frame-task worker that runs the script: record only; the
+        // frame callback closes the game once the frame has finished.
+        dispatcher.registerCommandHandler<events::application::RequestAppQuitCommand>(
+            [this](const events::application::RequestAppQuitCommand& cmd) {
+                appQuitExitCode.store(cmd.exitCode, std::memory_order_relaxed);
+                appQuitRequested.store(true, std::memory_order_release);
+            });
     }
 
     void RuntimeHandler::cleanupEventSubscriptions()
@@ -590,6 +607,8 @@ namespace {
             dispatcher.unsubscribe(sceneLoadedSubscription);
             sceneLoadedSubscription = {};
         }
+
+        dispatcher.unregisterCommandHandler<events::application::RequestAppQuitCommand>();
     }
 
     void RuntimeHandler::buildFrameTaskGraph()

@@ -14,6 +14,16 @@ namespace events::application {
         std::string_view getName() const override { return "ApplicationClose"; }
     };
 
+    // VK-1834: a script called App::quit(exitCode) (native _native_app_quit). The native runs on a frame-task worker,
+    // so the host only records the request here and acts once the frame has finished, on the main thread: the editor
+    // stops Play mode (it never exits; the code is only logged), the Runtime closes the window and main() returns
+    // exitCode.
+    struct RequestAppQuitCommand : ICommand<> {
+        int exitCode = 0;
+
+        std::string_view getName() const override { return "RequestAppQuit"; }
+    };
+
     // ============================================
     // QUERIES - Window state reads
     // ============================================

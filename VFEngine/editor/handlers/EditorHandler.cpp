@@ -148,6 +148,21 @@ namespace handlers
                 events::EventDispatcher::instance().execute(stopCmd);
             }
 
+            // VK-1834: a script's App::quit(code) during the previous frame stops Play mode here, at the same safe
+            // point. The editor never exits; the code is only logged.
+            if (appQuitRequested.exchange(false, std::memory_order_acquire))
+            {
+                const int exitCode = appQuitExitCode.load(std::memory_order_relaxed);
+                if (editorModeService && editorModeService->isPlayMode())
+                {
+                    vfLogInfo("[App] A script called App::quit({}): stopping Play mode (the editor does not exit)",
+                              exitCode);
+                    events::editor::SetEditorModeCommand stopCmd;
+                    stopCmd.mode = services::EditorMode::Edit;
+                    events::EventDispatcher::instance().execute(stopCmd);
+                }
+            }
+
             // VK-1650 / VK-1653: MCP tool calls run FIRST, on the main thread, with no graph
             // task in flight AND the render thread idle. MainLoop::run called
             // renderController->beginFrame() before this callback, which waits for the
@@ -516,6 +531,15 @@ namespace handlers
             {
                 bootstrap->applyDisplaySettings(n.presentMode, n.msaa);
             });
+
+        // VK-1834: App::quit from a script. Runs on the frame-task worker that runs the script: record only; the
+        // frame callback applies it at the top of the next frame.
+        dispatcher.registerCommandHandler<events::application::RequestAppQuitCommand>(
+            [this](const events::application::RequestAppQuitCommand& cmd)
+            {
+                appQuitExitCode.store(cmd.exitCode, std::memory_order_relaxed);
+                appQuitRequested.store(true, std::memory_order_release);
+            });
     }
 
     void EditorHandler::cleanupEventSubscriptions()
@@ -536,5 +560,7 @@ namespace handlers
             dispatcher.unsubscribe(displaySettingsSubscription);
             displaySettingsSubscription = {};
         }
+
+        dispatcher.unregisterCommandHandler<events::application::RequestAppQuitCommand>();
     }
 }
