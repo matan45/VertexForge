@@ -36,8 +36,8 @@ namespace controllers
         animation::RuntimeAnimatorSystem::instance().initialize();
 
         // Handlers only enqueue: publishers can be worker threads (MeshDataChanged from the
-        // Scripts task) or run after the frame graph (a fatal-script Stop). RuntimeAnimatorSystem
-        // applies the requests on the main thread in prepareMeshes.
+        // Scripts task). RuntimeAnimatorSystem applies the requests on the main thread in
+        // prepareMeshes.
         auto& dispatcher = events::EventDispatcher::instance();
         forwarders.emplace_back(dispatcher.subscribe<events::resource::AssetSavedNotification>(
             [](const events::resource::AssetSavedNotification& notification)

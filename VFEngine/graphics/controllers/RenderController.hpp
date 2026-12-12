@@ -46,7 +46,7 @@ namespace controllers
         /// VK-1812: main thread, after beginFrame() (render thread idle) and before the frame's tasks. When the
         /// render thread reported the swapchain out of date, or suboptimal at a size the surface no longer has,
         /// recreates it through reSize(). Does nothing when a window resize is already pending this frame
-        /// (resizeEventPending): the WindowState task resizes through the same path.
+        /// (resizeEventPending): the WindowState exclusive stage resizes through the same path.
         void recreateSwapchainIfStale(bool resizeEventPending);
 
         /// In single-threaded mode: renders immediately.

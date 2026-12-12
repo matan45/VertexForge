@@ -7,6 +7,7 @@
 #include "../controllers/imguiHandler/ImguiWindowHandler.hpp"
 #include "resource/ResourceManager.hpp"
 #include "scene/LevelHandler.hpp"
+#include "scene/ComponentPoolAudit.hpp"
 #include "threading/JobSystem.hpp"
 #include "../../graphics/render/upscaling/UpscaleManager.hpp"
 
@@ -61,6 +62,11 @@ namespace core {
 			// while the GPU is still using them.
 			renderController->beginFrame();
 
+			// VK-1825 (Debug/Development): the first point where the render thread is idle and no frame task runs,
+			// before pollEvents and the frame callback. Logs each EnTT pool created since the previous frame's tasks
+			// started (by a task, the render thread or main-thread work after execute()).
+			scene::poolAudit::reportPoolsCreatedSinceArm();
+
 			// NVIDIA Reflex: mint this frame's token, mark input/latency ping, then sleep
 			// as early as possible to reduce render/input latency. No-ops when Reflex inactive.
 			auto* reflex = render::upscaling::UpscaleManager::getMutableInstance();
@@ -75,7 +81,7 @@ namespace core {
 			// VK-1812: a swapchain the render thread found out of date (or suboptimal at a stale size) is
 			// recreated here, through the regular resize path: main thread, render thread idle since
 			// beginFrame(), no frame task running yet. A window resize reported by this poll is left to the
-			// WindowState task, which resizes through the same path.
+			// WindowState exclusive stage, which resizes through the same path.
 			renderController->recreateSwapchainIfStale(mainWindow->isWindowResized());
 
 			engineTime::Timer::update();

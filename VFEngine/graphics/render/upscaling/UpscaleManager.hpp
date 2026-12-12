@@ -235,6 +235,9 @@ namespace render::upscaling
 
         bool reflexSupported = false;
         bool reflexActive = false;
+        // VK-1827: copied from core::Device::validationWrapsHandles() in setVulkanDevice. True only when the
+        // validation layer still wraps handles; queryFeatureSupport then turns Reflex and DLSS-G off.
+        bool validationWrapsHandles = false;
         ::postprocess::ReflexMode activeReflexMode = ::postprocess::ReflexMode::Off;
         // VK-1804: applyReflexSettings runs at the end of every full post-process apply. The gate
         // lets only a request that differs from the one Streamline last accepted reach

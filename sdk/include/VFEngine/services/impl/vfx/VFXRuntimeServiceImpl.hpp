@@ -39,9 +39,10 @@ namespace services
 
         // VK-1657 — set by Play->Edit, consumed by purgeTransientIfPending() or, when Play starts
         // again before that ran, by the Edit->Play handler (a purge must never be skipped into the next
-        // Play session). Never acted on in the Play->Edit notification: a fatal-script Stop publishes
-        // it while the render thread is busy. Edit->Play is only dispatched from the MCP drain or the
-        // toolbar, with the render thread idle.
+        // Play session). Never acted on in the Play->Edit notification, so transient instances are
+        // destroyed in one place (a fatal-script Stop used to publish it while the render thread was
+        // busy; it now runs at the top of the next frame callback). Edit->Play is only dispatched from
+        // the MCP drain or the toolbar, with the render thread idle.
         std::atomic<bool> purgePending{false};
 
         void updateSocketAttachments();

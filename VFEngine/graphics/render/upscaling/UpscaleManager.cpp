@@ -252,6 +252,7 @@ namespace render::upscaling
 
         deviceSet = true;
         instance = this;
+        validationWrapsHandles = device.validationWrapsHandles();
         queryFeatureSupport();
 
         vfLogInfo("Streamline Vulkan device set. DLSS={}",
@@ -308,6 +309,18 @@ namespace render::upscaling
         reflexSupported = (reflexResult == sl::Result::eOk);
         vfLogInfo("Streamline Reflex support query: {} ({})",
                   slResultToString(reflexResult), static_cast<int>(reflexResult));
+
+        // VK-1827: Reflex (and DLSS-G, which needs Reflex and paces frames through the same low-latency path)
+        // reaches the driver below the validation layer (NvLowLatencyVk -> NVAPI). With the layer's handle wrapping
+        // still on, the driver dereferences the layer's wrapped handles and crashes on the first Reflex sleep.
+        // core::Device turns the wrapping off; when it could not, both features stay off.
+        if (validationWrapsHandles && (reflexSupported || dlssGSupported))
+        {
+            reflexSupported = false;
+            dlssGSupported = false;
+            vfLogError("Streamline: Reflex and DLSS Frame Generation are disabled because the Vulkan validation "
+                       "layer still wraps handles, which NVIDIA's low-latency driver path cannot use (VK-1827)");
+        }
 
         // DLSS-D (Ray Reconstruction). Unlike DLSS SR / Frame Gen this does NOT fall back when
         // NGX lacks a valid application identity — the projectId set in initStreamline() is what

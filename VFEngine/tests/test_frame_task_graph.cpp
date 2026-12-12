@@ -3,6 +3,7 @@
 #include "test_repo_scan_helpers.hpp" // pulls in <windows.h>: no std::min / std::max here
 
 #include <impl/threading/FrameTaskGraph.hpp>
+#include <print/Log.hpp>
 #include <threading/JobSystem.hpp>
 #include <threading/TaskProfiler.hpp>
 
@@ -11,8 +12,10 @@
 #include <cctype>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,10 +27,45 @@
 // startup. The scene update is now FrameTaskGraph's exclusive "Scene" stage: execute() runs it inline on the main
 // thread before it starts any task. These checks pin that contract on FrameTaskGraph itself, and pin as source text
 // that both hosts (Editor and Runtime, which need Vulkan and a window) register Scene as that stage.
+//
+// VK-1822..1826: every task now states its RegistryAccess, and compile() refuses (logs, returns false, builds nothing)
+// a graph where a Structural task is unordered with another task touching the registry, a duplicate task name, or an
+// unknown dependency name (the pure check itself is pinned in test_frame_task_plan.cpp). WindowState, WorldSector and
+// AssetLifecycle became exclusive stages too, the Render task is the graph's render handoff, and the editor applies a
+// script-fatal Stop at the top of the frame callback.
 
 namespace
 {
     namespace fs = std::filesystem;
+
+    using services::RegistryAccess;
+
+    // Counts the log messages written since construction (every vfLog* call appends to the console buffer; errors
+    // in every configuration, warnings only while engine logs are enabled).
+    class LogWatch
+    {
+    public:
+        LogWatch()
+        {
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            firstNewSequence = util::logSequenceCounter.load();
+        }
+
+        size_t count(const std::string& needle) const
+        {
+            size_t found = 0;
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            for (const auto& entry : util::imguiConsoleBuffer)
+            {
+                if (entry.sequenceNumber >= firstNewSequence && entry.message.find(needle) != std::string::npos)
+                    ++found;
+            }
+            return found;
+        }
+
+    private:
+        uint64_t firstNewSequence = 0;
+    };
 
     // Brings the process-wide JobSystem up for one test case only (as test_jobsystem.cpp does): other test files
     // expect it uninitialised, so that submit() runs inline.
@@ -114,10 +152,10 @@ TEST_SUITE("FrameTaskGraph")
             probe.stageRuns.fetch_add(1);
             probe.inStage.store(false);
         });
-        graph.addTask("Root", [&probe, &root]() { observe(probe, root); });
-        graph.addTask("Pinned", [&probe, &pinned]() { observe(probe, pinned); },
+        graph.addTask("Root", RegistryAccess::None, [&probe, &root]() { observe(probe, root); });
+        graph.addTask("Pinned", RegistryAccess::None, [&probe, &pinned]() { observe(probe, pinned); },
                       threading::JobPriority::NORMAL, /*mainThread=*/true);
-        graph.addTask("Dependent", [&probe, &dependent]() { observe(probe, dependent); });
+        graph.addTask("Dependent", RegistryAccess::None, [&probe, &dependent]() { observe(probe, dependent); });
         graph.addDependency("Dependent", "Root");
         REQUIRE(graph.compile());
 
@@ -145,8 +183,8 @@ TEST_SUITE("FrameTaskGraph")
 
         services::FrameTaskGraph graph;
         graph.addExclusiveStage("Scene", []() { std::this_thread::sleep_for(std::chrono::milliseconds(1)); });
-        graph.addTask("A", []() {});
-        graph.addTask("B", []() {}, threading::JobPriority::NORMAL, /*mainThread=*/true);
+        graph.addTask("A", RegistryAccess::None, []() {});
+        graph.addTask("B", RegistryAccess::None, []() {}, threading::JobPriority::NORMAL, /*mainThread=*/true);
         graph.addDependency("B", "A");
         REQUIRE(graph.compile());
         graph.execute();
@@ -192,7 +230,7 @@ TEST_SUITE("FrameTaskGraph")
             int taskRuns = 0;
             services::FrameTaskGraph graph;
             graph.addExclusiveStage("Scene", [&stageRuns]() { ++stageRuns; });
-            graph.addTask("Scene", [&taskRuns]() { ++taskRuns; });
+            graph.addTask("Scene", RegistryAccess::None, [&taskRuns]() { ++taskRuns; });
             CHECK_FALSE(graph.compile());
             graph.execute(); // no compiled graph: execute() runs nothing, the stage included
             CHECK(stageRuns == 0);
@@ -204,7 +242,7 @@ TEST_SUITE("FrameTaskGraph")
             services::FrameTaskGraph graph;
             graph.addExclusiveStage("Scene", []() {});
             graph.addExclusiveStage("Scene", []() {});
-            graph.addTask("A", []() {});
+            graph.addTask("A", RegistryAccess::None, []() {});
             CHECK_FALSE(graph.compile());
         }
     }
@@ -219,7 +257,7 @@ TEST_SUITE("FrameTaskGraph")
 
         services::FrameTaskGraph graph;
         graph.addExclusiveStage("Scene", [&]() { stageTicket.store(ticket.fetch_add(1)); });
-        graph.addTask("A", [&]() { taskTicket.store(ticket.fetch_add(1)); });
+        graph.addTask("A", RegistryAccess::None, [&]() { taskTicket.store(ticket.fetch_add(1)); });
         graph.addDependency("A", "Scene");
         REQUIRE(graph.compile());
         graph.execute();
@@ -240,6 +278,147 @@ TEST_SUITE("FrameTaskGraph")
             CHECK(code.find("addTask(\"Scene\"") == std::string::npos);
             CHECK(code.find("addDependency(\"Scene\"") == std::string::npos);
             CHECK(code.find(",\"Scene\")") == std::string::npos);
+        }
+    }
+
+    TEST_CASE("VK-1822..1824: both hosts register WindowState, WorldSector and AssetLifecycle as stages, Render as "
+              "the handoff, and throw on a refused compile")
+    {
+        const std::string stages[] = {
+            "addExclusiveStage(\"WindowState\",[this](){if(windowStateService)windowStateService->update();});",
+            "addExclusiveStage(\"WorldSector\",[this](){if(worldSectorService)worldSectorService->update();});",
+            "addExclusiveStage(\"AssetLifecycle\",[this](){if(assetLifecycleService){floatdt=static_cast<float>"
+            "(engineTime::Timer::getDeltaTime());assetLifecycleService->update(dt);}});",
+        };
+        for (const char* file : {"VFEngine/editor/handlers/EditorFrameTaskGraph.cpp",
+                                 "VFEngine/runtime/handlers/RuntimeHandler.cpp"})
+        {
+            CAPTURE(file);
+            const std::string code = compactSource(file);
+            for (const std::string& stage : stages)
+            {
+                CAPTURE(stage);
+                CHECK(countOccurrences(code, stage) == 1);
+            }
+            for (const char* name : {"WindowState", "WorldSector", "AssetLifecycle"})
+            {
+                CAPTURE(name);
+                const std::string quoted = std::string("\"") + name + "\"";
+                CHECK(code.find("addTask(" + quoted) == std::string::npos);
+                CHECK(code.find("addDependency(" + quoted) == std::string::npos);
+                CHECK(code.find("," + quoted + ")") == std::string::npos);
+            }
+
+            CHECK(countOccurrences(code, "addRenderHandoff(\"Render\",") == 1);
+            CHECK(code.find("addTask(\"Render\"") == std::string::npos);
+            CHECK(countOccurrences(code, "if(!frameTaskGraph->compile()){throwstd::logic_error(") == 1);
+        }
+    }
+
+    TEST_CASE("the editor applies a script-fatal Stop at the top of the frame callback, before the MCP drain")
+    {
+        const std::string code = compactSource("VFEngine/editor/handlers/EditorHandler.cpp");
+        const std::string apply = "if(playFatalErrorRequested.exchange(false,std::memory_order_relaxed)";
+        CHECK(countOccurrences(code, apply) == 1);
+
+        const size_t callback = code.find("bootstrap->setFrameCallback([this](){");
+        const size_t applyAt = code.find(apply);
+        const size_t drainAt = code.find("mcpHost->drain();");
+        const size_t executeAt = code.find("frameTaskGraph->execute();");
+        REQUIRE(callback != std::string::npos);
+        REQUIRE(applyAt != std::string::npos);
+        REQUIRE(drainAt != std::string::npos);
+        REQUIRE(executeAt != std::string::npos);
+        CHECK(callback < applyAt);
+        CHECK(applyAt < drainAt);
+        CHECK(drainAt < executeAt);
+    }
+
+    TEST_CASE("compile(): a Structural task unordered with a task touching the registry is refused and logged, and "
+              "execute() then runs nothing")
+    {
+        int stageRuns = 0;
+        std::atomic<int> taskRuns{0};
+        LogWatch watch;
+
+        services::FrameTaskGraph graph;
+        graph.addExclusiveStage("Scene", [&stageRuns]() { ++stageRuns; });
+        graph.addTask("Spawner", RegistryAccess::Structural, [&taskRuns]() { taskRuns.fetch_add(1); });
+        graph.addTask("Reader", RegistryAccess::Shared, [&taskRuns]() { taskRuns.fetch_add(1); });
+        CHECK_FALSE(graph.compile());
+
+        CHECK(watch.count("[FrameTaskGraph] 'Spawner' may create or destroy entities but is unordered with "
+                          "'Reader'") == 1);
+        CHECK(watch.count("[FrameTaskGraph] Refused to compile the frame task graph: 1 error(s) above") == 1);
+        CHECK(graph.getTaskNames().empty());
+
+        graph.execute();
+        CHECK(stageRuns == 0);
+        CHECK(taskRuns.load() == 0);
+    }
+
+    TEST_CASE("compile(): two unordered main-thread tasks are refused when one is Structural")
+    {
+        // enkiTS runs ready pinned tasks first while thread 0 waits, so a pinned task that waits on a parallelFor can
+        // start another pinned task in the middle of its own registry iteration: no exemption for thread 0.
+        JobScope jobScope;
+        services::FrameTaskGraph graph;
+        graph.addTask("UI", RegistryAccess::Structural, []() {}, threading::JobPriority::NORMAL, /*mainThread=*/true);
+        graph.addTask("Audio", RegistryAccess::Shared, []() {}, threading::JobPriority::NORMAL, /*mainThread=*/true);
+        CHECK_FALSE(graph.compile());
+
+        graph.addDependency("Audio", "UI");
+        CHECK(graph.compile());
+    }
+
+    TEST_CASE("VK-1826: compile() refuses a duplicate task name and an unknown dependency name")
+    {
+        SUBCASE("duplicate task name")
+        {
+            LogWatch watch;
+            services::FrameTaskGraph graph;
+            graph.addTask("A", RegistryAccess::None, []() {});
+            graph.addTask("A", RegistryAccess::None, []() {});
+            CHECK_FALSE(graph.compile());
+            CHECK(watch.count("[FrameTaskGraph] task 'A' is registered twice") == 1);
+        }
+
+        SUBCASE("unknown dependency name")
+        {
+            LogWatch watch;
+            services::FrameTaskGraph graph;
+            graph.addTask("A", RegistryAccess::None, []() {});
+            graph.addDependency("A", "Typo");
+            CHECK_FALSE(graph.compile());
+            CHECK(watch.count("names 'Typo', which is neither a task nor an exclusive stage") == 1);
+        }
+    }
+
+    TEST_CASE("compile() wires the checked dependencies: each task runs after the ones it depends on, the render "
+              "handoff last")
+    {
+        JobScope jobScope;
+
+        std::atomic<int> ticket{0};
+        std::atomic<int> firstTicket{-1};
+        std::atomic<int> secondTicket{-1};
+        std::atomic<int> handoffTicket{-1};
+
+        services::FrameTaskGraph graph;
+        graph.addRenderHandoff("Render", [&]() { handoffTicket.store(ticket.fetch_add(1)); });
+        graph.addTask("Second", RegistryAccess::Shared, [&]() { secondTicket.store(ticket.fetch_add(1)); });
+        graph.addTask("First", RegistryAccess::Structural, [&]() { firstTicket.store(ticket.fetch_add(1)); });
+        graph.addDependency("Second", "First");
+        graph.addDependency("Render", "Second");
+        REQUIRE(graph.compile());
+
+        for (int frame = 0; frame < 5; ++frame)
+        {
+            ticket.store(0);
+            graph.execute();
+            CHECK(firstTicket.load() == 0);
+            CHECK(secondTicket.load() == 1);
+            CHECK(handoffTicket.load() == 2);
         }
     }
 }

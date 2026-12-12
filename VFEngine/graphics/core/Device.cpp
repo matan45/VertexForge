@@ -36,6 +36,29 @@ static PFN_vkGetInstanceProcAddr getVulkanProcAddr()
     return vkGetInstanceProcAddr;
 }
 
+// Whether a layer offers an instance extension (vkEnumerateInstanceExtensionProperties with that layer's name).
+static bool layerOffersInstanceExtension(const char* layerName, const char* extensionName)
+{
+    uint32_t count = 0;
+    if (vk::enumerateInstanceExtensionProperties(layerName, &count, nullptr) != vk::Result::eSuccess)
+    {
+        return false;
+    }
+    std::vector<vk::ExtensionProperties> properties(count);
+    if (vk::enumerateInstanceExtensionProperties(layerName, &count, properties.data()) != vk::Result::eSuccess)
+    {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (std::strcmp(properties[i].extensionName.data(), extensionName) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
@@ -187,14 +210,56 @@ namespace core
 
         vk::InstanceCreateInfo createInfo{};
         createInfo.pApplicationInfo = &appInfo;
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-        createInfo.ppEnabledExtensionNames = extensions.data();
 
+        // VK-1827: the validation layer wraps every handle (its unique_handles setting). Streamline 2.11's Reflex
+        // reaches the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver received the layer's wrapped
+        // low-latency semaphore and dereferenced it: the first Reflex sleep crashed every validated build (Frame
+        // Generation forces Reflex on). Turn the wrapping off; when the layer offers no way to, record it so
+        // UpscaleManager reports Reflex as unsupported instead. The setting storage lives until createInstanceUnique.
+        const vk::Bool32 uniqueHandlesValue = VK_FALSE;
+        const vk::LayerSettingEXT uniqueHandlesSetting{
+            validationLayers[0], "unique_handles", vk::LayerSettingTypeEXT::eBool32, 1, &uniqueHandlesValue};
+        const vk::LayerSettingsCreateInfoEXT layerSettings{1, &uniqueHandlesSetting};
+        const vk::ValidationFeatureDisableEXT uniqueHandlesFeature = vk::ValidationFeatureDisableEXT::eUniqueHandles;
+        vk::ValidationFeaturesEXT validationFeatures{};
+        validationFeatures.disabledValidationFeatureCount = 1;
+        validationFeatures.pDisabledValidationFeatures = &uniqueHandlesFeature;
+
+        validationHandleWrapping = false;
         if (debug)
         {
             createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
             createInfo.ppEnabledLayerNames = validationLayers.data();
+
+            if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+            {
+                extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+                createInfo.pNext = &layerSettings;
+                vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
+                          "Reflex reaches the driver below the layer). A vkconfig or environment setting for the "
+                          "layer can turn it back on: validation messages then show handles like 0x30000000003, and "
+                          "Frame Generation can crash.", VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+            }
+            else if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME))
+            {
+                extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                createInfo.pNext = &validationFeatures;
+                vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
+                          "Reflex reaches the driver below the layer). A vkconfig or environment setting for the "
+                          "layer can turn it back on: validation messages then show handles like 0x30000000003, and "
+                          "Frame Generation can crash.", VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            }
+            else
+            {
+                validationHandleWrapping = true;
+                vfLogWarning("Validation layer: it offers neither {} nor {}, so its handle wrapping stays on; NVIDIA "
+                             "Reflex (and DLSS Frame Generation, which needs it) will be reported unsupported (VK-1827)",
+                             VK_EXT_LAYER_SETTINGS_EXTENSION_NAME, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            }
         }
+
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        createInfo.ppEnabledExtensionNames = extensions.data();
 
         try
         {

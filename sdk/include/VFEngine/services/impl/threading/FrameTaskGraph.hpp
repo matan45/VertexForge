@@ -1,4 +1,5 @@
 #pragma once
+#include "FrameTaskPlan.hpp"
 #include "threading/TaskGraph.hpp"
 #include "threading/TaskGraphBuilder.hpp"
 #include "threading/TaskProfiler.hpp"
@@ -15,11 +16,8 @@ namespace services {
 		std::function<void()> fn;
 		threading::JobPriority priority = threading::JobPriority::NORMAL;
 		bool mainThread = false;
-	};
-
-	struct FrameTaskDependency {
-		std::string dependent;
-		std::string dependency;
+		RegistryAccess access = RegistryAccess::Structural;
+		bool renderHandoff = false;
 	};
 
 	class FrameTaskGraph {
@@ -27,10 +25,17 @@ namespace services {
 		FrameTaskGraph();
 		~FrameTaskGraph();
 
-		// Add a task to the frame graph
-		void addTask(const std::string& name, std::function<void()> fn,
+		// Add a task to the frame graph. `access` says how the task touches the entity registry (FrameTaskPlan.hpp);
+		// compile() refuses a Structural task that is unordered with another task that touches the registry
+		// (VK-1822..1826). There is no default: every task states its access.
+		void addTask(const std::string& name, RegistryAccess access, std::function<void()> fn,
 			threading::JobPriority priority = threading::JobPriority::NORMAL,
 			bool mainThread = false);
+
+		// The task that wakes the render thread (a worker task). The render thread then walks the registry until the
+		// next frame begins, so compile() requires that nothing depends on this task and that every task touching the
+		// registry runs before it. At most one per graph.
+		void addRenderHandoff(const std::string& name, std::function<void()> fn);
 
 		// Declare dependency: dependent runs after dependency
 		void addDependency(const std::string& dependent, const std::string& dependency);
@@ -43,7 +48,8 @@ namespace services {
 		void addExclusiveStage(const std::string& name, std::function<void()> fn);
 
 		// Build the graph from the registered tasks and dependencies.
-		// Must be called after all addTask/addDependency calls.
+		// Must be called after all addTask/addDependency calls. Checks the graph first (checkFrameTaskPlan) and logs
+		// every finding; on any error it returns false and builds nothing, so execute() then runs nothing at all.
 		bool compile();
 
 		// Execute the frame graph (blocks until all tasks complete)

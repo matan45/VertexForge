@@ -237,9 +237,10 @@ namespace handlers {
 		// Phase 4c: set by the fixedUpdateScripts callback when a script throws a
 		// fatal (catchable) error. The callback can run on a worker thread (the
 		// PhysicsSync task is not pinned to the main thread), so we cannot dispatch a
-		// mode change from inside it; instead we flag here and request a safe Stop on
-		// the main thread after the frame task graph completes. True SEH/JIT faults
-		// are not catchable here and still route to the crash handler.
+		// mode change from inside it; instead we flag here and the frame callback applies
+		// the Stop at the top of the next frame, on the main thread, with no task in flight
+		// and the render thread idle. True SEH/JIT faults are not catchable here and still
+		// route to the crash handler.
 		std::atomic<bool> playFatalErrorRequested{false};
 
 		// VK-1682: handed to the ProjectServiceImpl in initializeServices(); moves the editor lock.

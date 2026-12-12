@@ -1,5 +1,6 @@
 #include "EditorBootstrap.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/ComponentPoolWarmup.hpp"
 #include "../../controllers/CoreInterface.hpp"
 #include "../../controllers/OffScreen.hpp"
 #include "../../adapters/render/OffScreenAdapter.hpp"
@@ -57,6 +58,8 @@ namespace core
     void EditorBootstrap::init()
     {
         scene::EntityRegistry::init();
+        // VK-1825: every engine pool exists before any frame task or the render thread touches the registry.
+        scene::warmComponentPools(scene::EntityRegistry::getRegistry());
         coreInterface->init();
 
         offScreenAdapter = std::make_unique<OffScreenAdapter>(offScreen.get());

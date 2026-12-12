@@ -133,6 +133,21 @@ namespace handlers
 
         bootstrap->setFrameCallback([this]()
         {
+            // Phase 4c: a script-fatal Stop requested during the previous frame's tasks (the worker
+            // that ran the physics post-step / fixedUpdateScripts sets the flag) is applied here, at
+            // the top of the frame: on the main thread, with no graph task in flight AND the render
+            // thread idle (MainLoop::run's beginFrame() waited for the previous render). Stop runs
+            // the scripts' onDisable/onDestroy and deletes debris entities, so it must not run after
+            // execute(), where the render thread walks the registry. The mode is Edit before any task
+            // of this frame starts, and this frame's Scene stage then runs the Play->Stop restore.
+            if (playFatalErrorRequested.exchange(false, std::memory_order_relaxed) &&
+                editorModeService && editorModeService->isPlayMode())
+            {
+                events::editor::SetEditorModeCommand stopCmd;
+                stopCmd.mode = services::EditorMode::Edit;
+                events::EventDispatcher::instance().execute(stopCmd);
+            }
+
             // VK-1650 / VK-1653: MCP tool calls run FIRST, on the main thread, with no graph
             // task in flight AND the render thread idle. MainLoop::run called
             // renderController->beginFrame() before this callback, which waits for the
@@ -152,20 +167,6 @@ namespace handlers
             // restores) inline on this thread, still with no task in flight and the render thread idle,
             // so a load queued by the drain above runs this frame; only then does it start the tasks.
             frameTaskGraph->execute();
-
-            // Phase 4c: execute() blocks until every task (including the worker that
-            // ran the physics post-step / fixedUpdateScripts) has joined, so here we
-            // are back on the main thread with no graph task in flight — the safe
-            // point to apply a script-fatal-triggered Stop. Dispatching the mode
-            // change here (rather than from inside the off-thread callback) avoids
-            // re-entrancy and off-main-thread scene mutation.
-            if (playFatalErrorRequested.exchange(false, std::memory_order_relaxed) &&
-                editorModeService && editorModeService->isPlayMode())
-            {
-                events::editor::SetEditorModeCommand stopCmd;
-                stopCmd.mode = services::EditorMode::Edit;
-                events::EventDispatcher::instance().execute(stopCmd);
-            }
 
             // VK-1682: also here, after execute(): the startup scene loads inside this frame's exclusive
             // Scene stage, so by now it has finished (or failed) and no task touches the watch.
@@ -197,8 +198,8 @@ namespace handlers
                 // frame task graph's per-task try/catch — it runs from the physics
                 // post-step callback (PhysicsSync task, which may execute off the main
                 // thread). Catch interpreter-level errors so a bad script can't crash
-                // the editor, and request a safe Stop (applied next on the main thread
-                // after the frame completes, never dispatched from here). SEH/JIT
+                // the editor, and request a safe Stop (applied on the main thread at the
+                // top of the next frame callback, never dispatched from here). SEH/JIT
                 // faults remain uncatchable and go to the crash handler.
                 try
                 {

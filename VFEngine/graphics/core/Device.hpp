@@ -118,6 +118,11 @@ namespace core
         // device advertises it. Gates the real-VRAM-budget query.
         bool memoryBudgetSupported = false;
 
+        // VK-1827: true when the validation layer is on and its handle wrapping (unique_handles) could not be
+        // turned off. NVIDIA Reflex then must not run: it reaches the driver below the layer and crashes on the
+        // wrapped handles.
+        bool validationHandleWrapping = false;
+
         // Private functions for setup and initialization
         void createInstance();
         std::vector<const char*> getRequiredExtensions() const;
@@ -140,6 +145,9 @@ namespace core
 
         void init(bool enablePipelineCache = false);
         void cleanUp();
+
+        // VK-1827: whether the validation layer still wraps Vulkan handles (UpscaleManager then disables Reflex).
+        bool validationWrapsHandles() const { return validationHandleWrapping; }
 
         const vk::SurfaceKHR& getSurface() const { return surface; }
         const vk::Instance& getInstance() const { return instance.get(); }

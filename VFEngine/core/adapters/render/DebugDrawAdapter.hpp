@@ -14,8 +14,8 @@ namespace core
     class DebugDrawAdapter : public services::IDebugDrawProvider
     {
     private:
-        // VK-1660: lines arrive from several frame tasks at once (Navmesh and Volumetric workers,
-        // the main-pinned WorldSector task, script natives), so every access holds this mutex.
+        // VK-1660: lines arrive from several frame tasks and stages (Navmesh and Volumetric workers,
+        // the WorldSector exclusive stage, script natives), so every access holds this mutex.
         mutable std::mutex mutex;
         render::mesh::ImmediateDebugDrawList drawList;
         std::atomic<bool> enabled{true};

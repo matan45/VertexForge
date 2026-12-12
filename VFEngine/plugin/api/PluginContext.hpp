@@ -269,6 +269,10 @@ namespace plugin {
         // Returns the global EnTT entity registry.
         // Use this for direct component manipulation (add, get, view, emplace, etc.).
         // EnTT type IDs are shared across DLL boundaries via ECSRegistry DLL.
+        // VK-1825: the first non-const view/get/storage/emplace of a type creates its pool, and a pool created while
+        // frame tasks or the render thread run can corrupt the registry. Components registered through
+        // registerNativeComponent get their pool at registration; for any other type a plugin uses, call
+        // getRegistry().storage<T>() in onInitialize.
         virtual entt::registry& getRegistry() = 0;
 
         // === Capability Queries ===

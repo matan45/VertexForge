@@ -1,13 +1,13 @@
 #include "print/Log.hpp"
 #include "FrameTaskGraph.hpp"
+#include "scene/ComponentPoolAudit.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/threading/TaskGraphEvents.hpp"
 
-#include <algorithm>
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
-#include <unordered_map>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -26,10 +26,15 @@ namespace services {
 	FrameTaskGraph::FrameTaskGraph() = default;
 	FrameTaskGraph::~FrameTaskGraph() = default;
 
-	void FrameTaskGraph::addTask(const std::string& name, std::function<void()> fn,
+	void FrameTaskGraph::addTask(const std::string& name, RegistryAccess access, std::function<void()> fn,
 		threading::JobPriority priority, bool mainThread)
 	{
-		tasks.push_back({ name, std::move(fn), priority, mainThread });
+		tasks.push_back({ name, std::move(fn), priority, mainThread, access, false });
+	}
+
+	void FrameTaskGraph::addRenderHandoff(const std::string& name, std::function<void()> fn)
+	{
+		tasks.push_back({ name, std::move(fn), threading::JobPriority::NORMAL, false, RegistryAccess::Structural, true });
 	}
 
 	void FrameTaskGraph::addDependency(const std::string& dependent, const std::string& dependency)
@@ -44,64 +49,54 @@ namespace services {
 
 	bool FrameTaskGraph::compile()
 	{
-		const auto isStage = [this](const std::string& name) {
-			return std::any_of(exclusiveStages.begin(), exclusiveStages.end(),
-				[&name](const FrameTask& stage) { return stage.name == name; });
-		};
+		// A refused compile leaves no graph, whatever an earlier compile built: execute() then runs nothing.
+		graph.reset();
+		cachedNames.clear();
+		cachedAdjacency.clear();
 
-		// VK-1820: a stage shares its name with no task and no other stage, so profile entries and
-		// dependency names stay unambiguous.
-		for (size_t i = 0; i < exclusiveStages.size(); ++i) {
-			const std::string& stageName = exclusiveStages[i].name;
-			const bool namesTask = std::any_of(tasks.begin(), tasks.end(),
-				[&stageName](const FrameTask& task) { return task.name == stageName; });
-			const bool namesEarlierStage = std::any_of(exclusiveStages.begin(),
-				exclusiveStages.begin() + static_cast<std::ptrdiff_t>(i),
-				[&stageName](const FrameTask& stage) { return stage.name == stageName; });
-			if (namesTask || namesEarlierStage) {
-				vfLogError("[FrameTaskGraph] '{}' is registered twice (exclusive stage and task, or two stages)",
-					stageName);
-				return false;
+		std::vector<FrameTaskDecl> decls;
+		decls.reserve(tasks.size());
+		for (const auto& task : tasks) {
+			decls.push_back({ task.name, task.access, task.renderHandoff });
+		}
+		std::vector<std::string> stageNames;
+		stageNames.reserve(exclusiveStages.size());
+		for (const auto& stage : exclusiveStages) {
+			stageNames.push_back(stage.name);
+		}
+
+		// VK-1820 / VK-1822..1826: names, dependencies and registry ordering are checked before anything is built.
+		const FrameTaskPlanResult plan = checkFrameTaskPlan(decls, stageNames, dependencies);
+		for (const auto& finding : plan.findings) {
+			if (finding.isError()) {
+				vfLogError("[FrameTaskGraph] {}", describeFinding(finding));
 			}
+			else {
+				vfLogWarning("[FrameTaskGraph] {}", describeFinding(finding));
+			}
+		}
+		if (!plan.ok()) {
+			vfLogError("[FrameTaskGraph] Refused to compile the frame task graph: {} error(s) above",
+				plan.errorCount());
+			return false;
 		}
 
 		threading::TaskGraphBuilder builder;
 
-		// Map task names to handles
-		std::unordered_map<std::string, threading::TaskHandle> handleMap;
-
+		// Handles in registration order: checkFrameTaskPlan's edges index the same list.
+		std::vector<threading::TaskHandle> handles;
+		handles.reserve(tasks.size());
 		for (auto& task : tasks) {
-			threading::TaskHandle handle;
 			if (task.mainThread) {
-				handle = builder.pinnedTask(task.name, task.fn, task.priority);
+				handles.push_back(builder.pinnedTask(task.name, task.fn, task.priority));
 			}
 			else {
-				handle = builder.task(task.name, task.fn, task.priority);
+				handles.push_back(builder.task(task.name, task.fn, task.priority));
 			}
-			handleMap[task.name] = handle;
 		}
 
-		// Wire dependencies
-		for (auto& dep : dependencies) {
-			auto depIt = handleMap.find(dep.dependent);
-			auto reqIt = handleMap.find(dep.dependency);
-
-			if (depIt == handleMap.end() || reqIt == handleMap.end()) {
-				const std::string& missing = (depIt == handleMap.end()) ? dep.dependent : dep.dependency;
-				if (isStage(missing)) {
-					vfLogWarning("[FrameTaskGraph] '{}' is an exclusive stage: it already runs before every "
-						"task, so the dependency '{}' -> '{}' is dropped", missing, dep.dependent, dep.dependency);
-				}
-				else if (depIt == handleMap.end()) {
-					vfLogWarning("[FrameTaskGraph] Unknown dependent task: '{}'", dep.dependent);
-				}
-				else {
-					vfLogWarning("[FrameTaskGraph] Unknown dependency task: '{}'", dep.dependency);
-				}
-				continue;
-			}
-
-			builder.depends(depIt->second, reqIt->second);
+		for (const FrameTaskEdge& edge : plan.edges) {
+			builder.depends(handles[edge.dependent], handles[edge.dependency]);
 		}
 
 		graph = builder.build();
@@ -146,6 +141,10 @@ namespace services {
 			entry.priority = stage.priority;
 			frameProfile.push_back(std::move(entry));
 		}
+
+		// VK-1825 (Debug/Development): pools created up to here (startup, the MCP drain, the stages) are accepted;
+		// MainLoop reports any pool created from here until the next frame begins.
+		scene::poolAudit::armBeforeFrameTasks();
 
 		graph->execute(profilingEnabled);
 
