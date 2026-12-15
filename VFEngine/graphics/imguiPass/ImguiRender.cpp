@@ -14,6 +14,7 @@
 #include "print/Log.hpp"
 
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -25,6 +26,36 @@
 #include <windows.h>
 #endif
 
+namespace {
+	// The Vulkan API version Dear ImGui's backend is told about: Device::createInstance's VkApplicationInfo::apiVersion.
+	constexpr uint32_t kImguiVulkanApiVersion = VK_API_VERSION_1_3;
+
+	struct ImguiVulkanLoader
+	{
+		VkInstance instance;
+		VkDevice device;
+		const char* firstMissing = nullptr;
+	};
+
+	// VK-1832: the imgui project is built with IMGUI_IMPL_VULKAN_NO_PROTOTYPES (premake5.lua), so Dear ImGui's Vulkan
+	// backend links no Vulkan function and asks for each one by name, here, through the engine's dispatcher, which
+	// starts from Streamline's interposer (VulkanLoader.hpp). The device is asked first: its vkGetDeviceProcAddr hands
+	// out the same device-level entry points the engine's own vulkan-hpp calls use (VULKAN_HPP_DEFAULT_DISPATCHER.init
+	// with the device loaded them that way). It returns null for an instance-level name (vkGetPhysicalDeviceProperties,
+	// the surface queries, vkDestroySurfaceKHR), which the instance then resolves.
+	PFN_vkVoidFunction loadImguiVulkanFunction(const char* name, void* userData)
+	{
+		auto& loader = *static_cast<ImguiVulkanLoader*>(userData);
+		const auto& dispatcher = VULKAN_HPP_DEFAULT_DISPATCHER;
+		PFN_vkVoidFunction function = dispatcher.vkGetDeviceProcAddr(loader.device, name);
+		if (!function)
+			function = dispatcher.vkGetInstanceProcAddr(loader.instance, name);
+		if (!function && !loader.firstMissing)
+			loader.firstMissing = name;
+		return function;
+	}
+}
+
 namespace imguiPass {
 
 	ImguiRender::ImguiRender(core::Device& device, core::SwapChain& swapChain, core::CommandPool& commandPool,const window::Window* window) :
@@ -35,6 +66,18 @@ namespace imguiPass {
 
 	void ImguiRender::init()
 	{
+		// VK-1832: Dear ImGui's Vulkan functions are loaded before anything else. ImGui_ImplVulkan_Init only asserts that
+		// they were (compiled out under NDEBUG), and LoadFunctions returns false at the first function it cannot get.
+		// It needs no ImGui context: it fills the backend's global function table, which ImGui_ImplVulkan_Init copies.
+		ImguiVulkanLoader loader{ static_cast<VkInstance>(device.getInstance()),
+			static_cast<VkDevice>(device.getLogicalDevice()) };
+		if (!ImGui_ImplVulkan_LoadFunctions(kImguiVulkanApiVersion, &loadImguiVulkanFunction, &loader))
+		{
+			vfLogError("ImGui: Vulkan function {} is unavailable through the Streamline interposer (VK-1832)",
+				loader.firstMissing ? loader.firstMissing : "(unknown)");
+			throw std::runtime_error("Dear ImGui's Vulkan backend could not load its Vulkan functions");
+		}
+
 		IMGUI_CHECKVERSION();
 		ImGui::CreateContext();
 		ImGui::StyleColorsDark();
@@ -44,7 +87,7 @@ namespace imguiPass {
 		// Setup Platform/Renderer back ends with dynamic rendering
 		ImGui_ImplGlfw_InitForVulkan(window->getWindowPtr(), true);
 		ImGui_ImplVulkan_InitInfo initInfo{};
-		initInfo.ApiVersion = VK_API_VERSION_1_3;
+		initInfo.ApiVersion = kImguiVulkanApiVersion;
 		initInfo.Instance = device.getInstance();
 		initInfo.PhysicalDevice = device.getPhysicalDevice();
 		initInfo.Device = device.getLogicalDevice();
@@ -65,8 +108,15 @@ namespace imguiPass {
 		initInfo.PipelineInfoMain.PipelineRenderingCreateInfo = pipelineRendering;
 		initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
 
-		ImGui_ImplVulkan_Init(&initInfo);
+		if (!ImGui_ImplVulkan_Init(&initInfo))
+		{
+			vfLogError("ImGui: the Vulkan backend failed to initialize");
+			throw std::runtime_error("Dear ImGui's Vulkan backend failed to initialize");
+		}
 
+		// Multi-viewports (ImGuiConfigFlags_ViewportsEnable) must stay off (VK-1832): Dear ImGui would then create one
+		// extra swapchain per platform window through the interposer. DLSS-G attaches to every swapchain created through
+		// it and supports only one, and Streamline 2.14's Reflex tracks only the last-created swapchain.
 		ImGuiIO& io = ImGui::GetIO();
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;       // Enable Keyboard Controls
 		io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;           // Enable Docking

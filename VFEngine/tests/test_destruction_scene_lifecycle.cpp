@@ -29,7 +29,8 @@
 // - Only the instance that registered the command and query handlers removes them again, in its destructor.
 // - DebrisManager skips a pooled id whose entity is gone (it read a dead entity), marks a faded fragment Pooled when it
 //   pools it (left FadingOut, it was released again every frame and filled the pool with copies of its id), and a
-//   reused fragment gets its collider and body replaced instead of emplaced a second time (VK-1833).
+//   reused fragment gets its collider and body replaced instead of emplaced a second time, and its FragmentComponent
+//   (collision sound included) initialized exactly as a new fragment's (VK-1833).
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -42,11 +43,25 @@ namespace
     using services::destruction_internal::isValidHandle;
     using services::destruction_internal::toHandle;
 
+    // An AddRigidBodyCommand (add) or a RemoveRigidBodyCommand, as the physics stub received it.
+    struct BodyCommand
+    {
+        bool add = false;
+        entt::entity entity = entt::null;
+        // An add's body: the entity's RigidBodyComponent / ColliderComponent when the command arrived, and what the
+        // command itself carries to physics.
+        float componentMass = 0.0f;
+        int32_t componentSubmesh = -1;
+        float commandMass = 0.0f;
+        int32_t commandSubmesh = -1;
+    };
+
     struct StubLog
     {
         std::vector<entt::entity> created; // by CreateEntityCommand, in order
         int deletes = 0;
         int bodiesRemoved = 0;
+        std::vector<BodyCommand> bodyCommands; // in order
     };
 
     // Stubs the commands and the query DebrisManager sends, for one test, and removes them again together with every
@@ -101,9 +116,29 @@ namespace
                 });
             d.registerCommandHandler<::events::material::SetMaterialDataCommand>(
                 [](const ::events::material::SetMaterialDataCommand&) { return true; });
-            d.registerCommandHandler<phys::AddRigidBodyCommand>([](const phys::AddRigidBodyCommand&) {});
+            d.registerCommandHandler<phys::AddRigidBodyCommand>(
+                [l](const phys::AddRigidBodyCommand& c)
+                {
+                    auto& registry = scene::EntityRegistry::getRegistry();
+                    BodyCommand command;
+                    command.add = true;
+                    command.entity = fromHandle(c.entity);
+                    if (const auto* body = registry.try_get<components::RigidBodyComponent>(command.entity))
+                        command.componentMass = body->mass;
+                    if (const auto* collider = registry.try_get<components::ColliderComponent>(command.entity))
+                        command.componentSubmesh = collider->submeshIndex;
+                    command.commandMass = c.rigidBody.mass;
+                    command.commandSubmesh = c.collider.submeshIndex;
+                    l->bodyCommands.push_back(command);
+                });
             d.registerCommandHandler<phys::RemoveRigidBodyCommand>(
-                [l](const phys::RemoveRigidBodyCommand&) { ++l->bodiesRemoved; });
+                [l](const phys::RemoveRigidBodyCommand& c)
+                {
+                    ++l->bodiesRemoved;
+                    BodyCommand command;
+                    command.entity = fromHandle(c.entity);
+                    l->bodyCommands.push_back(command);
+                });
             d.registerCommandHandler<phys::SetPhysicsPositionCommand>([](const phys::SetPhysicsPositionCommand&) {});
             d.registerCommandHandler<phys::SetPhysicsRotationCommand>([](const phys::SetPhysicsRotationCommand&) {});
             d.registerCommandHandler<phys::ApplyImpulseCommand>([](const phys::ApplyImpulseCommand&) {});
@@ -188,11 +223,14 @@ namespace
         return scene::EntityRegistry::getRegistry().get<components::FragmentComponent>(entity);
     }
 
-    // Spawns one fragment and runs it until it is pooled; returns it.
-    entt::entity spawnAndPool(DebrisRun& run, const StubLog& log, const asset::AssetRef& mesh)
+    // Spawns one fragment (piece 0, with this collision sound) and runs it until it is pooled; returns it.
+    entt::entity spawnAndPool(DebrisRun& run, const StubLog& log, const asset::AssetRef& mesh,
+                              const asset::AssetRef& collisionAudio = {})
     {
         const size_t createdBefore = log.created.size();
-        run.manager.requestSpawn({fragmentRequest(mesh, 0)});
+        services::FragmentSpawnRequest request = fragmentRequest(mesh, 0);
+        request.collisionAudioRef = collisionAudio;
+        run.manager.requestSpawn({request});
         run.step(3);
         REQUIRE(log.created.size() == createdBefore + 1);
         const entt::entity fragment = log.created.back();
@@ -267,17 +305,41 @@ TEST_SUITE("DestructionSceneLifecycle")
         DebrisRun run;
         auto& registry = scene::EntityRegistry::getRegistry();
 
-        const entt::entity pooled = spawnAndPool(run, log, mesh);
+        // Two destructibles that share the fracture mesh but not their collision sound.
+        const asset::AssetRef firstSound = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        const asset::AssetRef secondSound = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        REQUIRE(firstSound.isValid());
+        REQUIRE(secondSound.isValid());
+        REQUIRE(firstSound != secondSound);
+
+        const entt::entity pooled = spawnAndPool(run, log, mesh, firstSound);
         CHECK(log.bodiesRemoved == 1);
+        CHECK(fragmentOf(pooled).collisionAudioRef == firstSound);
+
+        // Its first life: one body for request 0 (mass 1, piece 0), removed when the fragment was pooled.
+        REQUIRE(log.bodyCommands.size() == 2);
+        CHECK(log.bodyCommands[0].add);
+        CHECK(log.bodyCommands[0].entity == pooled);
+        CHECK(log.bodyCommands[0].componentMass == doctest::Approx(1.0f));
+        CHECK(log.bodyCommands[0].componentSubmesh == 0);
+        CHECK_FALSE(log.bodyCommands[1].add);
+        CHECK(log.bodyCommands[1].entity == pooled);
 
         run.step(20);
         CHECK(fragmentOf(pooled).state == components::FragmentState::Pooled);
         CHECK(log.bodiesRemoved == 1); // released exactly once
+        CHECK(log.bodyCommands.size() == 2);
         CHECK(log.deletes == 0);
         CHECK(run.manager.getActiveCount() == 0);
 
+        // Only the initializer writes fadeOutDuration, so one manager never leaves a different one behind; this stands
+        // in for whatever an earlier life left, which a reuse must overwrite as a new fragment would have it.
+        fragmentOf(pooled).fadeOutDuration = 7.0f;
+
         // The pool holds the fragment once: of two spawns, one reuses it and the other creates an entity.
-        run.manager.requestSpawn({fragmentRequest(mesh, 1), fragmentRequest(mesh, 2)});
+        services::FragmentSpawnRequest reuseRequest = fragmentRequest(mesh, 1);
+        reuseRequest.collisionAudioRef = secondSound;
+        run.manager.requestSpawn({reuseRequest, fragmentRequest(mesh, 2)});
         run.step();
         REQUIRE(log.created.size() == 2);
         const entt::entity created = log.created.back();
@@ -296,6 +358,31 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(registry.get<components::MeshComponent>(pooled).submeshIndex == 1);
         CHECK(fragmentOf(created).fragmentIndex == 2);
         CHECK(registry.get<components::ColliderComponent>(created).submeshIndex == 2);
+
+        // VK-1833: physics got exactly one more body for the reused fragment, after the remove that pooled it, built
+        // from request 1 (mass 2, piece 1) in the command and in the entity's components; the new entity got its own.
+        REQUIRE(log.bodyCommands.size() == 4);
+        const BodyCommand& reuseAdd = log.bodyCommands[2];
+        CHECK(reuseAdd.add);
+        CHECK(reuseAdd.entity == pooled);
+        CHECK(reuseAdd.componentMass == doctest::Approx(2.0f));
+        CHECK(reuseAdd.componentSubmesh == 1);
+        CHECK(reuseAdd.commandMass == doctest::Approx(2.0f));
+        CHECK(reuseAdd.commandSubmesh == 1);
+        const BodyCommand& createdAdd = log.bodyCommands[3];
+        CHECK(createdAdd.add);
+        CHECK(createdAdd.entity == created);
+        CHECK(createdAdd.componentMass == doctest::Approx(3.0f));
+        CHECK(createdAdd.componentSubmesh == 2);
+        CHECK(log.bodiesRemoved == 1);
+
+        // VK-1833: the reused fragment starts a new life like a new one: it plays the sound of the destructible that
+        // spawned it this time, not its first one's, and fades over the configured duration.
+        CHECK(fragmentOf(pooled).collisionAudioRef == secondSound);
+        CHECK(fragmentOf(pooled).fadeOutDuration == doctest::Approx(1.0f));
+        CHECK(fragmentOf(pooled).spawnFrame == run.frame);
+        CHECK(fragmentOf(pooled).elapsed == doctest::Approx(kUpdateSeconds)); // reset, then one update
+        CHECK_FALSE(fragmentOf(created).collisionAudioRef.isValid());
     }
 
     TEST_CASE("VK-1828: a pooled id whose entity is gone, or lost its FragmentComponent, is skipped and a new fragment "

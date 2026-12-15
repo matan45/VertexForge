@@ -30,7 +30,9 @@ namespace window {
 
 		vk::SurfaceKHR createWindowSurface(const vk::UniqueInstance& instance) const;
 
-		void initWindow(bool loadEditorIcon = true);
+		// vulkanLoader: the vkGetInstanceProcAddr GLFW uses for every Vulkan call, handed to glfwInitVulkanLoader
+		// before glfwInit (VK-1832: Streamline's interposer).
+		void initWindow(PFN_vkGetInstanceProcAddr vulkanLoader, bool loadEditorIcon = true);
 		void cleanup();
 		void closeWindow();
 		void pollEvents() const;

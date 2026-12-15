@@ -34,8 +34,9 @@ VertexForge is a modular game engine framework built in C++ using modern technol
     ```bash
     git clone --recurse-submodules https://github.com/matan45/VertexForge.git
     ```
-2. Download the Streamline release zip from [NVIDIA-RTX/Streamline](https://github.com/NVIDIA-RTX/Streamline).
-3. Create a `streamline` folder under `dependencies/` and extract the release into it so it contains the `bin`, `include`, and `lib` folders:
+2. Download Streamline **v2.14.16** from [NVIDIA-RTX/Streamline releases](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16): `streamline-sdk-v2.14.16.zip`, 276,016,170 bytes, SHA-256 `32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b` (check it with `Get-FileHash -Algorithm SHA256`).
+    The engine pins this version: `include/` is tracked in git and `test_streamline_upgrade` checks `sl_version.h`, so the `bin` and `lib` folders must come from the same release.
+3. Create a `streamline` folder under `dependencies/` and copy the release's `bin`, `include`, and `lib` folders into it:
     ```
     dependencies/streamline/bin
     dependencies/streamline/include

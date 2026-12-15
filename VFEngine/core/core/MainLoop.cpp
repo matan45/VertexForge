@@ -9,6 +9,7 @@
 #include "scene/LevelHandler.hpp"
 #include "scene/ComponentPoolAudit.hpp"
 #include "threading/JobSystem.hpp"
+#include "../../graphics/core/VulkanLoader.hpp"
 #include "../../graphics/render/upscaling/UpscaleManager.hpp"
 
 #include <thread>
@@ -24,7 +25,7 @@ namespace core {
 	{
 		threading::JobSystem::instance().init();
 		resource::ResourceManager::init();
-		controllers::WindowController::init(imguiEnabled);
+		controllers::WindowController::init(core::vulkanInstanceProcAddr(), imguiEnabled);
 		mainWindow = controllers::WindowController::getWindow();
 		controllers::Graphics::createContext(mainWindow, !imguiEnabled);
 		renderController = std::make_unique<controllers::RenderController>(imguiEnabled);

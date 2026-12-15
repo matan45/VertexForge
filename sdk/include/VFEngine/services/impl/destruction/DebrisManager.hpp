@@ -4,6 +4,7 @@
 #include "../../data/DTOs.hpp"
 #include <destruction/FragmentPool.hpp>
 #include <asset/AssetRef.hpp>
+#include <components/DestructionComponents.hpp>
 #include <glm/glm.hpp>
 #include <entt/entt.hpp>
 #include <vector>
@@ -61,6 +62,9 @@ namespace services
         void updateFadeOuts(float deltaTime);
         void spawnSingleFragment(const FragmentSpawnRequest& request, uint32_t frameNumber);
         EntityHandle createFragmentEntity(const FragmentSpawnRequest& request, uint32_t frameNumber);
+        // VK-1833: starts a fragment's life, for a new entity and a reused pooled one alike.
+        void initFragmentComponent(components::FragmentComponent& fragment, const FragmentSpawnRequest& request,
+                                   uint32_t frameNumber) const;
 
         struct EvictionCandidate
         {

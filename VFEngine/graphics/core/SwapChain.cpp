@@ -2,6 +2,7 @@
 #include "Device.hpp"
 #include "MemoryUtilities.hpp"
 #include "Utilities.hpp"
+#include "../render/upscaling/UpscaleManager.hpp"
 #include "print/Log.hpp"
 
 namespace core {
@@ -14,6 +15,9 @@ namespace core {
 	void SwapChain::init(uint32_t width, uint32_t height)
 	{
 		createSwapchain(width, height);
+		// VK-1831: the new swapchain holds no Reflex mode (Streamline 2.14's VK_NV_low_latency2 keeps it per swapchain),
+		// so the last requested one is sent again. init runs at startup and from recreate, never on the render thread.
+		if (auto* upscaleManager = device.getUpscaleManager()) upscaleManager->onSwapchainCreated();
 		createImageViews();
 		createDepthStencil();
 	}

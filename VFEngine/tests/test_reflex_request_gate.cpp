@@ -209,4 +209,132 @@ TEST_SUITE("ReflexRequestGate")
         gate.reset();
         CHECK(gate.record(ReflexRequest::OnBoost, false));
     }
+
+    // VK-1831: with VK_NV_low_latency2 (Streamline 2.14) the Reflex mode lives on the swapchain, and Streamline never
+    // re-applies it to a new one. UpscaleManager::onSwapchainCreated marks the gate and sends the last request again.
+
+    TEST_CASE("after a new swapchain the accepted request is sent again, and its success is not logged")
+    {
+        ReflexRequestGate gate;
+        REQUIRE(gate.record(ReflexRequest::On, true));
+        REQUIRE_FALSE(gate.shouldSend(ReflexRequest::On));
+
+        gate.markSwapchainReplaced();
+        CHECK(gate.shouldSend(ReflexRequest::On));
+        CHECK(gate.shouldSend(ReflexRequest::On)); // asking does not consume the mark
+        CHECK(gate.shouldSend(ReflexRequest::Off));
+        CHECK(gate.shouldSend(ReflexRequest::OnBoost));
+
+        // The mode did not change, so the re-send writes no log line (VK-1804's quiet log).
+        CHECK_FALSE(gate.record(ReflexRequest::On, true));
+
+        // It is still the accepted request: the next identical apply is dropped again.
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::On));
+        CHECK(gate.shouldSend(ReflexRequest::Off));
+    }
+
+    TEST_CASE("a different request after a new swapchain is sent and logged")
+    {
+        ReflexRequestGate gate;
+        gate.record(ReflexRequest::Off, true);
+
+        gate.markSwapchainReplaced();
+        REQUIRE(gate.shouldSend(ReflexRequest::OnBoost));
+        CHECK(gate.record(ReflexRequest::OnBoost, true));
+
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::OnBoost));
+        CHECK(gate.shouldSend(ReflexRequest::Off));
+    }
+
+    TEST_CASE("a refused re-send after a new swapchain is logged once and keeps being sent")
+    {
+        ReflexRequestGate gate;
+        gate.record(ReflexRequest::On, true);
+
+        gate.markSwapchainReplaced();
+        CHECK(gate.record(ReflexRequest::On, false)); // the first refusal is logged
+        CHECK(gate.shouldSend(ReflexRequest::On));     // a refusal forgets the accepted request
+
+        CHECK_FALSE(gate.record(ReflexRequest::On, false)); // the same refusal again is not
+        CHECK(gate.shouldSend(ReflexRequest::On));
+
+        // Another swapchain, refused the same way: still logged only once.
+        gate.markSwapchainReplaced();
+        CHECK(gate.shouldSend(ReflexRequest::On));
+        CHECK_FALSE(gate.record(ReflexRequest::On, false));
+        CHECK(gate.shouldSend(ReflexRequest::On));
+
+        // Nothing was accepted since, so the success that follows is logged as a new acceptance.
+        CHECK(gate.record(ReflexRequest::On, true));
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::On));
+    }
+
+    TEST_CASE("record consumes the swapchain mark")
+    {
+        ReflexRequestGate gate;
+        gate.record(ReflexRequest::On, true);
+
+        gate.markSwapchainReplaced();
+        REQUIRE_FALSE(gate.record(ReflexRequest::On, true));
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::On)); // the next identical request is dropped again
+
+        // Two marks before one record are one re-send.
+        gate.markSwapchainReplaced();
+        gate.markSwapchainReplaced();
+        REQUIRE(gate.shouldSend(ReflexRequest::On));
+        CHECK_FALSE(gate.record(ReflexRequest::On, true));
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::On));
+    }
+
+    TEST_CASE("reset clears a pending swapchain mark")
+    {
+        ReflexRequestGate gate;
+        gate.record(ReflexRequest::On, true);
+        gate.markSwapchainReplaced();
+
+        gate.reset();
+        // Nothing is accepted after a reset, so the request is sent, and its success is a first acceptance: logged.
+        CHECK(gate.shouldSend(ReflexRequest::On));
+        CHECK(gate.record(ReflexRequest::On, true));
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::On));
+    }
+
+    TEST_CASE("a swapchain mark on an empty gate: the first acceptance is logged")
+    {
+        ReflexRequestGate gate;
+        gate.markSwapchainReplaced();
+
+        CHECK(gate.shouldSend(ReflexRequest::Off));
+        CHECK(gate.record(ReflexRequest::Off, true));
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::Off));
+    }
+
+    TEST_CASE("the engine's startup and resize sequence sends the mode to every swapchain and logs only changes")
+    {
+        ReflexRequestGate gate;
+
+        // UpscaleManager::setVulkanDevice sends Off before any swapchain exists (VK-1830): sent and logged.
+        REQUIRE(gate.shouldSend(ReflexRequest::Off));
+        CHECK(gate.record(ReflexRequest::Off, true));
+
+        // SwapChain::init creates the first swapchain: Off again, now onto the swapchain, not logged.
+        gate.markSwapchainReplaced();
+        REQUIRE(gate.shouldSend(ReflexRequest::Off));
+        CHECK_FALSE(gate.record(ReflexRequest::Off, true));
+
+        // The scene's post-process apply asks for Off: dropped.
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::Off));
+
+        // The user turns Reflex on: sent and logged.
+        REQUIRE(gate.shouldSend(ReflexRequest::OnBoost));
+        CHECK(gate.record(ReflexRequest::OnBoost, true));
+
+        // A resize recreates the swapchain: On+Boost goes to the new one, not logged.
+        gate.markSwapchainReplaced();
+        REQUIRE(gate.shouldSend(ReflexRequest::OnBoost));
+        CHECK_FALSE(gate.record(ReflexRequest::OnBoost, true));
+
+        // The full apply that follows the resize asks for the same mode: dropped.
+        CHECK_FALSE(gate.shouldSend(ReflexRequest::OnBoost));
+    }
 }

@@ -1,6 +1,7 @@
 #include "Device.hpp"
 #include "VulkanMemoryManager.hpp"
 #include "ValidationLayerSettings.hpp"
+#include "VulkanLoader.hpp"
 #include "print/Log.hpp"
 #include "../window/Window.hpp"
 #include "../render/upscaling/UpscaleManager.hpp"
@@ -8,34 +9,10 @@
 #include <cassert>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 #include <unordered_set>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
-
-// When Streamline is enabled, route all Vulkan calls through the interposer
-// so that Streamline can track resources for DLSS/Reflex.
-static PFN_vkGetInstanceProcAddr getVulkanProcAddr()
-{
-#ifdef VF_STREAMLINE_ENABLED
-    HMODULE slModule = GetModuleHandleW(L"sl.interposer.dll");
-    if (slModule)
-    {
-        auto proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-            GetProcAddress(slModule, "vkGetInstanceProcAddr"));
-        if (proc)
-        {
-            vfLogInfo("Using Streamline interposer vkGetInstanceProcAddr for Vulkan dispatch");
-            return proc;
-        }
-    }
-    vfLogWarning("sl.interposer.dll not found, falling back to native vkGetInstanceProcAddr");
-#endif
-    return vkGetInstanceProcAddr;
-}
 
 // Whether a layer offers an instance extension (vkEnumerateInstanceExtensionProperties with that layer's name).
 static bool layerOffersInstanceExtension(const char* layerName, const char* extensionName)
@@ -194,10 +171,20 @@ namespace core
 
     void Device::createInstance()
     {
-        // Use Streamline interposer's vkGetInstanceProcAddr (if available) so that
-        // Streamline can track all Vulkan resources for DLSS/Reflex.
-        vulkanProcAddr = getVulkanProcAddr();
+        // VK-1832: every Vulkan call goes through Streamline's interposer (VulkanLoader.hpp), so that Streamline sees
+        // every Vulkan object DLSS, DLSS-G and Reflex touch.
+        vulkanProcAddr = core::vulkanInstanceProcAddr();
         VULKAN_HPP_DEFAULT_DISPATCHER.init(vulkanProcAddr);
+
+        // The executables no longer import the Vulkan loader DLL at load time; the interposer loads it on demand. A
+        // machine without a Vulkan runtime therefore fails here, with a message, instead of at process start: the
+        // interposer then has no vkCreateInstance to hand out.
+        if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateInstance)
+        {
+            vfLogError("Vulkan: no Vulkan runtime found (vkCreateInstance is unavailable); install or update the GPU "
+                       "driver");
+            throw std::runtime_error("no Vulkan runtime: vkCreateInstance is unavailable");
+        }
 
         vk::ApplicationInfo appInfo{
             "Vulkan App",
@@ -567,18 +554,51 @@ namespace core
         activeDeviceExtensions.insert(activeDeviceExtensions.end(),
                                       slDeviceExtensions.begin(), slDeviceExtensions.end());
 
+        // The extensions this device offers, read once for the optional extensions below.
+        const auto offered = physicalDevice.enumerateDeviceExtensionProperties();
+        const auto deviceOffers = [&offered](const char* name)
+        {
+            for (const auto& ext : offered)
+            {
+                if (strcmp(ext.extensionName.data(), name) == 0)
+                    return true;
+            }
+            return false;
+        };
+        const auto enableOnce = [&activeDeviceExtensions](const char* name)
+        {
+            for (const char* active : activeDeviceExtensions)
+            {
+                if (strcmp(active, name) == 0)
+                    return;
+            }
+            activeDeviceExtensions.push_back(name);
+        };
+
         // Optionally enable VK_EXT_memory_budget for the real-VRAM-budget readout in
         // the memory diagnostics window. Not required — skip silently if unsupported.
+        if (deviceOffers(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
         {
-            auto available = physicalDevice.enumerateDeviceExtensionProperties();
-            for (const auto& ext : available)
+            enableOnce(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            memoryBudgetSupported = true;
+        }
+
+        // VK-1831: Streamline 2.14 enables VK_NV_low_latency2 (required on NVIDIA Turing+, optional elsewhere when
+        // offered) inside its vkCreateDevice proxy; that extension depends on VK_KHR_present_id or VK_KHR_present_id2
+        // (vk.xml), which neither Streamline nor the engine enabled -> VUID-vkCreateDevice-ppEnabledExtensionNames-01387.
+        // present_id needs VK_KHR_swapchain (windowed only); present_id2 would need VK_KHR_get_surface_capabilities2.
+        // The extension alone satisfies the dependency (LL2 has no features, and nothing chains VkPresentIdKHR).
+        if (window && render::upscaling::UpscaleManager::isStreamlineAvailable() &&
+            deviceOffers(VK_NV_LOW_LATENCY_2_EXTENSION_NAME))
+        {
+            if (deviceOffers(VK_KHR_PRESENT_ID_EXTENSION_NAME))
             {
-                if (strcmp(ext.extensionName.data(), VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0)
-                {
-                    activeDeviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-                    memoryBudgetSupported = true;
-                    break;
-                }
+                enableOnce(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+            }
+            else
+            {
+                vfLogWarning("Device offers VK_NV_low_latency2 but not VK_KHR_present_id, which it depends on; "
+                             "Streamline may enable the former without it (VK-1831)");
             }
         }
 

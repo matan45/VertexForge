@@ -131,6 +131,11 @@ namespace render::upscaling
 
         /// Reflex low-latency mode (NVIDIA-only; required for DLSS Frame Gen).
         void applyReflexSettings(const ::postprocess::ReflexSettings& settings);
+        /// VK-1831: call after every swapchain creation (startup and every recreate), while the render thread is
+        /// idle; never from the render thread. Re-sends the last requested (effective) Reflex settings, because
+        /// Streamline 2.14's VK_NV_low_latency2 path keeps the sleep mode per swapchain and never re-applies it
+        /// to a new one.
+        void onSwapchainCreated();
         bool isReflexSupported() const { return reflexSupported; }
         bool isReflexActive() const { return reflexActive; }
         ::postprocess::ReflexMode getActiveReflexMode() const { return activeReflexMode; }
@@ -251,6 +256,9 @@ namespace render::upscaling
         // lets only a request that differs from the one Streamline last accepted reach
         // slReflexSetOptions and the log.
         ReflexRequestGate reflexRequestGate;
+        // VK-1831: the settings of the last applyReflexSettings call (already the effective ones: Frame Generation's
+        // forced On included), which onSwapchainCreated sends again to every new swapchain.
+        ::postprocess::ReflexSettings requestedReflexSettings{};
 
         // Shared per-frame Streamline frame token. The main thread is the authority:
         // it mints a token each frame (monotonic index) and publishes the index it

@@ -8,8 +8,10 @@
 
 // VK-1827: the Development editor (Vulkan validation on) crashed on the first NVIDIA Reflex sleep every time Frame
 // Generation turned on (it forces Reflex on). The validation layer wraps every Vulkan handle (its unique_handles
-// setting); Streamline 2.11's Reflex reaches the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver
+// setting); Streamline 2.11's Reflex reached the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver
 // received the layer's wrapped low-latency semaphore (0x30000000003 in all three dumps) and dereferenced it.
+// Streamline 2.14 (VK-1831) tries VK_NV_low_latency2 first, through the dispatch chain, but keeps NvLowLatencyVk as
+// its fallback, so the guard stays.
 // core::Device now turns the wrapping off when it enables the layer (VkLayerSettingsCreateInfoEXT chained, the
 // extension not enabled: Streamline's instance proxy rejects layer-only extensions), and UpscaleManager turns Reflex
 // and DLSS-G off when it could not. Device.cpp and UpscaleManager.cpp need Vulkan and the Streamline SDK, which Tests does not build

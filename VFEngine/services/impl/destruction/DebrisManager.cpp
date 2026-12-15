@@ -113,6 +113,26 @@ namespace services
         }
     }
 
+    void DebrisManager::initFragmentComponent(components::FragmentComponent& fragment,
+                                              const FragmentSpawnRequest& request, uint32_t frameNumber) const
+    {
+        // VK-1833: the reuse path missed collisionAudioRef (a fragment reused for another destructible sharing the
+        // fracture asset played the first one's sound) and fadeOutDuration; one initializer keeps both paths
+        // identical. It starts from a default component, so what it does not name (distanceToCamera, which
+        // updateLifecycles recomputes before anything reads it) is reset as for a new entity too.
+        fragment = components::FragmentComponent{};
+        fragment.sourceEntityId = request.sourceEntityId;
+        fragment.fragmentIndex = request.fragmentIndex;
+        fragment.lifetime = request.lifetime;
+        fragment.elapsed = 0.0f;
+        fragment.state = components::FragmentState::Active;
+        fragment.sleepTime = 0.0f;
+        fragment.fadeOutDuration = config.fadeOutDuration;
+        fragment.fadeProgress = 0.0f;
+        fragment.spawnFrame = frameNumber;
+        fragment.collisionAudioRef = request.collisionAudioRef;
+    }
+
     EntityHandle DebrisManager::createFragmentEntity(const FragmentSpawnRequest& request, uint32_t frameNumber)
     {
         auto& dispatcher = ::events::EventDispatcher::instance();
@@ -154,17 +174,7 @@ namespace services
         dispatcher.execute(matCmd);
 
         scene::Entity fragEntity(fromHandle(fragmentHandle));
-        auto& fragComp = fragEntity.addComponent<components::FragmentComponent>();
-        fragComp.sourceEntityId = request.sourceEntityId;
-        fragComp.fragmentIndex = request.fragmentIndex;
-        fragComp.lifetime = request.lifetime;
-        fragComp.elapsed = 0.0f;
-        fragComp.state = components::FragmentState::Active;
-        fragComp.sleepTime = 0.0f;
-        fragComp.fadeOutDuration = config.fadeOutDuration;
-        fragComp.fadeProgress = 0.0f;
-        fragComp.spawnFrame = frameNumber;
-        fragComp.collisionAudioRef = request.collisionAudioRef;
+        initFragmentComponent(fragEntity.addComponent<components::FragmentComponent>(), request, frameNumber);
 
         return fragmentHandle;
     }
@@ -224,15 +234,7 @@ namespace services
             dispatcher.execute(matCmd);
 
             scene::Entity fragEntity(fromHandle(fragmentHandle));
-            auto& fragComp = fragEntity.getComponent<components::FragmentComponent>();
-            fragComp.sourceEntityId = request.sourceEntityId;
-            fragComp.fragmentIndex = request.fragmentIndex;
-            fragComp.lifetime = request.lifetime;
-            fragComp.elapsed = 0.0f;
-            fragComp.state = components::FragmentState::Active;
-            fragComp.sleepTime = 0.0f;
-            fragComp.fadeProgress = 0.0f;
-            fragComp.spawnFrame = frameNumber;
+            initFragmentComponent(fragEntity.getComponent<components::FragmentComponent>(), request, frameNumber);
         }
         else
         {

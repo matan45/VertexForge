@@ -7,9 +7,9 @@
 #include <string>
 
 // VK-1830: UpscaleManager::reflexSleep, setMarkerMain and setMarkerRender returned while Reflex was off. Streamline
-// 2.11.1 wants the sleep every frame while Reflex is supported and the PCL markers every frame while PCL is
-// supported, whatever the Reflex mode, and slReflexSetOptions called at least once (also with Off) before the first
-// sleep. setVulkanDevice now sends Off once, before the render thread starts; the sleep runs once Streamline accepted
+// (2.11.1, and 2.14.16 since VK-1831) wants the sleep every frame while Reflex is supported and the PCL markers every
+// frame while PCL is supported, whatever the Reflex mode, and slReflexSetOptions called at least once (also with Off)
+// before the first sleep. setVulkanDevice now sends Off once, before the render thread starts; the sleep runs once Streamline accepted
 // options; the markers follow PCL support, which the VK-1827 guard turns off with Reflex. The render-thread marker no
 // longer reads the main-thread-written reflexActive. UpscaleManager.cpp needs the Streamline SDK and MainLoop.cpp needs
 // Core, which Tests does not build against, so both are pinned as source text.

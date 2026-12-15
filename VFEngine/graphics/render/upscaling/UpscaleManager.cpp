@@ -57,10 +57,10 @@ namespace render::upscaling
         // VK-1663: DLSS-SR uses the engine's exposure, not its own. evaluate() tags a 1x1 kBufferTypeExposure
         // texel every frame holding the LINEAR multiplier the tonemapper applies this frame (DLSS SR guide §3.9:
         // "typically the same value provided to the renderer's tonemapper"), so DLSS history follows the engine's
-        // eye adaptation and manual exposure. Streamline 2.11.1 reads this flag only when it creates the NGX
-        // feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size and presets only) and
-        // forces auto exposure if the exposure tag is missing on that frame, so keep it a constant: a runtime
-        // toggle would silently wait for the next mode / size / preset change. Re-sending identical options (every
+        // eye adaptation and manual exposure. Streamline 2.11.1 and 2.14.16 (re-checked for VK-1831) read this flag
+        // only when they create the NGX feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size
+        // and presets only) and force auto exposure if the exposure tag is missing on that frame, so keep it a
+        // constant: a runtime toggle would silently wait for the next mode / size / preset change. Re-sending identical options (every
         // full post-process apply does; the Weather service no longer applies them per frame, VK-1804) is a plain
         // store. preExposure and exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the
         // tonemapper applies the exposure after the upscaler). VK-1808: a new output size, sent by the resize
@@ -324,10 +324,12 @@ namespace render::upscaling
                   slResultToString(pclResult), static_cast<int>(pclResult));
 
         // VK-1827: Reflex (and DLSS-G, which needs Reflex and paces frames through the same low-latency path)
-        // reaches the driver below the validation layer (NvLowLatencyVk -> NVAPI). With the layer's handle wrapping
-        // still on, the driver dereferences the layer's wrapped handles and crashes on the first Reflex sleep.
-        // core::Device turns the wrapping off; when it could not, both features stay off, and so do the latency
-        // markers (VK-1830), so nothing reaches NVIDIA's low-latency path through wrapped handles.
+        // reached the driver below the validation layer in Streamline 2.11 (NvLowLatencyVk -> NVAPI). With the layer's
+        // handle wrapping still on, the driver dereferences the layer's wrapped handles and crashes on the first Reflex
+        // sleep. Streamline 2.14 tries VK_NV_low_latency2 first, which goes through the Vulkan dispatch chain (and so
+        // through the layer), but NvLowLatencyVk remains its fallback and DLSS-G is closed source, so the guard stays
+        // (VK-1831). core::Device turns the wrapping off; when it could not, both features stay off, and so do the
+        // latency markers (VK-1830), so nothing reaches NVIDIA's low-latency path through wrapped handles.
         if (validationWrapsHandles && (reflexSupported || dlssGSupported))
         {
             reflexSupported = false;
@@ -798,6 +800,8 @@ namespace render::upscaling
     void UpscaleManager::applyReflexSettings(const ::postprocess::ReflexSettings& settings)
     {
 #ifdef VF_STREAMLINE_ENABLED
+        // VK-1831: remembered before anything can return, so the next swapchain gets what was asked for last.
+        requestedReflexSettings = settings;
         if (!streamlineAvailable || !deviceSet || !reflexSupported)
         {
             reflexActive = false;
@@ -851,6 +855,21 @@ namespace render::upscaling
 #endif
     }
 
+    void UpscaleManager::onSwapchainCreated()
+    {
+#ifdef VF_STREAMLINE_ENABLED
+        // VK-1831: Streamline 2.14 drives Reflex through VK_NV_low_latency2 when the device has it. Its sleep mode
+        // belongs to the swapchain Streamline tracks (the last one created), is set only by slReflexSetOptions, and is
+        // never re-applied when a swapchain is created: the startup Off went out before any swapchain existed, and a
+        // recreate dropped the mode. The gate would drop the identical request, so it is marked first; the re-send of
+        // an unchanged mode is not logged. Same conditions as applyReflexSettings' early return, so the mark is always
+        // consumed by the record() inside it.
+        if (!streamlineAvailable || !deviceSet || !reflexSupported) return;
+        reflexRequestGate.markSwapchainReplaced();
+        applyReflexSettings(requestedReflexSettings);
+#endif
+    }
+
     void* UpscaleManager::acquireFrameToken(uint32_t index)
     {
 #ifdef VF_STREAMLINE_ENABLED
@@ -900,8 +919,8 @@ namespace render::upscaling
     void UpscaleManager::reflexSleep()
     {
 #ifdef VF_STREAMLINE_ENABLED
-        // VK-1830: every frame while Reflex is supported (Streamline 2.11.1), whatever the mode, once
-        // slReflexSetOptions was accepted.
+        // VK-1830: every frame while Reflex is supported (Streamline's Reflex guide, 2.11.1 and 2.14.16), whatever
+        // the mode, once slReflexSetOptions was accepted.
         if (!reflexSupported || !reflexOptionsAccepted) return;
         uint32_t index = reflexFrameIndex.load(std::memory_order_acquire) - 1;
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
