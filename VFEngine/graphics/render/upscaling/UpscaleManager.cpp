@@ -254,6 +254,10 @@ namespace render::upscaling
         instance = this;
         validationWrapsHandles = device.validationWrapsHandles();
         queryFeatureSupport();
+        // VK-1830: Streamline wants slReflexSetOptions called at least once before the first slReflexSleep, also
+        // with Reflex Off. Off goes out here, before the render thread starts; the scene's identical Off later is
+        // skipped by the gate.
+        applyReflexSettings({});
 
         vfLogInfo("Streamline Vulkan device set. DLSS={}",
                   dlssSupported ? "supported" : "not supported");
@@ -276,12 +280,14 @@ namespace render::upscaling
                 if (dlssRRSupported)
                     slFreeResources(sl::kFeatureDLSS_RR, sl::ViewportHandle{0});
             }
-            if (reflexActive)
+            // VK-1830: switches an accepted On back to Off; an accepted Off is skipped by the gate.
+            if (reflexOptionsAccepted)
                 applyReflexSettings({});
             slShutdown();
             streamlineAvailable = false;
             streamlineInitialized = false;
             deviceSet = false;
+            reflexOptionsAccepted = false;
             instance = nullptr;
             vfLogInfo("Streamline SDK shut down");
         }
@@ -310,16 +316,26 @@ namespace render::upscaling
         vfLogInfo("Streamline Reflex support query: {} ({})",
                   slResultToString(reflexResult), static_cast<int>(reflexResult));
 
+        // VK-1830: the latency markers (slPCLSetMarker) belong to the PCL feature and are sent every frame
+        // while it is supported, whatever the Reflex mode.
+        sl::Result pclResult = slIsFeatureSupported(sl::kFeaturePCL, adapterInfo);
+        pclSupported = (pclResult == sl::Result::eOk);
+        vfLogInfo("Streamline PCL (latency markers) support query: {} ({})",
+                  slResultToString(pclResult), static_cast<int>(pclResult));
+
         // VK-1827: Reflex (and DLSS-G, which needs Reflex and paces frames through the same low-latency path)
         // reaches the driver below the validation layer (NvLowLatencyVk -> NVAPI). With the layer's handle wrapping
         // still on, the driver dereferences the layer's wrapped handles and crashes on the first Reflex sleep.
-        // core::Device turns the wrapping off; when it could not, both features stay off.
+        // core::Device turns the wrapping off; when it could not, both features stay off, and so do the latency
+        // markers (VK-1830), so nothing reaches NVIDIA's low-latency path through wrapped handles.
         if (validationWrapsHandles && (reflexSupported || dlssGSupported))
         {
             reflexSupported = false;
             dlssGSupported = false;
-            vfLogError("Streamline: Reflex and DLSS Frame Generation are disabled because the Vulkan validation "
-                       "layer still wraps handles, which NVIDIA's low-latency driver path cannot use (VK-1827)");
+            pclSupported = false;
+            vfLogError("Streamline: Reflex, its latency markers and DLSS Frame Generation are disabled because the "
+                       "Vulkan validation layer still wraps handles, which NVIDIA's low-latency driver path cannot "
+                       "use (VK-1827)");
         }
 
         // DLSS-D (Ray Reconstruction). Unlike DLSS SR / Frame Gen this does NOT fall back when
@@ -816,6 +832,8 @@ namespace render::upscaling
         {
             reflexActive = settings.enabled;
             activeReflexMode = settings.enabled ? settings.mode : ::postprocess::ReflexMode::Off;
+            // VK-1830: from now on reflexSleep runs every frame, also with Reflex Off.
+            reflexOptionsAccepted = true;
         }
         else
         {
@@ -882,7 +900,9 @@ namespace render::upscaling
     void UpscaleManager::reflexSleep()
     {
 #ifdef VF_STREAMLINE_ENABLED
-        if (!reflexActive) return;
+        // VK-1830: every frame while Reflex is supported (Streamline 2.11.1), whatever the mode, once
+        // slReflexSetOptions was accepted.
+        if (!reflexSupported || !reflexOptionsAccepted) return;
         uint32_t index = reflexFrameIndex.load(std::memory_order_acquire) - 1;
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
         if (token)
@@ -910,7 +930,8 @@ namespace render::upscaling
     void UpscaleManager::setMarkerMain(FrameMarker marker)
     {
 #ifdef VF_STREAMLINE_ENABLED
-        if (!reflexActive) return;
+        // VK-1830: every frame while PCL is supported, whatever the Reflex mode.
+        if (!pclSupported) return;
         uint32_t index = reflexFrameIndex.load(std::memory_order_acquire) - 1;
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
         if (token)
@@ -923,7 +944,9 @@ namespace render::upscaling
     void UpscaleManager::setMarkerRender(FrameMarker marker)
     {
 #ifdef VF_STREAMLINE_ENABLED
-        if (!reflexActive) return;
+        // VK-1830: every frame while PCL is supported. pclSupported is fixed before the render thread starts;
+        // reading the main-thread-written reflexActive here was a data race.
+        if (!pclSupported) return;
         uint32_t index = lastKickedFrameIndex.load(std::memory_order_acquire);
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
         if (token)

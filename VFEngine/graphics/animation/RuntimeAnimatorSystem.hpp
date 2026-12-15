@@ -35,6 +35,16 @@ namespace animation
         bool enabled = false;
     };
 
+    // An animation event fired this frame (VK-1829). The strings are copies: the source events live in
+    // cached animator and clip data that a reload frees before the EXE publishes them.
+    struct FiredAnimationEvent
+    {
+        entt::entity entity = entt::null;
+        std::string eventName;
+        std::string stateName; // the state of the layer that fired it
+        std::string payload;
+    };
+
 #pragma warning(push)
 #pragma warning(disable: 4251)
     class VF_ANIMATION_API RuntimeAnimatorSystem
@@ -121,6 +131,10 @@ namespace animation
         std::unordered_map<uint64_t, AnimationInstanceGroup> instanceGroups;
         uint32_t activeInstanceGroupCount = 0;
 
+        // Events fired by the stacks that advanced this frame (VK-1829). Main thread only: filled by
+        // updateAll(), emptied by the EXE's AnimatorSystemController::publishFiredAnimationEvents().
+        std::vector<FiredAnimationEvent> firedEventOutbox;
+
     public:
         static RuntimeAnimatorSystem& instance();
 
@@ -134,6 +148,12 @@ namespace animation
 
         void updateAll(float deltaTime);
         void updateSocketAttachments();
+
+        // Fired-event outbox (VK-1829), main thread. Animation.dll's EventDispatcher is a private copy, so
+        // the DLL never publishes: it copies each event the stack fired in its last update() into the
+        // outbox, and the EXE takes the batch and publishes it on its own dispatcher.
+        void queueFiredEvents(entt::entity entity, const AnimationLayerStack& stack);
+        [[nodiscard]] std::vector<FiredAnimationEvent> takeFiredAnimationEvents();
 
         // Edit-mode (no Play) preview: sync animators and evaluate each to a static rest pose
         // (+IK) so socket transforms resolve and skeletal meshes render in rest pose, or to its
@@ -201,7 +221,6 @@ namespace animation
         ActiveAnimatorList evaluateAnimations(float deltaTime);
         void processPendingStreamingInits();
         bool isEntityInFrustum(entt::entity entity, entt::registry& registry) const;
-        void publishAnimationEvents(entt::entity entity, AnimationLayerStack* anim);
         void applyRootMotion(entt::entity entity, AnimationLayerStack* anim, entt::registry& registry);
         void applyIKPostProcess(entt::entity entity, AnimationLayerStack* anim, entt::registry& registry);
 

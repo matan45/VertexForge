@@ -12,6 +12,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include "DestructionHelpers.hpp"
 #include <algorithm>
+#include <utility>
 
 namespace services
 {
@@ -201,16 +202,32 @@ namespace services
         }
         timedDecals.clear();
 
-        for (const auto& vfx : timedVFXInstances)
+        destroyTimedVFX();
+
+        collisionSoundTimer = 0.0f;
+        collisionSoundsThisSecond = 0;
+    }
+
+    void DestructionEffectsManager::forgetSceneEntities()
+    {
+        timedDecals.clear();
+        collisionSoundTimer = 0.0f;
+        collisionSoundsThisSecond = 0;
+        destroyTimedVFX();
+    }
+
+    void DestructionEffectsManager::destroyTimedVFX()
+    {
+        // VK-1828: taken first, so a destroy that throws (no VFX runtime) still leaves no stale instance behind.
+        const std::vector<TimedVFX> instances = std::exchange(timedVFXInstances, {});
+
+        auto& dispatcher = ::events::EventDispatcher::instance();
+        for (const auto& vfx : instances)
         {
             ::services::events::vfxruntime::DestroyVFXInstanceCommand destroyCmd;
             destroyCmd.instanceId = vfx.instanceId;
             dispatcher.execute(destroyCmd);
         }
-        timedVFXInstances.clear();
-
-        collisionSoundTimer = 0.0f;
-        collisionSoundsThisSecond = 0;
     }
 
     void DestructionEffectsManager::spawnVFX(const asset::AssetRef& vfxRef,

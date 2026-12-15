@@ -111,6 +111,8 @@ namespace animation
 
     void AnimatorStateMachine::update(float deltaTime)
     {
+        // VK-1829: a paused machine reports no events, not the ones of the frame it last ran.
+        firedEventsThisFrame.clear();
         if (!initialized || !activeGraph || !state.isPlaying)
             return;
 

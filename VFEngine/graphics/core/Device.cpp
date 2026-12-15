@@ -1,5 +1,6 @@
 #include "Device.hpp"
 #include "VulkanMemoryManager.hpp"
+#include "ValidationLayerSettings.hpp"
 #include "print/Log.hpp"
 #include "../window/Window.hpp"
 #include "../render/upscaling/UpscaleManager.hpp"
@@ -243,17 +244,17 @@ namespace core
             {
                 createInfo.pNext = &layerSettings;
                 vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
-                          "Reflex reaches the driver below the layer). A vkconfig or environment setting for the "
-                          "layer can turn it back on: validation messages then show handles like 0x30000000003, and "
-                          "Frame Generation can crash.", VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+                          "Reflex reaches the driver below the layer). A vkconfig, vk_layer_settings.txt or "
+                          "environment setting that could turn it back on is checked next (VK-1830).",
+                          VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
             }
             else if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME))
             {
                 createInfo.pNext = &validationFeatures;
                 vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
-                          "Reflex reaches the driver below the layer). A vkconfig or environment setting for the "
-                          "layer can turn it back on: validation messages then show handles like 0x30000000003, and "
-                          "Frame Generation can crash.", VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                          "Reflex reaches the driver below the layer). A vkconfig, vk_layer_settings.txt or "
+                          "environment setting that could turn it back on is checked next (VK-1830).",
+                          VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
             }
             else
             {
@@ -261,6 +262,23 @@ namespace core
                 vfLogWarning("Validation layer: it offers neither {} nor {}, so its handle wrapping stays on; NVIDIA "
                              "Reflex (and DLSS Frame Generation, which needs it) will be reported unsupported (VK-1827)",
                              VK_EXT_LAYER_SETTINGS_EXTENSION_NAME, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            }
+
+            // VK-1830: the layer reads unique_handles from the environment, then from vk_layer_settings.txt, and only
+            // then from the structure chained above, and vkconfig's "Handle Wrapping" defaults to true. When one of
+            // them may turn the wrapping back on, count it as on, so UpscaleManager keeps Reflex, its latency markers
+            // and DLSS Frame Generation off instead of letting the driver crash on a wrapped handle.
+            if (!validationHandleWrapping)
+            {
+                if (const std::optional<std::string> turnedOnBy =
+                        validationsettings::uniqueHandlesTurnedOnBy(validationsettings::readUniqueHandlesSettings()))
+                {
+                    validationHandleWrapping = true;
+                    vfLogWarning("Validation layer: {} may turn handle wrapping (unique_handles) back on, so NVIDIA "
+                                 "Reflex, its latency markers and DLSS Frame Generation will be reported unsupported "
+                                 "(VK-1830). To keep them, set it to false or remove it (vkconfig: untick Handle "
+                                 "Wrapping).", *turnedOnBy);
+                }
             }
         }
 

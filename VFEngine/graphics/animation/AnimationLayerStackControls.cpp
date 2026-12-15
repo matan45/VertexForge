@@ -214,9 +214,9 @@ namespace animation
         return glm::vec3(0.0f);
     }
 
-    const std::vector<const animator::AnimationEvent*>& AnimationLayerStack::getFiredEvents() const
+    const std::vector<FiredLayerEvent>& AnimationLayerStack::getFiredEvents() const
     {
-        return cachedFiredEvents;
+        return firedEvents;
     }
 
     void AnimationLayerStack::computeSocketTransforms(

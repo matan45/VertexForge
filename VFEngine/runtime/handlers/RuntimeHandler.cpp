@@ -12,6 +12,7 @@
 #include "impl/scene/TerrainService.hpp"
 #include "impl/scene/OceanService.hpp"
 #include "impl/weather/WeatherServiceImpl.hpp"
+#include "impl/destruction/DestructionServiceImpl.hpp"
 #include "impl/physics/PhysicsServiceImpl.hpp"
 #include "impl/physics/PhysicsAnimationServiceImpl.hpp"
 #include "impl/navmesh/NavmeshServiceImpl.hpp"
@@ -186,6 +187,11 @@ namespace {
         pluginManager.reset();
 
         cleanupEventSubscriptions();
+
+        // VK-1828: dropped BEFORE the Play->Edit publish below. Its ->Edit reset deletes every fragment and decal,
+        // and the Runtime's render thread may still be drawing the last frame here (the editor's Stop runs at the top
+        // of a frame, with the render thread idle). Its destructor only unsubscribes and unregisters its handlers.
+        destructionService.reset();
 
         if (physicsPlayModeHandler || vfxPlayModeHandler || vfxSequencePlayModeHandler)
         {
@@ -384,6 +390,10 @@ namespace {
         weatherService = std::make_shared<services::WeatherServiceImpl>(
             bootstrap->getVFXRuntimeProvider());
 
+        // VK-1828: fracture, debris and destruction effects (mirrors the editor). Every command and query it sends
+        // already has a Runtime handler.
+        destructionService = std::make_shared<services::DestructionServiceImpl>();
+
         if (auto* physicsProvider = bootstrap->getPhysicsProvider())
         {
             physicsService = std::make_shared<services::PhysicsServiceImpl>(physicsProvider);
@@ -520,6 +530,7 @@ namespace {
         terrainService->registerEventHandlers();
         oceanService->registerEventHandlers();
         weatherService->registerEventHandlers();
+        destructionService->registerEventHandlers();
         if (physicsService)
         {
             physicsService->registerEventHandlers();
@@ -621,7 +632,7 @@ namespace {
         // unordered with another task touching the registry (see the editor's note in EditorFrameTaskGraph). Every
         // Structural task sits on one chain:
         //   Input -> Weather -> PhysicsKick -> {SunSync | Ocean} -> PhysicsSync -> Scripts -> Controllers -> EQS
-        //   -> BehaviorTrees -> Navmesh -> Volumetric -> Plugins -> VFX -> Transforms -> PostUpdate
+        //   -> BehaviorTrees -> Navmesh -> Volumetric -> Plugins -> Destruction -> VFX -> Transforms -> PostUpdate
         //   -> AudioListener -> AudioEmitters -> Render
         // A refused compile throws.
 
@@ -802,6 +813,18 @@ namespace {
             }
         });
 
+        // VK-1828 (mirrors the editor's VK-1822 task): Structural (creates and deletes fragment entities, adds and
+        // removes Jolt bodies). After Plugins, so every trigger of this frame (contacts, Scripts, BehaviorTrees,
+        // Plugins) has queued its fragments and VFX and Transforms see them this frame. Guarded: a frame task must
+        // never throw.
+        frameTaskGraph->addTask("Destruction", services::RegistryAccess::Structural, [this]() {
+            if (engineTime::Timer::isGameTimeActive() && destructionService) {
+                float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
+                try { destructionService->update(dt); }
+                catch (const std::exception& e) { vfLogError("[Destruction] update threw: {}", e.what()); }
+            }
+        });
+
         // Dependencies
         // Weather runs after the input callbacks and before physics (it calls scripts, so it is on the chain).
         frameTaskGraph->addDependency("Weather", "Input");
@@ -818,8 +841,8 @@ namespace {
         frameTaskGraph->addDependency("PhysicsSync", "Ocean");
         frameTaskGraph->addDependency("Scripts", "PhysicsSync");
         frameTaskGraph->addDependency("VFX", "Scripts");
-        // VK-1657: Weather drives the precipitation instance the VFX tick advances; Plugins write
-        // EnTT / spawn effects the VFX task reads.
+        // VK-1657: Weather drives the precipitation instance the VFX tick advances; Plugins and Destruction
+        // write EnTT / spawn effects the VFX task reads.
         frameTaskGraph->addDependency("VFX", "Weather");
         frameTaskGraph->addDependency("VFX", "Plugins");
         frameTaskGraph->addDependency("Controllers", "Scripts");
@@ -828,8 +851,10 @@ namespace {
         frameTaskGraph->addDependency("Volumetric", "Navmesh");
         frameTaskGraph->addDependency("EQS", "Controllers");
         frameTaskGraph->addDependency("BehaviorTrees", "EQS");
-        // VK-1823: Plugins at the end of the gameplay chain.
+        // VK-1823 / VK-1828: Plugins, then Destruction, at the end of the gameplay chain.
         frameTaskGraph->addDependency("Plugins", "Volumetric");
+        frameTaskGraph->addDependency("Destruction", "Plugins");
+        frameTaskGraph->addDependency("VFX", "Destruction");
 
         // === Full frame pipeline tasks ===
 
@@ -946,6 +971,7 @@ namespace {
         frameTaskGraph->addDependency("Transforms", "Volumetric");
         frameTaskGraph->addDependency("Transforms", "Plugins");
         frameTaskGraph->addDependency("Transforms", "VFX");
+        frameTaskGraph->addDependency("Transforms", "Destruction");
 
         // PostUpdate after transforms.
         frameTaskGraph->addDependency("PostUpdate", "Transforms");

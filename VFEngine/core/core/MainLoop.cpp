@@ -68,7 +68,11 @@ namespace core {
 			scene::poolAudit::reportPoolsCreatedSinceArm();
 
 			// NVIDIA Reflex: mint this frame's token, mark input/latency ping, then sleep
-			// as early as possible to reduce render/input latency. No-ops when Reflex inactive.
+			// as early as possible to reduce render/input latency. VK-1830: the sleep and the
+			// markers run every frame while Reflex / PCL are supported, also with Reflex Off.
+			// InputPing must stay the first main-thread slPCLSetMarker: it runs before
+			// frameCallback kicks the render thread, so Streamline's lazy, unsynchronized
+			// function-pointer cache is filled before the render thread's markers can race it.
 			auto* reflex = render::upscaling::UpscaleManager::getMutableInstance();
 			if (reflex) {
 				reflex->beginReflexFrame();

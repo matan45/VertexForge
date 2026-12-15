@@ -45,6 +45,14 @@ namespace animation
         AnimationLayerRuntime& operator=(const AnimationLayerRuntime&) = delete;
     };
 
+    // An event a layer's state machine fired in the last update() (VK-1829). `event` points into
+    // cached animator or clip data that a reload frees: copy what must outlive the frame.
+    struct FiredLayerEvent
+    {
+        const animator::AnimationEvent* event = nullptr;
+        uint32_t layerIndex = 0;
+    };
+
 #pragma warning(push)
 #pragma warning(disable: 4251)
     class VF_ANIMATION_API AnimationLayerStack
@@ -126,8 +134,8 @@ namespace animation
         void setRootMotionEnabled(bool enabled);
         glm::vec3 consumeRootMotionDelta();
 
-        // Events (aggregated from all layers)
-        const std::vector<const animator::AnimationEvent*>& getFiredEvents() const;
+        // Events of the layers that advanced in the last update(), each with its layer (VK-1829)
+        const std::vector<FiredLayerEvent>& getFiredEvents() const;
 
         // Socket computation
         void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
@@ -152,7 +160,7 @@ namespace animation
         AnimationLoadCallback animationLoadCallback;
         animator::AnimatorRuntimeParameters sharedParameters;
         bool initialized = false;
-        mutable std::vector<const animator::AnimationEvent*> cachedFiredEvents;
+        std::vector<FiredLayerEvent> firedEvents;
 
         void blendLayers();
         void evaluateBaseLayerPose();
@@ -170,7 +178,6 @@ namespace animation
         void computeReferencePose(AnimationLayerRuntime& layer);
         const resource::AnimationData* findReferencePoseClip(const AnimationLayerRuntime& layer) const;
         void updateDirectClipPlayback(AnimationLayerRuntime& layer, float deltaTime);
-        void collectFiredEvents();
     };
 #pragma warning(pop)
 }

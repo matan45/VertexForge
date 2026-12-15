@@ -44,6 +44,9 @@ namespace services
         void requestSpawn(std::vector<FragmentSpawnRequest> fragments);
         void update(float deltaTime, uint32_t frameNumber);
         void reset();
+        // VK-1828: after a scene clear, which already destroyed every fragment: drops the pooled ids and the queued
+        // spawns, deletes nothing.
+        void forgetSceneEntities();
         uint32_t getActiveCount() const;
 
     private:

@@ -3,8 +3,6 @@
 #include "IKPostProcess.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
-#include "../../services/events/animation/AnimationEventEvents.hpp"
-#include "../../services/data/EntityConversion.hpp"
 #include "asset/AssetRef.hpp"
 #include "resource/ResourceManager.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -108,7 +106,6 @@ namespace animation
         auto& registry = scene::EntityRegistry::getRegistry();
         for (auto& [entity, anim] : activeAnimators)
         {
-            publishAnimationEvents(entity, anim);
             applyRootMotion(entity, anim, registry);
             applyIKPostProcess(entity, anim, registry);
         }
@@ -139,24 +136,29 @@ namespace animation
         return cullingContext.frustum.intersectsAABB(aabb);
     }
 
-    void RuntimeAnimatorSystem::publishAnimationEvents(entt::entity entity, AnimationLayerStack* anim)
+    void RuntimeAnimatorSystem::queueFiredEvents(entt::entity entity, const AnimationLayerStack& stack)
     {
-        auto firedEvents = anim->getFiredEvents();
-        if (firedEvents.empty())
-            return;
-
-        std::string stateName = anim->getCurrentStateName();
-        auto entityHandle = services::internal::toHandle(entity);
-
-        for (const auto* event : firedEvents)
+        for (const FiredLayerEvent& fired : stack.getFiredEvents())
         {
-            events::animation::AnimationEventFiredNotification notification;
-            notification.entity = entityHandle;
-            notification.eventName = event->name;
-            notification.stateName = stateName;
-            notification.payload = event->payload;
-            events::EventDispatcher::instance().publish(notification);
+            if (!fired.event)
+                continue;
+
+            // The firing layer's state (IAnimationEventListener's stateName), not the base layer's.
+            const AnimatorStateMachine* machine = stack.getLayerStateMachine(fired.layerIndex);
+            const animator::AnimatorState* state = machine ? machine->getCurrentAnimatorState() : nullptr;
+
+            FiredAnimationEvent copy;
+            copy.entity = entity;
+            copy.eventName = fired.event->name;
+            copy.stateName = state ? state->name : std::string{};
+            copy.payload = fired.event->payload;
+            firedEventOutbox.push_back(std::move(copy));
         }
+    }
+
+    std::vector<FiredAnimationEvent> RuntimeAnimatorSystem::takeFiredAnimationEvents()
+    {
+        return std::exchange(firedEventOutbox, {});
     }
 
     void RuntimeAnimatorSystem::applyRootMotion(entt::entity entity, AnimationLayerStack* anim,
@@ -560,6 +562,7 @@ namespace animation
         animatorSources.clear();
         entityLODStates.clear();
         pendingRestores.clear();
+        firedEventOutbox.clear();
         dataCache.clearAll();
     }
 

@@ -135,9 +135,11 @@ namespace render::upscaling
         bool isReflexActive() const { return reflexActive; }
         ::postprocess::ReflexMode getActiveReflexMode() const { return activeReflexMode; }
 
-        /// Per-frame latency markers for Reflex/PCL. Marker calls are no-ops when
-        /// Reflex is inactive. Sim/sleep/state are main-thread only; submit/present
-        /// markers run on the render thread (slPCLSetMarker/slReflexSleep are thread-safe).
+        /// Per-frame latency markers for Reflex/PCL. VK-1830: Streamline wants the sleep and the markers every
+        /// frame whenever the features are supported, also with Reflex Off: the sleep runs while Reflex is
+        /// supported and Streamline accepted its options once, the markers while PCL is supported.
+        /// Sim/sleep/state are main-thread only; submit/present markers run on the render thread
+        /// (slPCLSetMarker/slReflexSleep are thread-safe).
         enum class FrameMarker
         {
             InputPing,
@@ -235,6 +237,12 @@ namespace render::upscaling
 
         bool reflexSupported = false;
         bool reflexActive = false;
+        // VK-1830: PCL (the latency markers) is supported. Set once in setVulkanDevice, before the render thread
+        // starts, and read by it in setMarkerRender, so it needs no atomic.
+        bool pclSupported = false;
+        // VK-1830: Streamline accepted slReflexSetOptions at least once (setVulkanDevice sends Off). Its guide
+        // wants the options set before the first slReflexSleep. Main thread only.
+        bool reflexOptionsAccepted = false;
         // VK-1827: copied from core::Device::validationWrapsHandles() in setVulkanDevice. True only when the
         // validation layer still wraps handles; queryFeatureSupport then turns Reflex and DLSS-G off.
         bool validationWrapsHandles = false;

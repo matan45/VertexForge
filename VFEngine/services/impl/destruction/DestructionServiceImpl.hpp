@@ -36,12 +36,18 @@ namespace services
     private:
         ::events::SubscriptionToken collisionToken{};
         ::events::SubscriptionToken modeChangedToken{};
+        ::events::SubscriptionToken sceneClearedToken{};
+        // VK-1828: only the instance that registered the command/query handlers removes them again.
+        bool handlersRegistered = false;
         std::unique_ptr<DebrisManager> debrisManager;
         std::unique_ptr<DestructionEffectsManager> effectsManager;
         std::unique_ptr<DamagePropagationManager> propagationManager;
         uint32_t frameNumber = 0;
 
         void registerCollisionHandler();
+        // VK-1828: on SceneClearedNotification. The clear destroyed every fragment, pooled fragment and decal, so
+        // this forgets their ids and the queued work and deletes nothing.
+        void forgetScene();
 
         void spawnFragments(EntityHandle entity,
                            const glm::vec3& impactPoint, const glm::vec3& impactDir, float force,

@@ -3,6 +3,7 @@
 #include "test_repo_scan_helpers.hpp" // pulls in <windows.h>: no std::min / std::max here
 
 #include <impl/threading/FrameTaskGraph.hpp>
+#include <impl/threading/FrameTaskPlan.hpp>
 #include <print/Log.hpp>
 #include <threading/JobSystem.hpp>
 #include <threading/TaskProfiler.hpp>
@@ -16,8 +17,10 @@
 #include <filesystem>
 #include <initializer_list>
 #include <mutex>
+#include <regex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // VK-1820: the scene update (loads, clears, Play->Stop restores, incremental steps) ran as the "Scene" root task of
@@ -33,6 +36,9 @@
 // unknown dependency name (the pure check itself is pinned in test_frame_task_plan.cpp). WindowState, WorldSector and
 // AssetLifecycle became exclusive stages too, the Render task is the graph's render handoff, and the editor applies a
 // script-fatal Stop at the top of the frame callback.
+//
+// VK-1828: the Runtime runs the Destruction service too, between Plugins and VFX like the editor. Each host's graph is
+// also read back from its source and checked with checkFrameTaskPlan, so a graph that would throw at startup fails here.
 
 namespace
 {
@@ -127,6 +133,54 @@ namespace
         for (auto at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + needle.size()))
             ++count;
         return count;
+    }
+
+    // VK-1828: the frame graph a host registers, read back from its compacted source. Every call must name its tasks
+    // with literals and state its access in the call itself; the callers compare the parsed counts with the raw counts
+    // of each call, so a form this parser does not understand fails instead of being skipped.
+    struct ParsedFramePlan
+    {
+        std::vector<services::FrameTaskDecl> tasks; // addTask and addRenderHandoff, in source order
+        std::vector<std::string> stages;
+        std::vector<services::FrameTaskDependency> dependencies;
+        size_t taskCalls = 0;
+        size_t handoffCalls = 0;
+    };
+
+    ParsedFramePlan parseFramePlan(const std::string& code)
+    {
+        static const std::regex taskCall(R"re(addTask\("([^"]+)",services::RegistryAccess::(None|Shared|Structural),)re");
+        static const std::regex handoffCall(R"re(addRenderHandoff\("([^"]+)",)re");
+        static const std::regex stageCall(R"re(addExclusiveStage\("([^"]+)",)re");
+        static const std::regex dependencyCall(R"re(addDependency\("([^"]+)","([^"]+)"\))re");
+        const std::sregex_iterator end;
+
+        ParsedFramePlan plan;
+        std::vector<std::pair<std::ptrdiff_t, services::FrameTaskDecl>> placed;
+        for (std::sregex_iterator it(code.begin(), code.end(), taskCall); it != end; ++it)
+        {
+            const std::string access = (*it)[2].str();
+            const RegistryAccess value = access == "None" ? RegistryAccess::None
+                : access == "Shared" ? RegistryAccess::Shared : RegistryAccess::Structural;
+            placed.emplace_back(it->position(0), services::FrameTaskDecl{(*it)[1].str(), value, false});
+            ++plan.taskCalls;
+        }
+        for (std::sregex_iterator it(code.begin(), code.end(), handoffCall); it != end; ++it)
+        {
+            placed.emplace_back(it->position(0),
+                                services::FrameTaskDecl{(*it)[1].str(), RegistryAccess::Structural, true});
+            ++plan.handoffCalls;
+        }
+        std::sort(placed.begin(), placed.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (auto& entry : placed)
+            plan.tasks.push_back(std::move(entry.second));
+
+        for (std::sregex_iterator it(code.begin(), code.end(), stageCall); it != end; ++it)
+            plan.stages.push_back((*it)[1].str());
+        for (std::sregex_iterator it(code.begin(), code.end(), dependencyCall); it != end; ++it)
+            plan.dependencies.push_back({(*it)[1].str(), (*it)[2].str()});
+        return plan;
     }
 }
 
@@ -419,6 +473,79 @@ TEST_SUITE("FrameTaskGraph")
             CHECK(firstTicket.load() == 0);
             CHECK(secondTicket.load() == 1);
             CHECK(handoffTicket.load() == 2);
+        }
+    }
+
+    TEST_CASE("VK-1828: both hosts run Destruction between Plugins and VFX; the Runtime builds, registers and guards "
+              "it, and drops it before its shutdown Play->Edit")
+    {
+        for (const char* file : {"VFEngine/editor/handlers/EditorFrameTaskGraph.cpp",
+                                 "VFEngine/runtime/handlers/RuntimeHandler.cpp"})
+        {
+            CAPTURE(file);
+            const std::string code = compactSource(file);
+            CHECK(countOccurrences(code, "addTask(\"Destruction\",services::RegistryAccess::Structural,") == 1);
+            CHECK(countOccurrences(code, "addDependency(\"Destruction\",\"Plugins\");") == 1);
+            CHECK(countOccurrences(code, "addDependency(\"VFX\",\"Destruction\");") == 1);
+            CHECK(countOccurrences(code, "addDependency(\"Transforms\",\"Destruction\");") == 1);
+        }
+
+        const std::string runtime = compactSource("VFEngine/runtime/handlers/RuntimeHandler.cpp");
+        CHECK(countOccurrences(runtime, "destructionService=std::make_shared<services::DestructionServiceImpl>();") == 1);
+        CHECK(countOccurrences(runtime, "destructionService->registerEventHandlers();") == 1);
+        // Gated on game time like the other gameplay tasks, and guarded: a frame task must never throw.
+        CHECK(countOccurrences(runtime,
+                  "addTask(\"Destruction\",services::RegistryAccess::Structural,[this](){"
+                  "if(engineTime::Timer::isGameTimeActive()&&destructionService){"
+                  "floatdt=static_cast<float>(engineTime::Timer::getGameDeltaTime());"
+                  "try{destructionService->update(dt);}"
+                  "catch(conststd::exception&e){vfLogError(\"[Destruction]updatethrew:{}\",e.what());}}});") == 1);
+
+        // cleanUp: after the subscriptions go, before the Play->Edit publish (whose ->Edit reset would delete entities
+        // while the render thread may still draw).
+        CHECK(countOccurrences(runtime, "destructionService.reset();") == 1);
+        const size_t cleanupAt = runtime.find("voidRuntimeHandler::cleanUp(){");
+        const size_t unsubscribeAt = runtime.find("cleanupEventSubscriptions();", cleanupAt);
+        const size_t resetAt = runtime.find("destructionService.reset();");
+        const size_t toEditAt = runtime.find("notification.currentMode=services::EditorMode::Edit;");
+        REQUIRE(cleanupAt != std::string::npos);
+        REQUIRE(unsubscribeAt != std::string::npos);
+        REQUIRE(resetAt != std::string::npos);
+        REQUIRE(toEditAt != std::string::npos);
+        CHECK(countOccurrences(runtime, "notification.currentMode=services::EditorMode::Edit;") == 1);
+        CHECK(cleanupAt < unsubscribeAt);
+        CHECK(unsubscribeAt < resetAt);
+        CHECK(resetAt < toEditAt);
+    }
+
+    TEST_CASE("VK-1828: each host's frame graph, read back from its source, passes checkFrameTaskPlan")
+    {
+        for (const char* file : {"VFEngine/editor/handlers/EditorFrameTaskGraph.cpp",
+                                 "VFEngine/runtime/handlers/RuntimeHandler.cpp"})
+        {
+            CAPTURE(file);
+            const std::string code = compactSource(file);
+            const ParsedFramePlan plan = parseFramePlan(code);
+
+            // Every registration call was understood (literal names, access stated in the call).
+            CHECK(plan.taskCalls == countOccurrences(code, "addTask("));
+            CHECK(plan.handoffCalls == countOccurrences(code, "addRenderHandoff("));
+            CHECK(plan.stages.size() == countOccurrences(code, "addExclusiveStage("));
+            CHECK(plan.dependencies.size() == countOccurrences(code, "addDependency("));
+            REQUIRE(plan.taskCalls > 0);
+            CHECK(plan.handoffCalls == 1);
+            CHECK(plan.stages.size() == 4);
+
+            const auto destruction = std::find_if(plan.tasks.begin(), plan.tasks.end(),
+                [](const services::FrameTaskDecl& task) { return task.name == "Destruction"; });
+            REQUIRE(destruction != plan.tasks.end());
+            CHECK(destruction->access == RegistryAccess::Structural);
+
+            const services::FrameTaskPlanResult result =
+                services::checkFrameTaskPlan(plan.tasks, plan.stages, plan.dependencies);
+            for (const services::FrameTaskFinding& finding : result.findings)
+                FAIL_CHECK(services::describeFinding(finding));
+            CHECK(result.ok());
         }
     }
 }

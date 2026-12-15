@@ -237,6 +237,14 @@ namespace animation
             leadersToEvaluate[0].second->update(deltaTime);
         }
 
+        // VK-1829: only leaders advanced their stacks this frame. Followers copy a leader's pose and
+        // LOD-interpolated stacks did not run, so each entity reports its own crossings, once each, on
+        // the frames its own stack advances.
+        for (const auto& [entity, anim] : leadersToEvaluate)
+        {
+            queueFiredEvents(entity, *anim);
+        }
+
         for (const auto& [key, group] : instanceGroups)
         {
             if (group.followers.empty())

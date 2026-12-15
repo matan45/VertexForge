@@ -11,6 +11,7 @@
 #include "../../interfaces/physics/IPhysicsService.hpp"
 #include "../../events/scene/ComponentPhysicsLightEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
+#include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../data/EditorMode.hpp"
 #include "../../data/DTOs.hpp"
 #include <scene/Entity.hpp>
@@ -40,10 +41,26 @@ namespace services
             dispatcher.unsubscribe(collisionToken);
         if (modeChangedToken.isValid())
             dispatcher.unsubscribe(modeChangedToken);
+        if (sceneClearedToken.isValid())
+            dispatcher.unsubscribe(sceneClearedToken);
+
+        // VK-1828: the handlers capture this, so they must not outlive the service.
+        if (handlersRegistered)
+        {
+            dispatcher.unregisterCommandHandler<::events::destruction::ApplyDamageCommand>();
+            dispatcher.unregisterCommandHandler<::events::destruction::ExplosionDamageCommand>();
+            dispatcher.unregisterCommandHandler<::events::destruction::TriggerDestructionCommand>();
+            dispatcher.unregisterQueryHandler<::events::destruction::GetHealthQuery>();
+            dispatcher.unregisterQueryHandler<::events::destruction::IsDestroyedQuery>();
+        }
     }
 
     void DestructionServiceImpl::registerEventHandlers()
     {
+        if (handlersRegistered)
+            return;
+        handlersRegistered = true;
+
         auto& dispatcher = ::events::EventDispatcher::instance();
 
         dispatcher.registerCommandHandler<::events::destruction::ApplyDamageCommand>(
@@ -99,6 +116,23 @@ namespace services
                     frameNumber = 0;
                 }
             });
+
+        // VK-1828: a scene load, clear or Play->Stop restore destroys fragments (root children) and decals without
+        // telling the managers; their pooled ids then pointed at dead entities.
+        sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
+            [this](const ::events::scene::SceneClearedNotification&)
+            {
+                forgetScene();
+            });
+    }
+
+    void DestructionServiceImpl::forgetScene()
+    {
+        debrisManager->forgetSceneEntities();
+        propagationManager->reset();
+        fragmentOffsetCache.clear();
+        frameNumber = 0;
+        effectsManager->forgetSceneEntities();
     }
 
     void DestructionServiceImpl::registerCollisionHandler()

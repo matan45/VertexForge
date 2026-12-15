@@ -82,6 +82,13 @@ namespace services
         activeCount = 0;
     }
 
+    void DebrisManager::forgetSceneEntities()
+    {
+        pool.clear();
+        spawnQueue.clear();
+        activeCount = 0;
+    }
+
     uint32_t DebrisManager::getActiveCount() const
     {
         return activeCount;
@@ -166,6 +173,23 @@ namespace services
     {
         uint64_t assetKey = std::hash<std::string>{}(request.fractureAssetRef.resolve());
         uint64_t pooledId = pool.acquire(assetKey);
+
+        // VK-1828: a pooled id outlives its entity when something else destroys it (a sector unload). Skip such ids,
+        // and ids whose entity lost its FragmentComponent, instead of reading a dead entity; with none left, a new
+        // fragment is created below.
+        auto& registry = scene::EntityRegistry::getRegistry();
+        while (pooledId != ~0ULL)
+        {
+            EntityHandle candidate;
+            candidate.id = pooledId;
+            if (isValidHandle(candidate, registry) &&
+                registry.all_of<components::FragmentComponent>(fromHandle(candidate)))
+            {
+                break;
+            }
+            pooledId = pool.acquire(assetKey);
+        }
+
         EntityHandle fragmentHandle;
 
         if (pooledId != ~0ULL)
@@ -184,6 +208,20 @@ namespace services
             activateCmd.entity = fragmentHandle;
             activateCmd.isActive = true;
             dispatcher.execute(activateCmd);
+
+            // VK-1828: the pool is keyed by the fracture asset only, so a reused entity still draws the piece and the
+            // material of its first spawn; give it this request's piece (the collider below uses it too) and material,
+            // as createFragmentEntity does for a new one.
+            ::events::scene::SetMeshDataCommand meshDataCmd;
+            meshDataCmd.entity = fragmentHandle;
+            meshDataCmd.meshData.meshRef = request.fractureAssetRef;
+            meshDataCmd.meshData.submeshIndex = static_cast<int32_t>(request.fragmentIndex);
+            dispatcher.execute(meshDataCmd);
+
+            ::events::material::SetMaterialDataCommand matCmd;
+            matCmd.entity = fragmentHandle;
+            matCmd.materialData = request.sourceMaterial;
+            dispatcher.execute(matCmd);
 
             scene::Entity fragEntity(fromHandle(fragmentHandle));
             auto& fragComp = fragEntity.getComponent<components::FragmentComponent>();
@@ -209,13 +247,14 @@ namespace services
 
         scene::Entity fragEntity(fromHandle(fragmentHandle));
 
-        auto& colliderComp = fragEntity.addComponent<components::ColliderComponent>();
+        // VK-1833: a reused pooled fragment still has the collider and body of its first spawn.
+        auto& colliderComp = fragEntity.addOrReplaceComponent<components::ColliderComponent>();
         colliderComp.shape = components::ColliderShape::ConvexMesh;
         colliderComp.meshRef = request.fractureAssetRef;
         colliderComp.submeshIndex = static_cast<int32_t>(request.fragmentIndex);
         colliderComp.collisionLayer = 1;
 
-        auto& rbComp = fragEntity.addComponent<components::RigidBodyComponent>();
+        auto& rbComp = fragEntity.addOrReplaceComponent<components::RigidBodyComponent>();
         rbComp.type = components::RigidBodyType::Dynamic;
         rbComp.mass = request.mass;
         rbComp.linearDamping = 0.5f;
@@ -436,6 +475,9 @@ namespace services
 
                 if (pool.release(handle.id, assetKey))
                 {
+                    // VK-1828: left FadingOut, a pooled fragment was released again every frame (the pool does not
+                    // dedupe) until it filled with copies of its id. Reuse sets it Active again.
+                    registry.get<components::FragmentComponent>(entity).state = components::FragmentState::Pooled;
                     --activeCount;
                     continue;
                 }

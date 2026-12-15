@@ -71,7 +71,8 @@ namespace animation
     {
         // NOTE: this is Animation.dll's own EventDispatcher copy (it links the Services
         // StaticLib), which the EXE never publishes on. EXE notifications reach this system
-        // through AnimatorSystemController's forwarders and the request API instead.
+        // through AnimatorSystemController's forwarders and the request API instead, and fired
+        // animation events leave through the outbox the EXE drains (VK-1829), never this copy.
         auto& dispatcher = events::EventDispatcher::instance();
 
         subscribeToWorldEvents();

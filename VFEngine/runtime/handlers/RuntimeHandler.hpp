@@ -28,6 +28,7 @@
 #include "interfaces/input/IRuntimePickerService.hpp"
 #include "interfaces/render/IPluginTextureService.hpp"
 #include "interfaces/weather/IWeatherService.hpp"
+#include "interfaces/destruction/IDestructionService.hpp"
 #include "interfaces/time/ITimeService.hpp"
 #include "events/EventTypes.hpp"
 #include "events/EventDispatcher.hpp"
@@ -103,6 +104,9 @@ namespace handlers {
         std::shared_ptr<services::IRuntimePickerService> runtimePickerService;
         std::shared_ptr<services::IPluginTextureService> pluginTextureService;
         std::shared_ptr<services::IWeatherService> weatherService;
+        // VK-1828: was editor-only, so the Destruction script natives threw and nothing fractured in a shipped game.
+        // Reset in cleanUp before the shutdown Play->Edit publish (see there).
+        std::shared_ptr<services::IDestructionService> destructionService;
         std::shared_ptr<services::ITimeService> timeService;
         // VK-1726: the game's state folder (launch::GameStateLocation::stateRoot, worked out in main):
         // %LOCALAPPDATA%\<Publisher>\<Game>, or the game's own folder for a portable build. config.json

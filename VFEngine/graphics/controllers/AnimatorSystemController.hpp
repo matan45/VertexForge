@@ -57,6 +57,12 @@ namespace controllers
         bool stopAllEditPreviews();
         [[nodiscard]] std::optional<services::AnimationEditPreviewStatus> getEditPreviewStatus(entt::entity entity) const;
 
+        // VK-1829: publishes the animation events Animation.dll queued this frame as
+        // AnimationEventFiredNotification on this binary's EventDispatcher. Main thread, once per frame
+        // after the animation update (prepareMeshes). Static: the outbox belongs to the process-wide
+        // RuntimeAnimatorSystem, and more than one controller exists. In AnimatorSystemControllerEvents.cpp.
+        static void publishFiredAnimationEvents();
+
     private:
         // Animation.dll links its own Services copy, so its EventDispatcher never receives the
         // EXE's notifications: init() forwards them into RuntimeAnimatorSystem's request queue.

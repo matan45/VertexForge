@@ -259,34 +259,29 @@ namespace animation
         }
     }
 
-    void AnimationLayerStack::collectFiredEvents()
-    {
-        for (const auto& layer : layers)
-        {
-            if (layer.stateMachine)
-            {
-                const auto& events = layer.stateMachine->getFiredEvents();
-                cachedFiredEvents.insert(cachedFiredEvents.end(), events.begin(), events.end());
-            }
-        }
-    }
-
     void AnimationLayerStack::update(float deltaTime)
     {
         if (!initialized)
             return;
 
-        cachedFiredEvents.clear();
+        // VK-1829: only a layer that advanced this frame reports events. A weighted-out layer is not
+        // updated, so its machine still holds the events of the frame it last ran.
+        firedEvents.clear();
 
-        for (auto& layer : layers)
+        for (uint32_t layerIndex = 0; layerIndex < static_cast<uint32_t>(layers.size()); ++layerIndex)
         {
+            auto& layer = layers[layerIndex];
             if (layer.weight <= 0.001f)
                 continue;
 
             if (layer.sourceMode == animator::LayerSourceMode::StateMachine)
             {
                 if (layer.stateMachine)
+                {
                     layer.stateMachine->update(deltaTime);
+                    for (const animator::AnimationEvent* event : layer.stateMachine->getFiredEvents())
+                        firedEvents.push_back(FiredLayerEvent{event, layerIndex});
+                }
             }
             else
             {
@@ -294,7 +289,6 @@ namespace animation
             }
         }
 
-        collectFiredEvents();
         blendLayers();
     }
 

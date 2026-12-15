@@ -38,7 +38,7 @@ namespace services
                     onTransformChanged(n.entity);
             });
 
-        // Published on a worker/Render task — only touch the mutex-guarded queue here.
+        // Published on the main thread after the VFX task (VK-1829): only touch the mutex-guarded queue here.
         animationEventToken = dispatcher.subscribe<::events::animation::AnimationEventFiredNotification>(
             [this](const ::events::animation::AnimationEventFiredNotification& n)
             {

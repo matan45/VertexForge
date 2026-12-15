@@ -10,6 +10,7 @@
 #include "../../render/mesh/MeshStreamManager.hpp"
 #include "../../render/gpudriven/GPUDrivenRenderer.hpp"
 #include "../../animation/RuntimeAnimatorSystem.hpp"
+#include "../AnimatorSystemController.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
@@ -181,6 +182,11 @@ namespace controllers::offscreen
                 animatorSystem.updateEditModePreview(ctx.deltaTime);
             }
             animatorSystem.updateSocketAttachments();
+            // VK-1829: publish the events the animation update queued (none in edit mode) on this
+            // binary's dispatcher, once pose, root motion, IK and sockets are final. Main thread, after
+            // onLateUpdate: editor ImGuiDraw follows LateScripts, the Runtime's PostUpdate runs the late
+            // scripts first.
+            AnimatorSystemController::publishFiredAnimationEvents();
         }
 
         // VK-1336: main-scene culling must always use the primary camera frustum.
