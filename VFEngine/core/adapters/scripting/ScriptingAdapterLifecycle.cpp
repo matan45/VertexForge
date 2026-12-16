@@ -17,17 +17,35 @@ namespace core
 {
     namespace
     {
+        // VK-1835: onEnable, onDisable, onFixedUpdate and onLateUpdate are optional (Behaviour declares none of
+        // them), so most script classes lack some. An Optional hook the class does not declare is skipped, found
+        // with the lookup VirtualMachine::invokeMethod makes before it throws MethodNotFoundException (the method
+        // name and the explicit argument count, over the whole class hierarchy). So only errors the script raises
+        // reach the caller, which reports them. Before VK-1835 every hook was called and an empty catch swallowed
+        // whatever it threw, including that exception (thrown each frame for each script without the hook).
+        enum class HookKind { Required, Optional };
+
+        bool declaresInstanceMethod(const value::Value& instance, const char* methodName, size_t argCount)
+        {
+            if (!value::isObject(instance)) return false;
+            const auto* classDef = value::asObject(instance)->getClassDefinitionRaw();
+            return classDef && classDef->findInstanceMethodInHierarchy(methodName, argCount) != nullptr;
+        }
+
         void callScriptMethod(::services::ScriptInterpreter* interpreter,
                               std::unordered_map<uint64_t, std::any>& instanceToObject,
                               std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity,
                               uint64_t instanceId, const char* methodName,
-                              const std::vector<value::Value>& args)
+                              const std::vector<value::Value>& args,
+                              HookKind kind = HookKind::Required)
         {
             auto objIt = instanceToObject.find(instanceId);
             if (objIt == instanceToObject.end()) return;
 
-            AmbientScriptContext ctx(instanceToEntity[instanceId], instanceId);
             auto& instance = std::any_cast<value::Value&>(objIt->second);
+            if (kind == HookKind::Optional && !declaresInstanceMethod(instance, methodName, args.size())) return;
+
+            AmbientScriptContext ctx(instanceToEntity[instanceId], instanceId);
             interpreter->callMethod(instance, methodName, args);
         }
     }
@@ -84,7 +102,8 @@ namespace core
 
         try
         {
-            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onFixedUpdate", {value::Value(fixedDeltaTime)});
+            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onFixedUpdate", {value::Value(fixedDeltaTime)},
+                             HookKind::Optional);
         }
         catch (const std::exception& e)
         {
@@ -105,7 +124,8 @@ namespace core
 
         try
         {
-            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onLateUpdate", {value::Value(static_cast<double>(deltaTime))});
+            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onLateUpdate", {value::Value(static_cast<double>(deltaTime))},
+                             HookKind::Optional);
         }
         catch (const std::exception& e)
         {
@@ -120,7 +140,7 @@ namespace core
         if (!isScriptLoaded(instanceId)) return;
         try
         {
-            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onEnable", {});
+            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onEnable", {}, HookKind::Optional);
         }
         catch (const std::exception& e)
         {
@@ -135,7 +155,7 @@ namespace core
         if (!isScriptLoaded(instanceId)) return;
         try
         {
-            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onDisable", {});
+            callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onDisable", {}, HookKind::Optional);
         }
         catch (const std::exception& e)
         {

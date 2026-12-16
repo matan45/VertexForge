@@ -6,8 +6,10 @@
 // then only a count at 10, 100, 1000, ... repeats, and the repeats not yet counted when the message changes, when the
 // instance is detached or its entity destroyed, or at Stop (before the provider unloads every script and the instance
 // ids start again at 1).
-// A throwing onDisable no longer skips onDestroy at Stop. The service runs here with a mock provider; the adapter and
-// the Runtime's fixed-update guard need the engine, so they are pinned as source text.
+// A throwing onDisable no longer skips onDestroy at Stop. The adapter skips an optional hook (onEnable, onDisable,
+// onFixedUpdate, onLateUpdate) the script's class does not declare, so a missing one is not an error. The service runs
+// here with a mock provider; the adapter and the Runtime's fixed-update guard need the engine, so they are pinned as
+// source text.
 
 #include <print/Log.hpp>
 #include <scene/Entity.hpp>
@@ -506,6 +508,29 @@ TEST_SUITE("ScriptHookErrors")
         CHECK(adapter.find("catch(conststd::exception&){}") == std::string::npos);
         // onUpdate, onFixedUpdate, onLateUpdate, onEnable and onDisable rethrow; onStart and onDestroy log and return.
         CHECK(countOccurrences(adapter, "throw;") == 5);
+
+        // The four optional hooks (Behaviour declares none of them) are skipped when the class does not declare them,
+        // so a script without onLateUpdate does not report "Method 'onLateUpdate' not found" every frame (the live
+        // check of VK-1835 logged 176 such lines in 30 s of RTSDemo). onUpdate, onStart and onDestroy stay required.
+        CHECK(adapter.find("\"onFixedUpdate\",{value::Value(fixedDeltaTime)},HookKind::Optional);") != std::string::npos);
+        CHECK(adapter.find("\"onLateUpdate\",{value::Value(static_cast<double>(deltaTime))},HookKind::Optional);")
+              != std::string::npos);
+        CHECK(adapter.find("\"onEnable\",{},HookKind::Optional);") != std::string::npos);
+        CHECK(adapter.find("\"onDisable\",{},HookKind::Optional);") != std::string::npos);
+        CHECK(countOccurrences(adapter, "HookKind::Optional);") == 4);
+        CHECK(adapter.find("\"onUpdate\",{value::Value(static_cast<double>(deltaTime))});") != std::string::npos);
+        CHECK(adapter.find("\"onStart\",{});") != std::string::npos);
+        CHECK(adapter.find("\"onDestroy\",{});") != std::string::npos);
+        CHECK(adapter.find("if(kind==HookKind::Optional&&!declaresInstanceMethod(instance,methodName,args.size()))return;")
+              != std::string::npos);
+        CHECK(adapter.find("returnclassDef&&classDef->findInstanceMethodInHierarchy(methodName,argCount)!=nullptr;")
+              != std::string::npos);
+        // The skip uses the lookup mType's VM makes before it throws MethodNotFoundException: name + explicit argument
+        // count. If the VM's lookup changes, the adapter's must change with it.
+        const std::string vm = compactSource("dependencies/mType/mType/vm/runtime/VirtualMachineInteropCall.cpp");
+        CHECK(vm.find("size_targCount=args.size();automethod=classDef->findInstanceMethodInHierarchy(methodName,argCount);"
+                      "if(!method){throwerrors::MethodNotFoundException(")
+              != std::string::npos);
 
         const std::string runtime = compactSource("VFEngine/runtime/handlers/RuntimeHandler.cpp");
         CHECK(runtime.find("try{scriptingService->fixedUpdateScripts(fixedDt);}") != std::string::npos);
