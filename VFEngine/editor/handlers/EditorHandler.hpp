@@ -234,13 +234,15 @@ namespace handlers {
 		events::SubscriptionToken resizeSubscription;
 		events::SubscriptionToken displaySettingsSubscription;
 
-		// Phase 4c: set by the fixedUpdateScripts callback when a script throws a
-		// fatal (catchable) error. The callback can run on a worker thread (the
-		// PhysicsSync task is not pinned to the main thread), so we cannot dispatch a
-		// mode change from inside it; instead we flag here and the frame callback applies
-		// the Stop at the top of the next frame, on the main thread, with no task in flight
-		// and the render thread idle. True SEH/JIT faults are not catchable here and still
-		// route to the crash handler.
+		// Set by the fixedUpdateScripts callback when fixedUpdateScripts itself throws. An
+		// error a script throws in onFixedUpdate never gets that far (VK-1835: it is reported
+		// per script inside), so this is a failure outside the hooks, e.g. in a coroutine the
+		// fixed-update tick resumes, or in the registry. The callback can run on a worker
+		// thread (the PhysicsSync task is not pinned to the main thread), so we cannot
+		// dispatch a mode change from inside it; instead we flag here and the frame callback
+		// applies the Stop at the top of the next frame, on the main thread, with no task in
+		// flight and the render thread idle. True SEH/JIT faults are not catchable here and
+		// still route to the crash handler.
 		std::atomic<bool> playFatalErrorRequested{false};
 
 		// VK-1834: set by the RequestAppQuitCommand handler when a script calls App::quit(code) (the native runs on a

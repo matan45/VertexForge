@@ -102,25 +102,16 @@ namespace animation
         std::unordered_map<entt::entity, EntityAnimationLODState> entityLODStates;
         uint32_t culledEntityCount = 0;
 
-        struct PendingAnimatorInit
-        {
-            entt::entity entity;
-            std::string animatorPath;
-        };
-        std::vector<PendingAnimatorInit> pendingInitQueue;
-        mutable std::mutex pendingInitMutex;
-        uint32_t maxInitPerFrame = 4;
-
-        events::SubscriptionToken sectorLoadedToken;
-        events::SubscriptionToken sectorUnloadedToken;
-
         bool initialized = false;
-        // Atomic: re-armed by the request API above and by sector load/unload notifications,
-        // which may arrive off the main thread, and read in updateEditModePreview() on the main thread.
+        // Atomic: re-armed by the request API above, which the EXE's forwarders may call off the
+        // main thread, and read in updateEditModePreview() on the main thread.
         std::atomic<bool> editPreviewDirty{true};
 
-        // Pending animation state restores (keyed by entity UUID, consumed after animator init)
-        std::unordered_map<uint64_t, events::animation::snapshot::AnimationSnapshot> pendingRestores;
+        // Animation states a streamed sector entity takes when its animator is built (VK-1836).
+        // Keyed by the full versioned entity id, so a stale entry never applies to a later spawn
+        // that reuses the slot; deliberately not the UUID, which a re-created entity keeps.
+        // syncWithRegistry() drops the entries of destroyed entities.
+        std::unordered_map<entt::entity, events::animation::snapshot::AnimationSnapshot> pendingRestores;
 
         struct AnimationInstanceGroup
         {
@@ -182,6 +173,25 @@ namespace animation
         void destroyEntityAnimator(entt::entity entity);
         bool hasAnimator(entt::entity entity) const;
 
+        // Sector streaming snapshots (VK-1836). The EXE's AnimatorSystemController answers the
+        // snapshot events with these (Animation.dll's EventDispatcher is a private copy). Main
+        // thread with the render thread idle: the WorldSector stage, or the Edit->Play sector reset.
+        // captureSnapshot is nullopt without an initialized
+        // animator; queueSnapshotRestore keeps the state until initializeEntityAnimator builds the
+        // entity's animator, or applies it at once when one is already built.
+        [[nodiscard]] std::optional<events::animation::snapshot::AnimationSnapshot> captureSnapshot(entt::entity entity) const;
+        void queueSnapshotRestore(entt::entity entity, events::animation::snapshot::AnimationSnapshot snapshot);
+        [[nodiscard]] bool hasPendingSnapshotRestore(entt::entity entity) const;
+
+        // The stack-level halves, without a registry. includeFrozenPose copies the current palette
+        // (an LOD3 animator never evaluates again). restoreLayerStack applies a frozen pose only
+        // when its size matches the palette, which it first builds from the rest pose when the
+        // stack has never been evaluated.
+        [[nodiscard]] static events::animation::snapshot::AnimationSnapshot captureLayerStack(const AnimationLayerStack& stack,
+                                                                                              bool includeFrozenPose);
+        static void restoreLayerStack(AnimationLayerStack& stack,
+                                      const events::animation::snapshot::AnimationSnapshot& snapshot);
+
         AnimationLayerStack* getLayerStack(entt::entity entity);
         const AnimationLayerStack* getLayerStack(entt::entity entity) const;
 
@@ -204,10 +214,6 @@ namespace animation
 
         uint32_t getActiveInstanceGroupCount() const { return activeInstanceGroupCount; }
 
-        void setMaxStreamingInitPerFrame(uint32_t count) { maxInitPerFrame = count; }
-        uint32_t getMaxStreamingInitPerFrame() const { return maxInitPerFrame; }
-        uint32_t getPendingInitCount() const { std::lock_guard<std::mutex> lock(pendingInitMutex); return static_cast<uint32_t>(pendingInitQueue.size()); }
-
         const std::vector<glm::mat4>* getCachedSocketTransforms(entt::entity entity) const;
 
     private:
@@ -219,7 +225,6 @@ namespace animation
         RuntimeAnimatorSystem& operator=(const RuntimeAnimatorSystem&) = delete;
 
         ActiveAnimatorList evaluateAnimations(float deltaTime);
-        void processPendingStreamingInits();
         bool isEntityInFrustum(entt::entity entity, entt::registry& registry) const;
         void applyRootMotion(entt::entity entity, AnimationLayerStack* anim, entt::registry& registry);
         void applyIKPostProcess(entt::entity entity, AnimationLayerStack* anim, entt::registry& registry);
@@ -242,11 +247,9 @@ namespace animation
         void cachePosesAndInterpolate(ActiveAnimatorList& activeAnimators,
                                        std::vector<std::pair<entt::entity, AnimationLayerStack*>>& lodInterpolateEntities);
 
-        std::optional<events::animation::snapshot::AnimationSnapshot> captureSnapshot(entt::entity entity);
+        // Restores into the entity's initialized animator; nothing when it has none.
         void restoreSnapshot(entt::entity entity, const events::animation::snapshot::AnimationSnapshot& snapshot);
 
-        void subscribeToEvents();
-        void subscribeToWorldEvents();
         const resource::SkeletonData* resolveEntitySkeleton(entt::entity entity, std::string& outMeshPath);
         void setupEntityAnimatorComponent(entt::entity entity, AnimationLayerStack* layerStack, const std::string& animatorPath);
         // Builds the retarget context for an entity from its mesh's retargetRef. nullptr when

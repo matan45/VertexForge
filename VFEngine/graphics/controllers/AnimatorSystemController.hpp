@@ -63,6 +63,13 @@ namespace controllers
         // RuntimeAnimatorSystem, and more than one controller exists. In AnimatorSystemControllerEvents.cpp.
         static void publishFiredAnimationEvents();
 
+        // VK-1836: answer CaptureAnimationSnapshotQuery / RestoreAnimationSnapshotCommand on this
+        // binary's EventDispatcher (WorldSectorServiceImpl sends them for streamed sector entities)
+        // through the process-wide RuntimeAnimatorSystem. Called by init() / cleanUp(); static for the
+        // same reason as above. In AnimatorSystemControllerEvents.cpp.
+        static void registerSnapshotHandlers();
+        static void unregisterSnapshotHandlers();
+
     private:
         // Animation.dll links its own Services copy, so its EventDispatcher never receives the
         // EXE's notifications: init() forwards them into RuntimeAnimatorSystem's request queue.

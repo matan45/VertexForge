@@ -36,13 +36,6 @@ namespace windows
             ImGui::Text("  LOD 1 (Half Rate):  %u", stats.lodCounts[1]);
             ImGui::Text("  LOD 2 (Low Rate):   %u", stats.lodCounts[2]);
             ImGui::Text("  LOD 3 (Frozen):     %u", stats.lodCounts[3]);
-
-            ImGui::Spacing();
-            ImGui::Separator();
-
-            // Streaming
-            ImGui::Text("Streaming:");
-            ImGui::Text("  Pending Init: %u", stats.pendingStreamingInits);
         }
         ImGui::End();
     }
@@ -59,7 +52,6 @@ namespace windows
             stats.culledEntities = result.culledEntities;
             for (int i = 0; i < 4; ++i)
                 stats.lodCounts[i] = result.lodCounts[i];
-            stats.pendingStreamingInits = result.pendingStreamingInits;
         }
         catch (const std::exception& e)
         {

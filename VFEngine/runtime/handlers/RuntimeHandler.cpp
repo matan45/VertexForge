@@ -407,7 +407,11 @@ namespace {
             {
                 physicsPlayModeHandler->setScriptFixedUpdateCallback([this](float fixedDt)
                 {
-                    scriptingService->fixedUpdateScripts(fixedDt);
+                    // onFixedUpdate errors are reported per script inside (VK-1835); this catches a failure outside
+                    // the hooks (a resumed coroutine, the registry): logged, and the game continues, like the Scripts
+                    // and PostUpdate guards.
+                    try { scriptingService->fixedUpdateScripts(fixedDt); }
+                    catch (const std::exception& e) { vfLogError("[Script] fixedUpdateScripts threw: {}", e.what()); }
                 });
             }
         }

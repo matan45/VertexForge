@@ -19,24 +19,6 @@ namespace animation
 
     void RuntimeAnimatorSystem::shutdown()
     {
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        if (sectorLoadedToken.isValid())
-        {
-            dispatcher.unsubscribe(sectorLoadedToken);
-            sectorLoadedToken = {};
-        }
-
-        if (sectorUnloadedToken.isValid())
-        {
-            dispatcher.unsubscribe(sectorUnloadedToken);
-            sectorUnloadedToken = {};
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(pendingInitMutex);
-            pendingInitQueue.clear();
-        }
         {
             std::lock_guard<std::mutex> lock(pendingRequestMutex);
             pendingRequests = PendingRequests{};
@@ -59,48 +41,8 @@ namespace animation
         cullingContext.enabled = false;
     }
 
-    void RuntimeAnimatorSystem::processPendingStreamingInits()
-    {
-        std::vector<PendingAnimatorInit> batch;
-        {
-            std::lock_guard<std::mutex> lock(pendingInitMutex);
-            if (pendingInitQueue.empty())
-                return;
-
-            uint32_t count = std::min(maxInitPerFrame, static_cast<uint32_t>(pendingInitQueue.size()));
-            batch.assign(pendingInitQueue.end() - count, pendingInitQueue.end());
-            pendingInitQueue.erase(pendingInitQueue.end() - count, pendingInitQueue.end());
-        }
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        for (auto& pending : batch)
-        {
-            if (!registry.valid(pending.entity))
-                continue;
-
-            if (hasAnimator(pending.entity))
-                continue;
-
-            initializeEntityAnimator(pending.entity, pending.animatorPath);
-
-            // Apply pending animation state restore if available
-            auto* uuidComp = registry.try_get<components::UUIDComponent>(pending.entity);
-            if (uuidComp)
-            {
-                auto restoreIt = pendingRestores.find(uuidComp->id.getValue());
-                if (restoreIt != pendingRestores.end())
-                {
-                    restoreSnapshot(pending.entity, restoreIt->second);
-                    pendingRestores.erase(restoreIt);
-                }
-            }
-        }
-    }
-
     void RuntimeAnimatorSystem::updateAll(float deltaTime)
     {
-        processPendingStreamingInits();
-
         auto activeAnimators = evaluateAnimations(deltaTime);
 
         auto& registry = scene::EntityRegistry::getRegistry();
@@ -308,6 +250,10 @@ namespace animation
         applyPendingRequests();
 
         auto& registry = scene::EntityRegistry::getRegistry();
+
+        // A queued restore whose entity is gone never applies (VK-1836). Mode changes keep the
+        // rest: a Play->Stop re-creates entities, whose new ids never match.
+        std::erase_if(pendingRestores, [&registry](const auto& entry) { return !registry.valid(entry.first); });
 
         // AnimatorComponent only mirrors a live binding (setupEntityAnimatorComponent creates
         // it), so it goes with the binding. Removed after the view loop.

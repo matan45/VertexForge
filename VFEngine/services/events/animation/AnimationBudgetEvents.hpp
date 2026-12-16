@@ -13,7 +13,6 @@ namespace services::events::animation
         uint32_t allocatedBoneMatrices = 0;
         uint32_t maxBoneMatrices = 0;
         float boneFragmentationPercent = 0.0f;
-        uint32_t pendingStreamingInits = 0;
     };
 
     struct GetAnimationBudgetStatsQuery : ::events::IQuery<AnimationBudgetStatsResult>
@@ -30,7 +29,6 @@ namespace services::events::animation
         uint32_t lod0Interval = 1;
         uint32_t lod1Interval = 2;
         uint32_t lod2Interval = 6;
-        uint32_t maxStreamingInitPerFrame = 4;
     };
 
     struct GetAnimationLODConfigQuery : ::events::IQuery<AnimationLODConfigResult>
@@ -47,7 +45,6 @@ namespace services::events::animation
         uint32_t lod0Interval = 1;
         uint32_t lod1Interval = 2;
         uint32_t lod2Interval = 6;
-        uint32_t maxStreamingInitPerFrame = 4;
         std::string_view getName() const override { return "SetAnimationLODConfig"; }
     };
 }

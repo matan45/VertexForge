@@ -69,7 +69,7 @@ namespace core
         {
             setError(services::ScriptError::Type::Runtime,
                      std::string("onUpdate failed: ") + e.what());
-            vfLogError("[Script] onUpdate failed: {}", e.what());
+            throw;
         }
     }
 
@@ -86,7 +86,12 @@ namespace core
         {
             callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onFixedUpdate", {value::Value(fixedDeltaTime)});
         }
-        catch (const std::exception&) {}
+        catch (const std::exception& e)
+        {
+            setError(services::ScriptError::Type::Runtime,
+                     std::string("onFixedUpdate failed: ") + e.what());
+            throw;
+        }
     }
 
     void ScriptingAdapter::callOnLateUpdate(uint64_t instanceId, float deltaTime)
@@ -102,7 +107,12 @@ namespace core
         {
             callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onLateUpdate", {value::Value(static_cast<double>(deltaTime))});
         }
-        catch (const std::exception&) {}
+        catch (const std::exception& e)
+        {
+            setError(services::ScriptError::Type::Runtime,
+                     std::string("onLateUpdate failed: ") + e.what());
+            throw;
+        }
     }
 
     void ScriptingAdapter::callOnEnable(uint64_t instanceId)
@@ -112,7 +122,12 @@ namespace core
         {
             callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onEnable", {});
         }
-        catch (const std::exception&) {}
+        catch (const std::exception& e)
+        {
+            setError(services::ScriptError::Type::Runtime,
+                     std::string("onEnable failed: ") + e.what());
+            throw;
+        }
     }
 
     void ScriptingAdapter::callOnDisable(uint64_t instanceId)
@@ -122,7 +137,12 @@ namespace core
         {
             callScriptMethod(interpreter.get(), instanceToObject, instanceToEntity, instanceId, "onDisable", {});
         }
-        catch (const std::exception&) {}
+        catch (const std::exception& e)
+        {
+            setError(services::ScriptError::Type::Runtime,
+                     std::string("onDisable failed: ") + e.what());
+            throw;
+        }
     }
 
     void ScriptingAdapter::callOnDestroy(uint64_t instanceId)

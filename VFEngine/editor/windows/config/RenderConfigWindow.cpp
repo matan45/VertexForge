@@ -295,7 +295,6 @@ namespace windows
         cmd.lod0Interval = settings.animationLOD.lod0Interval;
         cmd.lod1Interval = settings.animationLOD.lod1Interval;
         cmd.lod2Interval = settings.animationLOD.lod2Interval;
-        cmd.maxStreamingInitPerFrame = settings.animationLOD.maxStreamingInitPerFrame;
         events::EventDispatcher::instance().execute(cmd);
     }
 

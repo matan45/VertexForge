@@ -345,7 +345,6 @@ namespace animation
         if (!editPreviewDirty.exchange(false) && editPreviews.empty())
             return;
 
-        processPendingStreamingInits();
         syncWithRegistry();
         pruneEditPreviews();
 

@@ -85,6 +85,12 @@ namespace plugin {
     //      services::IPostProcessProvider, which a plugin can neither obtain nor implement (PluginContext
     //      exposes only the dispatcher). No SDK-exported layout changes: postprocess::PostProcessSettings
     //      and the other post-process events are untouched.
-    constexpr uint32_t VF_PLUGIN_API_VERSION = 26;
+    // v27: VK-1836 the dead streaming-init budget is removed. types::AnimationLODSettings loses
+    //      `maxStreamingInitPerFrame` (RenderSettings crosses the boundary by value through
+    //      Get/SetRenderSettings), the animation budget events (AnimationBudgetStatsResult,
+    //      AnimationLODConfigResult, SetAnimationLODConfigCommand) and IAnimatorProvider::BudgetStats /
+    //      LODConfig lose their streaming-init fields. A removal is as breaking as an append. No in-tree
+    //      plugin uses them, but every plugin rebuilds.
+    constexpr uint32_t VF_PLUGIN_API_VERSION = 27;
 
 }

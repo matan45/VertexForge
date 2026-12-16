@@ -2,7 +2,6 @@
 #include "AnimationLayerStack.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
-#include "../../services/events/world/WorldSectorEvents.hpp"
 #include "asset/AssetRef.hpp"
 #include "resource/ResourceManager.hpp"
 
@@ -64,91 +63,49 @@ namespace animation
 
         initialized = true;
         socketUpdater = std::make_unique<SocketAttachmentUpdater>(animators, dataCache);
-        subscribeToEvents();
+        // Animation.dll's EventDispatcher is a private copy the EXE never uses, so this system
+        // registers nothing on it: EXE notifications arrive through AnimatorSystemController's
+        // forwarders and the request API, the sector snapshot events through its handlers
+        // (VK-1836), and fired animation events leave through the outbox the EXE drains (VK-1829).
     }
 
-    void RuntimeAnimatorSystem::subscribeToEvents()
-    {
-        // NOTE: this is Animation.dll's own EventDispatcher copy (it links the Services
-        // StaticLib), which the EXE never publishes on. EXE notifications reach this system
-        // through AnimatorSystemController's forwarders and the request API instead, and fired
-        // animation events leave through the outbox the EXE drains (VK-1829), never this copy.
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        subscribeToWorldEvents();
-
-        // Animation snapshot events for sector streaming
-        dispatcher.registerQueryHandler<events::animation::snapshot::CaptureAnimationSnapshotQuery>(
-            [this](const events::animation::snapshot::CaptureAnimationSnapshotQuery& query)
-            {
-                auto entity = static_cast<entt::entity>(static_cast<uint32_t>(query.entity.id));
-                return captureSnapshot(entity);
-            });
-
-        dispatcher.registerCommandHandler<events::animation::snapshot::RestoreAnimationSnapshotCommand>(
-            [this](const events::animation::snapshot::RestoreAnimationSnapshotCommand& cmd)
-            {
-                auto entity = static_cast<entt::entity>(static_cast<uint32_t>(cmd.entity.id));
-                auto& registry = scene::EntityRegistry::getRegistry();
-                if (!registry.valid(entity))
-                    return;
-
-                auto* uuidComp = registry.try_get<components::UUIDComponent>(entity);
-                if (uuidComp)
-                    pendingRestores[uuidComp->id.getValue()] = cmd.snapshot;
-            });
-    }
-
-    void RuntimeAnimatorSystem::subscribeToWorldEvents()
-    {
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        sectorLoadedToken = dispatcher.subscribe<events::world::SectorLoadedNotification>(
-            [this](const events::world::SectorLoadedNotification&)
-            {
-                editPreviewDirty = true;
-                auto& registry = scene::EntityRegistry::getRegistry();
-                auto view = registry.view<components::MeshComponent>();
-                std::lock_guard<std::mutex> lock(pendingInitMutex);
-                for (auto entity : view)
-                {
-                    const auto& meshComp = view.get<components::MeshComponent>(entity);
-                    if (meshComp.animatorRef.isValid() && !hasAnimator(entity))
-                        pendingInitQueue.push_back({entity, meshComp.animatorRef.resolve()});
-                }
-            });
-
-        sectorUnloadedToken = dispatcher.subscribe<events::world::SectorUnloadedNotification>(
-            [this](const events::world::SectorUnloadedNotification&)
-            {
-                editPreviewDirty = true;
-                auto& registry = scene::EntityRegistry::getRegistry();
-                std::vector<entt::entity> toRemove;
-                for (const auto& [entity, animator] : animators)
-                {
-                    if (!registry.valid(entity))
-                        toRemove.push_back(entity);
-                }
-                for (auto entity : toRemove)
-                    destroyEntityAnimator(entity);
-
-                std::lock_guard<std::mutex> lock(pendingInitMutex);
-                pendingInitQueue.erase(
-                    std::remove_if(pendingInitQueue.begin(), pendingInitQueue.end(),
-                        [&registry](const PendingAnimatorInit& pending) {
-                            return !registry.valid(pending.entity);
-                        }),
-                    pendingInitQueue.end());
-            });
-    }
-
-    std::optional<events::animation::snapshot::AnimationSnapshot> RuntimeAnimatorSystem::captureSnapshot(entt::entity entity)
+    std::optional<events::animation::snapshot::AnimationSnapshot> RuntimeAnimatorSystem::captureSnapshot(entt::entity entity) const
     {
         auto it = animators.find(entity);
         if (it == animators.end() || !it->second || !it->second->isInitialized())
             return std::nullopt;
 
-        auto& layerStack = *it->second;
+        auto lodIt = entityLODStates.find(entity);
+        const bool frozen = lodIt != entityLODStates.end() && lodIt->second.currentLOD == AnimationLODLevel::LOD3;
+        return captureLayerStack(*it->second, frozen);
+    }
+
+    void RuntimeAnimatorSystem::queueSnapshotRestore(entt::entity entity,
+                                                     events::animation::snapshot::AnimationSnapshot snapshot)
+    {
+        // Called from the WorldSector stage, and initializeEntityAnimator also runs on the render
+        // thread (the GPU-driven scene's fallback). The frame synchronizer orders the two: the
+        // render thread runs only after the Render task woke it, and the next frame's stages run
+        // after beginFrame() waited for it. So pendingRestores needs no lock.
+        auto it = animators.find(entity);
+        if (it != animators.end() && it->second && it->second->isInitialized())
+        {
+            // Not expected for a freshly streamed entity, whose animator is built later in the frame.
+            pendingRestores.erase(entity);
+            restoreSnapshot(entity, snapshot);
+            return;
+        }
+        pendingRestores[entity] = std::move(snapshot);
+    }
+
+    bool RuntimeAnimatorSystem::hasPendingSnapshotRestore(entt::entity entity) const
+    {
+        return pendingRestores.contains(entity);
+    }
+
+    events::animation::snapshot::AnimationSnapshot RuntimeAnimatorSystem::captureLayerStack(const AnimationLayerStack& layerStack,
+                                                                                            bool includeFrozenPose)
+    {
         events::animation::snapshot::AnimationSnapshot snapshot;
 
         // Capture per-layer state
@@ -191,9 +148,7 @@ namespace animation
             snapshot.rootMotionEnabled = baseSM->isRootMotionEnabled();
 
         // Capture frozen pose for LOD3 entities
-        auto lodIt = entityLODStates.find(entity);
-        if (lodIt != entityLODStates.end() &&
-            lodIt->second.currentLOD == AnimationLODLevel::LOD3)
+        if (includeFrozenPose)
         {
             snapshot.frozenPose = layerStack.getBoneMatrices();
         }
@@ -208,8 +163,12 @@ namespace animation
         if (it == animators.end() || !it->second || !it->second->isInitialized())
             return;
 
-        auto& layerStack = *it->second;
+        restoreLayerStack(*it->second, snapshot);
+    }
 
+    void RuntimeAnimatorSystem::restoreLayerStack(AnimationLayerStack& layerStack,
+                                                   const events::animation::snapshot::AnimationSnapshot& snapshot)
+    {
         // Restore shared parameters first (affects transition evaluation)
         layerStack.restoreSharedParameters(snapshot.parameters);
 
@@ -241,6 +200,11 @@ namespace animation
         // Restore frozen pose for LOD3
         if (!snapshot.frozenPose.empty())
         {
+            // A freshly built stack has no palette until its first evaluation, and LOD3 never
+            // evaluates, so the size check below always failed (VK-1836): build the rest pose first.
+            if (layerStack.getMutableBoneMatrices().empty())
+                layerStack.evaluateRestPose();
+
             auto& matrices = layerStack.getMutableBoneMatrices();
             if (matrices.size() == snapshot.frozenPose.size())
                 matrices = snapshot.frozenPose;
@@ -332,6 +296,15 @@ namespace animation
         animators[entity] = std::move(layerStack);
         setupEntityAnimatorComponent(entity, rawPtr, animatorPath);
         recordAnimatorSources(entity, animatorPath);
+
+        // The state a streamed sector entity had when its sector unloaded (VK-1836). Applied after
+        // setupEntityAnimatorComponent, so the snapshot's root-motion flag wins. A failed build
+        // above keeps the entry for the next attempt.
+        if (auto restoreIt = pendingRestores.find(entity); restoreIt != pendingRestores.end())
+        {
+            restoreSnapshot(entity, restoreIt->second);
+            pendingRestores.erase(restoreIt);
+        }
         editPreviewDirty = true;
     }
 }

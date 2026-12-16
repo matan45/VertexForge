@@ -16,7 +16,6 @@ namespace windows
             uint32_t totalAnimators = 0;
             uint32_t culledEntities = 0;
             uint32_t lodCounts[4] = {0, 0, 0, 0};
-            uint32_t pendingStreamingInits = 0;
         };
 
         CachedStats stats;

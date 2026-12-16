@@ -485,8 +485,7 @@ namespace serialization
                 {"lod3Distance", animLOD.lod3Distance},
                 {"lod0Interval", animLOD.lod0Interval},
                 {"lod1Interval", animLOD.lod1Interval},
-                {"lod2Interval", animLOD.lod2Interval},
-                {"maxStreamingInitPerFrame", animLOD.maxStreamingInitPerFrame}
+                {"lod2Interval", animLOD.lod2Interval}
             };
         }
 
@@ -509,8 +508,6 @@ namespace serialization
                 animLOD.lod1Interval = al["lod1Interval"].get<uint32_t>();
             if (al.contains("lod2Interval") && al["lod2Interval"].is_number_unsigned())
                 animLOD.lod2Interval = al["lod2Interval"].get<uint32_t>();
-            if (al.contains("maxStreamingInitPerFrame") && al["maxStreamingInitPerFrame"].is_number_unsigned())
-                animLOD.maxStreamingInitPerFrame = al["maxStreamingInitPerFrame"].get<uint32_t>();
         }
 
     } // anonymous namespace

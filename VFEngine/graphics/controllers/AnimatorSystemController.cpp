@@ -65,10 +65,14 @@ namespace controllers
             {
                 animation::RuntimeAnimatorSystem::instance().requestModeTransition();
             }));
+
+        registerSnapshotHandlers();
     }
 
     void AnimatorSystemController::cleanUp()
     {
+        // Handlers first: nothing may reach the system once it starts shutting down.
+        unregisterSnapshotHandlers();
         forwarders.clear();
         animation::RuntimeAnimatorSystem::instance().shutdown();
     }

@@ -1,4 +1,5 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "SectorAnimationSubtree.hpp"
 #include "SectorPhysicsSubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
@@ -268,15 +269,26 @@ namespace services
                     physicsDispatcher.execute(rotationCmd);
                 }
 
-                // Queue animation state restore (applied after animator init in RuntimeAnimatorSystem)
-                auto animSnapIt = animationSnapshots.find(uuid);
-                if (animSnapIt != animationSnapshots.end())
+                // Queue animation state restores (applied after animator init in RuntimeAnimatorSystem).
+                // VK-1836: the root and every animated descendant, as captured at unload.
                 {
-                    ::events::animation::snapshot::RestoreAnimationSnapshotCommand animCmd;
-                    animCmd.entity = internal::toHandle(entity);
-                    animCmd.snapshot = std::move(animSnapIt->second);
-                    ::events::EventDispatcher::instance().execute(animCmd);
-                    animationSnapshots.erase(animSnapIt);
+                    auto& animRegistry = scene::EntityRegistry::getRegistry();
+                    for (const entt::entity animEntity : collectSectorAnimatedEntities(animRegistry, entity))
+                    {
+                        const auto* animUuidComp = animRegistry.try_get<components::UUIDComponent>(animEntity);
+                        if (!animUuidComp)
+                            continue;
+
+                        auto animSnapIt = animationSnapshots.find(animUuidComp->id.getValue());
+                        if (animSnapIt == animationSnapshots.end())
+                            continue;
+
+                        ::events::animation::snapshot::RestoreAnimationSnapshotCommand animCmd;
+                        animCmd.entity = internal::toHandle(animEntity);
+                        animCmd.snapshot = std::move(animSnapIt->second);
+                        animationSnapshots.erase(animSnapIt);
+                        ::events::EventDispatcher::instance().execute(animCmd);
+                    }
                 }
 
                 // Restore audio playback state from snapshot
@@ -402,18 +414,23 @@ namespace services
                 }
             }
 
-            // Capture animation state before entity destruction
+            // Capture animation state before entity destruction. VK-1836: the root and every
+            // animated descendant, keyed by each one's UUID (the restore walks the same subtree).
             {
-                ::events::animation::snapshot::CaptureAnimationSnapshotQuery animQuery;
-                animQuery.entity = handle;
-                auto animSnap = dispatcher.query(animQuery);
-                if (animSnap.has_value())
+                auto& reg = scene::EntityRegistry::getRegistry();
+                const auto root = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
+                for (const entt::entity animEntity : collectSectorAnimatedEntities(reg, root))
                 {
-                    auto ent2 = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
-                    auto& reg = scene::EntityRegistry::getRegistry();
-                    auto* uc = reg.try_get<components::UUIDComponent>(ent2);
-                    if (uc)
-                        animationSnapshots[uc->id.getValue()] = std::move(*animSnap);
+                    const auto* uc = reg.try_get<components::UUIDComponent>(animEntity);
+                    if (!uc)
+                        continue;
+                    const uint64_t animUuid = uc->id.getValue();
+
+                    ::events::animation::snapshot::CaptureAnimationSnapshotQuery animQuery;
+                    animQuery.entity = internal::toHandle(animEntity);
+                    auto animSnap = dispatcher.query(animQuery);
+                    if (animSnap.has_value())
+                        animationSnapshots[animUuid] = std::move(*animSnap);
                 }
             }
 
@@ -1694,6 +1711,12 @@ namespace services
                     drainHlodLoads();
                     clearStreamingResidency();
                     entityLoader.clear();
+                    // VK-1836: as closeWorld does. These states belong to the world going away, and a
+                    // reopened world must not restore them.
+                    physicsSnapshots.clear();
+                    animationSnapshots.clear();
+                    vfxSnapshots.clear();
+                    audioSnapshots.clear();
                     worldDefinition = {};
                     // VK-1595: the world is going away, and with it the session override it was
                     // tuned against. A streamer left paused across the change would read as

@@ -16,7 +16,6 @@ namespace services
             uint32_t totalAnimators = 0;
             uint32_t culledEntities = 0;
             uint32_t lodCounts[4] = {0, 0, 0, 0};
-            uint32_t pendingStreamingInits = 0;
         };
         [[nodiscard]] virtual BudgetStats getBudgetStats() const = 0;
 
@@ -29,7 +28,6 @@ namespace services
             uint32_t lod0Interval = 1;
             uint32_t lod1Interval = 2;
             uint32_t lod2Interval = 6;
-            uint32_t maxStreamingInitPerFrame = 4;
         };
         [[nodiscard]] virtual LODConfig getLODConfig() const = 0;
         virtual void setLODConfig(const LODConfig& config) = 0;

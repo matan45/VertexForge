@@ -30,7 +30,8 @@
 // - DebrisManager skips a pooled id whose entity is gone (it read a dead entity), marks a faded fragment Pooled when it
 //   pools it (left FadingOut, it was released again every frame and filled the pool with copies of its id), and a
 //   reused fragment gets its collider and body replaced instead of emplaced a second time, and its FragmentComponent
-//   (collision sound included) initialized exactly as a new fragment's (VK-1833).
+//   (collision sound included) initialized exactly as a new fragment's (VK-1833), and it draws the new request's
+//   material (VK-1837).
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -56,12 +57,20 @@ namespace
         int32_t commandSubmesh = -1;
     };
 
+    // A SetMaterialDataCommand, as the material stub received it (VK-1837).
+    struct MaterialCommand
+    {
+        entt::entity entity = entt::null;
+        asset::AssetRef defaultMaterialRef;
+    };
+
     struct StubLog
     {
         std::vector<entt::entity> created; // by CreateEntityCommand, in order
         int deletes = 0;
         int bodiesRemoved = 0;
         std::vector<BodyCommand> bodyCommands; // in order
+        std::vector<MaterialCommand> materialCommands; // in order
     };
 
     // Stubs the commands and the query DebrisManager sends, for one test, and removes them again together with every
@@ -115,7 +124,11 @@ namespace
                     return true;
                 });
             d.registerCommandHandler<::events::material::SetMaterialDataCommand>(
-                [](const ::events::material::SetMaterialDataCommand&) { return true; });
+                [l](const ::events::material::SetMaterialDataCommand& c)
+                {
+                    l->materialCommands.push_back({fromHandle(c.entity), c.materialData.defaultMaterialRef});
+                    return true;
+                });
             d.registerCommandHandler<phys::AddRigidBodyCommand>(
                 [l](const phys::AddRigidBodyCommand& c)
                 {
@@ -223,13 +236,38 @@ namespace
         return scene::EntityRegistry::getRegistry().get<components::FragmentComponent>(entity);
     }
 
-    // Spawns one fragment (piece 0, with this collision sound) and runs it until it is pooled; returns it.
+    // How many SetMaterialDataCommands the entity received, and the default material of the last one (invalid when
+    // none).
+    size_t materialCommandsFor(const StubLog& log, entt::entity entity)
+    {
+        size_t count = 0;
+        for (const MaterialCommand& command : log.materialCommands)
+        {
+            if (command.entity == entity)
+                ++count;
+        }
+        return count;
+    }
+
+    asset::AssetRef lastMaterialOf(const StubLog& log, entt::entity entity)
+    {
+        for (auto it = log.materialCommands.rbegin(); it != log.materialCommands.rend(); ++it)
+        {
+            if (it->entity == entity)
+                return it->defaultMaterialRef;
+        }
+        return {};
+    }
+
+    // Spawns one fragment (piece 0, with this collision sound and default material) and runs it until it is pooled;
+    // returns it.
     entt::entity spawnAndPool(DebrisRun& run, const StubLog& log, const asset::AssetRef& mesh,
-                              const asset::AssetRef& collisionAudio = {})
+                              const asset::AssetRef& collisionAudio = {}, const asset::AssetRef& material = {})
     {
         const size_t createdBefore = log.created.size();
         services::FragmentSpawnRequest request = fragmentRequest(mesh, 0);
         request.collisionAudioRef = collisionAudio;
+        request.sourceMaterial.defaultMaterialRef = material;
         run.manager.requestSpawn({request});
         run.step(3);
         REQUIRE(log.created.size() == createdBefore + 1);
@@ -311,10 +349,18 @@ TEST_SUITE("DestructionSceneLifecycle")
         REQUIRE(firstSound.isValid());
         REQUIRE(secondSound.isValid());
         REQUIRE(firstSound != secondSound);
+        // VK-1837: nor their material.
+        const asset::AssetRef firstMaterial = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        const asset::AssetRef secondMaterial = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        REQUIRE(firstMaterial.isValid());
+        REQUIRE(secondMaterial.isValid());
+        REQUIRE(firstMaterial != secondMaterial);
 
-        const entt::entity pooled = spawnAndPool(run, log, mesh, firstSound);
+        const entt::entity pooled = spawnAndPool(run, log, mesh, firstSound, firstMaterial);
         CHECK(log.bodiesRemoved == 1);
         CHECK(fragmentOf(pooled).collisionAudioRef == firstSound);
+        CHECK(materialCommandsFor(log, pooled) == 1);
+        CHECK(lastMaterialOf(log, pooled) == firstMaterial);
 
         // Its first life: one body for request 0 (mass 1, piece 0), removed when the fragment was pooled.
         REQUIRE(log.bodyCommands.size() == 2);
@@ -339,6 +385,7 @@ TEST_SUITE("DestructionSceneLifecycle")
         // The pool holds the fragment once: of two spawns, one reuses it and the other creates an entity.
         services::FragmentSpawnRequest reuseRequest = fragmentRequest(mesh, 1);
         reuseRequest.collisionAudioRef = secondSound;
+        reuseRequest.sourceMaterial.defaultMaterialRef = secondMaterial;
         run.manager.requestSpawn({reuseRequest, fragmentRequest(mesh, 2)});
         run.step();
         REQUIRE(log.created.size() == 2);
@@ -383,6 +430,13 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(fragmentOf(pooled).spawnFrame == run.frame);
         CHECK(fragmentOf(pooled).elapsed == doctest::Approx(kUpdateSeconds)); // reset, then one update
         CHECK_FALSE(fragmentOf(created).collisionAudioRef.isValid());
+
+        // VK-1837: the reused entity got exactly one more material, the one of the request that reused it; the new
+        // entity got its own request's (none).
+        CHECK(materialCommandsFor(log, pooled) == 2);
+        CHECK(lastMaterialOf(log, pooled) == secondMaterial);
+        CHECK(materialCommandsFor(log, created) == 1);
+        CHECK_FALSE(lastMaterialOf(log, created).isValid());
     }
 
     TEST_CASE("VK-1828: a pooled id whose entity is gone, or lost its FragmentComponent, is skipped and a new fragment "

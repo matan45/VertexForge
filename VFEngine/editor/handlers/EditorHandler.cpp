@@ -209,13 +209,14 @@ namespace handlers
         {
             physicsPlayModeHandler->setScriptFixedUpdateCallback([this](float fixedDt)
             {
-                // Phase 4c: this is the one script path not already guarded by the
-                // frame task graph's per-task try/catch — it runs from the physics
-                // post-step callback (PhysicsSync task, which may execute off the main
-                // thread). Catch interpreter-level errors so a bad script can't crash
-                // the editor, and request a safe Stop (applied on the main thread at the
-                // top of the next frame callback, never dispatched from here). SEH/JIT
-                // faults remain uncatchable and go to the crash handler.
+                // Runs from the physics post-step callback (PhysicsSync task, which may
+                // execute off the main thread). An error thrown by a script's onFixedUpdate
+                // never reaches this catch: fixedUpdateScripts reports it per script and
+                // goes on (VK-1835). What lands here fails outside the hooks, e.g. in a
+                // coroutine the fixed-update tick resumes, or in the registry; it requests
+                // a safe Stop, applied on the main thread at the top of the next frame
+                // callback and never dispatched from here. SEH/JIT faults remain
+                // uncatchable and go to the crash handler.
                 try
                 {
                     scriptingService->fixedUpdateScripts(fixedDt);
