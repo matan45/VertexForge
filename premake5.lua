@@ -1491,8 +1491,9 @@ project "imgui"
    -- ImGui_ImplVulkan_LoadFunctions from the engine's dispatcher, which starts from Streamline's
    -- sl.interposer.dll (graphics/core/VulkanLoader.hpp). Linking the Vulkan loader library here embedded its
    -- import members in imgui.lib (a StaticLib's links become its librarian inputs), and Editor.exe /
-   -- Runtime.exe imported 76 functions straight from the loader, around the interposer. Never move this define into imconfig.h: imgui.h includes that header in
-   -- every engine and plugin TU (and the plugin SDK copies it to sdk/deps), and any of them that includes
+   -- Runtime.exe imported 76 functions straight from the loader, around the interposer. Never move this
+   -- define into imconfig.h: imgui.h includes that header in every engine and plugin TU (and the plugin
+   -- SDK copies it to sdk/deps), and any of them that includes
    -- imgui_impl_vulkan.h before the Vulkan headers would lose the Vulkan prototypes. ImGui_ImplVulkan_InitInfo
    -- depends only on VK_VERSION_1_3, so the backend and the engine still agree on its layout.
    defines { "IMGUI_IMPL_VULKAN_NO_PROTOTYPES" }

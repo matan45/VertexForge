@@ -200,10 +200,12 @@ namespace core
         createInfo.pApplicationInfo = &appInfo;
 
         // VK-1827: the validation layer wraps every handle (its unique_handles setting). Streamline 2.11's Reflex
-        // reaches the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver received the layer's wrapped
+        // reached the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver received the layer's wrapped
         // low-latency semaphore and dereferenced it: the first Reflex sleep crashed every validated build (Frame
-        // Generation forces Reflex on). Turn the wrapping off; when the layer offers no way to, record it so
-        // UpscaleManager reports Reflex as unsupported instead. The setting storage lives until createInstanceUnique.
+        // Generation forces Reflex on). Streamline 2.14 tries VK_NV_low_latency2 first, which goes through the
+        // dispatch chain, but keeps NvLowLatencyVk as its fallback (VK-1831), so this stays. Turn the wrapping off;
+        // when the layer offers no way to, record it so UpscaleManager reports Reflex as unsupported instead. The
+        // setting storage lives until createInstanceUnique.
         //
         // Only the settings structure is chained: VK_EXT_layer_settings / VK_EXT_validation_features are NOT added to
         // ppEnabledExtensionNames. Streamline's vkCreateInstance proxy (sl.interposer) checks every requested

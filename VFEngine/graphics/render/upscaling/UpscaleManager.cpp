@@ -60,8 +60,9 @@ namespace render::upscaling
         // eye adaptation and manual exposure. Streamline 2.11.1 and 2.14.16 (re-checked for VK-1831) read this flag
         // only when they create the NGX feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size
         // and presets only) and force auto exposure if the exposure tag is missing on that frame, so keep it a
-        // constant: a runtime toggle would silently wait for the next mode / size / preset change. Re-sending identical options (every
-        // full post-process apply does; the Weather service no longer applies them per frame, VK-1804) is a plain
+        // constant: a runtime toggle would silently wait for the next mode / size / preset change. Re-sending
+        // identical options (every full post-process apply does; the Weather service no longer applies them per
+        // frame, VK-1804) is a plain
         // store. preExposure and exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the
         // tonemapper applies the exposure after the upscaler). VK-1808: a new output size, sent by the resize
         // path, is what makes Streamline recreate the feature for the new display size.

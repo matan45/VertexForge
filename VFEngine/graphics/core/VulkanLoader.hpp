@@ -16,11 +16,12 @@
 
 namespace core
 {
-    // sl.interposer.dll's vkGetInstanceProcAddr (Graphics builds with VF_STREAMLINE_ENABLED); the Vulkan loader's in a
-    // build without Streamline. Resolved and logged once, on the first call (MainLoop's, for GLFW); every later call
-    // (Device::createInstance) returns the same pointer. Throws std::runtime_error, after logging an error, when the
-    // interposer is not loaded or does not export the function. Neither happens in a started process: an executable
-    // that creates a core::Device imports sl.interposer.dll at load time (UpscaleManager's Streamline calls,
-    // sl.interposer.lib), so the process would not have started without it.
+    // sl.interposer.dll's vkGetInstanceProcAddr. Graphics always builds with VF_STREAMLINE_ENABLED; the #else branch in
+    // VulkanLoader.cpp would need the Vulkan loader library linked again, which nothing does since VK-1832, so a build
+    // without Streamline would first have to add it back. Resolved and logged once, on the first call (MainLoop's, for
+    // GLFW); every later call (Device::createInstance) returns the same pointer. Throws std::runtime_error, after
+    // logging an error, when the interposer is not loaded or does not export the function. Neither happens in a
+    // started process: an executable that creates a core::Device imports sl.interposer.dll at load time
+    // (UpscaleManager's Streamline calls, sl.interposer.lib), so the process would not have started without it.
     [[nodiscard]] PFN_vkGetInstanceProcAddr vulkanInstanceProcAddr();
 }
