@@ -63,6 +63,17 @@ namespace animation
 
         bool isLoaded() const { return animationData != nullptr && skeletonData != nullptr && !skeletonData->bones.empty(); }
 
+        // VK-1838: whether loadAnimation(animation, skeleton, retargetContext) would load exactly what this evaluator
+        // holds: the same clip and skeleton objects and the same effective retarget context. Lets a caller that
+        // samples every frame skip a reload that would rebuild identical tables.
+        bool isLoadedFor(const resource::AnimationData& animation, const resource::SkeletonData& skeleton,
+                         const RetargetContext* retargetContext = nullptr) const;
+
+        // VK-1838: the root position evaluateLocalPose(timeInTicks, outRootPosition) reports, sampled from the root
+        // motion bone alone; no other bone is evaluated and getEvaluatedBones() is untouched. False exactly when
+        // evaluateLocalPose() fails, and outRootPosition is then untouched (evaluateLocalPose() reports zero).
+        bool sampleRootPosition(float timeInTicks, glm::vec3& outRootPosition) const;
+
         float secondsToTicks(float seconds) const;
 
     private:
@@ -76,6 +87,14 @@ namespace animation
         void buildBoneToChannelMap();
 
         bool evaluateLocalPoseInternal(float timeInTicks, glm::vec3* outRootPosition) const;
+
+        // Shared by evaluateLocalPoseInternal and sampleRootPosition, so both apply one rule (VK-1838).
+        // evaluableBoneCount: the bones a local pose covers, 0 when nothing can be evaluated.
+        size_t evaluableBoneCount() const;
+        // Requires a loaded clip: wraps the time into the clip's duration.
+        float wrapToClip(float timeInTicks) const;
+        // The shallowest bone whose channel has more than one position key, or -1.
+        int findRootMotionBone(size_t boneCount) const;
         std::vector<glm::mat4> composeEvaluatedPalette() const;
 
         // Retarget sampling for target bone i -> local TRS (used only when retarget != null).

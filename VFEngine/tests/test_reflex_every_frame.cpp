@@ -13,6 +13,11 @@
 // Streamline accepted options; the markers follow PCL support, which the VK-1827 guard turns off with Reflex. The render-thread marker no
 // longer reads the main-thread-written reflexActive. UpscaleManager.cpp needs the Streamline SDK and MainLoop.cpp needs
 // Core, which Tests does not build against, so both are pinned as source text.
+// VK-1840: MainLoop also sent InputPing (PCLMarker::ePCLatencyPing) every frame. The ping answers Streamline's PCL stats
+// message, which sl.pcl posts only while an ETW consumer enables PCL, so a per-frame ping skewed that stream:
+// queryFeatureSupport now reads the message id once (slPCLGetState, after the VK-1827 guard), and MainLoop sends
+// InputPing only when window::PclPingWatcher saw the message removed from the main thread's queue during this frame's
+// poll (the watcher itself is tested by test_pcl_ping_watcher).
 
 namespace
 {
@@ -143,31 +148,99 @@ TEST_SUITE("ReflexEveryFrame")
         CHECK(shutdownBody.find("if(reflexActive)") == std::string::npos);
     }
 
-    TEST_CASE("MainLoop's InputPing is the frame's first marker, before the sleep, the window poll and the render kick")
+    TEST_CASE("VK-1840: MainLoop sends InputPing only for Streamline's stats ping, after the poll, on this frame's token")
     {
         const std::string code = compactSource(fs::path("VFEngine") / "core" / "core" / "MainLoop.cpp");
         const std::string run = bodyOf(code, "voidMainLoop::run()", "voidMainLoop::triggerResize()");
 
+        const std::string guardedPing = "if(reflex&&pclPing&&pclPing->takePing())"
+                                        "reflex->setMarkerMain(render::upscaling::UpscaleManager::FrameMarker::InputPing);";
+        const size_t optionalAt = run.find("std::optional<window::PclPingWatcher>pclPing;");
+        const size_t idCheckedAt = run.find("pclSource&&pclSource->getPclStatsWindowMessage()!=0");
+        const size_t watcherAt = run.find("pclPing.emplace(pclSource->getPclStatsWindowMessage());");
+        const size_t loopAt = run.find("while(!mainWindow->shouldClose())");
         const size_t tokenAt = run.find("reflex->beginReflexFrame();");
-        const size_t pingAt = run.find("reflex->setMarkerMain(render::upscaling::UpscaleManager::FrameMarker::InputPing);");
         const size_t sleepAt = run.find("reflex->reflexSleep();");
         const size_t pollAt = run.find("mainWindow->pollEvents();");
+        const size_t pingAt = run.find(guardedPing);
+        const size_t simulationAt =
+            run.find("reflex->setMarkerMain(render::upscaling::UpscaleManager::FrameMarker::SimulationStart);");
         const size_t publishAt = run.find("reflex->publishRenderFrameIndex();");
         const size_t kickAt = run.find("frameCallback();");
+        REQUIRE(optionalAt != std::string::npos);
+        REQUIRE(idCheckedAt != std::string::npos);
+        REQUIRE(watcherAt != std::string::npos);
+        REQUIRE(loopAt != std::string::npos);
         REQUIRE(tokenAt != std::string::npos);
-        REQUIRE(pingAt != std::string::npos);
         REQUIRE(sleepAt != std::string::npos);
         REQUIRE(pollAt != std::string::npos);
+        REQUIRE(pingAt != std::string::npos);
+        REQUIRE(simulationAt != std::string::npos);
         REQUIRE(publishAt != std::string::npos);
         REQUIRE(kickAt != std::string::npos);
 
-        // Streamline's slPCLSetMarker caches its function pointer lazily without a lock: the first call must come from
+        // The watcher is created once, before the first frame, and only for a message id Streamline reported.
+        CHECK(optionalAt < idCheckedAt);
+        CHECK(idCheckedAt < watcherAt);
+        CHECK(watcherAt < loopAt);
+        CHECK(countOccurrences(code, "pclPing.emplace(") == 1);
+        CHECK(code.find("#include\"../window/PclPingWatcher.hpp\"") != std::string::npos);
+
+        // The token is minted and the sleep taken before the poll; the ping, when Streamline's message arrived during
+        // that poll, goes on this frame's token, before SimulationStart. Streamline's slPCLSetMarker caches its
+        // function pointer lazily without a lock: the first call (that ping or SimulationStart) must still come from
         // the main thread before the render thread (kicked by frameCallback) sends its own markers.
-        CHECK(run.find("reflex->setMarkerMain(") == pingAt);
-        CHECK(tokenAt < pingAt);
-        CHECK(pingAt < sleepAt);
+        CHECK(loopAt < tokenAt);
+        CHECK(tokenAt < sleepAt);
         CHECK(sleepAt < pollAt);
-        CHECK(pingAt < publishAt);
+        CHECK(pollAt < pingAt);
+        CHECK(pingAt < simulationAt);
+        CHECK(simulationAt < publishAt);
         CHECK(publishAt < kickAt);
+        CHECK(run.find("reflex->setMarkerMain(") == pingAt + guardedPing.find("reflex->setMarkerMain("));
+
+        // No unconditional ping is left: the guarded one is the only InputPing.
+        CHECK(countOccurrences(code, guardedPing) == 1);
+        CHECK(countOccurrences(code, "FrameMarker::InputPing") == 1);
+    }
+
+    TEST_CASE("VK-1840: queryFeatureSupport reads Streamline's PCL stats message once, after the VK-1827 guard")
+    {
+        const std::string code = upscaleManagerSource();
+        const std::string query = bodyOf(code, "voidUpscaleManager::queryFeatureSupport()",
+                                         "::postprocess::UpscaleModeUpscaleManager::resolveActiveMode(");
+
+        const size_t guard = query.find("if(validationWrapsHandles&&(reflexSupported||dlssGSupported)){"
+                                        "reflexSupported=false;dlssGSupported=false;pclSupported=false;");
+        // Reset first, so a second query cannot keep a stale id; read only while PCL is supported; the field is used
+        // only when the call succeeded (PCLState's constructor leaves it unset).
+        const size_t stateRead = query.find("pclStatsWindowMessage=0;if(pclSupported){sl::PCLStatepclState{};"
+                                            "constsl::ResultstateResult=slPCLGetState(pclState);"
+                                            "if(stateResult==sl::Result::eOk)"
+                                            "pclStatsWindowMessage=pclState.statsWindowMessage;");
+        REQUIRE(guard != std::string::npos);
+        REQUIRE(stateRead != std::string::npos);
+
+        // After the guard's closing brace, so a PCL the guard turned off is never asked.
+        const size_t guardEnd = query.find('}', guard);
+        REQUIRE(guardEnd != std::string::npos);
+        CHECK(guardEnd < stateRead);
+
+        CHECK(countOccurrences(code, "slPCLGetState(") == 1);
+        // The reset before the read, the read, and the shutdown reset.
+        CHECK(countOccurrences(code, "pclStatsWindowMessage=") == 3);
+        // sl.reflex copies ReflexOptions::idThread / virtualKey into the PCL options on every slReflexSetOptions, so
+        // the engine never sets them itself.
+        CHECK(countOccurrences(code, "slPCLSetOptions") == 0);
+
+        const std::string shutdownBody =
+            bodyOf(code, "voidUpscaleManager::shutdown()", "voidUpscaleManager::queryFeatureSupport()");
+        CHECK(shutdownBody.find("reflexOptionsAccepted=false;pclStatsWindowMessage=0;instance=nullptr;") !=
+              std::string::npos);
+
+        const std::string header =
+            compactSource(fs::path("VFEngine") / "graphics" / "render" / "upscaling" / "UpscaleManager.hpp");
+        CHECK(countOccurrences(header, "uint32_tpclStatsWindowMessage=0;") == 1);
+        CHECK(countOccurrences(header, "uint32_tgetPclStatsWindowMessage()const{returnpclStatsWindowMessage;}") == 1);
     }
 }

@@ -120,6 +120,9 @@ namespace core
 
         void cleanUp();
 
+        // Stop the render thread and wait for GPU idle. Call before destroying GPU resources.
+        void stopRenderThread();
+
         // === Provider Accessors ===
 
         services::IOffScreenProvider* getOffScreenProvider();

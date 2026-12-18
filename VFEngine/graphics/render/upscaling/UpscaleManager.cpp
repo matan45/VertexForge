@@ -289,6 +289,7 @@ namespace render::upscaling
             streamlineInitialized = false;
             deviceSet = false;
             reflexOptionsAccepted = false;
+            pclStatsWindowMessage = 0;
             instance = nullptr;
             vfLogInfo("Streamline SDK shut down");
         }
@@ -339,6 +340,24 @@ namespace render::upscaling
             vfLogError("Streamline: Reflex, its latency markers and DLSS Frame Generation are disabled because the "
                        "Vulkan validation layer still wraps handles, which NVIDIA's low-latency driver path cannot "
                        "use (VK-1827)");
+        }
+
+        // VK-1840: the PC latency ping belongs to Streamline's PCL stats: while an ETW consumer enables PCL, sl.pcl's
+        // ping thread posts this registered message to our foreground window (or to PCLOptions::idThread, which the
+        // engine never sets), and MainLoop answers with PCLMarker::ePCLatencyPing on the frame whose simulation
+        // consumes it. The ping never reaches the driver; a ping sent every frame only skewed the PCL ETW stream.
+        // The engine never calls slPCLSetOptions: sl.reflex copies ReflexOptions::idThread / virtualKey into the PCL
+        // options on every slReflexSetOptions. PCLState's constructor leaves statsWindowMessage unset, so it is read
+        // only when the call succeeded. Reset first, so a re-query cannot keep a stale id.
+        pclStatsWindowMessage = 0;
+        if (pclSupported)
+        {
+            sl::PCLState pclState{};
+            const sl::Result stateResult = slPCLGetState(pclState);
+            if (stateResult == sl::Result::eOk)
+                pclStatsWindowMessage = pclState.statsWindowMessage;
+            vfLogInfo("Streamline PCL stats ping message: 0x{:x} (state query: {} ({}))",
+                      pclStatsWindowMessage, slResultToString(stateResult), static_cast<int>(stateResult));
         }
 
         // DLSS-D (Ray Reconstruction). Unlike DLSS SR / Frame Gen this does NOT fall back when

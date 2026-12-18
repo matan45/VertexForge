@@ -3,15 +3,18 @@
 #include "RenderController.hpp"
 #include "WindowController.hpp"
 #include "../window/Window.hpp"
+#include "../window/PclPingWatcher.hpp"
 #include "time/Timer.hpp"
 #include "../controllers/imguiHandler/ImguiWindowHandler.hpp"
 #include "resource/ResourceManager.hpp"
+#include "print/Log.hpp"
 #include "scene/LevelHandler.hpp"
 #include "scene/ComponentPoolAudit.hpp"
 #include "threading/JobSystem.hpp"
 #include "../../graphics/core/VulkanLoader.hpp"
 #include "../../graphics/render/upscaling/UpscaleManager.hpp"
 
+#include <optional>
 #include <thread>
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
@@ -54,6 +57,19 @@ namespace core {
 
 	void MainLoop::run()
 	{
+		// VK-1840: the PC latency ping belongs to Streamline's PCL stats. While an ETW consumer enables PCL, sl.pcl
+		// posts its stats message (UpscaleManager::getPclStatsWindowMessage) to our foreground window; the watcher
+		// notices it in this thread's queue, and InputPing answers it on the frame whose simulation consumes it.
+		// Without PCL, or without a message id, no watcher is created and no InputPing is ever sent.
+		std::optional<window::PclPingWatcher> pclPing;
+		if (const auto* pclSource = render::upscaling::UpscaleManager::getInstance();
+			pclSource && pclSource->getPclStatsWindowMessage() != 0) {
+			pclPing.emplace(pclSource->getPclStatsWindowMessage());
+			if (pclPing->isInstalled())
+				vfLogInfo("Reflex: watching Streamline's PCL stats ping (window message 0x{:x})",
+					pclSource->getPclStatsWindowMessage());
+		}
+
 		while (!mainWindow->shouldClose()) {
 			// Wait for the render thread to finish the previous frame BEFORE sampling input
 			// and time. Under FIFO VSync this wait is up to a full frame long; sampling input
@@ -68,20 +84,27 @@ namespace core {
 			// started (by a task, the render thread or main-thread work after execute()).
 			scene::poolAudit::reportPoolsCreatedSinceArm();
 
-			// NVIDIA Reflex: mint this frame's token, mark input/latency ping, then sleep
-			// as early as possible to reduce render/input latency. VK-1830: the sleep and the
-			// markers run every frame while Reflex / PCL are supported, also with Reflex Off.
-			// InputPing must stay the first main-thread slPCLSetMarker: it runs before
-			// frameCallback kicks the render thread, so Streamline's lazy, unsynchronized
-			// function-pointer cache is filled before the render thread's markers can race it.
+			// NVIDIA Reflex: mint this frame's token, then sleep as early as possible to reduce
+			// render/input latency. VK-1830: the sleep and the markers run every frame while
+			// Reflex / PCL are supported, also with Reflex Off. VK-1840: InputPing goes out only
+			// when Streamline's PCL stats message arrived during this frame's poll (below). The
+			// process's first slPCLSetMarker is still made on the main thread before frameCallback
+			// first kicks the render thread (that ping or SimulationStart), so Streamline's lazy,
+			// unsynchronized function-pointer cache is filled before the render thread's markers
+			// can race it.
 			auto* reflex = render::upscaling::UpscaleManager::getMutableInstance();
 			if (reflex) {
 				reflex->beginReflexFrame();
-				reflex->setMarkerMain(render::upscaling::UpscaleManager::FrameMarker::InputPing);
 				reflex->reflexSleep();
 			}
 
 			mainWindow->pollEvents();
+
+			// VK-1840: the ping goes on THIS frame's token (minted above, before the poll): the frame whose
+			// simulation consumes the input that arrived with it. A ping removed from the queue by a modal loop
+			// inside the previous frame's callback (a file dialog, say) is reported here too.
+			if (reflex && pclPing && pclPing->takePing())
+				reflex->setMarkerMain(render::upscaling::UpscaleManager::FrameMarker::InputPing);
 
 			// VK-1812: a swapchain the render thread found out of date (or suboptimal at a stale size) is
 			// recreated here, through the regular resize path: main thread, render thread idle since

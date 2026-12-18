@@ -109,12 +109,12 @@ namespace animation
         }
     }
 
-    void AnimatorStateMachine::update(float deltaTime)
+    bool AnimatorStateMachine::stepPlayhead(float deltaTime)
     {
         // VK-1829: a paused machine reports no events, not the ones of the frame it last ran.
         firedEventsThisFrame.clear();
         if (!initialized || !activeGraph || !state.isPlaying)
-            return;
+            return false;
 
         advanceStateTime(deltaTime);
 
@@ -127,7 +127,27 @@ namespace animation
             evaluateTransitions();
 
         fireTriggeredEvents();
-        evaluateCurrentPose();
+        return true;
+    }
+
+    void AnimatorStateMachine::update(float deltaTime)
+    {
+        if (stepPlayhead(deltaTime))
+            evaluateCurrentPose();
+    }
+
+    void AnimatorStateMachine::advanceWithoutPose(float deltaTime)
+    {
+        // VK-1838: an instance-group follower copies its leader's palette, but its own playhead must keep moving:
+        // before, a follower never ran update(), so its time, events and root motion froze while it followed.
+        if (!stepPlayhead(deltaTime))
+            return;
+
+        // evaluateCurrentPose() returns before updateRootMotionDelta() when there is no skeleton (it clears the
+        // palette and warns instead), so the root-motion state stays untouched here too. currentBoneMatrices is
+        // left alone: a follower shows its leader's palette.
+        if (rootMotionEnabled && skeletonData)
+            updateRootMotionDelta(sampleCurrentRootPosition());
     }
 
     void AnimatorStateMachine::fireTriggeredEvents()
@@ -510,4 +530,66 @@ namespace animation
             updateRootMotionDelta(currentRootPosition);
     }
 
+    bool AnimatorStateMachine::sampleStateRootPosition(uint32_t stateId, float time, AnimationEvaluator& evaluator,
+                                                       glm::vec3& outRootPosition) const
+    {
+        // VK-1838: the root half of evaluateStatePose() / evaluateStateLocalPose(). True exactly when they would
+        // produce a pose for the state, with outRootPosition the root position they report. On false
+        // outRootPosition is zero or untouched; the callers start from zero, as evaluateCurrentPose() does.
+        const animator::AnimatorState* animState = activeGraph->findStateById(stateId);
+        if (animState && hasBlendTree(stateId))
+        {
+            // evaluateBlendTreePose()'s guards (hasBlendTree() already implies blendTree.has_value()).
+            if (!skeletonData || !animationLoadCallback)
+                return false;
+            return blendTreeEvaluator.sampleRootPosition(animState->blendTree.value(), *parameters, *skeletonData,
+                                                         time, animationLoadCallback, outRootPosition, retargetContext);
+        }
+
+        auto it = loadedAnimations.find(stateId);
+        if (it == loadedAnimations.end() || !it->second)
+            return false;
+
+        // The full path reloads the clip every frame. Reloading the clip the evaluator already holds rebuilds the
+        // same tables (the key-frame hints it resets only speed up the search), so only another clip is loaded,
+        // e.g. when this evaluator played the other end of a cross-fade on the last full update.
+        if (!evaluator.isLoadedFor(*it->second, *skeletonData, retargetContext))
+            evaluator.loadAnimation(*it->second, *skeletonData, retargetContext);
+
+        if (!evaluator.sampleRootPosition(evaluator.secondsToTicks(time), outRootPosition))
+        {
+            outRootPosition = glm::vec3(0.0f); // what evaluatePose() / evaluateLocalPose() report on failure
+            return false;
+        }
+        return true;
+    }
+
+    glm::vec3 AnimatorStateMachine::sampleCurrentRootPosition()
+    {
+        // VK-1838: mirrors evaluateCurrentPose(). Both cross-fade branches of evaluateBlendingPose() (two plain
+        // clips, or a blend-tree end) mix the two roots when both ends produce a pose, take the current end's
+        // root when only it does, and leave zero otherwise; each end uses the evaluator the full path uses.
+        glm::vec3 currentRootPosition{0.0f};
+
+        if (!state.isBlending)
+        {
+            // Failure leaves zero, as the full path does (it only adds a warning about the missing pose).
+            static_cast<void>(sampleStateRootPosition(state.currentStateId, state.stateTime, currentEvaluator,
+                                                      currentRootPosition));
+            return currentRootPosition;
+        }
+
+        glm::vec3 prevRoot{0.0f}, currRoot{0.0f};
+        const bool prevOk = sampleStateRootPosition(state.previousStateId, state.previousStateTime,
+                                                    previousEvaluator, prevRoot);
+        const bool currOk = sampleStateRootPosition(state.currentStateId, state.stateTime,
+                                                    currentEvaluator, currRoot);
+
+        if (prevOk && currOk)
+            currentRootPosition = glm::mix(prevRoot, currRoot, state.blendWeight);
+        else if (currOk)
+            currentRootPosition = currRoot;
+
+        return currentRootPosition;
+    }
 }

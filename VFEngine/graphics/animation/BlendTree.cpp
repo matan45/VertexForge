@@ -5,6 +5,69 @@
 
 namespace animation
 {
+    namespace
+    {
+        // The rules evaluateAndBlend() and sampleRootPosition() share (VK-1838), so a follower's root motion
+        // matches the full path's.
+
+        // No weights given: every entry weighs the same.
+        std::vector<float> weightsOrUniform(const std::vector<float>& weightsIn, size_t entryCount)
+        {
+            std::vector<float> weights = weightsIn;
+            if (weights.empty())
+            {
+                weights.resize(entryCount, 1.0f / static_cast<float>(entryCount));
+            }
+            return weights;
+        }
+
+        // An entry contributes when its weight is above 0.001 and its clip reference is valid and loads.
+        const resource::AnimationData* contributingClip(const animator::BlendTreeEntry& entry, float weight,
+                                                        const AnimationLoadCallback& loadCallback)
+        {
+            if (weight <= 0.001f || !entry.animationRef.isValid())
+                return nullptr;
+            return loadCallback(entry.animationRef.resolve());
+        }
+
+        void normalizeActiveWeights(std::vector<float>& activeWeights)
+        {
+            float totalW = 0.0f;
+            for (float w : activeWeights)
+                totalW += w;
+            if (totalW > 0.0001f)
+            {
+                for (float& w : activeWeights)
+                    w /= totalW;
+            }
+        }
+
+        // Two or more contributing sources: their roots weighted by the normalized active weights.
+        glm::vec3 weightedRootPosition(const std::vector<glm::vec3>& rootPositions,
+                                       const std::vector<float>& activeWeights)
+        {
+            glm::vec3 rootPosition(0.0f);
+            for (size_t i = 0; i < rootPositions.size(); ++i)
+                rootPosition += rootPositions[i] * activeWeights[i];
+            return rootPosition;
+        }
+    }
+
+    std::vector<float> BlendTreeEvaluator::computeWeights(
+        const animator::BlendTreeData& blendTree,
+        const animator::AnimatorRuntimeParameters& params) const
+    {
+        if (blendTree.type == animator::BlendTreeType::BlendTree1D)
+        {
+            float paramValue = params.getFloat(blendTree.parameterName);
+            return compute1DWeights(blendTree, paramValue);
+        }
+
+        float paramX = params.getFloat(blendTree.parameterName);
+        float paramY = params.getFloat(blendTree.parameterNameY);
+        return compute2DWeights(blendTree, paramX, paramY);
+    }
+
     std::vector<glm::mat4> BlendTreeEvaluator::evaluate(
         const animator::BlendTreeData& blendTree,
         const animator::AnimatorRuntimeParameters& params,
@@ -13,19 +76,7 @@ namespace animation
         const AnimationLoadCallback& loadCallback,
         const RetargetContext* retarget) const
     {
-        std::vector<float> weights;
-
-        if (blendTree.type == animator::BlendTreeType::BlendTree1D)
-        {
-            float paramValue = params.getFloat(blendTree.parameterName);
-            weights = compute1DWeights(blendTree, paramValue);
-        }
-        else
-        {
-            float paramX = params.getFloat(blendTree.parameterName);
-            float paramY = params.getFloat(blendTree.parameterNameY);
-            weights = compute2DWeights(blendTree, paramX, paramY);
-        }
+        const std::vector<float> weights = computeWeights(blendTree, params);
 
         glm::vec3 unused;
         return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, false, unused, retarget);
@@ -40,21 +91,64 @@ namespace animation
         glm::vec3& outRootPosition,
         const RetargetContext* retarget) const
     {
-        std::vector<float> weights;
-
-        if (blendTree.type == animator::BlendTreeType::BlendTree1D)
-        {
-            float paramValue = params.getFloat(blendTree.parameterName);
-            weights = compute1DWeights(blendTree, paramValue);
-        }
-        else
-        {
-            float paramX = params.getFloat(blendTree.parameterName);
-            float paramY = params.getFloat(blendTree.parameterNameY);
-            weights = compute2DWeights(blendTree, paramX, paramY);
-        }
+        const std::vector<float> weights = computeWeights(blendTree, params);
 
         return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, true, outRootPosition, retarget);
+    }
+
+    bool BlendTreeEvaluator::sampleRootPosition(
+        const animator::BlendTreeData& blendTree,
+        const animator::AnimatorRuntimeParameters& params,
+        const resource::SkeletonData& skeleton,
+        float stateTime,
+        const AnimationLoadCallback& loadCallback,
+        glm::vec3& outRootPosition,
+        const RetargetContext* retarget) const
+    {
+        // VK-1838: the root half of evaluateAndBlend() with trackRootMotion, step for step.
+        const auto& entries = blendTree.entries;
+        size_t n = entries.size();
+
+        if (n == 0)
+            return false;
+
+        const std::vector<float> weights = weightsOrUniform(computeWeights(blendTree, params), n);
+
+        std::vector<float> activeWeights;
+        std::vector<glm::vec3> rootPositions;
+
+        AnimationEvaluator evaluator;
+
+        for (size_t i = 0; i < n && i < weights.size(); ++i)
+        {
+            const resource::AnimationData* animData = contributingClip(entries[i], weights[i], loadCallback);
+            if (!animData)
+                continue;
+
+            evaluator.loadAnimation(*animData, skeleton, retarget);
+            float timeInTicks = evaluator.secondsToTicks(stateTime);
+
+            // evaluateAndBlend() skips a source whose evaluator holds no bones, which is exactly when the local
+            // pose (and so this sample) fails.
+            glm::vec3 rootPos;
+            if (!evaluator.sampleRootPosition(timeInTicks, rootPos))
+                continue;
+            rootPositions.push_back(rootPos);
+            activeWeights.push_back(weights[i]);
+        }
+
+        if (rootPositions.empty())
+            return false;
+
+        if (rootPositions.size() == 1)
+        {
+            outRootPosition = rootPositions[0];
+            return true;
+        }
+
+        normalizeActiveWeights(activeWeights);
+        outRootPosition = weightedRootPosition(rootPositions, activeWeights);
+        return true;
     }
 
     std::vector<float> BlendTreeEvaluator::compute1DWeights(
@@ -212,11 +306,7 @@ namespace animation
             return {};
 
         // Use provided weights or default to uniform
-        std::vector<float> weights = weightsIn;
-        if (weights.empty())
-        {
-            weights.resize(n, 1.0f / static_cast<float>(n));
-        }
+        const std::vector<float> weights = weightsOrUniform(weightsIn, n);
 
         // VK-1441: snapshot each source's per-bone LOCAL TRS so the N-way blend happens in local
         // space (the single reused evaluator is overwritten on the next iteration, so copy now).
@@ -228,10 +318,7 @@ namespace animation
 
         for (size_t i = 0; i < n && i < weights.size(); ++i)
         {
-            if (weights[i] <= 0.001f || !entries[i].animationRef.isValid())
-                continue;
-
-            const resource::AnimationData* animData = loadCallback(entries[i].animationRef.resolve());
+            const resource::AnimationData* animData = contributingClip(entries[i], weights[i], loadCallback);
             if (!animData)
                 continue;
 
@@ -276,22 +363,11 @@ namespace animation
         }
 
         // Normalize active weights
-        float totalW = 0.0f;
-        for (float w : activeWeights)
-            totalW += w;
-        if (totalW > 0.0001f)
-        {
-            for (float& w : activeWeights)
-                w /= totalW;
-        }
+        normalizeActiveWeights(activeWeights);
 
         // Blend root positions
         if (trackRootMotion)
-        {
-            outRootPosition = glm::vec3(0.0f);
-            for (size_t i = 0; i < rootPositions.size(); ++i)
-                outRootPosition += rootPositions[i] * activeWeights[i];
-        }
+            outRootPosition = weightedRootPosition(rootPositions, activeWeights);
 
         return AnimationBlender::blendLocalNPoses(localSources, activeWeights, skeleton);
     }

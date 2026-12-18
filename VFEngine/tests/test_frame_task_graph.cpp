@@ -501,8 +501,8 @@ TEST_SUITE("FrameTaskGraph")
                   "try{destructionService->update(dt);}"
                   "catch(conststd::exception&e){vfLogError(\"[Destruction]updatethrew:{}\",e.what());}}});") == 1);
 
-        // cleanUp: after the subscriptions go, before the Play->Edit publish (whose ->Edit reset would delete entities
-        // while the render thread may still draw).
+        // cleanUp: after the subscriptions go, before the Play->Edit publish. The render thread is already stopped
+        // there (VK-1839); dropping the service early only skips its ->Edit reset, pointless at shutdown.
         CHECK(countOccurrences(runtime, "destructionService.reset();") == 1);
         const size_t cleanupAt = runtime.find("voidRuntimeHandler::cleanUp(){");
         const size_t unsubscribeAt = runtime.find("cleanupEventSubscriptions();", cleanupAt);

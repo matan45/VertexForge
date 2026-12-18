@@ -69,7 +69,8 @@ namespace core {
 
 		// NVIDIA Reflex render-thread markers (re-fetch the published frame token).
 		// VK-1830: sent every frame while PCL is supported, also with Reflex Off. The main
-		// thread's InputPing makes the first slPCLSetMarker call, before this thread is kicked.
+		// thread's SimulationStart (or a VK-1840 InputPing just before it) makes the first
+		// slPCLSetMarker call, before this thread is kicked.
 		auto* reflex = render::upscaling::UpscaleManager::getMutableInstance();
 		using FrameMarker = render::upscaling::UpscaleManager::FrameMarker;
 

@@ -52,4 +52,12 @@ namespace core
             coreInterface->applyDisplaySettings(presentMode, msaa);
         }
     }
+
+    void RuntimeBootstrap::stopRenderThread()
+    {
+        if (coreInterface)
+        {
+            coreInterface->stopRenderThread();
+        }
+    }
 }

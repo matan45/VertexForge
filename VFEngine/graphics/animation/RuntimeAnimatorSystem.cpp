@@ -528,7 +528,7 @@ namespace animation
     }
 
     uint64_t RuntimeAnimatorSystem::computeInstanceGroupKey(const std::string& animatorPath, uint32_t stateId,
-                                                             uint8_t lodLevel, float normalizedTime) const
+                                                             uint8_t lodLevel, float normalizedTime, bool rootMotion) const
     {
         // Quantize time to 0.05 intervals
         uint32_t quantizedTime = static_cast<uint32_t>(normalizedTime * 20.0f);
@@ -537,6 +537,10 @@ namespace animation
         key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(stateId);
         key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(lodLevel);
         key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(quantizedTime);
+        // VK-1838: the evaluator pins the root bone in place only while root motion is sampled
+        // (AnimationEvaluator::evaluateLocalPoseInternal), so palettes with root motion on and off differ and must
+        // never be shared. Followers now move by their own root motion.
+        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(rootMotion ? 1u : 0u);
         return key;
     }
 }

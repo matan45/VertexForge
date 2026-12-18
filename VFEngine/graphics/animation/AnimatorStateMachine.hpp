@@ -77,6 +77,11 @@ namespace animation
 
         void update(float deltaTime);
 
+        // VK-1838: update() without the pose, for an instance-group follower that shows its leader's palette. The
+        // playhead, blends, transitions, fired events and root motion advance exactly as update() advances them;
+        // root motion samples only the root bone. getBoneMatrices() is left as it was.
+        void advanceWithoutPose(float deltaTime);
+
         const std::vector<glm::mat4>& getBoneMatrices() const { return currentBoneMatrices; }
         std::vector<glm::mat4>& getMutableBoneMatrices() { return currentBoneMatrices; }
 
@@ -148,6 +153,15 @@ namespace animation
         bool evaluateStateLocalPose(uint32_t stateId, float time,
                                     AnimationEvaluator& evaluator,
                                     glm::vec3* outRootPos) const;
+        // VK-1838: shared by update() and advanceWithoutPose(): time, blend, transitions and events. False when the
+        // machine did not run (uninitialized, no graph or paused).
+        bool stepPlayhead(float deltaTime);
+        // VK-1838: the root position evaluateCurrentPose() passes to updateRootMotionDelta(), on every path, without
+        // evaluating a pose. Requires activeGraph and skeletonData.
+        glm::vec3 sampleCurrentRootPosition();
+        bool sampleStateRootPosition(uint32_t stateId, float time,
+                                     AnimationEvaluator& evaluator,
+                                     glm::vec3& outRootPosition) const;
         void updateRootMotionDelta(const glm::vec3& currentRootPosition);
         bool loadAnimationForState(uint32_t stateId);
         void loadBlendTreeAnimations(const animator::AnimatorState& state);

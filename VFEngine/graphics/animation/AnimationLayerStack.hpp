@@ -70,6 +70,11 @@ namespace animation
 
         void update(float deltaTime);
 
+        // VK-1838: update() without the pose, for an instance-group follower whose palette is its leader's copy.
+        // Every layer advances (time, transitions, events, the base layer's root motion) exactly as update()
+        // advances it; no pose is evaluated and getBoneMatrices() is left as it was.
+        void advanceWithoutPose(float deltaTime);
+
         // Evaluate the current (frame-0 / rest) pose into finalBoneMatrices WITHOUT
         // advancing time, firing transitions, or collecting events. For the edit-mode
         // socket-attachment preview (VK-1407). Idempotent.
@@ -161,6 +166,9 @@ namespace animation
         animator::AnimatorRuntimeParameters sharedParameters;
         bool initialized = false;
         std::vector<FiredLayerEvent> firedEvents;
+
+        // The layer walk of update() and advanceWithoutPose() (VK-1838): false when the stack is not initialized.
+        bool advanceLayers(float deltaTime, bool evaluatePose);
 
         void blendLayers();
         void evaluateBaseLayerPose();

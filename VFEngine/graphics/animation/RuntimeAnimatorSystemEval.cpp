@@ -195,8 +195,11 @@ namespace animation
             }
 
             float normalizedTime = candidate.anim->getNormalizedTime();
+            // VK-1838: root motion on and off give different palettes (the root bone is pinned only while it is
+            // sampled), so it is part of the key.
             uint64_t groupKey = computeInstanceGroupKey(animatorPath, currentState->id,
-                                                         candidate.lodLevel, normalizedTime);
+                                                         candidate.lodLevel, normalizedTime,
+                                                         baseSM->isRootMotionEnabled());
             auto& group = instanceGroups[groupKey];
             if (group.leader == entt::null)
             {
@@ -220,29 +223,35 @@ namespace animation
         std::vector<std::pair<entt::entity, AnimationLayerStack*>>& followersToSync,
         ActiveAnimatorList& activeAnimators, float deltaTime)
     {
-        if (leadersToEvaluate.size() > 1)
+        // VK-1838: one pass over leaders then followers. A leader evaluates its pose; a follower advances its own
+        // playhead, transitions, events and root motion without a pose (it shows its leader's palette, copied
+        // below). Before, followers never ran, so all of that froze while they followed. Accepted: a follower that
+        // changes state this frame shows its leader's old-state palette for that one frame; from the next frame it
+        // is grouped by its new state, and leads while it blends.
+        const uint32_t leaderCount = static_cast<uint32_t>(leadersToEvaluate.size());
+        const uint32_t stackCount = leaderCount + static_cast<uint32_t>(followersToSync.size());
+        const auto advanceStack = [&leadersToEvaluate, &followersToSync, leaderCount, deltaTime](uint32_t i)
         {
-            uint32_t leaderCount = static_cast<uint32_t>(leadersToEvaluate.size());
-            threading::JobSystem::instance().parallelFor(leaderCount,
-                [&leadersToEvaluate, deltaTime](uint32_t begin, uint32_t end)
+            if (i < leaderCount)
+                leadersToEvaluate[i].second->update(deltaTime);
+            else
+                followersToSync[i - leaderCount].second->advanceWithoutPose(deltaTime);
+        };
+
+        if (stackCount > 1)
+        {
+            threading::JobSystem::instance().parallelFor(stackCount,
+                [&advanceStack](uint32_t begin, uint32_t end)
                 {
                     for (uint32_t i = begin; i < end; ++i)
                     {
-                        leadersToEvaluate[i].second->update(deltaTime);
+                        advanceStack(i);
                     }
                 }, 1);
         }
-        else if (!leadersToEvaluate.empty())
+        else if (stackCount == 1)
         {
-            leadersToEvaluate[0].second->update(deltaTime);
-        }
-
-        // VK-1829: only leaders advanced their stacks this frame. Followers copy a leader's pose and
-        // LOD-interpolated stacks did not run, so each entity reports its own crossings, once each, on
-        // the frames its own stack advances.
-        for (const auto& [entity, anim] : leadersToEvaluate)
-        {
-            queueFiredEvents(entity, *anim);
+            advanceStack(0);
         }
 
         for (const auto& [key, group] : instanceGroups)
@@ -269,6 +278,14 @@ namespace animation
         for (auto& [entity, anim] : followersToSync)
         {
             activeAnimators.push_back({entity, anim});
+        }
+
+        // VK-1829, VK-1838: every stack that advanced this frame (leaders by update(), followers by
+        // advanceWithoutPose()) reports its own crossings, once each. LOD-interpolated stacks, which
+        // cachePosesAndInterpolate() appends afterwards, did not advance and queue nothing.
+        for (const auto& [entity, anim] : activeAnimators)
+        {
+            queueFiredEvents(entity, *anim);
         }
     }
 

@@ -7,6 +7,43 @@
 
 namespace animation
 {
+    namespace
+    {
+        // VK-1838: AssetRef::resolve() caches the path in mutable members without a lock. Every entity that plays one
+        // .vfAnimator shares its AnimatorData, and a state's clips are first resolved when a machine enters the state,
+        // inside the frame's parallel animator pass, where instance-group followers that take the same transition
+        // together now run side by side. Resolving every clip reference here, on the main thread, leaves those calls
+        // read-only. A reference whose asset is missing stays unresolved (failed lookups are not cached) and writes
+        // nothing when it is looked up again.
+        void resolveClipRefs(const animator::AnimatorGraph& graph)
+        {
+            for (const animator::AnimatorState& state : graph.states)
+            {
+                if (state.animationRef.isValid())
+                    static_cast<void>(state.animationRef.resolve());
+                if (state.blendTree.has_value())
+                {
+                    for (const animator::BlendTreeEntry& entry : state.blendTree->entries)
+                    {
+                        if (entry.animationRef.isValid())
+                            static_cast<void>(entry.animationRef.resolve());
+                    }
+                }
+            }
+        }
+
+        void resolveClipRefs(const animator::AnimatorData& data)
+        {
+            resolveClipRefs(data.graph);
+            for (const animator::AnimationLayerData& layer : data.layers)
+            {
+                if (layer.directClipRef.isValid())
+                    static_cast<void>(layer.directClipRef.resolve());
+                resolveClipRefs(layer.graph);
+            }
+        }
+    }
+
     std::unique_ptr<RetargetContext> RuntimeAnimatorSystem::makeRetargetContext(
         entt::entity entity, const resource::SkeletonData* targetSkeleton)
     {
@@ -285,6 +322,8 @@ namespace animation
             retargetContexts[entity] = std::move(retargetContext);
         else
             retargetContexts.erase(entity);
+
+        resolveClipRefs(*animatorData); // VK-1838: main thread, before any parallel pass can enter a state
 
         auto layerStack = std::make_unique<AnimationLayerStack>();
         layerStack->initialize(*animatorData, skeleton, [this](const std::string& path) -> const resource::AnimationData*

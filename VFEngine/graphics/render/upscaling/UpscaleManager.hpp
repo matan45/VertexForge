@@ -166,6 +166,10 @@ namespace render::upscaling
         void setMarkerMain(FrameMarker marker);
         /// RENDER THREAD: emit a marker using the re-fetched render frame token.
         void setMarkerRender(FrameMarker marker);
+        /// MAIN THREAD: VK-1840: the id of Streamline's PCL stats ping message (sl::PCLState::statsWindowMessage),
+        /// 0 when PCL is unsupported or Streamline gave none. Fixed in setVulkanDevice. MainLoop sends InputPing only
+        /// when this message arrived in the main thread's queue (window::PclPingWatcher).
+        uint32_t getPclStatsWindowMessage() const { return pclStatsWindowMessage; }
 
         struct ReflexLatency
         {
@@ -245,6 +249,9 @@ namespace render::upscaling
         // VK-1830: PCL (the latency markers) is supported. Set once in setVulkanDevice, before the render thread
         // starts, and read by it in setMarkerRender, so it needs no atomic.
         bool pclSupported = false;
+        // VK-1840: the id of Streamline's PCL stats ping message, read once in queryFeatureSupport on the main thread
+        // before the render thread starts; 0 = no PCL or no message. Reset at shutdown. Main thread only.
+        uint32_t pclStatsWindowMessage = 0;
         // VK-1830: Streamline accepted slReflexSetOptions at least once (setVulkanDevice sends Off). Its guide
         // wants the options set before the first slReflexSleep. Main thread only.
         bool reflexOptionsAccepted = false;

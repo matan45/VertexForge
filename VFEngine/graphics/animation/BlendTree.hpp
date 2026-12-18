@@ -36,7 +36,24 @@ namespace animation
             glm::vec3& outRootPosition,
             const RetargetContext* retarget = nullptr) const;
 
+        // VK-1838: the root position evaluate(..., outRootPosition, ...) reports, without the pose: the same
+        // weights, the same entries skipped, and each contributing clip's root sampled alone. True when evaluate()
+        // would return a pose; false leaves outRootPosition untouched, as evaluate() does when no entry contributes.
+        bool sampleRootPosition(
+            const animator::BlendTreeData& blendTree,
+            const animator::AnimatorRuntimeParameters& params,
+            const resource::SkeletonData& skeleton,
+            float stateTime,
+            const AnimationLoadCallback& loadCallback,
+            glm::vec3& outRootPosition,
+            const RetargetContext* retarget = nullptr) const;
+
     private:
+        // The tree's weights for the current parameters, shared by evaluate() and sampleRootPosition() (VK-1838).
+        std::vector<float> computeWeights(
+            const animator::BlendTreeData& blendTree,
+            const animator::AnimatorRuntimeParameters& params) const;
+
         std::vector<float> compute1DWeights(
             const animator::BlendTreeData& blendTree,
             float paramValue) const;

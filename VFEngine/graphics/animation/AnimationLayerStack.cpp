@@ -261,8 +261,21 @@ namespace animation
 
     void AnimationLayerStack::update(float deltaTime)
     {
+        if (advanceLayers(deltaTime, true))
+            blendLayers();
+    }
+
+    void AnimationLayerStack::advanceWithoutPose(float deltaTime)
+    {
+        // VK-1838: a follower's machines advance like a leader's, so its events and root motion are its own; only
+        // the pose (finalBoneMatrices) comes from the leader.
+        advanceLayers(deltaTime, false);
+    }
+
+    bool AnimationLayerStack::advanceLayers(float deltaTime, bool evaluatePose)
+    {
         if (!initialized)
-            return;
+            return false;
 
         // VK-1829: only a layer that advanced this frame reports events. A weighted-out layer is not
         // updated, so its machine still holds the events of the frame it last ran.
@@ -278,7 +291,10 @@ namespace animation
             {
                 if (layer.stateMachine)
                 {
-                    layer.stateMachine->update(deltaTime);
+                    if (evaluatePose)
+                        layer.stateMachine->update(deltaTime);
+                    else
+                        layer.stateMachine->advanceWithoutPose(deltaTime);
                     for (const animator::AnimationEvent* event : layer.stateMachine->getFiredEvents())
                         firedEvents.push_back(FiredLayerEvent{event, layerIndex});
                 }
@@ -289,7 +305,7 @@ namespace animation
             }
         }
 
-        blendLayers();
+        return true;
     }
 
     void AnimationLayerStack::evaluateRestPose()

@@ -179,6 +179,12 @@ namespace {
     }
 
     void RuntimeHandler::cleanUp() {
+        // VK-1839: first. The last frame callback's Render handoff woke the render thread, which may still walk EnTT
+        // and the scene, and everything below removes bodies, destroys services and can delete entities (the editor
+        // stops it first too). It lets a frame in flight finish, drops one kicked but not yet started, joins, then
+        // waits for the GPU; bootstrap->cleanUp() stops it again, which finds no thread and only waits for the GPU.
+        bootstrap->stopRenderThread();
+
         if (frameTaskGraph) {
             frameTaskGraph->unregisterEventHandlers();
             frameTaskGraph.reset();
@@ -188,9 +194,9 @@ namespace {
 
         cleanupEventSubscriptions();
 
-        // VK-1828: dropped BEFORE the Play->Edit publish below. Its ->Edit reset deletes every fragment and decal,
-        // and the Runtime's render thread may still be drawing the last frame here (the editor's Stop runs at the top
-        // of a frame, with the render thread idle). Its destructor only unsubscribes and unregisters its handlers.
+        // VK-1828: dropped before the Play->Edit publish below, so its ->Edit reset (a DeleteEntityCommand per fragment
+        // and pooled fragment, and the effects reset) does not run at shutdown, where the registry goes anyway. Its
+        // destructor only unsubscribes and unregisters its handlers.
         destructionService.reset();
 
         if (physicsPlayModeHandler || vfxPlayModeHandler || vfxSequencePlayModeHandler)

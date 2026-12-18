@@ -271,7 +271,7 @@ namespace animation
         void releasePreviewPose(entt::entity entity);
 
         uint64_t computeInstanceGroupKey(const std::string& animatorPath, uint32_t stateId,
-                                          uint8_t lodLevel, float normalizedTime) const;
+                                          uint8_t lodLevel, float normalizedTime, bool rootMotion) const;
     };
 #pragma warning(pop)
 }
