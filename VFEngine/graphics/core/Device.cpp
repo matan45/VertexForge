@@ -1,6 +1,7 @@
 #include "Device.hpp"
 #include "VulkanMemoryManager.hpp"
 #include "ValidationLayerSettings.hpp"
+#include "StreamlineValidationFilter.hpp"
 #include "VulkanLoader.hpp"
 #include "print/Log.hpp"
 #include "../window/Window.hpp"
@@ -38,6 +39,9 @@ static bool layerOffersInstanceExtension(const char* layerName, const char* exte
 }
 
 
+// VK-1843: the filter header names VkObjectType values as plain numbers (Tests includes it without Vulkan).
+static_assert(core::streamlinevalidation::kSemaphoreObjectType == static_cast<int>(VK_OBJECT_TYPE_SEMAPHORE));
+
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
     VkDebugUtilsMessageTypeFlagsEXT messageType,
@@ -46,12 +50,14 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
 {
     // Suppress known harmless Streamline SDK interposer validation artifacts.
     // The interposer wraps Vulkan handles (descriptor sets, images) and manages
-    // internal resource copies (sl.tag.*) that the validation layer doesn't understand.
+    // internal resource copies (nv.sl.common.clone.tagVolatile.* since Streamline 2.12) that the validation layer
+    // doesn't understand.
     if (pCallbackData->pMessageIdName)
     {
         std::string_view vuid(pCallbackData->pMessageIdName);
         // Streamline DLSS-G fake-swapchain-buffer: creates UNORM images but engine uses SRGB views,
-        // and adds STORAGE_IMAGE usage which SRGB doesn't support. Only triggered by sl.dlssg objects.
+        // and adds STORAGE_IMAGE usage which SRGB doesn't support. Only triggered by DLSS-G's
+        // nv.sl.dlss_g.tex2d.fake-swapchain-buffer images.
         if (vuid == "VUID-VkImageViewCreateInfo-usage-02275" ||
             vuid == "VUID-VkImageViewCreateInfo-image-01762" ||
             // Streamline injects VK_EXT_buffer_device_address which conflicts with Vulkan 1.2 core
@@ -67,14 +73,33 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
             return VK_FALSE;
         }
     }
-    // Suppress Streamline object tracking messages (proxy handles, internal resource copies)
+    // VK-1843: DLSS-G's frame pacer signals one present semaphore for every present (NVIDIA-RTX/Streamline issue #112).
+    // Dropped only when the signaled semaphore carries a DLSS-G name: the engine names no Vulkan object, so its own
+    // semaphore misuse still reports. The layer still counts these toward its per-VUID duplicate limit, which an engine
+    // VUID-vkQueueSubmit2-semaphore-03868 shares.
+    if (pCallbackData->pMessageIdName != nullptr && pCallbackData->pObjects != nullptr)
+    {
+        std::vector<core::streamlinevalidation::ObjectName> objects;
+        objects.reserve(pCallbackData->objectCount);
+        for (uint32_t i = 0; i < pCallbackData->objectCount; ++i)
+        {
+            const VkDebugUtilsObjectNameInfoEXT& object = pCallbackData->pObjects[i];
+            const std::string_view name =
+                object.pObjectName != nullptr ? std::string_view(object.pObjectName) : std::string_view{};
+            objects.push_back({static_cast<int>(object.objectType), name});
+        }
+        if (core::streamlinevalidation::isDlssGSemaphoreSignalError(pCallbackData->pMessageIdName, objects))
+        {
+            return VK_FALSE;
+        }
+    }
+    // Suppress Streamline object tracking messages (proxy handles). VK-1843: the 2.11.1 object names this also matched
+    // ("sl.tag.", "sl.dlssg.fake-swapchain-buffer", "SL_present_semaphore") match nothing since Streamline 2.12, which
+    // names every object "nv." + plugin + "." + detail.
     if (pCallbackData->pMessage)
     {
         std::string_view msg(pCallbackData->pMessage);
         if (msg.find("Couldn't find VkDescriptorSet Object") != std::string_view::npos ||
-            msg.find("sl.tag.") != std::string_view::npos ||
-            msg.find("sl.dlssg.fake-swapchain-buffer") != std::string_view::npos ||
-            msg.find("SL_present_semaphore") != std::string_view::npos ||
             msg.find("Object Tracking") != std::string_view::npos)
         {
             return VK_FALSE;

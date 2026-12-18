@@ -3,8 +3,8 @@
 #include "../../interfaces/destruction/IDestructionService.hpp"
 #include "../../events/EventTypes.hpp"
 #include "DebrisManager.hpp"
+#include "FractureCentres.hpp"
 #include <components/CoreComponents.hpp>
-#include <asset/AssetMetadata.hpp>
 #include <memory>
 #include <vector>
 #include <unordered_map>
@@ -62,6 +62,8 @@ namespace services
                                                   uint32_t fragmentIndex, uint32_t fragmentCount,
                                                   float force);
 
-        std::unordered_map<std::string, std::vector<glm::vec3>> fragmentOffsetCache;
+        // VK-1842: per fracture mesh path ("guid:<asset>" when the reference resolves to no path), its fragment centres
+        // and whether they were read (logged once per entry).
+        std::unordered_map<std::string, destruction_internal::FractureCentres> fragmentOffsetCache;
     };
 }

@@ -51,6 +51,11 @@ namespace core {
 		}
 
 		renderFn = [this]() {
+			// VK-1841: the render handoff ends the frame's simulation. The frame graph's "Render" task runs this
+			// while the main thread waits in frameCallback; SimulationEnd goes out on this frame's token before
+			// endFrame() wakes the render thread, whose RenderSubmitStart for the same token used to come first.
+			if (auto* reflex = render::upscaling::UpscaleManager::getMutableInstance())
+				reflex->markSimulationEnd();
 			renderController->render();
 		};
 	}
@@ -125,8 +130,11 @@ namespace core {
 					reflex->publishRenderFrameIndex();
 				frameCallback();
 			}
+			// VK-1841: the render handoff (renderFn) already sent this frame's SimulationEnd, before it woke the
+			// render thread. This sends it only for a frame whose callback kicked no render, so the marker still
+			// goes out every frame (VK-1830); markSimulationEnd never sends it twice on one token.
 			if (reflex)
-				reflex->setMarkerMain(render::upscaling::UpscaleManager::FrameMarker::SimulationEnd);
+				reflex->markSimulationEnd();
 		}
 	}
 

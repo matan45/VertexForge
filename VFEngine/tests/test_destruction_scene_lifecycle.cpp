@@ -16,9 +16,17 @@
 #include <components/Components.hpp>
 #include <asset/AssetGUID.hpp>
 #include <asset/AssetRef.hpp>
+#include <print/Log.hpp>
+#include <resource/VirtualFileSystem.hpp>
+
+#include "test_packed_game_folder.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <glm/glm.hpp>
+#include <algorithm>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -32,6 +40,8 @@
 //   reused fragment gets its collider and body replaced instead of emplaced a second time, and its FragmentComponent
 //   (collision sound included) initialized exactly as a new fragment's (VK-1833), and it draws the new request's
 //   material (VK-1837).
+// - VK-1842: a fracture's fragment centres come from its .vfmeta through the VirtualFileSystem (a shipped game's
+//   .vfpak); a missing one is an error, logged once per fracture mesh.
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -71,6 +81,7 @@ namespace
         int bodiesRemoved = 0;
         std::vector<BodyCommand> bodyCommands; // in order
         std::vector<MaterialCommand> materialCommands; // in order
+        std::vector<glm::vec3> positions; // SetTransformCommand positions of the entities in `created` (VK-1842)
     };
 
     // Stubs the commands and the query DebrisManager sends, for one test, and removes them again together with every
@@ -105,7 +116,13 @@ namespace
                 });
             d.registerCommandHandler<scn::SetEntityStaticCommand>(
                 [](const scn::SetEntityStaticCommand&) { return true; });
-            d.registerCommandHandler<scn::SetTransformCommand>([](const scn::SetTransformCommand&) {});
+            d.registerCommandHandler<scn::SetTransformCommand>(
+                [l](const scn::SetTransformCommand& c)
+                {
+                    // Only this test's fragments: a fading fragment another test left would be moved too.
+                    if (std::find(l->created.begin(), l->created.end(), fromHandle(c.entity)) != l->created.end())
+                        l->positions.push_back(c.transform.position);
+                });
             d.registerCommandHandler<scn::SetEntityActiveCommand>([](const scn::SetEntityActiveCommand&) {});
             d.registerCommandHandler<scn::AddMeshComponentCommand>(
                 [](const scn::AddMeshComponentCommand& c)
@@ -495,5 +512,75 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(fragmentOf(pooled).state == components::FragmentState::Pooled);
         CHECK(log.deletes == 0);
         CHECK(log.bodiesRemoved == 1);
+    }
+
+    TEST_CASE("VK-1842: fragments spawn at the packed .vfmeta's centres; a missing .vfmeta is an error, logged once")
+    {
+        nlohmann::json fragments = nlohmann::json::array();
+        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({1.0f, 0.0f, 0.0f})}}));
+        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({0.0f, 2.0f, 0.0f})}}));
+        nlohmann::json meta;
+        meta["guid"] = asset::AssetGUID::generate().toString();
+        meta["type"] = "Mesh";
+        meta["fractureData"] = nlohmann::json::object({{"fragmentCount", 2}, {"fragments", fragments}});
+
+        // The .vfpak holds the only copy, as in a shipped game.
+        packed_game::PackedGameFolder game(L"VertexForge_VK1842_Destruction",
+                                           {{"Assets/Meshes/vk1842_rock.vfMesh.vfmeta", meta.dump()}});
+        REQUIRE(resource::VirtualFileSystem::instance().isArchiveMode());
+
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+
+        // A destructible at `position` that breaks into two pieces of `meshPath`.
+        const auto destructibleAt = [](const std::string& meshPath, const glm::vec3& position)
+        {
+            scene::Entity entity("vk1842_destructible");
+            entity.getComponent<components::TransformComponent>().position = position;
+            components::DestructibleComponent destructible;
+            destructible.fractureAssetRef = asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), meshPath);
+            destructible.fragmentCount = 2;
+            entity.addComponent<components::DestructibleComponent>(destructible);
+            return toHandle(entity.getHandle());
+        };
+        const glm::vec3 up(0.0f, 1.0f, 0.0f);
+
+        // Each fragment spawns at the source plus its centre.
+        const glm::vec3 source(10.0f, 0.0f, 0.0f);
+        service.triggerDestruction(destructibleAt("Assets/Meshes/vk1842_rock.vfMesh", source), source, up, 1.0f);
+        service.update(0.016f);
+        REQUIRE(log.created.size() == 2);
+        REQUIRE(log.positions.size() == 2);
+        CHECK(log.positions[0].x == doctest::Approx(11.0f)); // centre (1, 0, 0)
+        CHECK(log.positions[0].y == doctest::Approx(0.0f));
+        CHECK(log.positions[1].x == doctest::Approx(10.0f)); // centre (0, 2, 0)
+        CHECK(log.positions[1].y == doctest::Approx(2.0f));
+
+        // Two destructibles that share a fracture mesh without a .vfmeta: one error for the mesh, not one per break.
+        uint64_t firstSequence = 0;
+        {
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            firstSequence = util::logSequenceCounter.load();
+        }
+        for (int i = 0; i < 2; ++i)
+        {
+            const glm::vec3 elsewhere(-10.0f, 0.0f, static_cast<float>(i));
+            service.triggerDestruction(destructibleAt("Assets/Meshes/vk1842_missing.vfMesh", elsewhere), elsewhere, up,
+                                       1.0f);
+        }
+        size_t errors = 0;
+        {
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            for (const util::LogEntry& entry : util::imguiConsoleBuffer)
+            {
+                if (entry.sequenceNumber >= firstSequence && entry.level == util::LogLevel::Error &&
+                    entry.message.find("vk1842_missing.vfMesh") != std::string::npos)
+                {
+                    ++errors;
+                }
+            }
+        }
+        CHECK(errors == 1);
     }
 }

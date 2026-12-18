@@ -21,7 +21,6 @@
 #include "DestructionHelpers.hpp"
 #include <print/Log.hpp>
 #include <algorithm>
-#include <asset/AssetMetadataSerializer.hpp>
 
 namespace services
 {
@@ -322,28 +321,38 @@ namespace services
         std::vector<FragmentSpawnRequest> requests;
         requests.reserve(fragmentCount);
 
-        // Load per-fragment center-of-mass offsets from .meta file (cached)
-        std::string meshPath = destructible.fractureAssetRef.resolve();
-        auto cacheIt = fragmentOffsetCache.find(meshPath);
+        // Per-fragment centres of mass from the fracture mesh's .vfmeta, read through the VFS (VK-1842), cached
+        // per mesh.
+        const std::string meshPath = destructible.fractureAssetRef.resolve();
+        // A reference that resolves to no path is keyed by its asset, so each such asset is reported once.
+        const std::string cacheKey =
+            meshPath.empty() ? "guid:" + destructible.fractureAssetRef.toHexString() : meshPath;
+        auto cacheIt = fragmentOffsetCache.find(cacheKey);
         if (cacheIt == fragmentOffsetCache.end())
         {
-            std::vector<glm::vec3> offsets;
-            auto metaPath = asset::AssetMetadataSerializer::getMetaPath(meshPath);
-            auto meta = asset::AssetMetadataSerializer::load(metaPath);
-            if (meta && meta->fractureData.has_value())
+            destruction_internal::FractureCentres loaded = destruction_internal::loadFractureCentres(meshPath);
+            if (destruction_internal::isMissingFractureData(loaded.status))
             {
-                const auto& frags = meta->fractureData->fragments;
-                offsets.reserve(frags.size());
-                for (const auto& f : frags)
-                    offsets.push_back(f.centerOfMass);
+                // VK-1842: an error, so a shipped (Release) Runtime logs it too; once per mesh until the cache clears.
+                vfLogError("Destruction: fracture mesh '{}' (asset {}): {}; its fragments spawn at the source's origin",
+                           meshPath, destructible.fractureAssetRef.toHexString(),
+                           destruction_internal::describe(loaded.status));
             }
-            cacheIt = fragmentOffsetCache.emplace(meshPath, std::move(offsets)).first;
+            cacheIt = fragmentOffsetCache.emplace(cacheKey, std::move(loaded)).first;
         }
-        const auto& cachedOffsets = cacheIt->second;
-        std::vector<glm::vec3> fragmentOffsets(fragmentCount, glm::vec3(0.0f));
-        for (uint32_t i = 0; i < fragmentCount && i < cachedOffsets.size(); ++i)
+        destruction_internal::FractureCentres& centres = cacheIt->second;
+        if (destruction_internal::needsShortfallWarning(centres, fragmentCount))
         {
-            fragmentOffsets[i] = cachedOffsets[i];
+            centres.shortfallReported = true;
+            vfLogWarning("Destruction: fracture mesh '{}' has {} fragment centre(s) ({}), entity {} asks for {}; the "
+                         "rest spawn at the source's origin",
+                         meshPath, centres.centres.size(), destruction_internal::describe(centres.status), entity.id,
+                         fragmentCount);
+        }
+        std::vector<glm::vec3> fragmentOffsets(fragmentCount, glm::vec3(0.0f));
+        for (uint32_t i = 0; i < fragmentCount && i < centres.centres.size(); ++i)
+        {
+            fragmentOffsets[i] = centres.centres[i];
         }
 
         glm::mat4 parentMatrix = transform.getMatrix();

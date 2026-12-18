@@ -1,6 +1,7 @@
 #include "AssetMetadataSerializer.hpp"
 #include "../print/Log.hpp"
 #include "../resource/VFSHelpers.hpp"
+#include "../resource/VirtualFileSystem.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <fstream>
@@ -112,7 +113,9 @@ namespace asset
     {
         try
         {
-            if (!std::filesystem::exists(metaPath))
+            // VK-1842: ask the source the read below uses (readJsonFile -> VirtualFileSystem::readFile): the .vfpak
+            // entry when the path maps to one, else the loose file. std::filesystem::exists hid every packed .vfmeta.
+            if (!resource::VirtualFileSystem::instance().exists(metaPath.string()))
             {
                 return std::nullopt;
             }

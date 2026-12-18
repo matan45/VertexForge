@@ -18,6 +18,11 @@
 // queryFeatureSupport now reads the message id once (slPCLGetState, after the VK-1827 guard), and MainLoop sends
 // InputPing only when window::PclPingWatcher saw the message removed from the main thread's queue during this frame's
 // poll (the watcher itself is tested by test_pcl_ping_watcher).
+// VK-1841: MainLoop sent SimulationEnd after frameCallback returned, but the frame graph's "Render" task inside the
+// callback had already woken the render thread, whose RenderSubmitStart uses the same token. MainLoop's renderFn now
+// sends it (UpscaleManager::markSimulationEnd, at most once per token) just before RenderController::render() wakes the
+// render thread, and the loop calls it again after frameCallback for a frame that kicked no render. FrameMarker has no
+// SimulationEnd, so setMarkerMain cannot send it.
 
 namespace
 {
@@ -242,5 +247,56 @@ TEST_SUITE("ReflexEveryFrame")
             compactSource(fs::path("VFEngine") / "graphics" / "render" / "upscaling" / "UpscaleManager.hpp");
         CHECK(countOccurrences(header, "uint32_tpclStatsWindowMessage=0;") == 1);
         CHECK(countOccurrences(header, "uint32_tgetPclStatsWindowMessage()const{returnpclStatsWindowMessage;}") == 1);
+    }
+
+    TEST_CASE("VK-1841: SimulationEnd goes out from the render handoff, before the render thread wakes, once per token")
+    {
+        const std::string loop = compactSource(fs::path("VFEngine") / "core" / "core" / "MainLoop.cpp");
+
+        // The render handoff (the frame graph's "Render" task) ends the simulation, then wakes the render thread.
+        const std::string init = bodyOf(loop, "voidMainLoop::init()", "voidMainLoop::run()");
+        CHECK(countOccurrences(init, "renderFn=[this](){"
+                                     "if(auto*reflex=render::upscaling::UpscaleManager::getMutableInstance())"
+                                     "reflex->markSimulationEnd();renderController->render();};") == 1);
+
+        // The fallback is the loop's last statement, right after the frame callback: it sends only for a frame that
+        // kicked no render.
+        const std::string run = bodyOf(loop, "voidMainLoop::run()", "voidMainLoop::triggerResize()");
+        CHECK(run.ends_with("frameCallback();}if(reflex)reflex->markSimulationEnd();}}"));
+        CHECK(countOccurrences(loop, "->markSimulationEnd();") == 2);
+        CHECK(loop.find("FrameMarker::SimulationEnd") == std::string::npos);
+
+        // Sent while PCL is supported, on the main-thread token, at most once per minted token.
+        const std::string code = upscaleManagerSource();
+        CHECK(countOccurrences(code, "voidUpscaleManager::markSimulationEnd(){#ifdefVF_STREAMLINE_ENABLED"
+                                     "if(!pclSupported)return;") == 1);
+        const std::string mark = bodyOf(code, "voidUpscaleManager::markSimulationEnd()",
+                                        "voidUpscaleManager::setMarkerRender(FrameMarkermarker)");
+        const size_t mintedAt = mark.find("constuint32_tminted=reflexFrameIndex.load(std::memory_order_acquire);");
+        const size_t onceAt =
+            mark.find("if(simulationEndSentFor.exchange(minted,std::memory_order_acq_rel)==minted)return;");
+        const size_t tokenAt = mark.find("acquireFrameToken(minted-1)");
+        const size_t sendAt = mark.find("slPCLSetMarker(sl::PCLMarker::eSimulationEnd,*token);");
+        REQUIRE(mintedAt != std::string::npos);
+        REQUIRE(onceAt != std::string::npos);
+        REQUIRE(tokenAt != std::string::npos);
+        REQUIRE(sendAt != std::string::npos);
+        CHECK(mintedAt < onceAt);
+        CHECK(onceAt < tokenAt);
+        CHECK(tokenAt < sendAt);
+        CHECK(mark.find("lastKickedFrameIndex") == std::string::npos);
+        CHECK(countOccurrences(code, "PCLMarker::eSimulationEnd") == 1);
+        CHECK(countOccurrences(code, "simulationEndSentFor") == 1);
+
+        const std::string header =
+            compactSource(fs::path("VFEngine") / "graphics" / "render" / "upscaling" / "UpscaleManager.hpp");
+        CHECK(countOccurrences(header, "enumclassFrameMarker{InputPing,SimulationStart,RenderSubmitStart,"
+                                       "RenderSubmitEnd,PresentStart,PresentEnd};") == 1);
+        CHECK(countOccurrences(header, "voidmarkSimulationEnd();") == 1);
+        CHECK(countOccurrences(header, "std::atomic<uint32_t>simulationEndSentFor{0};") == 1);
+
+        // The render thread sends only the submit and present markers.
+        CHECK(compactSource(fs::path("VFEngine") / "graphics" / "core" / "RenderManager.cpp").find("SimulationEnd") ==
+              std::string::npos);
     }
 }

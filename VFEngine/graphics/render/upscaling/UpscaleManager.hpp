@@ -143,13 +143,13 @@ namespace render::upscaling
         /// Per-frame latency markers for Reflex/PCL. VK-1830: Streamline wants the sleep and the markers every
         /// frame whenever the features are supported, also with Reflex Off: the sleep runs while Reflex is
         /// supported and Streamline accepted its options once, the markers while PCL is supported.
-        /// Sim/sleep/state are main-thread only; submit/present markers run on the render thread
-        /// (slPCLSetMarker/slReflexSleep are thread-safe).
+        /// Ping/SimulationStart/sleep/state are main-thread only; SimulationEnd comes from the render handoff
+        /// (markSimulationEnd, VK-1841); submit/present markers run on the render thread (slPCLSetMarker/slReflexSleep
+        /// are thread-safe).
         enum class FrameMarker
         {
             InputPing,
             SimulationStart,
-            SimulationEnd,
             RenderSubmitStart,
             RenderSubmitEnd,
             PresentStart,
@@ -166,6 +166,12 @@ namespace render::upscaling
         void setMarkerMain(FrameMarker marker);
         /// RENDER THREAD: emit a marker using the re-fetched render frame token.
         void setMarkerRender(FrameMarker marker);
+        /// VK-1841: SimulationEnd on the main-thread frame token, sent at most once per token. MainLoop's render
+        /// handoff calls it (the frame graph's "Render" task, while the main thread waits in frameCallback) just
+        /// before FrameSynchronizer::endFrame() wakes the render thread, so it precedes that token's
+        /// RenderSubmitStart; MainLoop calls it again after frameCallback, which sends it only for a frame that
+        /// kicked no render.
+        void markSimulationEnd();
         /// MAIN THREAD: VK-1840: the id of Streamline's PCL stats ping message (sl::PCLState::statsWindowMessage),
         /// 0 when PCL is unsupported or Streamline gave none. Fixed in setVulkanDevice. MainLoop sends InputPing only
         /// when this message arrived in the main thread's queue (window::PclPingWatcher).
@@ -278,8 +284,12 @@ namespace render::upscaling
         uint32_t reflexTokenIndex[kReflexTokenRing] = {};
         std::atomic<uint32_t> reflexFrameIndex{0};
         std::atomic<uint32_t> lastKickedFrameIndex{0};
+        // VK-1841: the reflexFrameIndex (the count of minted tokens) whose SimulationEnd went out; 0 = none yet. Set by
+        // the render handoff; MainLoop's fallback reads it on the main thread once the frame graph has finished.
+        std::atomic<uint32_t> simulationEndSentFor{0};
         // acquireFrameToken() reads/writes the ring slots from both the main thread
-        // (beginReflexFrame/reflexSleep/setMarkerMain) and the render thread
+        // (beginReflexFrame/reflexSleep/setMarkerMain; markSimulationEnd from the render handoff
+        // while the main thread waits) and the render thread
         // (setMarkerRender), which can target the same slot in a frame. The two ring
         // fields (pointer + index) must be read/written as a unit, so guard them with
         // a small mutex — this is off the per-draw hot path (a handful of calls/frame).

@@ -956,7 +956,6 @@ namespace render::upscaling
         {
         case UpscaleManager::FrameMarker::InputPing:         return sl::PCLMarker::ePCLatencyPing;
         case UpscaleManager::FrameMarker::SimulationStart:   return sl::PCLMarker::eSimulationStart;
-        case UpscaleManager::FrameMarker::SimulationEnd:     return sl::PCLMarker::eSimulationEnd;
         case UpscaleManager::FrameMarker::RenderSubmitStart: return sl::PCLMarker::eRenderSubmitStart;
         case UpscaleManager::FrameMarker::RenderSubmitEnd:   return sl::PCLMarker::eRenderSubmitEnd;
         case UpscaleManager::FrameMarker::PresentStart:      return sl::PCLMarker::ePresentStart;
@@ -977,6 +976,22 @@ namespace render::upscaling
             slPCLSetMarker(toPCLMarker(marker), *token);
 #else
         (void)marker;
+#endif
+    }
+
+    void UpscaleManager::markSimulationEnd()
+    {
+#ifdef VF_STREAMLINE_ENABLED
+        // VK-1841: every frame while PCL is supported. MainLoop calls this from the render handoff, before it wakes the
+        // render thread, and again after frameCallback for a frame that kicked no render. reflexFrameIndex counts the
+        // minted tokens (this frame's is reflexFrameIndex-1), so the count tags the frame: only the first call sends.
+        // pclSupported implies beginReflexFrame already ran, so minted is at least 1.
+        if (!pclSupported) return;
+        const uint32_t minted = reflexFrameIndex.load(std::memory_order_acquire);
+        if (simulationEndSentFor.exchange(minted, std::memory_order_acq_rel) == minted) return;
+        auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(minted - 1));
+        if (token)
+            slPCLSetMarker(sl::PCLMarker::eSimulationEnd, *token);
 #endif
     }
 
