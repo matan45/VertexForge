@@ -41,6 +41,8 @@ namespace controllers
         void cleanUp();
         void stopRenderThread();
 
+        /// Waits for the render thread and the GPU, then recreates the swapchain and what depends on it. Does nothing
+        /// without a render thread (before init(), after stopRenderThread()), like render() and beginFrame() (VK-1854).
         void reSize();
 
         /// VK-1812: main thread, after beginFrame() (render thread idle) and before the frame's tasks. When the
@@ -49,12 +51,11 @@ namespace controllers
         /// (resizeEventPending): the WindowState exclusive stage resizes through the same path.
         void recreateSwapchainIfStale(bool resizeEventPending);
 
-        /// In single-threaded mode: renders immediately.
-        /// In render-thread mode: signals the render thread that a frame is ready.
+        /// Signals the render thread that a frame is ready. Does nothing without a render thread.
         void render();
 
         /// Called at the start of each frame to block if the render thread
-        /// hasn't finished consuming the previous frame's slot.
+        /// hasn't finished consuming the previous frame's slot. Does nothing without a render thread.
         void beginFrame();
 
         void setResizeCallback(core::ResizeCallback callback);

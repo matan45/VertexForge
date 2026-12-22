@@ -219,6 +219,8 @@ namespace core
 
         void resolveMotorProfile(PhysicsAnimationState& state,
                                   const types::PhysicsAnimationConfig& config) const;
+        // VK-1851: moves the entity's kinematic bone bodies onto its drawn pose (the bind pose without one).
+        void followDrawnPose(uint64_t entityId, const PhysicsAnimationState& state);
         void updateSettleDetection(uint64_t entityId, PhysicsAnimationState& state,
                                     components::PhysicsAnimationComponent& physAnimComp);
 

@@ -1,5 +1,7 @@
 #include "AnimationLayerStack.hpp"
 #include <glm/gtc/quaternion.hpp>
+#include <bit>
+#include <cstdint>
 
 namespace animation
 {
@@ -131,6 +133,55 @@ namespace animation
             layer.clipTime = 0.0f;
             layer.clipPlaying = true;
         }
+    }
+
+    const std::vector<glm::mat4>& AnimationLayerStack::getDrawnBoneMatrices() const
+    {
+        if (finalBoneMatrices.empty() && !layers.empty() && layers[0].stateMachine)
+            return layers[0].stateMachine->getBoneMatrices();
+        return finalBoneMatrices;
+    }
+
+    std::optional<AnimationPoseKey> AnimationLayerStack::makePoseKey() const
+    {
+        // A retargeted pose depends on the entity's own retarget context.
+        if (!initialized || !animatorData || !skeletonData || retargetContext || layers.empty())
+            return std::nullopt;
+
+        const AnimationLayerRuntime& base = layers[0];
+        if (!base.stateMachine || base.weight <= 0.001f)
+            return std::nullopt;
+
+        AnimationPoseKey key;
+        key.animatorData = animatorData;
+        key.skeleton = skeletonData;
+        key.rootMotion = base.stateMachine->isRootMotionEnabled();
+        if (!base.stateMachine->appendPoseKey(key))
+            return std::nullopt;
+
+        // Masks, blend modes, clip speeds and reference poses come from the animator and the skeleton, which are equal.
+        for (std::size_t i = 1; i < layers.size(); ++i)
+        {
+            const AnimationLayerRuntime& layer = layers[i];
+            const bool usesMachine = layer.sourceMode == animator::LayerSourceMode::StateMachine;
+            const bool hasPose = usesMachine ? layer.stateMachine != nullptr : layer.directClipData != nullptr;
+            if (layer.weight <= 0.001f || !hasPose)
+                continue; // adds nothing to the pose
+
+            if (!key.push(static_cast<std::uint32_t>(i)) || !key.push(std::bit_cast<std::uint32_t>(layer.weight)))
+                return std::nullopt;
+
+            if (usesMachine)
+            {
+                if (!layer.stateMachine->appendPoseKey(key))
+                    return std::nullopt;
+            }
+            else if (!key.push((layer.clipPlaying ? 1u << 8 : 0u) | posePhaseBucket(*layer.directClipData, layer.clipTime)))
+            {
+                return std::nullopt;
+            }
+        }
+        return key;
     }
 
     bool AnimationLayerStack::isPlaying() const

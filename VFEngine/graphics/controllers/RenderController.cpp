@@ -19,18 +19,26 @@ namespace controllers {
 	{
 	}
 
+	// VK-1854: there is no render thread before init() and after stopRenderThread(), which both hosts call early in
+	// cleanUp(). Their resize and display-settings subscriptions outlive it (a plugin may publish while it unloads), so
+	// render, beginFrame and reSize do nothing then.
 	void RenderController::render()
 	{
+		if (!renderThread) return;
 		renderThread->getSynchronizer().endFrame();
 	}
 
 	void RenderController::beginFrame()
 	{
+		if (!renderThread) return;
 		renderThread->getSynchronizer().beginFrame();
 	}
 
 	void RenderController::reSize()
 	{
+		// Not only the wait: no frame will be presented any more, and the recreate would rebuild the swapchain and,
+		// through the resize callback, every offscreen target in the middle of the teardown.
+		if (!renderThread) return;
 		renderThread->getSynchronizer().waitUntilIdle();
 		device.getLogicalDevice().waitIdle();
 		swapChain.recreate(window->getWidth(), window->getHeight());

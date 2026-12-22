@@ -935,21 +935,15 @@ namespace render::gpudriven
                 }
             }
 
-            // Upload the AnimationLayerStack's composed pose (finalBoneMatrices): it
-            // includes overlay-layer blending AND the IK post-process. The base state
-            // machine's currentBoneMatrices is only the base-layer pose (pre-IK), so
-            // reading it here silently dropped IK / additive layers. Fall back to the
-            // state machine only when the layer-stack pose is unavailable.
-            const animation::AnimationLayerStack* layerStack = animatorSystem.getLayerStack(entity);
-            const std::vector<glm::mat4>& boneMatrices =
-                (layerStack && !layerStack->getBoneMatrices().empty())
-                    ? layerStack->getBoneMatrices()
-                    : animator->getBoneMatrices();
-            if (boneMatrices.empty())
+            // The composed pose: overlay layers and the IK post-process included, which the base state machine's
+            // own palette lacks. Physics reads the same one (VK-1851).
+            const std::vector<glm::mat4>* drawnPalette = animatorSystem.findDrawnPalette(entity);
+            if (!drawnPalette)
             {
                 boneMatrixManager->resetToBindPose(entity);
                 continue;
             }
+            const std::vector<glm::mat4>& boneMatrices = *drawnPalette;
 
             uint32_t boneCount = static_cast<uint32_t>(boneMatrices.size());
             uint32_t boneOffset = boneMatrixManager->allocate(entity, boneCount);

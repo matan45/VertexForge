@@ -119,6 +119,19 @@ TEST_SUITE("RuntimeShutdownOrder")
                             "bootstrap->cleanUp();"});
     }
 
+    TEST_CASE("VK-1854: without a render thread, render, beginFrame and reSize do nothing")
+    {
+        // The hosts' resize and display-settings subscriptions outlive stopRenderThread().
+        const std::string controller = compactSource("VFEngine/graphics/controllers/RenderController.cpp");
+        CHECK(countOccurrences(controller, "voidRenderController::render(){if(!renderThread)return;"
+                                           "renderThread->getSynchronizer().endFrame();}") == 1);
+        CHECK(countOccurrences(controller, "voidRenderController::beginFrame(){if(!renderThread)return;"
+                                           "renderThread->getSynchronizer().beginFrame();}") == 1);
+        CHECK(countOccurrences(controller, "voidRenderController::reSize(){if(!renderThread)return;"
+                                           "renderThread->getSynchronizer().waitUntilIdle();") == 1);
+        CHECK(countOccurrences(controller, "getSynchronizer()") == 3); // a new use needs its own check
+    }
+
     TEST_CASE("VK-1839: the stop inside bootstrap->cleanUp() finds no render thread, so stopping first is safe")
     {
         // RenderController::cleanUp (reached through CoreInterface and MainLoop) stops the thread again: the first

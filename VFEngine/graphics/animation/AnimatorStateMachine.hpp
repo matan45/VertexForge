@@ -14,6 +14,8 @@
 
 namespace animation
 {
+    struct AnimationPoseKey;
+
     using AnimationLoadCallback = std::function<const resource::AnimationData*(const std::string& path)>;
 
     struct AnimatorStateMachineState
@@ -96,8 +98,15 @@ namespace animation
         // root motion samples only the root bone. getBoneMatrices() is left as it was.
         void advanceWithoutPose(float deltaTime);
 
+        // This machine's own pose, the input of the layer blend: no other layer and no IK, and stale while the
+        // animator advances without a pose (a follower, off screen, throttled). What is drawn is
+        // RuntimeAnimatorSystem::findDrawnPalette() (VK-1851).
         const std::vector<glm::mat4>& getBoneMatrices() const { return currentBoneMatrices; }
         std::vector<glm::mat4>& getMutableBoneMatrices() { return currentBoneMatrices; }
+
+        // VK-1853: adds what this machine's pose depends on to the key: the state, and each contributing clip with its
+        // weight and phase. False when the pose must not be shared: a blend, a paused machine, no clip, a full key.
+        [[nodiscard]] bool appendPoseKey(AnimationPoseKey& key) const;
 
         void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
                                      std::vector<glm::mat4>& outSocketModelTransforms) const;

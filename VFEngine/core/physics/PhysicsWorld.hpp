@@ -199,8 +199,7 @@ namespace core::physics
         void destroyKinematicBoneBodies(uint64_t entityId);
         void updateKinematicBonePoses(uint64_t entityId,
                                        const std::vector<glm::mat4>& boneWorldTransforms,
-                                       const std::vector<int>& physicsToAnimBoneIndex,
-                                       float deltaTime);
+                                       const std::vector<int>& physicsToAnimBoneIndex);
 
         void transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose);
         void transitionToKinematic(uint64_t entityId, const RagdollBuildResult& buildResult,

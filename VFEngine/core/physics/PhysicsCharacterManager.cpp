@@ -1,5 +1,6 @@
 #include "PhysicsCharacterManager.hpp"
 #include "PhysicsContext.hpp"
+#include "BoneBodyFilter.hpp"
 #include "JoltConversions.hpp"
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -103,7 +104,7 @@ namespace core::physics
             layerIt != entityCharacterLayers.end() ? layerIt->second : Layers::DYNAMIC);
         JPH::DefaultBroadPhaseLayerFilter broadPhaseFilter(*ctx->broadPhaseFilter, charLayer);
         JPH::DefaultObjectLayerFilter objectLayerFilter(*ctx->objectLayerFilter, charLayer);
-        JPH::BodyFilter bodyFilter;
+        const IgnoreOwnBonesFilter bodyFilter(entityId); // VK-1851
         JPH::ShapeFilter shapeFilter;
 
         character->ExtendedUpdate(

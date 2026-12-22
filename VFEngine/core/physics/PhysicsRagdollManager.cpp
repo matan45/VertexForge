@@ -3,6 +3,7 @@
 #include "PhysicsBodyRegistry.hpp"
 #include "RagdollSettingsBuilder.hpp"
 #include "JoltConversions.hpp"
+#include "physics/BonePoseMath.hpp"
 #include "physics/RagdollSafety.hpp"
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -34,9 +35,9 @@ namespace core::physics
         }
         entityRagdolls.clear();
 
-        for (auto& [entityId, boneBodies] : entityBoneBodies)
+        for (auto& [entityId, bones] : entityBoneBodies)
         {
-            for (auto& bodyId : boneBodies)
+            for (auto& bodyId : bones.bodies)
             {
                 if (!bodyId.IsInvalid())
                 {
@@ -393,7 +394,7 @@ namespace core::physics
             }
         }
 
-        entityBoneBodies[entityId] = std::move(boneBodies);
+        entityBoneBodies[entityId] = KinematicBones{std::move(boneBodies), {}};
         return true;
     }
 
@@ -403,7 +404,7 @@ namespace core::physics
         if (it == entityBoneBodies.end()) return;
 
         auto& bodyInterface = ctx->getBodyInterface();
-        for (auto& bodyId : it->second)
+        for (auto& bodyId : it->second.bodies)
         {
             if (!bodyId.IsInvalid())
             {
@@ -417,15 +418,17 @@ namespace core::physics
     }
 
     void PhysicsRagdollManager::updateKinematicBonePoses(uint64_t entityId,
-                                                           const std::vector<glm::mat4>& boneWorldTransforms,
-                                                           const std::vector<int>& physicsToAnimBoneIndex,
-                                                           float deltaTime)
+                                                          const std::vector<glm::mat4>& boneWorldTransforms,
+                                                          const std::vector<int>& physicsToAnimBoneIndex)
     {
         auto it = entityBoneBodies.find(entityId);
         if (it == entityBoneBodies.end()) return;
 
-        auto& bodyInterface = ctx->getBodyInterface();
-        const auto& boneBodies = it->second;
+        const auto& boneBodies = it->second.bodies;
+        auto& targets = it->second.targets;
+        // A new set jumps to the character: moving there would sweep it from the build-time pose in one step.
+        const bool teleport = targets.empty();
+        targets.clear();
 
         for (size_t i = 0; i < boneBodies.size() && i < physicsToAnimBoneIndex.size(); ++i)
         {
@@ -435,12 +438,24 @@ namespace core::physics
             if (animIdx < 0 || animIdx >= static_cast<int>(boneWorldTransforms.size())) continue;
 
             const glm::mat4& worldTransform = boneWorldTransforms[animIdx];
-
-            glm::vec3 pos = glm::vec3(worldTransform[3]);
-            glm::quat rot = glm::normalize(glm::quat_cast(worldTransform));
-
-            bodyInterface.MoveKinematic(boneBodies[i], toJoltR(pos), toJolt(rot), deltaTime);
+            targets.push_back({boneBodies[i], toJoltR(glm::vec3(worldTransform[3])),
+                               toJolt(::physics::rotationWithoutScale(worldTransform))});
         }
+
+        if (!teleport) return;
+        auto& bodyInterface = ctx->getBodyInterface();
+        for (const KinematicBoneTarget& target : targets)
+            bodyInterface.SetPositionAndRotation(target.body, target.position, target.rotation, JPH::EActivation::Activate);
+    }
+
+    void PhysicsRagdollManager::stepKinematicBones(float stepDeltaTime)
+    {
+        if (!(stepDeltaTime > 0.0f) || entityBoneBodies.empty()) return; // MoveKinematic divides by it
+
+        auto& bodyInterface = ctx->getBodyInterface();
+        for (const auto& [entityId, bones] : entityBoneBodies)
+            for (const KinematicBoneTarget& target : bones.targets)
+                bodyInterface.MoveKinematic(target.body, target.position, target.rotation, stepDeltaTime);
     }
 
     void PhysicsRagdollManager::transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose)

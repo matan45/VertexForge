@@ -7,8 +7,10 @@
 #include "../../services/events/EventDispatcher.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "components/Components.hpp"
+#include "physics/BonePoseMath.hpp"
 #include "physics/RagdollSafety.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/HierarchyMatrix.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -42,6 +44,15 @@ namespace core
                             glm::scale(glm::mat4(1.0f), scale);
             }
             return result;
+        }
+
+        // VK-1851: the palette the entity is drawn with, never the base state machine's own: a follower or a throttled
+        // animator leaves that one stale, and it has no overlay layers or IK. Empty without a pose. Do not store it.
+        const std::vector<glm::mat4>& drawnPalette(entt::entity entity)
+        {
+            static const std::vector<glm::mat4> noPose;
+            const auto* palette = animation::RuntimeAnimatorSystem::instance().findDrawnPalette(entity);
+            return palette ? *palette : noPose;
         }
 
         float smoothstep01(float t)
@@ -185,15 +196,14 @@ namespace core
 
     void PhysicsAdapter::updateKinematicBones(services::EntityHandle entity,
                                                const std::vector<glm::mat4>& boneWorldTransforms,
-                                               float deltaTime)
+                                               float /*deltaTime: the bodies move in the physics steps*/)
     {
         if (!physicsWorld) return;
         auto it = physicsAnimationEntities.find(entity.id);
         if (it == physicsAnimationEntities.end()) return;
 
         const auto& conversion = it->second.buildResult.skeletonConversion;
-        physicsWorld->updateKinematicBonePoses(entity.id, boneWorldTransforms,
-                                               conversion.physicsToAnimBoneIndex, deltaTime);
+        physicsWorld->updateKinematicBonePoses(entity.id, boneWorldTransforms, conversion.physicsToAnimBoneIndex);
     }
 
     std::vector<glm::mat4> PhysicsAdapter::getRagdollBoneMatrices(
@@ -302,10 +312,11 @@ namespace core
             physicsWorld->destroyKinematicBoneBodies(entity.id);
 
             JPH::SkeletonPose currentPose;
-            if (animator && animator->isInitialized() && !animator->getBoneMatrices().empty())
+            const std::vector<glm::mat4>& palette = drawnPalette(enttEntity);
+            if (!palette.empty())
             {
                 currentPose = physics::PhysicsSkeletonConverter::buildTargetPoseFromAnimatorMatrices(
-                    conversion.physicsSkeleton, animator->getBoneMatrices(),
+                    conversion.physicsSkeleton, palette,
                     conversion.physicsToAnimBoneIndex, state.skeletonData, entityPos, entityRot);
             }
             else
@@ -329,6 +340,7 @@ namespace core
             if (newMode == types::PhysicsAnimationMode::Kinematic)
             {
                 physicsWorld->createKinematicBoneBodies(entity.id, state.buildResult, entityPos);
+                followDrawnPose(entity.id, state);
             }
         }
         else if (!oldUsesRagdollBodies && !newUsesRagdollBodies)
@@ -336,6 +348,12 @@ namespace core
             if (newMode == types::PhysicsAnimationMode::Kinematic)
             {
                 physicsWorld->createKinematicBoneBodies(entity.id, state.buildResult, entityPos);
+                followDrawnPose(entity.id, state);
+            }
+            else
+            {
+                // Kinematic -> Animated: nothing moves the bone bodies any more, and they would keep their last velocity.
+                physicsWorld->destroyKinematicBoneBodies(entity.id);
             }
         }
 
@@ -470,12 +488,21 @@ namespace core
         return false;
     }
 
+    void PhysicsAdapter::followDrawnPose(uint64_t entityId, const PhysicsAnimationState& state)
+    {
+        const auto entity = static_cast<entt::entity>(static_cast<uint32_t>(entityId));
+        const glm::mat4 entityWorld = scene::composeWorldMatrix(scene::EntityRegistry::getRegistry(), entity);
+        physicsWorld->updateKinematicBonePoses(
+            entityId,
+            ::physics::boneWorldTransforms(drawnPalette(entity), state.skeletonData.bindPoses, entityWorld),
+            state.buildResult.skeletonConversion.physicsToAnimBoneIndex);
+    }
+
     void PhysicsAdapter::updatePhysicsAnimations(float deltaTime)
     {
         if (!physicsWorld || physicsAnimationEntities.empty()) return;
 
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto& animatorSystem = animation::RuntimeAnimatorSystem::instance();
 
         for (auto& [entityId, state] : physicsAnimationEntities)
         {
@@ -488,18 +515,7 @@ namespace core
 
             if (physAnimComp.currentMode == types::PhysicsAnimationMode::Kinematic)
             {
-                auto* animator = animatorSystem.getAnimator(entity);
-                if (animator && animator->isInitialized())
-                {
-                    const auto& boneMatrices = animator->getBoneMatrices();
-                    if (!boneMatrices.empty())
-                    {
-                        const auto& conversion = state.buildResult.skeletonConversion;
-                        physicsWorld->updateKinematicBonePoses(
-                            entityId, boneMatrices,
-                            conversion.physicsToAnimBoneIndex, deltaTime);
-                    }
-                }
+                followDrawnPose(entityId, state);
             }
             else if (physAnimComp.currentMode == types::PhysicsAnimationMode::Ragdoll)
             {
@@ -509,16 +525,9 @@ namespace core
 
                 if (physicsWorld->getRagdollPose(entityId, ragdollPose))
                 {
-                    std::vector<glm::mat4> fallbackMatrices;
-                    auto* animator = animatorSystem.getAnimator(entity);
-                    if (animator && animator->isInitialized())
-                    {
-                        fallbackMatrices = animator->getBoneMatrices();
-                    }
-
                     physAnimComp.overrideBoneMatrices =
                         physics::PhysicsSkeletonConverter::ragdollPoseToSkinningMatrices(
-                            ragdollPose, conversion, state.skeletonData, fallbackMatrices);
+                            ragdollPose, conversion, state.skeletonData, drawnPalette(entity));
                 }
 
                 updateSettleDetection(entityId, state, physAnimComp);
@@ -526,13 +535,7 @@ namespace core
             else if (physAnimComp.currentMode == types::PhysicsAnimationMode::PoweredRagdoll)
             {
                 const auto& conversion = state.buildResult.skeletonConversion;
-                auto* animator = animatorSystem.getAnimator(entity);
-
-                std::vector<glm::mat4> animMatrices;
-                if (animator && animator->isInitialized())
-                {
-                    animMatrices = animator->getBoneMatrices();
-                }
+                const std::vector<glm::mat4>& animMatrices = drawnPalette(entity);
 
                 // Drive joint motors toward last frame's animator pose; targets are
                 // consumed by the next physics step
@@ -587,12 +590,7 @@ namespace core
             else if (physAnimComp.blendOutProgress < 1.0f)
             {
                 // Ragdoll -> Animated crossfade from the captured physics pose
-                auto* animator = animatorSystem.getAnimator(entity);
-                std::vector<glm::mat4> animMatrices;
-                if (animator && animator->isInitialized())
-                {
-                    animMatrices = animator->getBoneMatrices();
-                }
+                const std::vector<glm::mat4>& animMatrices = drawnPalette(entity);
 
                 physAnimComp.blendOutProgress += deltaTime /
                     std::max(physAnimComp.config.ragdollToAnimatedBlendTime, 0.001f);

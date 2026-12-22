@@ -165,6 +165,14 @@ namespace core::physics
 
         const auto& ragdollJointMatrices = ragdollPose.GetJointMatrices();
 
+        // VK-1851: without an animated pose (none evaluated yet, or a shorter palette) an unmapped bone stays in its
+        // bind pose; indexing the missing entry read past the end.
+        const auto fallbackTransform = [&](size_t bone) -> const glm::mat4&
+        {
+            return bone < fallbackAnimWorldTransforms.size() ? fallbackAnimWorldTransforms[bone]
+                                                             : skeletonData.bindPoses[bone];
+        };
+
         for (size_t i = 0; i < boneCount; ++i)
         {
             glm::mat4 worldTransform;
@@ -179,12 +187,12 @@ namespace core::physics
                 }
                 else
                 {
-                    worldTransform = fallbackAnimWorldTransforms[i];
+                    worldTransform = fallbackTransform(i);
                 }
             }
             else
             {
-                worldTransform = fallbackAnimWorldTransforms[i];
+                worldTransform = fallbackTransform(i);
             }
 
             // Same formula as AnimationEvaluator::evaluatePose

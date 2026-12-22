@@ -184,6 +184,35 @@ namespace animation
         return true;
     }
 
+    void BlendTreeEvaluator::collectContributions(
+        const animator::BlendTreeData& blendTree,
+        const animator::AnimatorRuntimeParameters& params,
+        const AnimationLoadCallback& loadCallback,
+        std::vector<ClipContribution>& out) const
+    {
+        out.clear();
+        const auto& entries = blendTree.entries;
+        const size_t n = entries.size();
+        if (n == 0)
+            return;
+
+        const std::vector<float> weights = weightsOrUniform(computeWeights(blendTree, params), n);
+
+        std::vector<float> activeWeights;
+        for (size_t i = 0; i < n && i < weights.size(); ++i)
+        {
+            const resource::AnimationData* clip = contributingClip(entries[i], weights[i], loadCallback);
+            if (!clip)
+                continue;
+            out.push_back({static_cast<uint32_t>(i), 0.0f, clip});
+            activeWeights.push_back(weights[i]);
+        }
+
+        normalizeActiveWeights(activeWeights);
+        for (size_t i = 0; i < out.size(); ++i)
+            out[i].weight = activeWeights[i];
+    }
+
     std::vector<float> BlendTreeEvaluator::compute1DWeights(
         const animator::BlendTreeData& blendTree,
         float paramValue) const

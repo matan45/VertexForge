@@ -18,6 +18,14 @@ namespace animation
 
     struct RetargetContext;
 
+    // One clip of a blend tree's current pose, with its share of it (VK-1853).
+    struct ClipContribution
+    {
+        uint32_t entry = 0;
+        float weight = 0.0f; // normalized over the contributing entries
+        const resource::AnimationData* clip = nullptr;
+    };
+
 #pragma warning(push)
 #pragma warning(disable: 4251)
     // VK-1852: one evaluator per contributing blend-tree entry, kept between evaluations so a steady tree loads no
@@ -78,6 +86,13 @@ namespace animation
             glm::vec3& outRootPosition,
             const RetargetContext* retarget = nullptr,
             BlendTreeClipCache* cache = nullptr) const;
+
+        // VK-1853: the clips evaluate() would blend for these parameters, by the same rules, without evaluating any.
+        void collectContributions(
+            const animator::BlendTreeData& blendTree,
+            const animator::AnimatorRuntimeParameters& params,
+            const AnimationLoadCallback& loadCallback,
+            std::vector<ClipContribution>& out) const;
 
     private:
         // The tree's weights for the current parameters, shared by evaluate() and sampleRootPosition() (VK-1838).

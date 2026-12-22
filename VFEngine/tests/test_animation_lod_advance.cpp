@@ -315,11 +315,11 @@ TEST_SUITE("AnimationLODAdvance")
         CHECK(system.find("editPreviewDirty=true;entityLODStates.clear();}") != std::string::npos);
 
         const std::string eval = compactSource("VFEngine/graphics/animation/RuntimeAnimatorSystemEval.cpp");
-        CHECK(eval.find("if(!isEntityInFrustum(item.entity,registry)){++tlCulled[slot];"
+        CHECK(eval.find("if(!posedForPhysics&&!isEntityInFrustum(item.entity,registry)){++tlCulled[slot];"
                         "lodManager.planStep(lodState,0.0f,false,false);continue;}") != std::string::npos);
         // A stack is either evaluated or advanced without a pose, never both.
         CHECK(eval.find("if(r.step==AnimationLODStep::Evaluate){"
-                        "evalCandidates.push_back({work[i].entity,work[i].anim,r.lodLevel});continue;}"
+                        "evalCandidates.push_back({work[i].entity,work[i].anim});continue;}"
                         "advanceOnly.push_back({work[i].entity,work[i].anim});") != std::string::npos);
         CHECK(countOf(eval, "advanceOnly[i].second->advanceWithoutPose(deltaTime);") == 1u);
         CHECK(countOf(eval, "->update(") == 1u);

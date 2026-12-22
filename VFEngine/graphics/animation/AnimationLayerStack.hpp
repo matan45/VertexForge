@@ -4,12 +4,14 @@
 #include "AnimatorStateMachine.hpp"
 #include "AnimationEvaluator.hpp"
 #include "AnimationBlender.hpp"
+#include "AnimationPoseKey.hpp"
 #include "animator/AnimationLayerTypes.hpp"
 #include "animator/AnimatorTypes.hpp"
 #include "resource/Types.hpp"
 #include <glm/glm.hpp>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -82,6 +84,16 @@ namespace animation
 
         const std::vector<glm::mat4>& getBoneMatrices() const { return finalBoneMatrices; }
         std::vector<glm::mat4>& getMutableBoneMatrices() { return finalBoneMatrices; }
+
+        // VK-1851: the palette the renderer draws: the composed one (layers, IK, LOD interpolation, a leader's copy),
+        // or the base machine's initial pose while this stack was never evaluated. May be empty. Outside the animation
+        // module use RuntimeAnimatorSystem::findDrawnPalette().
+        [[nodiscard]] const std::vector<glm::mat4>& getDrawnBoneMatrices() const;
+
+        // VK-1853: what the next composed pose depends on; stacks with equal keys may share one palette. nullopt when
+        // the pose is this stack's own: a contributing machine blends, is paused or has no clip, the base layer has no
+        // state machine, the skeleton is retargeted, or there are too many inputs for a key.
+        [[nodiscard]] std::optional<AnimationPoseKey> makePoseKey() const;
 
         // Layer management
         void setLayerWeight(uint32_t layerIndex, float weight);

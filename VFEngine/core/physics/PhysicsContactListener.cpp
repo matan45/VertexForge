@@ -1,4 +1,5 @@
 #include "PhysicsContactListener.hpp"
+#include "BoneBodyFilter.hpp"
 #include <Jolt/Physics/Collision/Shape/SubShapeIDPair.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 
@@ -51,8 +52,10 @@ namespace core::physics
         JPH::RVec3Arg inBaseOffset,
         const JPH::CollideShapeResult& inCollisionResult)
     {
-        // Accept all contacts by default
-        // Can be extended later for custom filtering
+        // VK-1851: otherwise a character's own bone bodies push it around.
+        if (isBoneAgainstOwnCollider(inBody1, inBody2))
+            return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
     }
 

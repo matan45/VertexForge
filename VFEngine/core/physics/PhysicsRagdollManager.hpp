@@ -60,10 +60,15 @@ namespace core::physics
         bool createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult,
                                         const glm::vec3& entityPosition = glm::vec3(0.0f));
         void destroyKinematicBoneBodies(uint64_t entityId);
+        // Sets where the bones go. boneWorldTransforms: one world transform per animation bone
+        // (physics::boneWorldTransforms), not skinning matrices. The first call after the bodies are created teleports
+        // them there; after later ones stepKinematicBones() moves them, so they push what they hit.
         void updateKinematicBonePoses(uint64_t entityId,
                                        const std::vector<glm::mat4>& boneWorldTransforms,
-                                       const std::vector<int>& physicsToAnimBoneIndex,
-                                       float deltaTime);
+                                       const std::vector<int>& physicsToAnimBoneIndex);
+        // Before every physics step, with that step's length: aims each bone's velocity so the step ends on its target.
+        // A velocity made from the frame's delta instead overshoots, and above twice the step rate it diverges.
+        void stepKinematicBones(float stepDeltaTime);
 
         void transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose);
         void transitionToKinematic(uint64_t entityId, const RagdollBuildResult& buildResult,
@@ -79,7 +84,19 @@ namespace core::physics
         PhysicsBodyRegistry* bodyRegistry = nullptr;
 
         std::unordered_map<uint64_t, RagdollInstanceData> entityRagdolls;
-        std::unordered_map<uint64_t, std::vector<JPH::BodyID>> entityBoneBodies;
+
+        struct KinematicBoneTarget
+        {
+            JPH::BodyID body;
+            JPH::RVec3 position;
+            JPH::Quat rotation;
+        };
+        struct KinematicBones
+        {
+            std::vector<JPH::BodyID> bodies;
+            std::vector<KinematicBoneTarget> targets; // empty until the first updateKinematicBonePoses()
+        };
+        std::unordered_map<uint64_t, KinematicBones> entityBoneBodies;
         uint32_t nextCollisionGroupId = 1;
     };
 }

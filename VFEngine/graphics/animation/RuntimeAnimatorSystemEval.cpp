@@ -2,11 +2,14 @@
 #include "AnimationLayerStack.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "components/PhysicsAnimationComponent.hpp"
+#include "physics/RagdollSafety.hpp"
 #include "threading/JobSystem.hpp"
 #include "threading/ParallelView.hpp"
 #include "threading/TaskProfiler.hpp"
 #include <array>
 #include <chrono>
+#include <optional>
 
 namespace animation
 {
@@ -44,14 +47,13 @@ namespace animation
 
         // Pre-create the only storage the parallel body touches so concurrent all_of/get are pure
         // reads (EnTT's non-const accessors would otherwise assure<T>() and race the storage map).
-        threading::assureStorages<components::WorldTransformComponent>(registry);
+        threading::assureStorages<components::WorldTransformComponent, components::PhysicsAnimationComponent>(registry);
 
         // Per-index output slot: written by exactly one worker, so no contention and the canonical
         // (animators-iteration) order is reproduced by walking perIndex[0..N) in the merge.
         struct SlotResult
         {
             AnimationLODStep step = AnimationLODStep::AdvanceOnly;
-            uint8_t lodLevel = 0;
         };
         std::vector<SlotResult> perIndex(workCount);
 
@@ -67,9 +69,15 @@ namespace animation
                 const WorkItem& item = work[i];
                 EntityAnimationLODState& lodState = *item.lod;
 
+                // VK-1851: physics reads this pose every frame (kinematic bones, powered-ragdoll targets, the blend back
+                // to animation), so it must not depend on the camera.
+                const auto* physicsAnim = registry.try_get<components::PhysicsAnimationComponent>(item.entity);
+                const bool posedForPhysics = physicsAnim &&
+                    ::physics::needsPoseEveryFrame(physicsAnim->currentMode, physicsAnim->blendOutProgress);
+
                 // VK-1850: a culled animator still advances (perIndex stays AdvanceOnly); it only has no pose. Before,
                 // it stood still, so its events, transitions and root motion depended on where the camera looked.
-                if (!isEntityInFrustum(item.entity, registry))
+                if (!posedForPhysics && !isEntityInFrustum(item.entity, registry))
                 {
                     ++tlCulled[slot];
                     lodManager.planStep(lodState, 0.0f, false, false);
@@ -93,11 +101,10 @@ namespace animation
                 // only keeps the feet of such an agent in step with its movement. (Read mirrors the registry reads
                 // above.)
                 const auto* navAgent = registry.try_get<components::NavmeshAgentComponent>(item.entity);
-                const bool pinToLOD0 = navAgent && navAgent->rootMotionDriven;
+                const bool pinToLOD0 = posedForPhysics || (navAgent && navAgent->rootMotionDriven);
 
                 perIndex[i].step = lodManager.planStep(lodState, distSq, true, pinToLOD0);
-                perIndex[i].lodLevel = static_cast<uint8_t>(lodState.currentLOD);
-                ++tlLodCounts[slot][perIndex[i].lodLevel];
+                ++tlLodCounts[slot][static_cast<uint8_t>(lodState.currentLOD)];
             }
         };
 
@@ -133,7 +140,7 @@ namespace animation
             const SlotResult& r = perIndex[i];
             if (r.step == AnimationLODStep::Evaluate)
             {
-                evalCandidates.push_back({work[i].entity, work[i].anim, r.lodLevel});
+                evalCandidates.push_back({work[i].entity, work[i].anim});
                 continue;
             }
             advanceOnly.push_back({work[i].entity, work[i].anim});
@@ -143,53 +150,34 @@ namespace animation
     }
 
     void RuntimeAnimatorSystem::classifyInstanceGroups(
-        std::vector<EvalCandidate>& evalCandidates,
+        const std::vector<EvalCandidate>& evalCandidates,
         ActiveAnimatorList& leadersToEvaluate,
         std::vector<std::pair<entt::entity, AnimationLayerStack*>>& followersToSync)
     {
-        auto& registry = scene::EntityRegistry::getRegistry();
-
-        for (auto& candidate : evalCandidates)
+        // The keys resolve blend-tree weights and clips, so a large crowd builds them in parallel. Leaders are then
+        // elected in candidate order.
+        const uint32_t candidateCount = static_cast<uint32_t>(evalCandidates.size());
+        std::vector<std::optional<AnimationPoseKey>> poseKeys(candidateCount);
+        const auto buildKeys = [&evalCandidates, &poseKeys](uint32_t begin, uint32_t end)
         {
-            if (candidate.anim->isBlending())
+            for (uint32_t i = begin; i < end; ++i)
+                poseKeys[i] = evalCandidates[i].anim->makePoseKey();
+        };
+        if (candidateCount < threading::PARALLEL_VIEW_THRESHOLD)
+            buildKeys(0, candidateCount);
+        else
+            threading::JobSystem::instance().parallelFor(candidateCount, buildKeys);
+
+        for (uint32_t i = 0; i < candidateCount; ++i)
+        {
+            const EvalCandidate& candidate = evalCandidates[i];
+            if (!poseKeys[i])
             {
                 leadersToEvaluate.push_back({candidate.entity, candidate.anim});
                 continue;
             }
 
-            const AnimatorStateMachine* baseSM = candidate.anim->getBaseStateMachine();
-            const animator::AnimatorState* currentState = baseSM ? baseSM->getCurrentAnimatorState() : nullptr;
-            if (!currentState)
-            {
-                leadersToEvaluate.push_back({candidate.entity, candidate.anim});
-                continue;
-            }
-
-            std::string animatorPath;
-            if (registry.all_of<components::AnimatorComponent>(candidate.entity))
-                animatorPath = registry.get<components::AnimatorComponent>(candidate.entity).animatorRef.resolve();
-
-            if (animatorPath.empty())
-            {
-                leadersToEvaluate.push_back({candidate.entity, candidate.anim});
-                continue;
-            }
-
-            // Retargeted entities produce target-skeleton-specific poses, so the same
-            // animator path can yield different poses per entity — never instance-share them.
-            if (retargetContexts.find(candidate.entity) != retargetContexts.end())
-            {
-                leadersToEvaluate.push_back({candidate.entity, candidate.anim});
-                continue;
-            }
-
-            float normalizedTime = candidate.anim->getNormalizedTime();
-            // VK-1838: root motion on and off give different palettes (the root bone is pinned only while it is
-            // sampled), so it is part of the key.
-            uint64_t groupKey = computeInstanceGroupKey(animatorPath, currentState->id,
-                                                         candidate.lodLevel, normalizedTime,
-                                                         baseSM->isRootMotionEnabled());
-            auto& group = instanceGroups[groupKey];
+            auto& group = instanceGroups[*poseKeys[i]];
             if (group.leader == entt::null)
             {
                 group.leader = candidate.entity;

@@ -123,6 +123,7 @@ namespace core::physics
     void PhysicsWorld::step(float deltaTime, int collisionSteps)
     {
         if (!initialized || !physicsSystem) return;
+        ragdollManager.stepKinematicBones(deltaTime);
         physicsSystem->Update(deltaTime, collisionSteps, tempAllocator.get(), jobSystem.get());
     }
 
@@ -387,9 +388,9 @@ namespace core::physics
     void PhysicsWorld::destroyKinematicBoneBodies(uint64_t entityId) { ragdollManager.destroyKinematicBoneBodies(entityId); }
 
     void PhysicsWorld::updateKinematicBonePoses(uint64_t entityId, const std::vector<glm::mat4>& boneWorldTransforms,
-                                                 const std::vector<int>& physicsToAnimBoneIndex, float deltaTime)
+                                                 const std::vector<int>& physicsToAnimBoneIndex)
     {
-        ragdollManager.updateKinematicBonePoses(entityId, boneWorldTransforms, physicsToAnimBoneIndex, deltaTime);
+        ragdollManager.updateKinematicBonePoses(entityId, boneWorldTransforms, physicsToAnimBoneIndex);
     }
 
     void PhysicsWorld::transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose) { ragdollManager.transitionToRagdoll(entityId, currentPose); }

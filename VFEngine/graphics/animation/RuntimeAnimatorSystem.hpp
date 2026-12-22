@@ -119,7 +119,7 @@ namespace animation
             std::vector<entt::entity> followers;
         };
 
-        std::unordered_map<uint64_t, AnimationInstanceGroup> instanceGroups;
+        std::unordered_map<AnimationPoseKey, AnimationInstanceGroup, AnimationPoseKey::Hash> instanceGroups;
         uint32_t activeInstanceGroupCount = 0;
 
         // Events fired by the stacks that advanced this frame (VK-1829). Main thread only: filled by
@@ -198,6 +198,11 @@ namespace animation
         AnimatorStateMachine* getAnimator(entt::entity entity);
         const AnimatorStateMachine* getAnimator(entt::entity entity) const;
 
+        // VK-1851: the skinning matrices the entity is drawn with, for the renderer and physics alike. nullptr without
+        // an animator, an initialized stack, a base state machine or a pose: the mesh is then in its bind pose. Valid
+        // until the next animation update or animator change, so never store it.
+        [[nodiscard]] const std::vector<glm::mat4>* findDrawnPalette(entt::entity entity) const;
+
         void syncWithRegistry();
 
         void clearAll();
@@ -242,7 +247,6 @@ namespace animation
         {
             entt::entity entity;
             AnimationLayerStack* anim;
-            uint8_t lodLevel;
         };
 
         // Sorts every playing animator by its AnimationLODStep. advanceOnly gets each one that is not evaluated,
@@ -250,7 +254,9 @@ namespace animation
         void gatherEvalCandidates(std::vector<EvalCandidate>& evalCandidates,
                                    ActiveAnimatorList& lodInterpolateEntities,
                                    ActiveAnimatorList& advanceOnly);
-        void classifyInstanceGroups(std::vector<EvalCandidate>& evalCandidates,
+        // VK-1853: the first candidate with a pose key leads; the later ones with an equal key follow it and are shown
+        // its palette. A candidate without a key leads alone.
+        void classifyInstanceGroups(const std::vector<EvalCandidate>& evalCandidates,
                                      ActiveAnimatorList& leadersToEvaluate,
                                      std::vector<std::pair<entt::entity, AnimationLayerStack*>>& followersToSync);
         void evaluateLeadersAndSync(ActiveAnimatorList& leadersToEvaluate,
@@ -282,9 +288,6 @@ namespace animation
 
         void pruneEditPreviews();
         void releasePreviewPose(entt::entity entity);
-
-        uint64_t computeInstanceGroupKey(const std::string& animatorPath, uint32_t stateId,
-                                          uint8_t lodLevel, float normalizedTime, bool rootMotion) const;
     };
 #pragma warning(pop)
 }

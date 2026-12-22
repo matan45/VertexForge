@@ -246,6 +246,16 @@ namespace animation
         return stack ? stack->getBaseStateMachine() : nullptr;
     }
 
+    const std::vector<glm::mat4>* RuntimeAnimatorSystem::findDrawnPalette(entt::entity entity) const
+    {
+        const AnimationLayerStack* stack = getLayerStack(entity);
+        if (!stack || !stack->isInitialized() || !stack->getBaseStateMachine())
+            return nullptr;
+
+        const std::vector<glm::mat4>& palette = stack->getDrawnBoneMatrices();
+        return palette.empty() ? nullptr : &palette;
+    }
+
     void RuntimeAnimatorSystem::syncWithRegistry()
     {
         applyPendingRequests();
@@ -529,22 +539,5 @@ namespace animation
     const std::vector<glm::mat4>* RuntimeAnimatorSystem::getCachedSocketTransforms(entt::entity entity) const
     {
         return socketUpdater->getCachedSocketTransforms(entity);
-    }
-
-    uint64_t RuntimeAnimatorSystem::computeInstanceGroupKey(const std::string& animatorPath, uint32_t stateId,
-                                                             uint8_t lodLevel, float normalizedTime, bool rootMotion) const
-    {
-        // Quantize time to 0.05 intervals
-        uint32_t quantizedTime = static_cast<uint32_t>(normalizedTime * 20.0f);
-
-        uint64_t key = std::hash<std::string>{}(animatorPath);
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(stateId);
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(lodLevel);
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(quantizedTime);
-        // VK-1838: the evaluator pins the root bone in place only while root motion is sampled
-        // (AnimationEvaluator::evaluateLocalPoseInternal), so palettes with root motion on and off differ and must
-        // never be shared. Followers now move by their own root motion.
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(rootMotion ? 1u : 0u);
-        return key;
     }
 }

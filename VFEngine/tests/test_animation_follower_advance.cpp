@@ -558,17 +558,13 @@ TEST_SUITE("AnimationFollowerAdvance")
         CHECK(fullPaletteMoved); // the full twin's pose did move, so "kept" above means something
     }
 
-    TEST_CASE("VK-1838 RuntimeAnimatorSystem keys groups by root motion and advances followers without a pose")
+    TEST_CASE("VK-1838 RuntimeAnimatorSystem groups by pose key and advances followers without a pose")
     {
-        const std::string systemSource = compactSource("VFEngine/graphics/animation/RuntimeAnimatorSystem.cpp");
-        CHECK(systemSource.find("uint64_tRuntimeAnimatorSystem::computeInstanceGroupKey(conststd::string&animatorPath,uint32_tstateId,"
-                          "uint8_tlodLevel,floatnormalizedTime,boolrootMotion)const{") != std::string::npos);
-        CHECK(systemSource.find("key=key*0x9E3779B97F4A7C15ULL+static_cast<uint64_t>(rootMotion?1u:0u);returnkey;}") != std::string::npos);
-
         const std::string eval = compactSource("VFEngine/graphics/animation/RuntimeAnimatorSystemEval.cpp");
-        CHECK(countOf(eval, "computeInstanceGroupKey(") == 1u);
-        CHECK(eval.find("computeInstanceGroupKey(animatorPath,currentState->id,candidate.lodLevel,normalizedTime,"
-                        "baseSM->isRootMotionEnabled());") != std::string::npos);
+        // VK-1853: the whole pose key decides (test_animation_pose_key.cpp); a stack without one leads alone.
+        CHECK(countOf(eval, "poseKeys[i]=evalCandidates[i].anim->makePoseKey();") == 1u);
+        CHECK(eval.find("if(!poseKeys[i]){leadersToEvaluate.push_back({candidate.entity,candidate.anim});continue;}"
+                        "auto&group=instanceGroups[*poseKeys[i]];") != std::string::npos);
 
         // Leaders update and followers advance in the same pass; the follower palette copy stays after the join.
         // The second call (VK-1850) advances the stacks that get no pose this frame.
