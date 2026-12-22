@@ -47,8 +47,22 @@ namespace animation
         animator::AnimatorRuntimeParameters* parameters = nullptr;
         AnimatorStateMachineState state;
 
-        AnimationEvaluator currentEvaluator;
-        AnimationEvaluator previousEvaluator;
+        // The evaluators of one end of a cross-fade (VK-1852): the state's clip, or its blend tree's clips. They stay
+        // loaded between evaluations; each use checks what they hold (ensureLoaded), so a transition, a restored
+        // machine state or an interrupted blend needs no reset here.
+        struct StateEvaluators
+        {
+            AnimationEvaluator clip;
+            BlendTreeClipCache tree;
+
+            void clear()
+            {
+                clip.clear();
+                tree.clear();
+            }
+        };
+        StateEvaluators currentEvaluators;
+        StateEvaluators previousEvaluators;
         BlendTreeEvaluator blendTreeEvaluator;
 
         std::unordered_map<uint32_t, const resource::AnimationData*> loadedAnimations;
@@ -148,10 +162,10 @@ namespace animation
         void evaluateCurrentPose();
         void evaluateBlendingPose(glm::vec3& outRootPosition);
         std::vector<glm::mat4> evaluateStatePose(uint32_t stateId, float time,
-                                                   AnimationEvaluator& evaluator,
+                                                   StateEvaluators& evaluators,
                                                    glm::vec3* outRootPos) const;
         bool evaluateStateLocalPose(uint32_t stateId, float time,
-                                    AnimationEvaluator& evaluator,
+                                    StateEvaluators& evaluators,
                                     glm::vec3* outRootPos) const;
         // VK-1838: shared by update() and advanceWithoutPose(): time, blend, transitions and events. False when the
         // machine did not run (uninitialized, no graph or paused).
@@ -160,15 +174,17 @@ namespace animation
         // evaluating a pose. Requires activeGraph and skeletonData.
         glm::vec3 sampleCurrentRootPosition();
         bool sampleStateRootPosition(uint32_t stateId, float time,
-                                     AnimationEvaluator& evaluator,
+                                     StateEvaluators& evaluators,
                                      glm::vec3& outRootPosition) const;
         void updateRootMotionDelta(const glm::vec3& currentRootPosition);
         bool loadAnimationForState(uint32_t stateId);
         void loadBlendTreeAnimations(const animator::AnimatorState& state);
         float getAnimationDuration(uint32_t stateId) const;
         bool hasBlendTree(uint32_t stateId) const;
-        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float time) const;
-        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float time, glm::vec3& outRootPosition) const;
+        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float time,
+                                                     BlendTreeClipCache& clips) const;
+        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float time,
+                                                     BlendTreeClipCache& clips, glm::vec3& outRootPosition) const;
 
         bool shouldEvaluateExitTime(const animator::AnimatorTransition& transition,
                                     float normalizedTime, bool isLooping) const;

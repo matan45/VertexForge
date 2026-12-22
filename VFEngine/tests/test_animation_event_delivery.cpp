@@ -353,17 +353,19 @@ TEST_SUITE("AnimationEventDelivery")
         CHECK(drain.find("dispatcher.publish(notification);") != std::string::npos);
 
         // VK-1838: one pass advances leaders (update) and followers (advanceWithoutPose); after the join and the palette
-        // copy, followers are appended to the leaders and ONE loop queues every advanced stack, before evaluateAnimations()
-        // appends the LOD-interpolated stacks (which did not advance) in cachePosesAndInterpolate().
+        // copy, ONE loop queues every stack that advanced this frame. VK-1850: that is every playing one; those without a
+        // pose (off screen, LOD-throttled, LOD-interpolated) advance in a second pass and join the list here.
         const std::string eval = compactSource("VFEngine/graphics/animation/RuntimeAnimatorSystemEval.cpp");
         const std::size_t definition = eval.find("voidRuntimeAnimatorSystem::evaluateLeadersAndSync(");
         const std::size_t advance = eval.find("if(i<leaderCount)leadersToEvaluate[i].second->update(deltaTime);"
                                               "elsefollowersToSync[i-leaderCount].second->advanceWithoutPose(deltaTime);");
         const std::size_t fork = eval.find("threading::JobSystem::instance().parallelFor(stackCount,");
         const std::size_t paletteCopy = eval.find("followerIt->second->getMutableBoneMatrices()=leaderMatrices;");
-        const std::size_t queue = eval.find("activeAnimators=std::move(leadersToEvaluate);"
-                                            "for(auto&[entity,anim]:followersToSync){activeAnimators.push_back({entity,anim});}"
-                                            "for(constauto&[entity,anim]:activeAnimators){queueFiredEvents(entity,*anim);}}");
+        const std::size_t queue = eval.find("frame.posed=std::move(leadersToEvaluate);"
+                                            "frame.posed.insert(frame.posed.end(),followersToSync.begin(),followersToSync.end());"
+                                            "frame.advanced=frame.posed;"
+                                            "frame.advanced.insert(frame.advanced.end(),advanceOnly.begin(),advanceOnly.end());"
+                                            "for(constauto&[entity,anim]:frame.advanced){queueFiredEvents(entity,*anim);}}");
         const std::size_t cacheDefinition = eval.find("voidRuntimeAnimatorSystem::cachePosesAndInterpolate(");
         REQUIRE(definition != std::string::npos);
         REQUIRE(advance != std::string::npos);
@@ -376,10 +378,10 @@ TEST_SUITE("AnimationEventDelivery")
         CHECK(fork < paletteCopy);
         CHECK(paletteCopy < queue);
         CHECK(queue < cacheDefinition);
-        CHECK(eval.find("evaluateLeadersAndSync(leadersToEvaluate,followersToSync,activeAnimators,deltaTime);"
-                        "cachePosesAndInterpolate(activeAnimators,lodInterpolateEntities);") != std::string::npos);
+        CHECK(eval.find("evaluateLeadersAndSync(leadersToEvaluate,followersToSync,advanceOnly,frame,deltaTime);"
+                        "cachePosesAndInterpolate(frame.posed,lodInterpolateEntities);") != std::string::npos);
 
-        // The definition and that one loop are the only uses: the parallel pass and LOD-interpolated stacks never queue.
+        // The definition and that one loop are the only uses: the parallel passes never queue.
         const auto root = repo_scan::findRepoRoot();
         REQUIRE(root.has_value());
         std::size_t uses = 0;

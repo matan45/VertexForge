@@ -25,6 +25,9 @@ namespace animation
 
         loadedAnimations.clear();
         loadedBlendTreeStates.clear();
+        // VK-1852: the evaluators compare addresses, and a second initialize may bring other data at the same ones.
+        currentEvaluators.clear();
+        previousEvaluators.clear();
 
         loadAnimationForState(state.currentStateId);
 
@@ -59,6 +62,9 @@ namespace animation
 
         loadedAnimations.clear();
         loadedBlendTreeStates.clear();
+        // VK-1852: the evaluators compare addresses, and a second initialize may bring other data at the same ones.
+        currentEvaluators.clear();
+        previousEvaluators.clear();
 
         loadAnimationForState(state.currentStateId);
 
@@ -368,22 +374,24 @@ namespace animation
     }
 
     std::vector<glm::mat4> AnimatorStateMachine::evaluateStatePose(
-        uint32_t stateId, float time, AnimationEvaluator& evaluator, glm::vec3* outRootPos) const
+        uint32_t stateId, float time, StateEvaluators& evaluators, glm::vec3* outRootPos) const
     {
         const animator::AnimatorState* animState = activeGraph->findStateById(stateId);
 
         if (animState && hasBlendTree(stateId))
         {
             if (outRootPos)
-                return evaluateBlendTreePose(*animState, time, *outRootPos);
-            return evaluateBlendTreePose(*animState, time);
+                return evaluateBlendTreePose(*animState, time, evaluators.tree, *outRootPos);
+            return evaluateBlendTreePose(*animState, time, evaluators.tree);
         }
 
         auto it = loadedAnimations.find(stateId);
         if (it == loadedAnimations.end() || !it->second)
             return {};
 
-        evaluator.loadAnimation(*it->second, *skeletonData, retargetContext);
+        evaluators.tree.clear();
+        AnimationEvaluator& evaluator = evaluators.clip;
+        evaluator.ensureLoaded(*it->second, *skeletonData, retargetContext);
         float timeInTicks = evaluator.secondsToTicks(time);
 
         if (outRootPos)
@@ -392,7 +400,7 @@ namespace animation
     }
 
     bool AnimatorStateMachine::evaluateStateLocalPose(
-        uint32_t stateId, float time, AnimationEvaluator& evaluator, glm::vec3* outRootPos) const
+        uint32_t stateId, float time, StateEvaluators& evaluators, glm::vec3* outRootPos) const
     {
         if (!activeGraph || !skeletonData || hasBlendTree(stateId))
             return false;
@@ -401,7 +409,9 @@ namespace animation
         if (it == loadedAnimations.end() || !it->second)
             return false;
 
-        evaluator.loadAnimation(*it->second, *skeletonData, retargetContext);
+        evaluators.tree.clear();
+        AnimationEvaluator& evaluator = evaluators.clip;
+        evaluator.ensureLoaded(*it->second, *skeletonData, retargetContext);
         float timeInTicks = evaluator.secondsToTicks(time);
 
         if (outRootPos)
@@ -446,15 +456,15 @@ namespace animation
         if (!prevIsTree && !currIsTree && skeletonData)
         {
             const bool prevOk = evaluateStateLocalPose(state.previousStateId, state.previousStateTime,
-                                                       previousEvaluator, prevRootPtr);
+                                                       previousEvaluators, prevRootPtr);
             const bool currOk = evaluateStateLocalPose(state.currentStateId, state.stateTime,
-                                                       currentEvaluator, currRootPtr);
+                                                       currentEvaluators, currRootPtr);
 
             if (prevOk && currOk)
             {
                 currentBoneMatrices = AnimationBlender::blendLocalPoses(
-                    previousEvaluator.getEvaluatedBones(),
-                    currentEvaluator.getEvaluatedBones(),
+                    previousEvaluators.clip.getEvaluatedBones(),
+                    currentEvaluators.clip.getEvaluatedBones(),
                     state.blendWeight, *skeletonData);
                 if (rootMotionEnabled)
                     outRootPosition = glm::mix(prevRoot, currRoot, state.blendWeight);
@@ -462,7 +472,7 @@ namespace animation
             else if (currOk)
             {
                 std::vector<glm::mat4> locals;
-                const auto& bones = currentEvaluator.getEvaluatedBones();
+                const auto& bones = currentEvaluators.clip.getEvaluatedBones();
                 locals.reserve(bones.size());
                 for (const auto& bone : bones)
                     locals.push_back(bone.localTransform);
@@ -474,9 +484,9 @@ namespace animation
         }
 
         auto prevPose = evaluateStatePose(state.previousStateId, state.previousStateTime,
-                                           previousEvaluator, prevRootPtr);
+                                           previousEvaluators, prevRootPtr);
         auto currPose = evaluateStatePose(state.currentStateId, state.stateTime,
-                                           currentEvaluator, currRootPtr);
+                                           currentEvaluators, currRootPtr);
 
         if (!prevPose.empty() && !currPose.empty())
         {
@@ -512,9 +522,10 @@ namespace animation
         }
         else
         {
+            previousEvaluators.tree.clear(); // no blend: only the current state's tree clips stay in memory
             glm::vec3* rootPtr = rootMotionEnabled ? &currentRootPosition : nullptr;
             auto pose = evaluateStatePose(state.currentStateId, state.stateTime,
-                                           currentEvaluator, rootPtr);
+                                           currentEvaluators, rootPtr);
             if (!pose.empty())
             {
                 currentBoneMatrices = std::move(pose);
@@ -530,7 +541,7 @@ namespace animation
             updateRootMotionDelta(currentRootPosition);
     }
 
-    bool AnimatorStateMachine::sampleStateRootPosition(uint32_t stateId, float time, AnimationEvaluator& evaluator,
+    bool AnimatorStateMachine::sampleStateRootPosition(uint32_t stateId, float time, StateEvaluators& evaluators,
                                                        glm::vec3& outRootPosition) const
     {
         // VK-1838: the root half of evaluateStatePose() / evaluateStateLocalPose(). True exactly when they would
@@ -543,18 +554,17 @@ namespace animation
             if (!skeletonData || !animationLoadCallback)
                 return false;
             return blendTreeEvaluator.sampleRootPosition(animState->blendTree.value(), *parameters, *skeletonData,
-                                                         time, animationLoadCallback, outRootPosition, retargetContext);
+                                                         time, animationLoadCallback, outRootPosition, retargetContext,
+                                                         &evaluators.tree);
         }
 
         auto it = loadedAnimations.find(stateId);
         if (it == loadedAnimations.end() || !it->second)
             return false;
 
-        // The full path reloads the clip every frame. Reloading the clip the evaluator already holds rebuilds the
-        // same tables (the key-frame hints it resets only speed up the search), so only another clip is loaded,
-        // e.g. when this evaluator played the other end of a cross-fade on the last full update.
-        if (!evaluator.isLoadedFor(*it->second, *skeletonData, retargetContext))
-            evaluator.loadAnimation(*it->second, *skeletonData, retargetContext);
+        evaluators.tree.clear();
+        AnimationEvaluator& evaluator = evaluators.clip;
+        evaluator.ensureLoaded(*it->second, *skeletonData, retargetContext);
 
         if (!evaluator.sampleRootPosition(evaluator.secondsToTicks(time), outRootPosition))
         {
@@ -573,17 +583,18 @@ namespace animation
 
         if (!state.isBlending)
         {
+            previousEvaluators.tree.clear();
             // Failure leaves zero, as the full path does (it only adds a warning about the missing pose).
-            static_cast<void>(sampleStateRootPosition(state.currentStateId, state.stateTime, currentEvaluator,
+            static_cast<void>(sampleStateRootPosition(state.currentStateId, state.stateTime, currentEvaluators,
                                                       currentRootPosition));
             return currentRootPosition;
         }
 
         glm::vec3 prevRoot{0.0f}, currRoot{0.0f};
         const bool prevOk = sampleStateRootPosition(state.previousStateId, state.previousStateTime,
-                                                    previousEvaluator, prevRoot);
+                                                    previousEvaluators, prevRoot);
         const bool currOk = sampleStateRootPosition(state.currentStateId, state.stateTime,
-                                                    currentEvaluator, currRoot);
+                                                    currentEvaluators, currRoot);
 
         if (prevOk && currOk)
             currentRootPosition = glm::mix(prevRoot, currRoot, state.blendWeight);

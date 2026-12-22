@@ -43,14 +43,15 @@ namespace animation
 
     void RuntimeAnimatorSystem::updateAll(float deltaTime)
     {
-        auto activeAnimators = evaluateAnimations(deltaTime);
+        FrameAnimators frame = evaluateAnimations(deltaTime);
 
+        // VK-1850: root motion moves every animator that advanced, posed or not, so movement does not depend on the
+        // camera. IK only post-processes a palette written this frame.
         auto& registry = scene::EntityRegistry::getRegistry();
-        for (auto& [entity, anim] : activeAnimators)
-        {
+        for (auto& [entity, anim] : frame.advanced)
             applyRootMotion(entity, anim, registry);
+        for (auto& [entity, anim] : frame.posed)
             applyIKPostProcess(entity, anim, registry);
-        }
     }
 
     bool RuntimeAnimatorSystem::isEntityInFrustum(entt::entity entity, entt::registry& registry) const
@@ -296,6 +297,7 @@ namespace animation
             animators.erase(entity);
             retargetContexts.erase(entity);
             animatorSources.erase(entity);
+            entityLODStates.erase(entity);
             if (registry.valid(entity))
             {
                 unbound.push_back(entity);
@@ -399,6 +401,8 @@ namespace animation
         {
             stopAllEditPreviews();
             editPreviewDirty = true;
+            // VK-1850: the palettes of the other mode (a rest pose, the last session's cached poses) are not this one's.
+            entityLODStates.clear();
         }
 
         for (const auto& path : requests.animatorPaths)

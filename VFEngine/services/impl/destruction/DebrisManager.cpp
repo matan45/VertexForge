@@ -41,10 +41,10 @@ namespace services
         }
     }
 
-    void DebrisManager::update(float deltaTime, uint32_t frameNumber)
+    void DebrisManager::update(float deltaTime, uint32_t frameNumber, const std::optional<glm::vec3>& cameraPosition)
     {
         processPendingSpawns(frameNumber);
-        updateLifecycles(deltaTime);
+        updateLifecycles(deltaTime, cameraPosition);
         enforceBudget();
         updateFadeOuts(deltaTime);
     }
@@ -297,7 +297,7 @@ namespace services
         ++activeCount;
     }
 
-    void DebrisManager::updateLifecycles(float deltaTime)
+    void DebrisManager::updateLifecycles(float deltaTime, const std::optional<glm::vec3>& cameraPosition)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
@@ -316,9 +316,11 @@ namespace services
 
             ++activeCount;
 
-            auto* transform = registry.try_get<components::TransformComponent>(entity);
-            if (transform)
-                fragment.distanceToCamera = glm::length(transform->position);
+            // VK-1849: from the camera; it was the distance from the world origin. A fragment is a root child whose
+            // position physics writes, so its local position is its world position.
+            const auto* transform = registry.try_get<components::TransformComponent>(entity);
+            fragment.distanceToCamera =
+                transform && cameraPosition ? glm::distance(transform->position, *cameraPosition) : 0.0f;
 
             fragment.elapsed += deltaTime;
 
@@ -380,25 +382,49 @@ namespace services
 
     void DebrisManager::enforceBudget()
     {
-        if (activeCount <= config.maxActiveFragments)
+        // VK-1849: queued spawns count too. processPendingSpawns() stops at the budget, so the active count alone never
+        // passes it: nothing was ever evicted, and new debris waited until old debris expired by itself.
+        const size_t wanted = activeCount + spawnQueue.size();
+        if (wanted <= config.maxActiveFragments)
         {
             return;
         }
 
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
-        auto candidates = collectEvictionCandidates();
 
-        uint32_t excess = activeCount - config.maxActiveFragments;
-        uint32_t removed = 0;
+        // A fading fragment still counts as active but frees its slot soon: without this, every frame of a fade would
+        // evict another batch.
+        size_t fading = 0;
+        auto view = registry.view<components::FragmentComponent>();
+        for (auto entity : view)
+        {
+            if (view.get<components::FragmentComponent>(entity).state == components::FragmentState::FadingOut)
+                ++fading;
+        }
+
+        const size_t excess = wanted - config.maxActiveFragments;
+        if (excess <= fading)
+        {
+            return;
+        }
+        const size_t toEvict = excess - fading;
+
+        // Only a real overflow is cut at once; making room for queued spawns always fades.
+        const uint32_t overflow =
+            activeCount > config.maxActiveFragments ? activeCount - config.maxActiveFragments : 0;
+        const bool deleteAtOnce = overflow > config.maxActiveFragments / 10;
+
+        const auto candidates = collectEvictionCandidates();
+        size_t removed = 0;
 
         for (const auto& candidate : candidates)
         {
-            if (removed >= excess) break;
+            if (removed >= toEvict) break;
 
             auto& fragment = registry.get<components::FragmentComponent>(candidate.entity);
 
-            if (excess > config.maxActiveFragments / 10)
+            if (deleteAtOnce && removed < overflow)
             {
                 EntityHandle handle;
                 handle.id = static_cast<uint64_t>(static_cast<uint32_t>(candidate.entity));

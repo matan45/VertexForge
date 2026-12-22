@@ -31,6 +31,9 @@ namespace animation
         mutable std::shared_mutex cacheMutex;
     public:
         std::shared_ptr<animator::AnimatorData> loadAnimatorData(const std::string& path);
+        // The clip stays at this address until clearAll(). Layer stacks keep the pointer, and their evaluators stay
+        // loaded for it (VK-1852, compared by address): anything that ever drops or changes a cached clip must
+        // destroy every stack that may use it first.
         const resource::AnimationData* loadAnimation(const std::string& path);
         const resource::SkeletonData* loadSkeleton(const std::string& meshPath);
 

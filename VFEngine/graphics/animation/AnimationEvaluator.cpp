@@ -5,11 +5,15 @@
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/matrix_decompose.hpp>
 #include <algorithm>
+#include <atomic>
 
 namespace animation
 {
     namespace
     {
+        // VK-1852: loadAnimation() calls, from any thread (AnimationEvaluator::getTotalLoadCount()).
+        std::atomic<uint64_t> totalLoadCount{0};
+
         void decomposeBindPose(const glm::mat4& bindPose, EvaluatedBone& outBone)
         {
             glm::vec3 skew;
@@ -33,6 +37,7 @@ namespace animation
                                            const resource::SkeletonData& skeleton,
                                            const RetargetContext* retargetContext)
     {
+        totalLoadCount.fetch_add(1, std::memory_order_relaxed);
         clear();
 
         animationData = &animation;
@@ -77,6 +82,26 @@ namespace animation
                     retargetChannelIndex[i] = static_cast<int>(it->second);
             }
         }
+        else
+        {
+            rootMotionBone = findRootMotionBone(evaluableBoneCount());
+        }
+    }
+
+    bool AnimationEvaluator::ensureLoaded(const resource::AnimationData& animation,
+                                          const resource::SkeletonData& skeleton,
+                                          const RetargetContext* retargetContext)
+    {
+        if (isLoadedFor(animation, skeleton, retargetContext))
+            return false;
+
+        loadAnimation(animation, skeleton, retargetContext);
+        return true;
+    }
+
+    uint64_t AnimationEvaluator::getTotalLoadCount()
+    {
+        return totalLoadCount.load(std::memory_order_relaxed);
     }
 
     bool AnimationEvaluator::isLoadedFor(const resource::AnimationData& animation,
@@ -101,6 +126,7 @@ namespace animation
         positionKeyHints.clear();
         rotationKeyHints.clear();
         scalingKeyHints.clear();
+        rootMotionBone = -1;
     }
 
     void AnimationEvaluator::buildBoneToChannelMap()
@@ -285,8 +311,6 @@ namespace animation
 
         timeInTicks = wrapToClip(timeInTicks);
 
-        const int rootMotionBone = outRootPosition ? findRootMotionBone(boneCount) : -1;
-
         for (size_t i = 0; i < boneCount; ++i)
         {
             const auto& bone = skeletonData->bones[i];
@@ -392,7 +416,6 @@ namespace animation
             return true;
         }
 
-        const int rootMotionBone = findRootMotionBone(boneCount);
         if (rootMotionBone < 0)
             return true;
 

@@ -6,6 +6,7 @@
 #include "FractureCentres.hpp"
 #include <components/CoreComponents.hpp>
 #include <memory>
+#include <optional>
 #include <vector>
 #include <unordered_map>
 
@@ -37,12 +38,17 @@ namespace services
         ::events::SubscriptionToken collisionToken{};
         ::events::SubscriptionToken modeChangedToken{};
         ::events::SubscriptionToken sceneClearedToken{};
+        ::events::SubscriptionToken cameraPositionToken{};
         // VK-1828: only the instance that registered the command/query handlers removes them again.
         bool handlersRegistered = false;
         std::unique_ptr<DebrisManager> debrisManager;
         std::unique_ptr<DestructionEffectsManager> effectsManager;
         std::unique_ptr<DamagePropagationManager> propagationManager;
         uint32_t frameNumber = 0;
+        // VK-1849: where the last frame was rendered from (Play: the game camera). Written on the main thread by the
+        // hosts' publish, in a task that runs after the Destruction task which reads it, so it needs no lock. Kept
+        // through a scene clear: the next frame replaces it.
+        std::optional<glm::vec3> cameraPosition;
 
         void registerCollisionHandler();
         // VK-1828: on SceneClearedNotification. The clear destroyed every fragment, pooled fragment and decal, so

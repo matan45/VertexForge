@@ -5,6 +5,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include "resource/Types.hpp"
 #include "BoneLOD.hpp"
+#include <cstdint>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -45,12 +46,26 @@ namespace animation
         mutable std::vector<size_t> rotationKeyHints;
         mutable std::vector<size_t> scalingKeyHints;
 
+        // The shallowest bone whose channel has more than one position key, or -1 (native clips only: a retargeted
+        // one takes its root from the context). Fixed by the load, so it is searched once there (VK-1852).
+        int rootMotionBone = -1;
+
     public:
         AnimationEvaluator() = default;
         ~AnimationEvaluator() = default;
 
         void loadAnimation(const resource::AnimationData& animation, const resource::SkeletonData& skeleton,
                            const RetargetContext* retargetContext = nullptr);
+
+        // VK-1852: loadAnimation() only when the evaluator does not already hold exactly this (isLoadedFor). True when
+        // it loaded. What a skipped load would have reset are the key-frame hints, which only speed up the search. A
+        // caller that changed the clip or skeleton object in place must call loadAnimation().
+        bool ensureLoaded(const resource::AnimationData& animation, const resource::SkeletonData& skeleton,
+                          const RetargetContext* retargetContext = nullptr);
+
+        // Every loadAnimation() of the process, on any thread: lets a test see that a steady state loads nothing.
+        [[nodiscard]] static uint64_t getTotalLoadCount();
+
         void clear();
 
         std::vector<glm::mat4> evaluatePose(float timeInTicks) const;
@@ -64,8 +79,8 @@ namespace animation
         bool isLoaded() const { return animationData != nullptr && skeletonData != nullptr && !skeletonData->bones.empty(); }
 
         // VK-1838: whether loadAnimation(animation, skeleton, retargetContext) would load exactly what this evaluator
-        // holds: the same clip and skeleton objects and the same effective retarget context. Lets a caller that
-        // samples every frame skip a reload that would rebuild identical tables.
+        // holds: the same clip and skeleton objects and the same effective retarget context. Compares addresses, so
+        // those objects must stay alive and unchanged while an evaluator points at them.
         bool isLoadedFor(const resource::AnimationData& animation, const resource::SkeletonData& skeleton,
                          const RetargetContext* retargetContext = nullptr) const;
 
@@ -93,7 +108,7 @@ namespace animation
         size_t evaluableBoneCount() const;
         // Requires a loaded clip: wraps the time into the clip's duration.
         float wrapToClip(float timeInTicks) const;
-        // The shallowest bone whose channel has more than one position key, or -1.
+        // The search behind rootMotionBone.
         int findRootMotionBone(size_t boneCount) const;
         std::vector<glm::mat4> composeEvaluatedPalette() const;
 

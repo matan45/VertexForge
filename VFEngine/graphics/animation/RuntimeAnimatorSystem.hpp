@@ -224,7 +224,16 @@ namespace animation
         RuntimeAnimatorSystem(const RuntimeAnimatorSystem&) = delete;
         RuntimeAnimatorSystem& operator=(const RuntimeAnimatorSystem&) = delete;
 
-        ActiveAnimatorList evaluateAnimations(float deltaTime);
+        // The animators of one frame (VK-1850). advanced: every playing one, once; its events and root motion are
+        // this frame's. posed: those with a new palette (evaluated, copied from a leader or interpolated), the only
+        // ones IK may solve: a held palette already contains the IK of the frame that wrote it.
+        struct FrameAnimators
+        {
+            ActiveAnimatorList advanced;
+            ActiveAnimatorList posed;
+        };
+
+        FrameAnimators evaluateAnimations(float deltaTime);
         bool isEntityInFrustum(entt::entity entity, entt::registry& registry) const;
         void applyRootMotion(entt::entity entity, AnimationLayerStack* anim, entt::registry& registry);
         void applyIKPostProcess(entt::entity entity, AnimationLayerStack* anim, entt::registry& registry);
@@ -236,16 +245,20 @@ namespace animation
             uint8_t lodLevel;
         };
 
+        // Sorts every playing animator by its AnimationLODStep. advanceOnly gets each one that is not evaluated,
+        // the interpolated ones included.
         void gatherEvalCandidates(std::vector<EvalCandidate>& evalCandidates,
-                                   std::vector<std::pair<entt::entity, AnimationLayerStack*>>& lodInterpolateEntities);
+                                   ActiveAnimatorList& lodInterpolateEntities,
+                                   ActiveAnimatorList& advanceOnly);
         void classifyInstanceGroups(std::vector<EvalCandidate>& evalCandidates,
                                      ActiveAnimatorList& leadersToEvaluate,
                                      std::vector<std::pair<entt::entity, AnimationLayerStack*>>& followersToSync);
         void evaluateLeadersAndSync(ActiveAnimatorList& leadersToEvaluate,
                                      std::vector<std::pair<entt::entity, AnimationLayerStack*>>& followersToSync,
-                                     ActiveAnimatorList& activeAnimators, float deltaTime);
-        void cachePosesAndInterpolate(ActiveAnimatorList& activeAnimators,
-                                       std::vector<std::pair<entt::entity, AnimationLayerStack*>>& lodInterpolateEntities);
+                                     const ActiveAnimatorList& advanceOnly,
+                                     FrameAnimators& frame, float deltaTime);
+        void cachePosesAndInterpolate(ActiveAnimatorList& posedAnimators,
+                                       const ActiveAnimatorList& lodInterpolateEntities);
 
         // Restores into the entity's initialized animator; nothing when it has none.
         void restoreSnapshot(entt::entity entity, const events::animation::snapshot::AnimationSnapshot& snapshot);

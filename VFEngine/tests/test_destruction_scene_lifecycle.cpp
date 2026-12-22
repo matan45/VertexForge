@@ -7,6 +7,7 @@
 #include <events/destruction/DestructionEvents.hpp>
 #include <events/physics/PhysicsEvents.hpp>
 #include <events/render/MaterialEvents.hpp>
+#include <events/render/RenderEvents.hpp>
 #include <events/scene/ComponentMediaEvents.hpp>
 #include <events/scene/EntityTransformEvents.hpp>
 #include <events/scene/ScenePersistenceEvents.hpp>
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +44,8 @@
 //   material (VK-1837).
 // - VK-1842: a fracture's fragment centres come from its .vfmeta through the VirtualFileSystem (a shipped game's
 //   .vfpak); a missing one is an error, logged once per fracture mesh.
+// - VK-1849: a full budget with spawns waiting fades out sleeping fragments, the farthest from the camera first
+//   (nothing was ever evicted, and the distance was measured from the world origin).
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -229,28 +233,49 @@ namespace
     // (0.5) after the next one, and pooled by the third (1.0).
     constexpr float kUpdateSeconds = 0.5f;
 
-    services::DebrisConfig debrisConfig()
+    services::DebrisConfig debrisConfig(uint32_t maxActiveFragments = 500)
     {
         services::DebrisConfig config;
+        config.maxActiveFragments = maxActiveFragments;
         config.fadeOutDuration = 1.0f;
         return config;
     }
 
     struct DebrisRun
     {
-        services::DebrisManager manager{debrisConfig()};
+        services::DebrisManager manager;
         uint32_t frame = 0;
+        std::optional<glm::vec3> camera; // VK-1849
+
+        explicit DebrisRun(uint32_t maxActiveFragments = 500) : manager(debrisConfig(maxActiveFragments)) {}
 
         void step(int updates = 1)
         {
             for (int i = 0; i < updates; ++i)
-                manager.update(kUpdateSeconds, ++frame);
+                manager.update(kUpdateSeconds, ++frame, camera);
         }
     };
 
     components::FragmentComponent& fragmentOf(entt::entity entity)
     {
         return scene::EntityRegistry::getRegistry().get<components::FragmentComponent>(entity);
+    }
+
+    // Spawns one fragment that sleeps until it is evicted, and puts it at `position` (the transform stub moves
+    // nothing).
+    entt::entity spawnSleepingAt(DebrisRun& run, const StubLog& log, const asset::AssetRef& mesh, uint32_t index,
+                                 const glm::vec3& position)
+    {
+        const size_t createdBefore = log.created.size();
+        services::FragmentSpawnRequest request = fragmentRequest(mesh, index);
+        request.lifetime = 1.0e6f;
+        run.manager.requestSpawn({request});
+        run.step();
+        REQUIRE(log.created.size() == createdBefore + 1);
+        const entt::entity fragment = log.created.back();
+        scene::EntityRegistry::getRegistry().get<components::TransformComponent>(fragment).position = position;
+        REQUIRE(fragmentOf(fragment).state == components::FragmentState::Sleeping);
+        return fragment;
     }
 
     // How many SetMaterialDataCommands the entity received, and the default material of the last one (invalid when
@@ -512,6 +537,120 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(fragmentOf(pooled).state == components::FragmentState::Pooled);
         CHECK(log.deletes == 0);
         CHECK(log.bodiesRemoved == 1);
+    }
+
+    TEST_CASE("VK-1849: a full budget with spawns waiting fades out the sleeping fragment farthest from the camera")
+    {
+        // The budget counts every fragment of the registry: drop what another test may have left.
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        const asset::AssetRef mesh = fragmentMesh();
+        DebrisRun run(2);
+        const entt::entity atOrigin = spawnSleepingAt(run, log, mesh, 0, glm::vec3(0.0f)); // the older one
+        const entt::entity faraway = spawnSleepingAt(run, log, mesh, 1, glm::vec3(100.0f, 0.0f, 0.0f));
+
+        entt::entity evicted = entt::null, kept = entt::null;
+        SUBCASE("the camera is at the far fragment: the one at the world origin goes")
+        {
+            run.camera = glm::vec3(100.0f, 5.0f, 0.0f);
+            evicted = atOrigin;
+            kept = faraway;
+        }
+        SUBCASE("the camera is at the world origin: the far one goes")
+        {
+            run.camera = glm::vec3(0.0f, 5.0f, 0.0f);
+            evicted = faraway;
+            kept = atOrigin;
+        }
+        SUBCASE("no camera yet: the oldest goes")
+        {
+            evicted = atOrigin;
+            kept = faraway;
+        }
+
+        // A full budget alone evicts nothing.
+        run.step(3);
+        CHECK(fragmentOf(atOrigin).state == components::FragmentState::Sleeping);
+        CHECK(fragmentOf(faraway).state == components::FragmentState::Sleeping);
+
+        // One spawn waits: one fragment starts its normal fade (half done after this update).
+        services::FragmentSpawnRequest waiting = fragmentRequest(mesh, 7);
+        waiting.lifetime = 1.0e6f;
+        run.manager.requestSpawn({waiting});
+        run.step();
+        CHECK(fragmentOf(evicted).state == components::FragmentState::FadingOut);
+        CHECK(fragmentOf(evicted).fadeProgress == doctest::Approx(0.5f));
+        CHECK(fragmentOf(kept).state == components::FragmentState::Sleeping);
+
+        // The fading one is counted: the other is not evicted for the same spawn. Then the spawn takes the free slot.
+        run.step();
+        CHECK(fragmentOf(evicted).state == components::FragmentState::Pooled);
+        CHECK(fragmentOf(kept).state == components::FragmentState::Sleeping);
+        CHECK(run.manager.getActiveCount() == 1);
+        run.step();
+        CHECK(run.manager.getActiveCount() == 2);
+        CHECK(fragmentOf(evicted).fragmentIndex == 7); // the pooled entity, reused
+        CHECK(fragmentOf(kept).state == components::FragmentState::Sleeping);
+        run.step(5);
+        CHECK(fragmentOf(kept).state == components::FragmentState::Sleeping);
+        CHECK(run.manager.getActiveCount() == 2);
+        CHECK(log.deletes == 0); // making room fades, it never deletes at once
+    }
+
+    TEST_CASE("VK-1849: a real overflow deletes the farthest sleeping fragments at once")
+    {
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        const asset::AssetRef mesh = fragmentMesh();
+        DebrisRun roomy;
+        std::vector<entt::entity> fragments;
+        for (uint32_t i = 0; i < 4; ++i)
+            fragments.push_back(spawnSleepingAt(roomy, log, mesh, i, glm::vec3(static_cast<float>(i) * 10.0f, 0.0f, 0.0f)));
+
+        // Another manager with room for two sees the same four fragments. From x = 30 the first two are the farthest.
+        DebrisRun tight(2);
+        tight.camera = glm::vec3(30.0f, 0.0f, 0.0f);
+        tight.step();
+        CHECK(log.deletes == 2);
+        CHECK(tight.manager.getActiveCount() == 2);
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        CHECK_FALSE(registry.valid(fragments[0]));
+        CHECK_FALSE(registry.valid(fragments[1]));
+        CHECK(registry.valid(fragments[2]));
+        CHECK(registry.valid(fragments[3]));
+    }
+
+    TEST_CASE("VK-1849: the service measures from the last published camera position, also after a scene clear")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        ::events::render::CameraPositionUpdatedNotification camera;
+        {
+            services::DestructionServiceImpl service;
+            service.registerEventHandlers();
+
+            scene::Entity entity("vk1849_fragment");
+            const entt::entity fragment = entity.getHandle();
+            log.created.push_back(fragment); // destroyed with the stubs
+            entity.getComponent<components::TransformComponent>().position = glm::vec3(3.0f, 0.0f, 4.0f);
+            components::FragmentComponent component;
+            component.lifetime = 1.0e6f;
+            entity.addComponent<components::FragmentComponent>(component);
+
+            service.update(0.016f);
+            CHECK(fragmentOf(fragment).distanceToCamera == doctest::Approx(0.0f)); // no camera yet
+            camera.position = glm::vec3(3.0f, 12.0f, 4.0f);
+            d.publish(camera);
+            service.update(0.016f);
+            CHECK(fragmentOf(fragment).distanceToCamera == doctest::Approx(12.0f));
+            d.publish(scn::SceneClearedNotification{});
+            service.update(0.016f);
+            CHECK(fragmentOf(fragment).distanceToCamera == doctest::Approx(12.0f));
+        }
+        CHECK_NOTHROW(d.publish(camera)); // unsubscribed with the service
     }
 
     TEST_CASE("VK-1842: fragments spawn at the packed .vfmeta's centres; a missing .vfmeta is an error, logged once")

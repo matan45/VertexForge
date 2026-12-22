@@ -97,22 +97,25 @@ namespace animation
     }
 
     std::vector<glm::mat4> AnimatorStateMachine::evaluateBlendTreePose(
-        const animator::AnimatorState& animState, float time) const
+        const animator::AnimatorState& animState, float time, BlendTreeClipCache& clips) const
     {
         if (!animState.blendTree.has_value() || !skeletonData || !animationLoadCallback)
             return {};
 
         return blendTreeEvaluator.evaluate(
-            animState.blendTree.value(), *parameters, *skeletonData, time, animationLoadCallback, retargetContext);
+            animState.blendTree.value(), *parameters, *skeletonData, time, animationLoadCallback, retargetContext,
+            &clips);
     }
 
     std::vector<glm::mat4> AnimatorStateMachine::evaluateBlendTreePose(
-        const animator::AnimatorState& animState, float time, glm::vec3& outRootPosition) const
+        const animator::AnimatorState& animState, float time, BlendTreeClipCache& clips,
+        glm::vec3& outRootPosition) const
     {
         if (!animState.blendTree.has_value() || !skeletonData || !animationLoadCallback)
             return {};
 
         return blendTreeEvaluator.evaluate(
-            animState.blendTree.value(), *parameters, *skeletonData, time, animationLoadCallback, outRootPosition, retargetContext);
+            animState.blendTree.value(), *parameters, *skeletonData, time, animationLoadCallback, outRootPosition,
+            retargetContext, &clips);
     }
 }

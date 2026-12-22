@@ -53,6 +53,30 @@ namespace animation
         }
     }
 
+    void BlendTreeClipCache::beginEvaluation(size_t entryCount)
+    {
+        std::erase_if(evaluators, [entryCount](const auto& slot) { return slot.first >= entryCount; });
+    }
+
+    AnimationEvaluator& BlendTreeClipCache::acquire(size_t entry, const resource::AnimationData& clip,
+                                                    const resource::SkeletonData& skeleton,
+                                                    const RetargetContext* retarget)
+    {
+        AnimationEvaluator& evaluator = evaluators[entry];
+        evaluator.ensureLoaded(clip, skeleton, retarget);
+        return evaluator;
+    }
+
+    void BlendTreeClipCache::release(size_t entry)
+    {
+        evaluators.erase(entry);
+    }
+
+    void BlendTreeClipCache::clear()
+    {
+        evaluators.clear();
+    }
+
     std::vector<float> BlendTreeEvaluator::computeWeights(
         const animator::BlendTreeData& blendTree,
         const animator::AnimatorRuntimeParameters& params) const
@@ -74,12 +98,13 @@ namespace animation
         const resource::SkeletonData& skeleton,
         float stateTime,
         const AnimationLoadCallback& loadCallback,
-        const RetargetContext* retarget) const
+        const RetargetContext* retarget,
+        BlendTreeClipCache* cache) const
     {
         const std::vector<float> weights = computeWeights(blendTree, params);
 
         glm::vec3 unused;
-        return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, false, unused, retarget);
+        return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, false, unused, retarget, cache);
     }
 
     std::vector<glm::mat4> BlendTreeEvaluator::evaluate(
@@ -89,11 +114,13 @@ namespace animation
         float stateTime,
         const AnimationLoadCallback& loadCallback,
         glm::vec3& outRootPosition,
-        const RetargetContext* retarget) const
+        const RetargetContext* retarget,
+        BlendTreeClipCache* cache) const
     {
         const std::vector<float> weights = computeWeights(blendTree, params);
 
-        return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, true, outRootPosition, retarget);
+        return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, true, outRootPosition, retarget,
+                                cache);
     }
 
     bool BlendTreeEvaluator::sampleRootPosition(
@@ -103,11 +130,16 @@ namespace animation
         float stateTime,
         const AnimationLoadCallback& loadCallback,
         glm::vec3& outRootPosition,
-        const RetargetContext* retarget) const
+        const RetargetContext* retarget,
+        BlendTreeClipCache* cache) const
     {
         // VK-1838: the root half of evaluateAndBlend() with trackRootMotion, step for step.
         const auto& entries = blendTree.entries;
         size_t n = entries.size();
+
+        BlendTreeClipCache localCache;
+        BlendTreeClipCache& clips = cache ? *cache : localCache;
+        clips.beginEvaluation(n);
 
         if (n == 0)
             return false;
@@ -117,15 +149,16 @@ namespace animation
         std::vector<float> activeWeights;
         std::vector<glm::vec3> rootPositions;
 
-        AnimationEvaluator evaluator;
-
         for (size_t i = 0; i < n && i < weights.size(); ++i)
         {
             const resource::AnimationData* animData = contributingClip(entries[i], weights[i], loadCallback);
             if (!animData)
+            {
+                clips.release(i);
                 continue;
+            }
 
-            evaluator.loadAnimation(*animData, skeleton, retarget);
+            const AnimationEvaluator& evaluator = clips.acquire(i, *animData, skeleton, retarget);
             float timeInTicks = evaluator.secondsToTicks(stateTime);
 
             // evaluateAndBlend() skips a source whose evaluator holds no bones, which is exactly when the local
@@ -297,10 +330,15 @@ namespace animation
         const AnimationLoadCallback& loadCallback,
         bool trackRootMotion,
         glm::vec3& outRootPosition,
-        const RetargetContext* retarget) const
+        const RetargetContext* retarget,
+        BlendTreeClipCache* cache) const
     {
         const auto& entries = blendTree.entries;
         size_t n = entries.size();
+
+        BlendTreeClipCache localCache;
+        BlendTreeClipCache& clips = cache ? *cache : localCache;
+        clips.beginEvaluation(n);
 
         if (n == 0)
             return {};
@@ -309,20 +347,21 @@ namespace animation
         const std::vector<float> weights = weightsOrUniform(weightsIn, n);
 
         // VK-1441: snapshot each source's per-bone LOCAL TRS so the N-way blend happens in local
-        // space (the single reused evaluator is overwritten on the next iteration, so copy now).
+        // space (blendLocalNPoses takes the sources as one array).
         std::vector<std::vector<EvaluatedBone>> localSources;
         std::vector<float> activeWeights;
         std::vector<glm::vec3> rootPositions;
-
-        AnimationEvaluator evaluator;
 
         for (size_t i = 0; i < n && i < weights.size(); ++i)
         {
             const resource::AnimationData* animData = contributingClip(entries[i], weights[i], loadCallback);
             if (!animData)
+            {
+                clips.release(i);
                 continue;
+            }
 
-            evaluator.loadAnimation(*animData, skeleton, retarget);
+            const AnimationEvaluator& evaluator = clips.acquire(i, *animData, skeleton, retarget);
             float timeInTicks = evaluator.secondsToTicks(stateTime);
 
             if (trackRootMotion)

@@ -6,6 +6,8 @@
 #include "AnimationEvaluator.hpp"
 #include "AnimationBlender.hpp"
 #include "resource/Types.hpp"
+#include <cstddef>
+#include <unordered_map>
 #include <vector>
 #include <functional>
 #include <glm/glm.hpp>
@@ -16,16 +18,43 @@ namespace animation
 
     struct RetargetContext;
 
+#pragma warning(push)
+#pragma warning(disable: 4251)
+    // VK-1852: one evaluator per contributing blend-tree entry, kept between evaluations so a steady tree loads no
+    // clip. Before, one evaluator reloaded every contributing clip on every evaluation. An entry index only says
+    // where to look: acquire() checks what the evaluator holds, so one cache may serve one tree after another. It
+    // belongs to one end of one state machine and is never used by two threads at once.
+    class VF_ANIMATION_API BlendTreeClipCache
+    {
+    public:
+        // Drops the evaluators of entries the tree does not have.
+        void beginEvaluation(size_t entryCount);
+        // The entry's evaluator, holding this clip. The reference stays valid until the entry is released.
+        AnimationEvaluator& acquire(size_t entry, const resource::AnimationData& clip,
+                                    const resource::SkeletonData& skeleton, const RetargetContext* retarget);
+        // The entry no longer contributes: frees its tables (tens of KB for a full skeleton).
+        void release(size_t entry);
+        void clear();
+        [[nodiscard]] size_t size() const { return evaluators.size(); }
+
+    private:
+        std::unordered_map<size_t, AnimationEvaluator> evaluators;
+    };
+#pragma warning(pop)
+
     class VF_ANIMATION_API BlendTreeEvaluator
     {
     public:
+        // cache (VK-1852): the clip evaluators kept from the last evaluation; null loads every clip afresh. The
+        // result is the same.
         std::vector<glm::mat4> evaluate(
             const animator::BlendTreeData& blendTree,
             const animator::AnimatorRuntimeParameters& params,
             const resource::SkeletonData& skeleton,
             float stateTime,
             const AnimationLoadCallback& loadCallback,
-            const RetargetContext* retarget = nullptr) const;
+            const RetargetContext* retarget = nullptr,
+            BlendTreeClipCache* cache = nullptr) const;
 
         std::vector<glm::mat4> evaluate(
             const animator::BlendTreeData& blendTree,
@@ -34,7 +63,8 @@ namespace animation
             float stateTime,
             const AnimationLoadCallback& loadCallback,
             glm::vec3& outRootPosition,
-            const RetargetContext* retarget = nullptr) const;
+            const RetargetContext* retarget = nullptr,
+            BlendTreeClipCache* cache = nullptr) const;
 
         // VK-1838: the root position evaluate(..., outRootPosition, ...) reports, without the pose: the same
         // weights, the same entries skipped, and each contributing clip's root sampled alone. True when evaluate()
@@ -46,7 +76,8 @@ namespace animation
             float stateTime,
             const AnimationLoadCallback& loadCallback,
             glm::vec3& outRootPosition,
-            const RetargetContext* retarget = nullptr) const;
+            const RetargetContext* retarget = nullptr,
+            BlendTreeClipCache* cache = nullptr) const;
 
     private:
         // The tree's weights for the current parameters, shared by evaluate() and sampleRootPosition() (VK-1838).
@@ -70,6 +101,7 @@ namespace animation
             const AnimationLoadCallback& loadCallback,
             bool trackRootMotion,
             glm::vec3& outRootPosition,
-            const RetargetContext* retarget) const;
+            const RetargetContext* retarget,
+            BlendTreeClipCache* cache) const;
     };
 }

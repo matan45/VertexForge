@@ -12,17 +12,15 @@ namespace animation
 {
     void RuntimeAnimatorSystem::gatherEvalCandidates(
         std::vector<EvalCandidate>& evalCandidates,
-        std::vector<std::pair<entt::entity, AnimationLayerStack*>>& lodInterpolateEntities)
+        ActiveAnimatorList& lodInterpolateEntities,
+        ActiveAnimatorList& advanceOnly)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
 
         // Phase A (main thread): build a stable-order work list of eligible animators and
         // pre-ensure their persistent LOD-state entries. unordered_map nodes are pointer-stable,
         // so capturing the EntityAnimationLODState* lets the parallel phase do pure lookups with
-        // no structural mutation. Pre-creating a default (LOD0) entry for an animator that turns
-        // out to be culled this frame is output-identical: the entry is never read for a culled
-        // entity (downstream only reads states of active/interpolated entities), and updateEntityLOD
-        // never runs on it, so its values stay default exactly as a lazily-created entry would.
+        // no structural mutation.
         struct WorkItem
         {
             entt::entity entity;
@@ -50,10 +48,9 @@ namespace animation
 
         // Per-index output slot: written by exactly one worker, so no contention and the canonical
         // (animators-iteration) order is reproduced by walking perIndex[0..N) in the merge.
-        enum class ResultKind : uint8_t { None, Eval, Interp };
         struct SlotResult
         {
-            ResultKind kind = ResultKind::None;
+            AnimationLODStep step = AnimationLODStep::AdvanceOnly;
             uint8_t lodLevel = 0;
         };
         std::vector<SlotResult> perIndex(workCount);
@@ -68,16 +65,20 @@ namespace animation
             for (uint32_t i = begin; i < end; ++i)
             {
                 const WorkItem& item = work[i];
+                EntityAnimationLODState& lodState = *item.lod;
+
+                // VK-1850: a culled animator still advances (perIndex stays AdvanceOnly); it only has no pose. Before,
+                // it stood still, so its events, transitions and root motion depended on where the camera looked.
                 if (!isEntityInFrustum(item.entity, registry))
                 {
                     ++tlCulled[slot];
+                    lodManager.planStep(lodState, 0.0f, false, false);
                     continue;
                 }
 
-                EntityAnimationLODState& lodState = *item.lod;
+                float distSq = 0.0f;
                 if (cullingContext.enabled)
                 {
-                    float distSq = 0.0f;
                     if (registry.all_of<components::WorldTransformComponent>(item.entity))
                     {
                         const auto& wt = registry.get<components::WorldTransformComponent>(item.entity);
@@ -85,34 +86,18 @@ namespace animation
                         glm::vec3 diff = pos - cullingContext.cameraPos;
                         distSq = glm::dot(diff, diff);
                     }
-                    lodManager.updateEntityLOD(lodState, distSq);
-                }
-                else
-                {
-                    lodManager.updateEntityLOD(lodState, 0.0f);
                 }
 
-                // VK-1410: a root-motion-driven NavmeshAgent must evaluate every frame. Under LOD
-                // throttling, frames where the animator is skipped leave rootMotionFresh=false and
-                // the navmesh falls back to maxSpeed, so the unit's ground speed scales with camera
-                // distance/zoom. Pin such agents to LOD0 (every-frame eval) so root-motion pacing
-                // stays camera-independent. (Read mirrors the existing registry reads above.)
-                if (auto* navAgent = registry.try_get<components::NavmeshAgentComponent>(item.entity);
-                    navAgent && navAgent->rootMotionDriven)
-                    lodState.currentLOD = AnimationLODLevel::LOD0;
+                // VK-1410: a root-motion-driven NavmeshAgent is posed every frame. The pin once kept its ground speed
+                // independent of the camera; since VK-1850 root motion advances every frame at any LOD, so it now
+                // only keeps the feet of such an agent in step with its movement. (Read mirrors the registry reads
+                // above.)
+                const auto* navAgent = registry.try_get<components::NavmeshAgentComponent>(item.entity);
+                const bool pinToLOD0 = navAgent && navAgent->rootMotionDriven;
 
-                ++tlLodCounts[slot][static_cast<uint8_t>(lodState.currentLOD)];
-
-                if (lodManager.shouldEvaluateThisFrame(lodState))
-                {
-                    perIndex[i] = {ResultKind::Eval, static_cast<uint8_t>(lodState.currentLOD)};
-                    lodState.framesSinceLastEval = 0;
-                }
-                else if (lodState.currentLOD == AnimationLODLevel::LOD1 &&
-                         lodState.hasCachedPoseA && lodState.hasCachedPoseB)
-                {
-                    perIndex[i] = {ResultKind::Interp, 0};
-                }
+                perIndex[i].step = lodManager.planStep(lodState, distSq, true, pinToLOD0);
+                perIndex[i].lodLevel = static_cast<uint8_t>(lodState.currentLOD);
+                ++tlLodCounts[slot][perIndex[i].lodLevel];
             }
         };
 
@@ -146,9 +131,13 @@ namespace animation
         for (uint32_t i = 0; i < workCount; ++i)
         {
             const SlotResult& r = perIndex[i];
-            if (r.kind == ResultKind::Eval)
+            if (r.step == AnimationLODStep::Evaluate)
+            {
                 evalCandidates.push_back({work[i].entity, work[i].anim, r.lodLevel});
-            else if (r.kind == ResultKind::Interp)
+                continue;
+            }
+            advanceOnly.push_back({work[i].entity, work[i].anim});
+            if (r.step == AnimationLODStep::Interpolate)
                 lodInterpolateEntities.push_back({work[i].entity, work[i].anim});
         }
     }
@@ -221,7 +210,8 @@ namespace animation
     void RuntimeAnimatorSystem::evaluateLeadersAndSync(
         ActiveAnimatorList& leadersToEvaluate,
         std::vector<std::pair<entt::entity, AnimationLayerStack*>>& followersToSync,
-        ActiveAnimatorList& activeAnimators, float deltaTime)
+        const ActiveAnimatorList& advanceOnly,
+        FrameAnimators& frame, float deltaTime)
     {
         // VK-1838: one pass over leaders then followers. A leader evaluates its pose; a follower advances its own
         // playhead, transitions, events and root motion without a pose (it shows its leader's palette, copied
@@ -254,6 +244,22 @@ namespace animation
             advanceStack(0);
         }
 
+        // VK-1850: every other playing stack (off screen, frozen at LOD3, or between two LOD1/LOD2 evaluations)
+        // advances by the same delta without a pose. Accumulating the skipped time for the next evaluation instead
+        // would lose root motion on a loop wrap and report events late. An evaluated stack must not be advanced here
+        // first: update(0) after that would overwrite its root delta and clear its events.
+        constexpr uint32_t ADVANCE_BATCH = 32; // one step is cheap, so batches are larger than above
+        const auto advanceRange = [&advanceOnly, deltaTime](uint32_t begin, uint32_t end)
+        {
+            for (uint32_t i = begin; i < end; ++i)
+                advanceOnly[i].second->advanceWithoutPose(deltaTime);
+        };
+        const uint32_t advanceCount = static_cast<uint32_t>(advanceOnly.size());
+        if (advanceCount > ADVANCE_BATCH)
+            threading::JobSystem::instance().parallelFor(advanceCount, advanceRange, ADVANCE_BATCH);
+        else
+            advanceRange(0, advanceCount);
+
         for (const auto& [key, group] : instanceGroups)
         {
             if (group.followers.empty())
@@ -274,36 +280,35 @@ namespace animation
             }
         }
 
-        activeAnimators = std::move(leadersToEvaluate);
-        for (auto& [entity, anim] : followersToSync)
-        {
-            activeAnimators.push_back({entity, anim});
-        }
+        frame.posed = std::move(leadersToEvaluate);
+        frame.posed.insert(frame.posed.end(), followersToSync.begin(), followersToSync.end());
 
-        // VK-1829, VK-1838: every stack that advanced this frame (leaders by update(), followers by
-        // advanceWithoutPose()) reports its own crossings, once each. LOD-interpolated stacks, which
-        // cachePosesAndInterpolate() appends afterwards, did not advance and queue nothing.
-        for (const auto& [entity, anim] : activeAnimators)
+        frame.advanced = frame.posed;
+        frame.advanced.insert(frame.advanced.end(), advanceOnly.begin(), advanceOnly.end());
+
+        // VK-1829, VK-1838, VK-1850: every playing stack advanced exactly once this frame (leaders by update(), the
+        // others by advanceWithoutPose()) and reports its own crossings, once each.
+        for (const auto& [entity, anim] : frame.advanced)
         {
             queueFiredEvents(entity, *anim);
         }
     }
 
     void RuntimeAnimatorSystem::cachePosesAndInterpolate(
-        ActiveAnimatorList& activeAnimators,
-        std::vector<std::pair<entt::entity, AnimationLayerStack*>>& lodInterpolateEntities)
+        ActiveAnimatorList& posedAnimators,
+        const ActiveAnimatorList& lodInterpolateEntities)
     {
-        for (auto& [entity, anim] : activeAnimators)
+        for (auto& [entity, anim] : posedAnimators)
         {
             auto it = entityLODStates.find(entity);
             if (it != entityLODStates.end() &&
                 it->second.currentLOD == AnimationLODLevel::LOD1)
             {
-                lodManager.cachePose(it->second, anim->getBoneMatrices());
+                lodManager.cacheEvaluatedPose(it->second, anim->getMutableBoneMatrices());
             }
         }
 
-        for (auto& [entity, anim] : lodInterpolateEntities)
+        for (const auto& [entity, anim] : lodInterpolateEntities)
         {
             auto it = entityLODStates.find(entity);
             if (it != entityLODStates.end())
@@ -318,13 +323,13 @@ namespace animation
                 if (!interpolated.empty())
                 {
                     anim->getMutableBoneMatrices() = std::move(interpolated);
-                    activeAnimators.push_back({entity, anim});
+                    posedAnimators.push_back({entity, anim});
                 }
             }
         }
     }
 
-    RuntimeAnimatorSystem::ActiveAnimatorList RuntimeAnimatorSystem::evaluateAnimations(float deltaTime)
+    RuntimeAnimatorSystem::FrameAnimators RuntimeAnimatorSystem::evaluateAnimations(float deltaTime)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
 
@@ -333,8 +338,9 @@ namespace animation
         instanceGroups.clear();
         activeInstanceGroupCount = 0;
 
-        ActiveAnimatorList activeAnimators;
-        std::vector<std::pair<entt::entity, AnimationLayerStack*>> lodInterpolateEntities;
+        FrameAnimators frame;
+        ActiveAnimatorList lodInterpolateEntities;
+        ActiveAnimatorList advanceOnly;
         std::vector<EvalCandidate> evalCandidates;
 
         // Measure the gather phase so the Task Graph Profiler shows before/after numbers.
@@ -348,7 +354,7 @@ namespace animation
             using Clock = std::chrono::high_resolution_clock;
             static const uint32_t gatherThreadId = profiler.getMaxThreadId() + 1;
             auto t0 = Clock::now();
-            gatherEvalCandidates(evalCandidates, lodInterpolateEntities);
+            gatherEvalCandidates(evalCandidates, lodInterpolateEntities, advanceOnly);
             auto t1 = Clock::now();
 
             threading::TaskProfileEntry entry;
@@ -362,16 +368,16 @@ namespace animation
         }
         else
         {
-            gatherEvalCandidates(evalCandidates, lodInterpolateEntities);
+            gatherEvalCandidates(evalCandidates, lodInterpolateEntities, advanceOnly);
         }
 
         ActiveAnimatorList leadersToEvaluate;
         std::vector<std::pair<entt::entity, AnimationLayerStack*>> followersToSync;
 
         classifyInstanceGroups(evalCandidates, leadersToEvaluate, followersToSync);
-        evaluateLeadersAndSync(leadersToEvaluate, followersToSync, activeAnimators, deltaTime);
-        cachePosesAndInterpolate(activeAnimators, lodInterpolateEntities);
+        evaluateLeadersAndSync(leadersToEvaluate, followersToSync, advanceOnly, frame, deltaTime);
+        cachePosesAndInterpolate(frame.posed, lodInterpolateEntities);
 
-        return activeAnimators;
+        return frame;
     }
 }

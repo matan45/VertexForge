@@ -7,6 +7,7 @@
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../events/scene/ComponentMediaEvents.hpp"
 #include "../../events/render/MaterialEvents.hpp"
+#include "../../events/render/RenderEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
 #include "../../interfaces/physics/IPhysicsService.hpp"
 #include "../../events/scene/ComponentPhysicsLightEvents.hpp"
@@ -42,6 +43,8 @@ namespace services
             dispatcher.unsubscribe(modeChangedToken);
         if (sceneClearedToken.isValid())
             dispatcher.unsubscribe(sceneClearedToken);
+        if (cameraPositionToken.isValid())
+            dispatcher.unsubscribe(cameraPositionToken);
 
         // VK-1828: the handlers capture this, so they must not outlive the service.
         if (handlersRegistered)
@@ -123,6 +126,12 @@ namespace services
             {
                 forgetScene();
             });
+
+        cameraPositionToken = dispatcher.subscribe<::events::render::CameraPositionUpdatedNotification>(
+            [this](const ::events::render::CameraPositionUpdatedNotification& n)
+            {
+                cameraPosition = n.position;
+            });
     }
 
     void DestructionServiceImpl::forgetScene()
@@ -179,7 +188,7 @@ namespace services
 
     void DestructionServiceImpl::update(float deltaTime)
     {
-        debrisManager->update(deltaTime, ++frameNumber);
+        debrisManager->update(deltaTime, ++frameNumber, cameraPosition);
         effectsManager->update(deltaTime);
         propagationManager->update();
     }
