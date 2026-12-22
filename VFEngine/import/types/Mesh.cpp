@@ -740,7 +740,8 @@ namespace types
         {
             try
             {
-                generateAndSaveFracturedMesh(location, fileName, scene, file.config, progressCallback);
+                generateAndSaveFracturedMesh(location, fileName, scene, file.config, progressCallback,
+                                             outWrittenFiles);
             }
             catch (const std::exception& e)
             {
@@ -998,7 +999,8 @@ namespace types
 
     void Mesh::generateAndSaveFracturedMesh(std::string_view location, std::string_view fileName,
                                              const aiScene* scene, const importConfig::ImportConfig& config,
-                                             MeshProgressCallback progressCallback) const
+                                             MeshProgressCallback progressCallback,
+                                             std::vector<std::string>* outWrittenFiles) const
     {
         if (!scene || scene->mNumMeshes == 0)
         {
@@ -1014,6 +1016,7 @@ namespace types
 
         if (lod0.vertices.size() < 4 || lod0.indices.size() < 12)
         {
+            vfLogWarning("No fracture data for {}: its first mesh has fewer than 4 triangles", fileName);
             return;
         }
 
@@ -1094,11 +1097,23 @@ namespace types
         serializer.writeSkeletonData(outFile, emptySkeleton);
         outFile.close();
 
+        // VK-1847: keep the GUID on a reimport, or every reference to this asset breaks. A sidecar
+        // without a valid GUID (all of them, before VK-1847) does not load, and the next AssetRef to
+        // the file replaced it with a fresh one that had lost fractureData.
+        const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(fracturedPath);
         asset::AssetMetadata meta;
+        if (auto existing = asset::AssetMetadataSerializer::load(metaPath))
+            meta = std::move(*existing);
+        else
+            meta.guid = asset::AssetGUID::generate();
         meta.type = resource::AssetType::Mesh;
+        meta.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
         meta.fractureData = fractureResult.metadata;
-        auto metaPath = asset::AssetMetadataSerializer::getMetaPath(fracturedPath);
         asset::AssetMetadataSerializer::save(meta, metaPath);
+
+        // The controller then stamps the source and the options into the sidecar, and registers it.
+        if (outWrittenFiles)
+            outWrittenFiles->push_back(fracturedPath.string());
 
         vfLogInfo("Fractured mesh saved: {} ({} fragments)", fracturedPath.string(), numFragments);
     }

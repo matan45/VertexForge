@@ -54,6 +54,10 @@ namespace services
         // Rebuilds the runtime list from the definition above, clearing every manager on the way.
         rebuildGridRuntimes();
 
+        // VK-1846: the root sweep below assigns every entity, queued or not.
+        clearPendingSectorAssignments();
+        playRestorePending = false;
+
         // VK-1595: a new world starts from its own config - a session override tuned against the
         // previous world must not silently govern this one.
         resetStreamingSessionState();
@@ -180,10 +184,19 @@ namespace services
         std::filesystem::path sectorsDir = worldDir / "sectors";
         std::filesystem::create_directories(sectorsDir);
 
+        // VK-1846: entities created since the last update() join their sectors in this save.
+        drainPendingSectorAssignments();
+        if (const size_t waiting = pendingSectorAssignmentCount(); waiting > 0)
+        {
+            vfLogWarning("[WorldSector] {} new or moved entities are not in a sector file yet: their sector is still "
+                         "loading. They are kept by the scene file; run Save World again once it has loaded.",
+                         waiting);
+        }
+
         // VK-1597: the authoritative half of the streaming-policy migration, and the ticket's own
         // "migrates it out on next Save World". The notification path only covers the inspector
-        // checkbox; the component can also arrive via prefab instantiation, a script, or undo, and
-        // EntityCreatedNotification fires on a bare entity before its components are deserialized.
+        // checkbox; the component can also arrive via a script or undo, or be added after the
+        // entity's deferred assignment was drained (VK-1846).
         // Runs BEFORE the save loop so the dirtied sectors it produces are written this pass.
         alwaysLoadedMigrationCount += reconcileAlwaysLoadedEntities();
 
@@ -205,6 +218,11 @@ namespace services
                 // prefetched coord would otherwise pull it into this loop.
                 if (sector.state == world::SectorState::Prefetching ||
                     sector.state == world::SectorState::Prefetched)
+                    return;
+
+                // VK-1846: the same rule for every sector whose file is not in memory, e.g. a dirty
+                // one the user unloaded: its live entities are at most its dynamic leftovers.
+                if (!canReceiveEntity(&sector))
                     return;
 
                 if (sector.dirty || sector.filePath.empty())
@@ -238,6 +256,17 @@ namespace services
 
         if (result)
         {
+            // VK-1846: these are in a .vfsector now, so a reload finds them by itself.
+            std::erase_if(unsavedSectorEntities, [this](uint64_t uuid)
+            {
+                const uint8_t gridIndex = findEntityGrid(uuid);
+                if (gridIndex >= gridCount())
+                    return true;
+                const auto& manager = gridRuntime(gridIndex).manager;
+                const auto* sector = manager.getSector(manager.getEntitySector(uuid));
+                return !sector || !sector->dirty;
+            });
+
             // Create or update .vfmeta sidecar for the .vfworld file
             auto metaPath = asset::AssetMetadataSerializer::getMetaPath(std::filesystem::path(path));
             auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
@@ -273,9 +302,22 @@ namespace services
         // one. Both land here, so resolve into the IO domain the rest of this function works in.
         const std::string filePath = resolveProjectPath(rawFilePath);
 
+        // VK-1846: Stop reloads the world from disk, and so does a repartition. Entities assigned
+        // since the last Save World (or still waiting) are not in those files, so queue them again
+        // below. For any other world they mean nothing.
+        std::vector<uint64_t> unsavedEntities;
+        if (playRestorePending || filePath == currentWorldPath)
+        {
+            stashPendingSectorAssignments();
+            unsavedEntities.assign(unsavedSectorEntities.begin(), unsavedSectorEntities.end());
+        }
+        playRestorePending = false;
+
         world::WorldDefinition newDef;
         if (!world::WorldDefinitionSerialization::load(filePath, newDef))
             return false;
+
+        clearPendingSectorAssignments();
 
         // VK-1591: prefetch blobs are keyed on a bare SectorCoord, so without this the new world's
         // (0,0) would activate the previous world's cached bytes. Drain first — an in-flight read
@@ -366,6 +408,10 @@ namespace services
         // VK-1590: register references held by entities that were already in the scene before
         // the world opened — they never go through the sector spawn path.
         rescanEntityReferences();
+
+        // VK-1846: dead UUIDs drop out in the drain.
+        for (const uint64_t uuid : unsavedEntities)
+            queueSectorAssignment(uuid);
 
         ::events::world::WorldLoadedNotification notif;
         notif.worldPath = filePath;
@@ -524,6 +570,8 @@ namespace services
         vfxSnapshots.clear();
         audioSnapshots.clear();
         clearStreamingSources();
+        clearPendingSectorAssignments(); // VK-1846
+        playRestorePending = false;
         for (auto& grid : grids)
             grid->manager.clear();
 

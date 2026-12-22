@@ -602,6 +602,10 @@ namespace services
         {
             serialization::SceneSerialization::resolveRenderTextureSourceNames();
         }
+
+        // VK-1846: after the Loading -> Loaded transitions, so an entity that waited for a sector
+        // joins it in the same frame, before an edit-mode streamer could unload it again.
+        drainPendingSectorAssignments();
     }
 
     bool WorldSectorServiceImpl::loadSector(uint8_t gridIndex, const world::SectorCoord& coord)
@@ -1947,7 +1951,225 @@ namespace services
         }
 
         manager.removeEntityFromSector(uuid, oldCoord);
+
+        // VK-1846: dirtying a sector whose file was never read would make Save World overwrite that
+        // file with only this entity. Load it first. Play never saves, so it keeps the direct path.
+        if (!gameplaySession)
+        {
+            if (canReceiveEntity(manager.getSector(newCoord)))
+                assignToResidentSector(gridIndex, newCoord, uuid);
+            else
+                queueSectorAssignment(uuid);
+            return;
+        }
+
         manager.assignEntityToSector(uuid, newPosition);
+    }
+
+    void WorldSectorServiceImpl::queueSectorAssignment(const EntityHandle& entity)
+    {
+        if (!worldMode || gameplaySession)
+            return;
+
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity handle = internal::fromHandle(entity);
+        if (!registry.valid(handle))
+            return;
+
+        if (const auto* uuidComp = registry.try_get<components::UUIDComponent>(handle))
+            queueSectorAssignment(uuidComp->id.getValue());
+    }
+
+    void WorldSectorServiceImpl::queueSectorAssignment(uint64_t uuid)
+    {
+        if (!worldMode || gameplaySession)
+            return;
+
+        std::lock_guard lock(pendingAssignmentsMutex);
+        const bool queued = std::any_of(pendingAssignments.begin(), pendingAssignments.end(),
+                                        [uuid](const PendingSectorAssignment& p) { return p.uuid == uuid; });
+        if (!queued)
+        {
+            PendingSectorAssignment pending;
+            pending.uuid = uuid;
+            pendingAssignments.push_back(pending);
+        }
+    }
+
+    void WorldSectorServiceImpl::stashPendingSectorAssignments()
+    {
+        std::lock_guard lock(pendingAssignmentsMutex);
+        for (const auto& pending : pendingAssignments)
+            unsavedSectorEntities.insert(pending.uuid);
+        pendingAssignments.clear();
+    }
+
+    void WorldSectorServiceImpl::clearPendingSectorAssignments()
+    {
+        std::lock_guard lock(pendingAssignmentsMutex);
+        pendingAssignments.clear();
+        unsavedSectorEntities.clear();
+    }
+
+    size_t WorldSectorServiceImpl::pendingSectorAssignmentCount()
+    {
+        std::lock_guard lock(pendingAssignmentsMutex);
+        return pendingAssignments.size();
+    }
+
+    void WorldSectorServiceImpl::assignToResidentSector(uint8_t gridIndex, const world::SectorCoord& coord,
+                                                         uint64_t uuid)
+    {
+        auto& runtime = gridRuntime(gridIndex);
+
+        // Remove first: a sector that loaded while the entity was already alive lists its UUID
+        // without mapping it, and assignEntityToSector pushes unconditionally.
+        runtime.manager.removeEntityFromSector(uuid, coord);
+        runtime.manager.assignEntityToSector(uuid, coord);
+        unsavedSectorEntities.insert(uuid);
+
+        auto* sector = runtime.manager.getSector(coord);
+        if (sector->state != world::SectorState::Loaded)
+        {
+            // No file yet, so its live entities are all there is of it (as in createWorld).
+            sector->state = world::SectorState::Loaded;
+            runtime.streamer.setEnabled(true); // reseed: the streamer did not load this one
+        }
+    }
+
+    void WorldSectorServiceImpl::drainPendingSectorAssignments()
+    {
+        if (!worldMode || gameplaySession)
+            return;
+
+        // Taken out of the lock: loadSector below publishes notifications.
+        std::vector<PendingSectorAssignment> work;
+        {
+            std::lock_guard lock(pendingAssignmentsMutex);
+            if (pendingAssignments.empty())
+                return;
+            work.swap(pendingAssignments);
+        }
+
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity root = sceneGraph->GetRoot().getHandle();
+        std::vector<PendingSectorAssignment> waiting;
+
+        for (auto& pending : work)
+        {
+            const entt::entity entity = scene::EntityRegistry::findByUUID(pending.uuid);
+            if (entity == entt::null)
+                continue;
+
+            // Root children only, the rule createWorld follows: a nested entity is saved inside its
+            // root, so a sector entry of its own would spawn it twice.
+            const auto* parent = registry.try_get<components::ParentComponent>(entity);
+            if (!parent || parent->parent != root)
+                continue;
+
+            // Editor sandboxes hang off the scene root but are not scene content.
+            if (registry.any_of<components::PreviewSandboxTagComponent,
+                                components::UIPreviewTagComponent>(entity))
+                continue;
+
+            if (findEntityGrid(pending.uuid) < gridCount())
+                continue; // assigned by another route meanwhile
+
+            const auto assignment = resolveEntityAssignment(scene::Entity(entity));
+            if (!assignment.isSpatial())
+                continue;
+
+            const auto* sector = gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord);
+
+            if (canReceiveEntity(sector))
+            {
+                assignToResidentSector(assignment.gridIndex, assignment.coord, pending.uuid);
+                continue;
+            }
+
+            // The sector has a file that is not in memory. Load it, but only once the entity stayed
+            // in it for two drains: a gizmo drag must not load every sector it crosses.
+            const bool settled = pending.lastGrid == assignment.gridIndex &&
+                                 pending.lastCoord == assignment.coord;
+            if (!settled)
+            {
+                pending.lastGrid = assignment.gridIndex;
+                pending.lastCoord = assignment.coord;
+                pending.loadAttempts = 0;
+            }
+            else if (sector->state != world::SectorState::Loading &&
+                     pending.loadAttempts <= kMaxSectorLoadAttempts)
+            {
+                if (pending.loadAttempts < kMaxSectorLoadAttempts)
+                {
+                    loadSector(assignment.gridIndex, assignment.coord);
+                }
+                else
+                {
+                    vfLogWarning("[WorldSector] Sector ({},{}) on grid {} could not be loaded, so entity {} is not "
+                                 "part of it yet. It stays in the scene and joins the sector once that loads.",
+                                 assignment.coord.x, assignment.coord.z,
+                                 static_cast<int>(assignment.gridIndex), pending.uuid);
+                }
+                ++pending.loadAttempts;
+            }
+            waiting.push_back(pending);
+        }
+
+        if (!waiting.empty())
+        {
+            std::lock_guard lock(pendingAssignmentsMutex);
+            pendingAssignments.insert(pendingAssignments.end(), waiting.begin(), waiting.end());
+        }
+    }
+
+    void WorldSectorServiceImpl::onRootEntityDeleted(uint64_t uuid, entt::entity entity)
+    {
+        // Published for the whole subtree; only roots have a sector entry.
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const auto* parent = registry.try_get<components::ParentComponent>(entity);
+        if (!parent || parent->parent != sceneGraph->GetRoot().getHandle())
+            return;
+
+        bool wasPending = false;
+        {
+            std::lock_guard lock(pendingAssignmentsMutex);
+            wasPending = std::erase_if(pendingAssignments, [uuid](const PendingSectorAssignment& p)
+                                       { return p.uuid == uuid; }) > 0;
+        }
+        const bool wasUnsaved = unsavedSectorEntities.erase(uuid) > 0;
+
+        // By entityUUIDs rather than the entity -> sector map: entities that were alive before their
+        // sector loaded are listed but not mapped.
+        bool removed = false;
+        for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
+        {
+            auto& manager = gridRuntime(gridIndex).manager;
+            for (const auto& coord : manager.getLoadedSectors())
+            {
+                const auto* sector = manager.getSector(coord);
+                if (std::find(sector->entityUUIDs.begin(), sector->entityUUIDs.end(), uuid) ==
+                    sector->entityUUIDs.end())
+                    continue;
+
+                manager.removeEntityFromSector(uuid, coord); // dirties the sector
+                removed = true;
+            }
+        }
+        if (removed || wasPending || wasUnsaved)
+            return;
+
+        const auto assignment = resolveEntityAssignment(scene::Entity(entity));
+        if (!assignment.isSpatial())
+            return;
+        if (!canReceiveEntity(gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord)))
+        {
+            vfLogWarning("[WorldSector] Entity {} was deleted while its sector ({},{}) on grid {} was not loaded. If "
+                         "that sector's file lists it, it comes back when the sector loads: delete it then and run "
+                         "Save World.",
+                         uuid, assignment.coord.x, assignment.coord.z,
+                         static_cast<int>(assignment.gridIndex));
+        }
     }
 
     uint8_t WorldSectorServiceImpl::findEntityGrid(uint64_t uuid) const

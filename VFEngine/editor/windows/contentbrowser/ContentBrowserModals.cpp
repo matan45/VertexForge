@@ -380,6 +380,11 @@ namespace windows
                     "text using it renders in the built-in default font.\n"
                     "Rebuild it from %s to fix that.",
                     fs::path(eligibility.sourcePath).filename().string().c_str());
+            else if (eligibility.fractureSettingsGuessed)
+                ImGui::SetTooltip(
+                    "Rebuild this asset from %s. Its fracture settings were never recorded, "
+                    "so you are asked to check them first",
+                    fs::path(eligibility.sourcePath).filename().string().c_str());
             else if (eligibility.optionsUnavailable)
                 ImGui::SetTooltip(
                     "Rebuild this asset from %s using the importer defaults — it was "
@@ -415,7 +420,8 @@ namespace windows
         if (!eligibility.enabled)
             return;
 
-        if (!withOptions)
+        // VK-1847: guessed fracture settings are never replayed unseen.
+        if (!withOptions && !eligibility.fractureSettingsGuessed)
         {
             reimport::run(eligibility.sourcePath, selectedFile.parent_path(), eligibility.storedOptions);
             return;
@@ -446,12 +452,21 @@ namespace windows
 
             importui::drawImportOptions(reimportTarget.descs, reimportValues);
 
-            if (reimportTarget.hasUnpersistedSettings)
+            if (reimportTarget.fractureSettingsGuessed)
             {
                 ImGui::Separator();
                 ImGui::TextColored(ImVec4(0.9f, 0.75f, 0.3f, 1.0f),
-                                   "Texture compression, audio and mesh settings are not stored in\n"
-                                   "the .vfmeta and will fall back to their defaults.");
+                                   "This mesh has a fractured version, but its fracture settings were\n"
+                                   "never recorded. The values above are a best guess, so the number\n"
+                                   "of fragments may change. Turn fracture off to leave it as it is.");
+            }
+
+            if (reimport::usesUnpersistedSettings(reimportTarget.type, reimportValues))
+            {
+                ImGui::Separator();
+                ImGui::TextColored(ImVec4(0.9f, 0.75f, 0.3f, 1.0f),
+                                   "Texture compression and audio settings are not stored in the\n"
+                                   ".vfmeta and will fall back to their defaults.");
             }
 
             if (reimportTarget.optionsUnavailable)

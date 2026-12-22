@@ -85,7 +85,6 @@ namespace windows
             std::vector<services::ImportFileRequest> requests;
             requests.reserve(files.size());
             isFlip.resize(files.size(), false);
-            meshConfigs.resize(files.size());
             customOptions.resize(files.size());
 
             ImGui::Text("Files Dropped:");
@@ -99,161 +98,6 @@ namespace windows
                     bool flip = isFlip[i];
                     ImGui::Checkbox("Flip Vertically", &flip);
                     isFlip[i] = flip;
-                }
-
-                if (files::FileUtils::isMeshFile(files[i]))
-                {
-                    ImGui::Indent();
-                    auto& meshConfig = meshConfigs[i];
-
-                    ImGui::Checkbox("Generate Convex Decomposition", &meshConfig.generateConvexDecomposition);
-
-                    if (meshConfig.generateConvexDecomposition)
-                    {
-                        ImGui::Separator();
-
-                        // Preset selector
-                        const char* presetNames[] = {"Fast", "Balanced", "Quality", "Custom"};
-                        int presetIndex = static_cast<int>(meshConfig.vhacdPreset);
-                        if (ImGui::Combo("Quality Preset", &presetIndex, presetNames, IM_ARRAYSIZE(presetNames)))
-                        {
-                            meshConfig.vhacdPreset = static_cast<importConfig::VHACDPreset>(presetIndex);
-                        }
-
-                        // Show preset description
-                        switch (meshConfig.vhacdPreset)
-                        {
-                            case importConfig::VHACDPreset::Fast:
-                                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-                                                   "Fast processing, suitable for prototyping");
-                                break;
-                            case importConfig::VHACDPreset::Balanced:
-                                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-                                                   "Good balance of speed and quality (recommended)");
-                                break;
-                            case importConfig::VHACDPreset::Quality:
-                                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-                                                   "High accuracy, slower processing");
-                                break;
-                            case importConfig::VHACDPreset::Custom:
-                                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-                                                   "Manual parameter control");
-                                break;
-                        }
-
-                        // Custom parameters (only editable when preset is Custom)
-                        bool isCustom = (meshConfig.vhacdPreset == importConfig::VHACDPreset::Custom);
-
-                        if (!isCustom)
-                        {
-                            ImGui::BeginDisabled();
-                        }
-
-                        // Basic parameters
-                        int maxHulls = static_cast<int>(meshConfig.maxConvexHulls);
-                        if (ImGui::SliderInt("Max Hulls", &maxHulls, 1, 64))
-                        {
-                            meshConfig.maxConvexHulls = static_cast<uint32_t>(maxHulls);
-                        }
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Maximum number of convex hulls to generate");
-
-                        int maxVerts = static_cast<int>(meshConfig.maxVerticesPerHull);
-                        if (ImGui::SliderInt("Max Vertices Per Hull", &maxVerts, 8, 256))
-                        {
-                            meshConfig.maxVerticesPerHull = static_cast<uint32_t>(maxVerts);
-                        }
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Maximum vertices per hull (Jolt Physics limit: 256)");
-
-                        // Advanced parameters in collapsible section
-                        if (ImGui::TreeNode("Advanced Parameters"))
-                        {
-                            int resolution = static_cast<int>(meshConfig.vhacdResolution);
-                            if (ImGui::SliderInt("Resolution", &resolution, 10000, 500000))
-                            {
-                                meshConfig.vhacdResolution = static_cast<uint32_t>(resolution);
-                            }
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Voxel resolution. Higher = more accurate but slower");
-
-                            float minVolErr = meshConfig.minVolumePercentError;
-                            if (ImGui::SliderFloat("Min Volume Error %%", &minVolErr, 0.1f, 10.0f, "%.1f"))
-                            {
-                                meshConfig.minVolumePercentError = minVolErr;
-                            }
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Stop subdividing when hull is within this %% of mesh volume");
-
-                            int recursionDepth = static_cast<int>(meshConfig.maxRecursionDepth);
-                            if (ImGui::SliderInt("Max Recursion Depth", &recursionDepth, 4, 16))
-                            {
-                                meshConfig.maxRecursionDepth = static_cast<uint32_t>(recursionDepth);
-                            }
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Maximum recursion depth for hull splitting");
-
-                            ImGui::Checkbox("Shrink Wrap", &meshConfig.shrinkWrap);
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Snap hull vertices to original mesh surface");
-
-                            ImGui::TreePop();
-                        }
-
-                        if (!isCustom)
-                        {
-                            ImGui::EndDisabled();
-                        }
-                    }
-
-                    // Fracture Data Generation
-                    {
-                        auto& fracCfg = meshConfig.fractureConfig;
-                        ImGui::Checkbox("Generate Fracture Data", &fracCfg.generateFractureData);
-
-                        if (fracCfg.generateFractureData)
-                        {
-                            ImGui::Indent();
-                            ImGui::Separator();
-                            ImGui::Text("Fracture Settings");
-
-                            int fragCount = static_cast<int>(fracCfg.fragmentCount);
-                            ImGui::SliderInt("Fragment Count", &fragCount, 2, 100);
-                            fracCfg.fragmentCount = static_cast<uint32_t>(fragCount);
-
-                            const char* seedNames[] = {"Uniform", "Clustered"};
-                            int seedIdx = static_cast<int>(fracCfg.seedDistribution);
-                            ImGui::Combo("Seed Distribution", &seedIdx, seedNames, IM_ARRAYSIZE(seedNames));
-                            fracCfg.seedDistribution = static_cast<importConfig::FractureSeedDistribution>(seedIdx);
-
-                            int seed = static_cast<int>(fracCfg.randomSeed);
-                            ImGui::InputInt("Random Seed", &seed);
-                            fracCfg.randomSeed = static_cast<uint32_t>(seed);
-
-                            float uvScale = fracCfg.innerUVScale;
-                            ImGui::SliderFloat("Inner UV Scale", &uvScale, 0.1f, 10.0f);
-                            fracCfg.innerUVScale = uvScale;
-
-                            ImGui::Checkbox("Generate Convex Hulls Per Fragment", &fracCfg.generateConvexHulls);
-
-                            if (fracCfg.seedDistribution == importConfig::FractureSeedDistribution::Clustered)
-                            {
-                                if (ImGui::TreeNode("Cluster Parameters"))
-                                {
-                                    int cc = static_cast<int>(fracCfg.clusterCount);
-                                    ImGui::SliderInt("Cluster Count", &cc, 1, 20);
-                                    fracCfg.clusterCount = static_cast<uint32_t>(cc);
-                                    float cr = fracCfg.clusterRadius;
-                                    ImGui::SliderFloat("Cluster Radius", &cr, 0.01f, 1.0f);
-                                    fracCfg.clusterRadius = cr;
-                                    ImGui::TreePop();
-                                }
-                            }
-
-                            ImGui::Unindent();
-                        }
-                    }
-                    ImGui::Unindent();
                 }
 
                 drawCustomOptions(i);
@@ -359,7 +203,6 @@ namespace windows
                     const auto& req = requests[i];
                     importConfig::ImportConfig config;
                     config.isImageFlipVertically = req.flipVertically;
-                    config.meshConfig = meshConfigs[i];
                     config.compressionMode = compressionMode;
                     config.compressionQuality = compressionQuality;
                     config.audioConfig.quality = audioQuality;

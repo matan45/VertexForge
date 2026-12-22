@@ -1289,6 +1289,15 @@ namespace services
 
         const EntityHandle handle = internal::toHandle(instantiated.getHandle());
         reconcileUIListViews(handle);
+
+        // VK-1846: a paste or an undo re-creates entities without HierarchyService::createEntity, so nothing else
+        // tells the world service that this root needs a sector.
+        events::scene::EntityCreatedNotification created;
+        created.entity = handle;
+        created.name = instantiated.getName();
+        created.parent = internal::toHandle(parentEntity.getHandle());
+        events::EventDispatcher::instance().publish(created);
+
         return handle;
     }
 

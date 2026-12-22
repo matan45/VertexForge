@@ -13,6 +13,10 @@ namespace windows::importui
     // caller can pass an empty map (fresh import) or one loaded from a .vfmeta
     // sidecar (reimport) and get the right starting state either way.
     //
+    // An option that depends on another one (the fracture settings while "Generate Fracture
+    // Data" is off, say) is seeded but not drawn. An Int option with minValue == maxValue has
+    // no range and draws as a number field.
+    //
     // Returns true if the user changed any value this frame. Draws nothing and
     // returns false for an empty descriptor list.
     bool drawImportOptions(const std::vector<import::ImportOptionDesc>& descs,

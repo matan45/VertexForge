@@ -468,6 +468,16 @@ EditorHandler::init() {
 
 This encapsulates all Core/Graphics dependencies within bootstrap, keeping Editor/Runtime clean.
 
+### World Mode: sector membership of new entities (VK-1846)
+
+Pinned by `test_world_prefab_sector`; `tests/test_world_service_fixture.hpp` builds the real `WorldSectorServiceImpl` over a private scene.
+
+- `EntityCreatedNotification` (Create Entity, and `instantiateEntityFromJson`: paste, undo, MCP) and `PrefabInstantiatedNotification` (`loadPrefab`) only QUEUE the root's UUID. `drainPendingSectorAssignments()` assigns it in `update()`, after the Loading→Loaded transitions, and at the top of `saveWorld`. Never assign inside a notification: the drop position, the components and the preview sandbox tags come later.
+- A sector whose file is not in memory (`canReceiveEntity` false) never receives an entity and is never saved: its file would be replaced by the few entities that are alive. The drain loads that sector first (once the entity stayed in it for two drains, at most 3 attempts); an edit-mode move into it goes through the same queue.
+- Nothing is queued during gameplay (`gameplaySession`: Play and the Runtime). Play entry keeps the entities of dirty or file-less sectors alive. `unsavedSectorEntities` holds the UUIDs assigned since the last Save World; the `loadWorld` that ends a Stop queues them again.
+- An edit-mode delete takes the root out of its loaded sector, so Save World drops it from the `.vfsector`. A sector unload publishes `EntityDeletedNotification` too; `streamingOutEntity` tells the two apart, and an unload never dirties its sector.
+- `GetHLODStatusQuery` (VK-1848, `test_hlod_status_query`) reads the `.vfHLOD` header on every call: main thread only, never per frame. `generated == true` with zero counts means the bake is recorded but its file is unreadable.
+
 ### Import Pipeline
 
 Asset imports flow through a staged pipeline (`import/pipeline/`):
@@ -481,6 +491,11 @@ Each asset type (Mesh, Texture, Audio) has a processor in `import/types/` with p
 using MeshProgressCallback = std::function<void(float progress)>;
 meshProcessor.loadFromFile(file, fileName, location, progressCallback);
 ```
+
+**Mesh convex-decomposition and fracture settings** (VK-1847, pinned by `test_mesh_fracture_reimport`) are 16 importer-declared options of `MeshImporter`, so the `.vfmeta` records them and a plain Reimport replays them. `resolveMeshOptions` merges them into `meshConfig` (option first, else the struct's value; clamped) and writes the resolved values back. The seed is a uint32 stored as int32.
+- `<name>_fractured.vfMesh` keeps its GUID across reimports and is reported in `outWrittenFiles`. Turning fracture off leaves the old file, since scenes may reference it.
+- An `Int` option with `minValue == maxValue` has no range (drawn as `InputInt`). Options that depend on another are hidden by the rule table in `ImportOptionsWidgets.cpp`, not by a new `ImportOptionDesc` field (plugins compile against it).
+- A mesh imported before VK-1847 that has a fractured sibling is recognised by `types::legacyFractureOptions`; its Reimport opens the options dialog instead of guessing silently.
 
 ## Naming Conventions
 

@@ -81,9 +81,11 @@ namespace types
                                     MeshProgressCallback progressCallback,
                                     std::vector<std::string>* outWrittenFiles) const;
 
+        // Writes <fileName>_fractured.vfMesh and its .vfmeta with the fragment data.
         void generateAndSaveFracturedMesh(std::string_view location, std::string_view fileName,
                                           const aiScene* scene, const importConfig::ImportConfig& config,
-                                          MeshProgressCallback progressCallback) const;
+                                          MeshProgressCallback progressCallback,
+                                          std::vector<std::string>* outWrittenFiles) const;
 
         ExtractedSkeleton extractSkeleton(const aiScene* scene) const;
         LODMeshData convertAssimpMesh(const aiMesh* assimpMesh, const ExtractedSkeleton& skeleton) const;

@@ -112,7 +112,15 @@ namespace services
         entityLoader.setOnEntityUnloaded([this](uint64_t uuid, uint8_t gridIndex,
                                                 const world::SectorCoord& coord)
         {
-            gridRuntime(gridIndex).manager.removeEntityFromSector(uuid, coord);
+            // VK-1846: removeEntityFromSector dirties the sector, but an unload edits nothing. Left
+            // dirty, the sector had an emptied entity list and the next Save World wrote that over
+            // its .vfsector.
+            auto& manager = gridRuntime(gridIndex).manager;
+            const auto* before = manager.getSector(coord);
+            const bool wasDirty = before && before->dirty;
+            manager.removeEntityFromSector(uuid, coord);
+            if (auto* sector = manager.getSector(coord))
+                sector->dirty = wasDirty;
         });
 
         entityLoader.setOnEntityPostLoad([this](uint64_t uuid, const std::string& meshPath, const std::string& animatorPath)
@@ -515,9 +523,13 @@ namespace services
                 }
             }
 
+            // VK-1846: a streamed-out entity is still part of its sector - only a user's delete is
+            // an edit of the file. publish() swallows std::exception, so no guard object is needed.
             ::events::scene::EntityDeletedNotification notif;
             notif.entity = handle;
+            streamingOutEntity = true;
             dispatcher.publish(notif);
+            streamingOutEntity = false;
         });
     }
 
@@ -1328,6 +1340,38 @@ namespace services
                 return sector && !sector->hlodFilePath.empty();
             });
 
+        // VK-1848: status of one cell, at any tier. "No bake" (unknown cell or tier, no world open)
+        // is a normal answer: the coord echoed back with generated == false.
+        dispatcher.registerQueryHandler<::events::world::hlod::GetHLODStatusQuery>(
+            [this](const ::events::world::hlod::GetHLODStatusQuery& query) -> world::HLODProxyInfo
+            {
+                world::HLODProxyInfo info;
+                info.cellCoord = query.coord;
+
+                const auto* tierConfig = findHLODTier(query.coord.tier);
+                if (!tierConfig)
+                    return info;
+
+                info.hlodFilePath = resolveHLODCellPath(query.coord, *tierConfig);
+                info.generated = !info.hlodFilePath.empty();
+                if (!info.generated)
+                    return info;
+
+                // The service keeps only the path; bounds and counts live in the file's header.
+                // readHeader checks the magic but not the version.
+                world::HLODFileHeader header;
+                if (world::HLODSerialization::readHeader(info.hlodFilePath, header) &&
+                    header.version == world::HLOD_FORMAT_VERSION)
+                {
+                    info.bounds.min = glm::vec3(header.aabbMinX, header.aabbMinY, header.aabbMinZ);
+                    info.bounds.max = glm::vec3(header.aabbMaxX, header.aabbMaxY, header.aabbMaxZ);
+                    info.totalVertices = header.totalVertexCount;
+                    info.totalIndices = header.totalIndexCount;
+                    info.submeshCount = header.submeshCount;
+                }
+                return info;
+            });
+
         // VK-1594: bakes every configured tier, asynchronously. Returns whether the bake STARTED.
         dispatcher.registerCommandHandler<::events::world::hlod::GenerateAllHLODCommand>(
             [this](const ::events::world::hlod::GenerateAllHLODCommand& cmd) -> bool
@@ -1373,11 +1417,18 @@ namespace services
         editorModeChangedToken = dispatcher.subscribe<::events::editor::EditorModeChangedNotification>(
             [this](const ::events::editor::EditorModeChangedNotification& notif)
             {
+                // VK-1846: before the worldMode gate - the Runtime announces Play while its scene,
+                // and so its world, is still loading.
+                gameplaySession = (notif.currentMode == services::EditorMode::Play);
+
                 if (!worldMode) return;
 
                 if (notif.currentMode == services::EditorMode::Play)
                 {
                     isPlayMode = true;
+
+                    // VK-1846: entities still waiting for a sector are queued again after Stop.
+                    stashPendingSectorAssignments();
 
                     // VK-1594: a bake is an edit-mode authoring action. Entering play mode stops
                     // it rather than letting workers keep chewing through sector files while the
@@ -1416,6 +1467,13 @@ namespace services
                         gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
                         {
                             if (sector.state != world::SectorState::Loaded || sector.entityUUIDs.empty())
+                                return;
+
+                            // VK-1846: the file lacks this sector's unsaved edits, so destroying its
+                            // entities would make a prefab dropped since the last Save World vanish
+                            // from Play. They stay alive; when the sector streams in, the loader
+                            // skips every root that already exists.
+                            if (sector.dirty || sector.filePath.empty())
                                 return;
 
                             loadedCount++;
@@ -1466,6 +1524,7 @@ namespace services
                 else if (notif.currentMode == services::EditorMode::Edit)
                 {
                     isPlayMode = false;
+                    playRestorePending = true; // VK-1846: the snapshot restore reloads the world
                     physicsSnapshots.clear();
                     animationSnapshots.clear();
                     vfxSnapshots.clear();
@@ -1610,6 +1669,10 @@ namespace services
                 if (!uuidComp) return;
                 uint64_t uuid = uuidComp->id.getValue();
 
+                // VK-1846: gameplay deletes never reach a file, and an unload is not a delete.
+                if (!gameplaySession && !streamingOutEntity)
+                    onRootEntityDeleted(uuid, entity);
+
                 std::lock_guard lock(streamingSourcesMutex);
                 if (streamingSourceOwners.empty()) return;
 
@@ -1666,36 +1729,32 @@ namespace services
                 }
             });
 
-        // Track dynamically-created entities in world mode
+        // Track entities created in world mode. VK-1846: two notifications, because the creation
+        // paths share none: HierarchyService::createEntity (on a BARE entity: no component and no
+        // position yet) and ScenePersistenceService::instantiateEntityFromJson publish
+        // EntityCreatedNotification, ScenePersistenceService::loadPrefab publishes only
+        // PrefabInstantiatedNotification. Both only queue - see PendingSectorAssignment.
         entityCreatedToken = dispatcher.subscribe<::events::scene::EntityCreatedNotification>(
             [this](const ::events::scene::EntityCreatedNotification& notif)
             {
-                if (!worldMode) return;
+                queueSectorAssignment(notif.entity);
+            });
 
-                auto& registry = scene::EntityRegistry::getRegistry();
-                auto entity = internal::fromHandle(notif.entity);
-                if (!registry.valid(entity)) return;
-
-                scene::Entity sceneEntity(entity);
-
-                // VK-1597: HierarchyService::createEntity publishes this on a BARE entity, before
-                // any component is deserialized onto it, so a prefab instance that is about to
-                // receive StreamingPolicyComponent still lands in a sector here. That is what
-                // reconcileAlwaysLoadedEntities() at Save World exists to undo.
-                const auto assignment = resolveEntityAssignment(sceneEntity);
-                if (!assignment.isSpatial())
-                    return;
-
-                uint64_t uuid = sceneEntity.getUUID().getValue();
-                if (findEntityGrid(uuid) >= gridCount())
-                {
-                    gridRuntime(assignment.gridIndex).manager.assignEntityToSector(uuid, assignment.coord);
-                }
+        prefabInstantiatedToken = dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(
+            [this](const ::events::scene::PrefabInstantiatedNotification& notif)
+            {
+                queueSectorAssignment(notif.rootEntity);
             });
 
         sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
             [this](const ::events::scene::SceneClearedNotification&)
             {
+                // VK-1846: the Stop restore clears the scene too, and loadWorld needs these after it.
+                if (playRestorePending)
+                    stashPendingSectorAssignments();
+                else
+                    clearPendingSectorAssignments();
+
                 if (worldMode)
                 {
                     // Disable GPU object streaming
