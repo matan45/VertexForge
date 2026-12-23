@@ -651,6 +651,9 @@ namespace render
         plugin::CustomPipelineHandle createCustomPipeline(const plugin::CustomPipelineDesc& desc);
         plugin::CustomMeshHandle uploadCustomMesh(plugin::CustomMeshData&& data);
         void enqueueCustomDraw(plugin::CustomDrawItem&& item);
+        // VK-1673: draw() clears the queue, but a frame that is never drawn (minimized window, hidden
+        // viewport) does not reach it. Main thread, before the frame's tasks queue new draws.
+        void dropUnrenderedCustomDraws();
         void destroyCustomPipeline(plugin::CustomPipelineHandle handle);
         void destroyCustomMesh(plugin::CustomMeshHandle handle);
 

@@ -1,6 +1,7 @@
 #pragma once
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
+#include "BlitSource.hpp"
 #include "GraphicsConstants.hpp"
 #include "SwapchainRecreatePolicy.hpp"
 #include <memory>
@@ -27,8 +28,8 @@ namespace core {
 	class DeferredDeletionQueue;
 
 	using ResizeCallback = std::function<void()>;
-	// Returns the offscreen color image for the current frame (used to blit to swapchain in runtime)
-	using BlitSourceProvider = std::function<vk::Image(uint32_t imageIndex)>;
+	// Returns the offscreen image to present for this swapchain image, and its size (used to blit to swapchain in runtime)
+	using BlitSourceProvider = std::function<BlitSource(uint32_t imageIndex)>;
 
 	class RenderManager
 	{
@@ -72,6 +73,9 @@ namespace core {
 		bool acquireFailureLogged = false;
 
 		void raiseSwapchainStatus(SwapchainStatus status);
+
+		// VK-1673: one renderFinishedSemaphores / imagesInFlight entry per swapchain image. The device must be idle.
+		void resizeImageSyncObjects();
 
 		void drawPresentClear(const vk::CommandBuffer& commandBuffer, uint32_t imageIdx) const;
 

@@ -98,9 +98,9 @@ namespace core
         });
 
         // Set up blit source provider so the swapchain present blits the offscreen result
-        coreInterface->setBlitSourceProvider([this](uint32_t imageIndex) -> void*
+        coreInterface->setBlitSourceProvider([this](uint32_t imageIndex)
         {
-            return offScreen->getColorImage(imageIndex);
+            return offScreen->getPresentImage(imageIndex);
         });
     }
 }

@@ -345,7 +345,7 @@ TEST_SUITE("StreamlineRequestGate")
         CHECK(countOccurrences(code, "refreshSizeDependentOptions(") == 1);
 
         const std::string recreate =
-            bodyOf(code, "voidOffScreenViewPort::recreate()", "OffScreenViewPort::getColorImage(");
+            bodyOf(code, "voidOffScreenViewPort::recreate()", "OffScreenViewPort::getPresentImage(");
         const size_t displaySet = recreate.find("resMgr.setDisplayResolution(displayExtent.width,displayExtent.height);");
         const size_t handlerRecreated = recreate.find("renderPassHandler->recreate();");
         const size_t refresh = recreate.find(call);

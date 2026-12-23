@@ -52,6 +52,7 @@ namespace core {
 namespace services {
     class PhysicsPlayModeHandler;
     class RenderTexturePlayModeHandler;
+    class RuntimeRenderServiceImpl;
     class BehaviorTreePlayModeHandler;
     class VFXRuntimeServiceImpl;
     class VFXPlayModeHandler;
@@ -69,6 +70,7 @@ namespace handlers {
 
         std::shared_ptr<services::ISceneService> sceneService;
         std::shared_ptr<services::IRenderService> renderService;
+        services::RuntimeRenderServiceImpl* runtimeRenderService = nullptr; // renderService (VK-1673)
         std::shared_ptr<services::IInputService> inputService;
         std::shared_ptr<services::IActionMappingService> actionMappingService;
         std::shared_ptr<services::IWindowStateService> windowStateService;

@@ -34,9 +34,14 @@ namespace controllers {
 		return offScreenController->render(preRenderCallback);
 	}
 
-	void* OffScreen::getColorImage(uint32_t imageIndex) const
+	core::BlitSource OffScreen::getPresentImage(uint32_t imageIndex) const
 	{
-		return offScreenController->getColorImage(imageIndex);
+		return offScreenController->getPresentImage(imageIndex);
+	}
+
+	void OffScreen::dropUnrenderedCustomDraws()
+	{
+		offScreenController->dropUnrenderedCustomDraws();
 	}
 
 	uint64_t OffScreen::requestViewportReadback(uint32_t settleFrames)

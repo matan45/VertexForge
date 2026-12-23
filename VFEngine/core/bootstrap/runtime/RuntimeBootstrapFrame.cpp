@@ -17,6 +17,21 @@ namespace core
                 // Reset per-frame rate limiters for script API
                 NativeAPIRegistry::beginFrame();
 
+                // VK-1673: what plugins queued for a frame that was never rendered
+                if (offScreen)
+                {
+                    offScreen->dropUnrenderedCustomDraws();
+                }
+
+                // Forward the immediate debug draw data the previous frame collected. Before the frame's tasks:
+                // after them the render thread is already drawing the scene (VK-1673), and this writes what it
+                // reads. The lines still appear one frame later, as before.
+                if (debugDrawAdapter)
+                {
+                    auto drawList = debugDrawAdapter->consumeDrawList();
+                    offScreen->updateImmediateDebugDrawList(std::move(drawList));
+                }
+
                 if (audioAdapter)
                 {
                     audioAdapter->update();
@@ -24,13 +39,6 @@ namespace core
                 if (cb)
                 {
                     cb();
-                }
-
-                // Consume immediate debug draw data and forward to renderer
-                if (debugDrawAdapter)
-                {
-                    auto drawList = debugDrawAdapter->consumeDrawList();
-                    offScreen->updateImmediateDebugDrawList(std::move(drawList));
                 }
             });
         }
@@ -41,6 +49,14 @@ namespace core
         if (coreInterface)
         {
             coreInterface->setPostUpdateCallback(std::move(callback));
+        }
+    }
+
+    void RuntimeBootstrap::setPreRenderCallback(std::function<void()> callback)
+    {
+        if (coreInterface)
+        {
+            coreInterface->setPreRenderCallback(std::move(callback));
         }
     }
 

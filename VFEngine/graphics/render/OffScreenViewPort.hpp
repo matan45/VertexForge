@@ -1,5 +1,6 @@
 #pragma once
 #include "../core/OffScreen.hpp"
+#include "../core/BlitSource.hpp"
 #include "ViewportReadback.hpp"
 #include "terrain/TerrainHitResult.hpp"
 #include <glm/glm.hpp>
@@ -78,8 +79,9 @@ namespace render
         void cleanUp();
         render::RenderPassHandler* getRenderPassHandler() const { return renderPassHandler.get(); }
 
-        // Get the offscreen color image for a given swapchain index (for runtime blit)
-        vk::Image getColorImage(uint32_t index) const;
+        // VK-1673: the image render() presents for a swapchain image, and its size, in
+        // eShaderReadOnlyOptimal once render() ran for that index (runtime blit).
+        core::BlitSource getPresentImage(uint32_t index) const;
 
         void setRaycastCursorUV(const glm::vec2& uv);
         void clearRaycastCursor();
@@ -111,6 +113,8 @@ namespace render
 
     private:
         void draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
+        // The display-resolution composite is presented (upscaler active), not the scene color.
+        bool presentsDisplayImage() const;
         void tickDynamicResolution();
         static std::vector<PendingRenderWait> consumePendingRenderWaits();
 

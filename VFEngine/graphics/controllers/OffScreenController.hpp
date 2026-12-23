@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include "../../services/providers/render/IOffScreenProvider.hpp"
 #include "../../services/data/RenderHookTypes.hpp"
+#include "../core/BlitSource.hpp"
 #include "../render/occlusion/CameraOcclusionManager.hpp"
 #include "terrain/TerrainHitResult.hpp"
 #include "terrain/BrushTypes.hpp"
@@ -192,8 +193,11 @@ namespace controllers
         void* render();
         void* render(const std::function<void()>& preRenderCallback);
 
-        // Get the offscreen color image for runtime blit (returns VkImage as void*)
-        void* getColorImage(uint32_t imageIndex) const;
+        // VK-1673: the image render() presents for a swapchain image, and its size (runtime blit)
+        core::BlitSource getPresentImage(uint32_t imageIndex) const;
+
+        // VK-1673: see RenderPassHandler::dropUnrenderedCustomDraws
+        void dropUnrenderedCustomDraws();
 
         // VK-1651: CPU readback of the final viewport image (thread-safe; see OffScreenViewPort)
         uint64_t requestViewportReadback(uint32_t settleFrames);

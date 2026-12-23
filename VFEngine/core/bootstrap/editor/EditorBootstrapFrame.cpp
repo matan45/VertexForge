@@ -20,6 +20,12 @@ namespace core
                 // Reset per-frame rate limiters for script API
                 NativeAPIRegistry::beginFrame();
 
+                // VK-1673: what plugins queued for a frame that was never rendered
+                if (offScreen)
+                {
+                    offScreen->dropUnrenderedCustomDraws();
+                }
+
                 if (audioAdapter)
                 {
                     audioAdapter->update();

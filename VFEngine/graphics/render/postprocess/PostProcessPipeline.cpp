@@ -734,11 +734,24 @@ namespace render::postprocess
                                                     std::vector<std::byte> params)
     {
         if (!handle.isValid()) return;
+        std::lock_guard<std::mutex> lk(pendingMutex);
+
+        // VK-1673: only the newest parameters count. A plugin may send them every frame, and nothing drains
+        // the queue while no frame is rendered (minimized window), so replace the ones still waiting.
+        const auto waiting = std::find_if(pendingOps.begin(), pendingOps.end(), [&handle](const PendingOp& queued)
+        {
+            return queued.kind == PendingOp::Kind::SetParams && queued.id == handle.id;
+        });
+        if (waiting != pendingOps.end())
+        {
+            waiting->params = std::move(params);
+            return;
+        }
+
         PendingOp op;
         op.kind = PendingOp::Kind::SetParams;
         op.id = handle.id;
         op.params = std::move(params);
-        std::lock_guard<std::mutex> lk(pendingMutex);
         pendingOps.push_back(std::move(op));
     }
 

@@ -239,6 +239,7 @@ namespace {
         pluginTextureService.reset();
         renderTextureService.reset();
         debugDrawService.reset();
+        runtimeRenderService = nullptr;
         renderService.reset();
         sceneService.reset();
         windowStateService.reset();
@@ -516,8 +517,8 @@ namespace {
             vfxSequencePlayModeHandler->subscribeToEvents();
         }
 
-        if (auto* runtimeRenderService =
-                dynamic_cast<services::RuntimeRenderServiceImpl*>(renderService.get()))
+        runtimeRenderService = dynamic_cast<services::RuntimeRenderServiceImpl*>(renderService.get());
+        if (runtimeRenderService)
         {
             runtimeRenderService->setPreOffscreenRenderCallback([this]()
             {
@@ -525,6 +526,18 @@ namespace {
                 {
                     float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                     renderTexturePlayModeHandler->update(dt);
+                }
+            });
+
+            // VK-1673: the scene is rendered on the render thread, once the swapchain image is acquired, as in the
+            // editor. PostUpdate used to render it on the main thread, into the images of the PREVIOUS acquire's
+            // index, while the present blit read the ones of the new index. cleanUp joins the render thread before
+            // it destroys the service.
+            bootstrap->setPreRenderCallback([this]()
+            {
+                if (runtimeRenderService)
+                {
+                    runtimeRenderService->renderPreparedViewport();
                 }
             });
         }
@@ -888,7 +901,7 @@ namespace {
         }, threading::JobPriority::NORMAL, /*mainThread=*/true);
 
         // Pinned to the main thread: prepares cameras and dispatches render commands
-        // (offScreen->prepareCameras, UpdateMeshCamera/IBL, getViewportTexture) - the
+        // (offScreen->prepareCameras, UpdateMeshCamera/IBL, prepareViewport) - the
         // runtime equivalent of the editor's main-thread ViewPort camera prep. With
         // per-layer barriers removed (VK-1385) this would otherwise run on a worker.
         // Structural: it runs the late scripts.
@@ -963,8 +976,9 @@ namespace {
                 break;
             }
 
-            if (renderService) {
-                renderService->getViewportTexture();
+            // VK-1673: CPU-side preparation only; the render thread renders it after the handoff below.
+            if (runtimeRenderService) {
+                runtimeRenderService->prepareViewport();
             }
         }, threading::JobPriority::NORMAL, /*mainThread=*/true);
 

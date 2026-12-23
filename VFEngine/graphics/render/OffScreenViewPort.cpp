@@ -164,11 +164,9 @@ namespace render
 
         draw(commandBuffer, imageIndex);
 
-        // The image the editor viewport presents this frame: the display-resolution
+        // The image presented this frame (editor viewport, runtime blit): the display-resolution
         // composite when the upscaler is active, else the render-resolution scene color.
-        auto* upscaleManager = device.getUpscaleManager();
-        const bool presentDisplayImage = upscaleManager && upscaleManager->isActive()
-                                         && !offscreenResources.displayColorImages.empty();
+        const bool presentDisplayImage = presentsDisplayImage();
 
         // VK-1651: record a pending viewport readback of exactly that image. End-of-frame
         // layouts: the render graph leaves the scene color in eColorAttachmentOptimal (UIOverlays
@@ -187,6 +185,25 @@ namespace render
                                            offscreenResources.colorImages[imageIndex].colorImage,
                                            vk::ImageLayout::eColorAttachmentOptimal,
                                            swapChain.getSwapchainExtent(), currentFrame);
+
+            // VK-1673: both presenters (ImGui's viewport image, the Runtime's blit) read the scene color in
+            // eShaderReadOnlyOptimal, like the display images. The next frame's graph imports it as eUndefined.
+            vk::ImageMemoryBarrier2 toPresented{};
+            toPresented.srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+            toPresented.srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
+            toPresented.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader;
+            toPresented.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
+            toPresented.oldLayout = vk::ImageLayout::eColorAttachmentOptimal;
+            toPresented.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+            toPresented.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toPresented.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toPresented.image = offscreenResources.colorImages[imageIndex].colorImage;
+            toPresented.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+
+            vk::DependencyInfo dependency{};
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &toPresented;
+            commandBuffer.pipelineBarrier2KHR(dependency);
         }
 
         commandBuffer.end();
@@ -453,13 +470,21 @@ namespace render
         skipAsyncComputeFrames = core::MAX_FRAMES_IN_FLIGHT;
     }
 
-    vk::Image OffScreenViewPort::getColorImage(uint32_t index) const
+    core::BlitSource OffScreenViewPort::getPresentImage(uint32_t index) const
     {
-        if (index < offscreenResources.colorImages.size())
-        {
-            return offscreenResources.colorImages[index].colorImage;
-        }
-        return {};
+        const bool display = presentsDisplayImage();
+        const auto& images = display ? offscreenResources.displayColorImages : offscreenResources.colorImages;
+        if (index >= images.size())
+            return {};
+
+        const vk::Extent2D extent = display ? swapChain.getDisplayExtent() : swapChain.getSwapchainExtent();
+        return {static_cast<VkImage>(images[index].colorImage), extent.width, extent.height};
+    }
+
+    bool OffScreenViewPort::presentsDisplayImage() const
+    {
+        const auto* upscaleManager = device.getUpscaleManager();
+        return upscaleManager && upscaleManager->isActive() && !offscreenResources.displayColorImages.empty();
     }
 
     void OffScreenViewPort::setDynamicResolutionSettings(const types::DynamicResolutionSettings& s)

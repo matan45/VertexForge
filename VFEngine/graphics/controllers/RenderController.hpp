@@ -1,6 +1,7 @@
 #pragma once
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
+#include "../core/BlitSource.hpp"
 #include <memory>
 #include <functional>
 
@@ -16,7 +17,7 @@ namespace core
     class RenderManager;
     class RenderThread;
     using ResizeCallback = std::function<void()>;
-    using BlitSourceProvider = std::function<vk::Image(uint32_t imageIndex)>;
+    using BlitSourceProvider = std::function<BlitSource(uint32_t imageIndex)>;
 }
 
 namespace controllers

@@ -214,6 +214,11 @@ namespace render
         customPipelineManager->enqueueDraw(std::move(item));
     }
 
+    void RenderPassHandler::dropUnrenderedCustomDraws()
+    {
+        if (customPipelineManager) customPipelineManager->endFrame();
+    }
+
     void RenderPassHandler::destroyCustomPipeline(plugin::CustomPipelineHandle handle)
     {
         customPipelineManager->destroyPipeline(handle);

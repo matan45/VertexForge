@@ -11,6 +11,7 @@
 #include "scene/LevelHandler.hpp"
 #include "scene/ComponentPoolAudit.hpp"
 #include "threading/JobSystem.hpp"
+#include "../../graphics/core/BlitSource.hpp"
 #include "../../graphics/core/VulkanLoader.hpp"
 #include "../../graphics/render/upscaling/UpscaleManager.hpp"
 
@@ -170,13 +171,9 @@ namespace core {
 
 	MainLoop::~MainLoop() = default;
 
-	void MainLoop::setBlitSourceProvider(std::function<void*(uint32_t)> provider)
+	void MainLoop::setBlitSourceProvider(std::function<BlitSource(uint32_t)> provider)
 	{
-		renderController->setBlitSourceProvider([p = std::move(provider)](uint32_t idx) -> vk::Image
-		{
-			VkImage raw = static_cast<VkImage>(p(idx));
-			return vk::Image(raw);
-		});
+		renderController->setBlitSourceProvider(std::move(provider));
 	}
 
 	void MainLoop::setPreRenderCallback(std::function<void()> callback)

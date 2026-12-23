@@ -11,6 +11,9 @@
 #include "../imguiPass/ImguiRender.hpp"
 #include "../render/upscaling/UpscaleManager.hpp"
 
+#include <chrono>
+#include <thread>
+
 namespace core {
 
 
@@ -65,7 +68,12 @@ namespace core {
 
 	void RenderManager::render(const std::function<void()>& preRenderCallback)
 	{
-		if (window->isWindowMinimized()) return;
+		if (window->isWindowMinimized()) {
+			// VK-1673: a minimized frame draws and presents nothing, so no fence or VSync paces the main loop (the
+			// Runtime used to pace itself on its main-thread offscreen render). Wait a little instead of spinning.
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			return;
+		}
 
 		// NVIDIA Reflex render-thread markers (re-fetch the published frame token).
 		// VK-1830: sent every frame while PCL is supported, also with Reflex Off. The main
@@ -214,6 +222,7 @@ namespace core {
 		device.getLogicalDevice().waitIdle();
 
 		commandPool->recreate();  // Reallocate command buffers if needed
+		resizeImageSyncObjects();
 
 		if (imguiEnabled)
 		{
@@ -223,6 +232,24 @@ namespace core {
 		// Notify listeners (e.g., OffScreenViewPort for Hi-Z recreation)
 		if (onResizeCallback) {
 			onResizeCallback();
+		}
+	}
+
+	void RenderManager::resizeImageSyncObjects()
+	{
+		// A present-mode change or a new surface may give the swapchain another image count; the arrays kept their
+		// startup size and were then indexed past the end (VK-1673). The device is idle, so no fence is pending.
+		const uint32_t imageCount = swapChain.getImageCount();
+		imagesInFlight.assign(imageCount, vk::Fence{});
+
+		if (renderFinishedSemaphores.size() == imageCount) return;
+
+		for (const auto& semaphore : renderFinishedSemaphores) {
+			device.getLogicalDevice().destroySemaphore(semaphore);
+		}
+		renderFinishedSemaphores.assign(imageCount, vk::Semaphore{});
+		for (auto& semaphore : renderFinishedSemaphores) {
+			semaphore = device.getLogicalDevice().createSemaphore(vk::SemaphoreCreateInfo{});
 		}
 	}
 
@@ -276,14 +303,20 @@ namespace core {
 		}
 		else if (blitSourceProvider)
 		{
-			// Blit offscreen color image to swapchain image
-			vk::Image srcImage = blitSourceProvider(imageIdx);
+			// Blit the offscreen image preRenderCallback rendered for this swapchain image (VK-1673)
+			const BlitSource source = blitSourceProvider(imageIdx);
+			if (!source.image || source.width == 0 || source.height == 0)
+			{
+				drawPresentClear(commandBuffer, imageIdx);
+				return;
+			}
+			vk::Image srcImage{ static_cast<VkImage>(source.image) };
 			vk::Image dstImage = swapChain.getSwapchainImage(imageIdx);
-			// Source is the offscreen color at the (possibly sub-native) render extent; the
-			// swapchain image is always the display extent. VK-1531: blit src(render)->dst(display)
-			// so a dynamic-resolution / upscaler-off sub-native render fills the screen (bilinear)
-			// instead of landing 1:1 in the corner. With no override the two are equal (no-op).
-			auto extent = swapChain.getSwapchainExtent();
+			// The source brings its own extent: the display extent while the upscaler runs, else the
+			// (possibly sub-native) render extent. The swapchain image is always the display extent.
+			// VK-1531: blit src(render)->dst(display) so a dynamic-resolution / upscaler-off sub-native
+			// render fills the screen (bilinear) instead of landing 1:1 in the corner.
+			const vk::Extent2D extent{ source.width, source.height };
 			auto displayExtent = swapChain.getDisplayExtent();
 
 			// Transition offscreen image: ShaderReadOnly -> TransferSrc
