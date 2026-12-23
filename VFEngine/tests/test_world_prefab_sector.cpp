@@ -6,6 +6,9 @@
 // duplicate as much as Create Entity. The assignment waits for WorldSectorServiceImpl::update(), so it
 // sees the final position and the sandbox tags, and it loads a sector that has a file before it adds to
 // it: Save World would otherwise replace that file with only the new entity.
+// VK-1865: a world that opens after Play was announced (the Runtime's order) streams as Play.
+// VK-1866: a root that is alive before its sector loads is mapped to a sector by its live position, and
+// neither loading nor gameplay moves make a sector dirty.
 
 using world_test::WorldServiceFixture;
 using services::EditorMode;
@@ -234,5 +237,196 @@ TEST_SUITE("WorldPrefabSector")
         f.createWorld();
         f.updateFrames(2);
         f.checkOnlyIn(before, dropSector);
+    }
+
+    TEST_CASE("VK-1865: a world that opens after Play was announced streams around the camera")
+    {
+        WorldServiceFixture f("VertexForge_VK1865_Late");
+        f.createWorld();
+        const auto saved = f.createEntity("Saved", dropPosition);
+        const uint64_t uuid = f.uuidOf(saved);
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+
+        // The Runtime's order: no world is open yet when Play is announced.
+        f.worldService.clearWorld();
+        REQUIRE(f.deleteEntity(saved));
+        f.setMode(EditorMode::Edit, EditorMode::Play);
+        REQUIRE(f.worldService.loadWorld(f.worldPath()));
+
+        // Camera at the origin; the sector's centre (150, 250) is 2.9 sectors away, inside the
+        // default load radius of 4. Nothing asks for the sector explicitly.
+        REQUIRE(f.updateUntil([&] { return f.alive(uuid) && f.stateOf(dropSector) == world::SectorState::Loaded; }));
+        f.checkOnlyIn(uuid, dropSector);
+        CHECK_FALSE(f.dirty(dropSector));
+    }
+
+    TEST_CASE("VK-1865: a Stop with no world open ends Play for the next world")
+    {
+        WorldServiceFixture f("VertexForge_VK1865_FlatStop");
+        f.createWorld();
+        const uint64_t uuid = f.uuidOf(f.createEntity("Saved", dropPosition));
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+
+        f.setMode(EditorMode::Edit, EditorMode::Play);
+        REQUIRE_FALSE(f.alive(uuid)); // Play entry destroys what the file holds
+        // A script loads a scene without a world, then the user stops.
+        events::EventDispatcher::instance().publish(events::scene::SceneClearedNotification{});
+        f.setMode(EditorMode::Play, EditorMode::Edit);
+
+        // Edit mode does not stream here (editModeStreaming is off).
+        REQUIRE(f.worldService.loadWorld(f.worldPath()));
+        f.updateFrames(20);
+        CHECK(f.stateOf(dropSector) == world::SectorState::Unloaded);
+        CHECK_FALSE(f.alive(uuid));
+    }
+
+    TEST_CASE("VK-1866: a root alive before its sector loads is mapped, and its moves are saved")
+    {
+        WorldServiceFixture f("VertexForge_VK1866_Adopt");
+        f.createWorld();
+        const auto entity = f.createEntity("Live", dropPosition);
+        const uint64_t uuid = f.uuidOf(entity);
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        f.reopenWorld({}); // the entity stays alive
+        REQUIRE_FALSE(f.assigned(uuid));
+
+        REQUIRE(f.worldService.loadSector(0, dropSector));
+        REQUIRE(f.updateUntil([&] { return f.stateOf(dropSector) == world::SectorState::Loaded; }));
+        f.checkOnlyIn(uuid, dropSector);
+        CHECK_FALSE(f.dirty(dropSector)); // loading edits nothing
+
+        // Within the sector: marked for save, and the file gets the new position.
+        f.moveTo(entity, glm::vec3(160.0f, 0.0f, 260.0f));
+        CHECK(f.dirty(dropSector));
+        REQUIRE(f.worldService.saveWorld({}));
+        std::vector<nlohmann::json> saved;
+        REQUIRE(world::WorldSectorSerialization::loadSector(
+            f.worldService.getSectorManager().getSector(dropSector)->filePath, saved));
+        REQUIRE(saved.size() == 1);
+        CHECK(saved[0].at("transform").at("position").at(0).get<float>() == doctest::Approx(160.0f));
+        CHECK(saved[0].at("transform").at("position").at(2).get<float>() == doctest::Approx(260.0f));
+
+        // Across sectors: migrated.
+        f.moveTo(entity, glm::vec3(10.0f, 0.0f, 10.0f));
+        f.checkOnlyIn(uuid, world::SectorCoord(0, 0));
+        REQUIRE(f.worldService.saveWorld({}));
+        CHECK(f.savedUUIDs(dropSector).empty());
+        CHECK(f.savedUUIDs(world::SectorCoord(0, 0)) == std::vector<uint64_t>{uuid});
+    }
+
+    TEST_CASE("VK-1866: a root moved before its sector loads leaves that sector's file")
+    {
+        WorldServiceFixture f("VertexForge_VK1866_Moved");
+        f.createWorld();
+        const world::SectorCoord origin(0, 0);
+        const auto mover = f.createEntity("Mover", dropPosition);
+        const uint64_t moverUUID = f.uuidOf(mover);
+        std::vector<uint64_t> expected{moverUUID};
+        std::vector<services::EntityHandle> unloaded;
+
+        SUBCASE("the new sector has no file yet") {}
+        SUBCASE("the new sector's file is not in memory: it is loaded first and keeps what it holds")
+        {
+            const auto other = f.createEntity("Other", glm::vec3(10.0f, 0.0f, 10.0f));
+            expected.push_back(f.uuidOf(other));
+            unloaded.push_back(other);
+        }
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        f.reopenWorld(unloaded);
+
+        f.moveTo(mover, glm::vec3(20.0f, 0.0f, 20.0f)); // no sector knows the entity yet
+        REQUIRE_FALSE(f.assigned(moverUUID));
+        REQUIRE(f.worldService.loadSector(0, dropSector));
+        REQUIRE(f.updateUntil([&] { return f.assigned(moverUUID); }));
+        f.checkOnlyIn(moverUUID, origin);
+        CHECK(f.dirty(dropSector));
+
+        REQUIRE(f.updateUntil([&] { return f.stateOf(origin) == world::SectorState::Loaded; }));
+        REQUIRE(f.worldService.saveWorld({}));
+        CHECK(f.savedUUIDs(dropSector).empty());
+        std::sort(expected.begin(), expected.end());
+        CHECK(f.savedUUIDs(origin) == expected);
+    }
+
+    TEST_CASE("VK-1866: an always-loaded live root is not mapped, and Save World drops it from the file")
+    {
+        WorldServiceFixture f("VertexForge_VK1866_AlwaysLoaded");
+        f.createWorld();
+        const auto entity = f.createEntity("Pinned", dropPosition);
+        const uint64_t uuid = f.uuidOf(entity);
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        f.reopenWorld({});
+        components::StreamingPolicyComponent policy;
+        policy.spatiallyLoaded = false;
+        scene::EntityRegistry::getRegistry().emplace_or_replace<components::StreamingPolicyComponent>(
+            services::internal::fromHandle(entity), policy);
+
+        REQUIRE(f.worldService.loadSector(0, dropSector));
+        REQUIRE(f.updateUntil([&] { return f.stateOf(dropSector) == world::SectorState::Loaded; }));
+        CHECK_FALSE(f.assigned(uuid));
+        CHECK(f.listings(uuid).size() == 1);
+
+        REQUIRE(f.worldService.saveWorld({}));
+        CHECK(f.savedUUIDs(dropSector).empty());
+        CHECK(f.alive(uuid));
+    }
+
+    TEST_CASE("VK-1866: gameplay maps and moves entities without dirtying a sector")
+    {
+        WorldServiceFixture f("VertexForge_VK1866_Gameplay");
+        f.createWorld();
+        const world::SectorCoord origin(0, 0);
+        const glm::vec3 originPosition(10.0f, 0.0f, 10.0f);
+        const auto entity = f.createEntity("Live", dropPosition);
+        const uint64_t uuid = f.uuidOf(entity);
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        f.worldService.clearWorld();
+        f.setMode(EditorMode::Edit, EditorMode::Play);
+        REQUIRE(f.worldService.loadWorld(f.worldPath()));
+
+        SUBCASE("alive where its file has it, then moved")
+        {
+            REQUIRE(f.updateUntil([&] { return f.assigned(uuid); }));
+            f.checkOnlyIn(uuid, dropSector);
+            f.moveTo(entity, glm::vec3(160.0f, 0.0f, 260.0f));
+            CHECK_FALSE(f.dirty(dropSector));
+            f.moveTo(entity, originPosition);
+        }
+        SUBCASE("moved before its sector streams in")
+        {
+            f.moveTo(entity, originPosition);
+            REQUIRE(f.updateUntil([&] { return f.assigned(uuid); }));
+        }
+        f.checkOnlyIn(uuid, origin);
+        CHECK_FALSE(f.dirty(dropSector));
+        CHECK_FALSE(f.dirty(origin));
+    }
+
+    TEST_CASE("VK-1866: loading a sector's entities keeps the dirty flag of its unsaved data layer")
+    {
+        WorldServiceFixture f("VertexForge_VK1866_Layer");
+        f.createWorld();
+        const uint64_t uuid = f.uuidOf(f.createEntity("Saved", dropPosition));
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE_FALSE(f.dirty(dropSector));
+
+        events::world::SetSectorDataLayerCommand layer;
+        layer.coord = dropSector;
+        layer.layerName = "fog";
+        layer.data = {1, 2, 3};
+        REQUIRE(events::EventDispatcher::instance().execute(layer));
+        REQUIRE(f.worldService.unloadSector(0, dropSector));
+        REQUIRE(f.updateUntil([&] { return !f.alive(uuid); }));
+
+        REQUIRE(f.worldService.loadSector(0, dropSector));
+        REQUIRE(f.updateUntil([&] { return f.alive(uuid) && f.stateOf(dropSector) == world::SectorState::Loaded; }));
+        CHECK(f.dirty(dropSector)); // the file still lacks the layer
     }
 }

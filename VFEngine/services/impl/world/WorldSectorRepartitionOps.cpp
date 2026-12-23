@@ -80,7 +80,7 @@ namespace services
 
         // Same reason MarkEntitySectorDirtyCommand and the Data Layers tab are edit-mode only:
         // play mode owns a transient entity population, and play->edit runs sectorManager.clear().
-        if (isPlayMode)
+        if (gameplaySession)
             return "Stop play mode before repartitioning.";
 
         if (currentWorldPath.empty())

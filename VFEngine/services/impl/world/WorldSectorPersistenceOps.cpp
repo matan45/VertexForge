@@ -490,7 +490,7 @@ namespace services
             return "The Default grid cannot be removed - terrain, ocean, navmesh and HLOD are bound to it.";
         if (gridIndex >= gridCount())
             return "No such grid.";
-        if (isPlayMode)
+        if (gameplaySession)
             return "Stop play mode before removing a grid.";
 
         // Refuse rather than silently orphan: the .vfsector files are the only copy of those

@@ -181,7 +181,7 @@ namespace services
             // Camera is always source[0]. The editor camera isn't an ECS entity - use the cached
             // viewport position.
             world::StreamingSource cameraSrc;
-            if (isPlayMode)
+            if (gameplaySession)
             {
                 // VK-1593: only the play camera has a look direction to offer. The editor
                 // viewport reaches us through CameraPositionUpdatedNotification, which carries
@@ -263,7 +263,7 @@ namespace services
             anyEditModeStreaming = anyEditModeStreaming || config.editModeStreaming;
         }
 
-        if (isPlayMode || anyEditModeStreaming)
+        if (gameplaySession || anyEditModeStreaming)
         {
             // Update resource load scheduler with current camera position for priority
             // re-computation. Deliberately still inside the gate: this re-prioritises every queued
@@ -904,7 +904,7 @@ namespace services
         selectedSectorCoord.reset();
         selectedSectorGrid = world::kMaxGrids;
 
-        if (isPlayMode)
+        if (gameplaySession)
             return;
 
         auto selected = ::events::EventDispatcher::instance().query(
@@ -1786,7 +1786,7 @@ namespace services
         // create-layer -> unload -> reload used to land here with the layer still resident and the
         // dirty flag cleared - after which Save World skipped the sector and the layer was never
         // written. Play mode still must never dirty: that would pin the sector against unload.
-        sector->dirty = unsavedLayers && !isPlayMode;
+        sector->dirty = unsavedLayers && !gameplaySession;
     }
 
     void WorldSectorServiceImpl::rescanEntityReferences()
@@ -1942,7 +1942,7 @@ namespace services
             // Save World skips the clean sector and silently drops the edit.
             // Play-mode motion must NOT dirty: dirty sectors are never auto-unloaded
             // by the streamer, so a wandering entity would pin its sector forever.
-            if (!isPlayMode)
+            if (!gameplaySession)
             {
                 if (auto* sector = manager.getSector(oldCoord))
                     sector->dirty = true;
@@ -1950,20 +1950,95 @@ namespace services
             return;
         }
 
-        manager.removeEntityFromSector(uuid, oldCoord);
-
-        // VK-1846: dirtying a sector whose file was never read would make Save World overwrite that
-        // file with only this entity. Load it first. Play never saves, so it keeps the direct path.
-        if (!gameplaySession)
+        // Play never saves, and must not dirty either sector, for the reason above (VK-1866: it
+        // dirtied both, which pinned them for the session).
+        if (gameplaySession)
         {
-            if (canReceiveEntity(manager.getSector(newCoord)))
-                assignToResidentSector(gridIndex, newCoord, uuid);
-            else
-                queueSectorAssignment(uuid);
+            moveSectorEntryKeepingDirty(manager, oldCoord, manager, newCoord, uuid);
             return;
         }
 
-        manager.assignEntityToSector(uuid, newPosition);
+        manager.removeEntityFromSector(uuid, oldCoord);
+
+        // VK-1846: dirtying a sector whose file was never read would make Save World overwrite that
+        // file with only this entity. Load it first.
+        if (canReceiveEntity(manager.getSector(newCoord)))
+            assignToResidentSector(gridIndex, newCoord, uuid);
+        else
+            queueSectorAssignment(uuid);
+    }
+
+    void WorldSectorServiceImpl::moveSectorEntryKeepingDirty(world::WorldSectorManager& fromManager,
+                                                              const world::SectorCoord& from,
+                                                              world::WorldSectorManager& toManager,
+                                                              const world::SectorCoord& to, uint64_t uuid)
+    {
+        const auto* fromBefore = fromManager.getSector(from);
+        const auto* toBefore = toManager.getSector(to);
+        const bool fromDirty = fromBefore && fromBefore->dirty;
+        const bool toDirty = toBefore && toBefore->dirty;
+
+        fromManager.removeEntityFromSector(uuid, from);
+        toManager.assignEntityToSector(uuid, to);
+
+        if (auto* sector = fromManager.getSector(from))
+            sector->dirty = fromDirty;
+        if (auto* sector = toManager.getSector(to))
+            sector->dirty = toDirty;
+    }
+
+    void WorldSectorServiceImpl::adoptLiveEntity(uint64_t uuid, uint8_t gridIndex,
+                                                 const world::SectorCoord& coord)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity entity = scene::EntityRegistry::findByUUID(uuid);
+        auto& manager = gridRuntime(gridIndex).manager;
+        auto* sector = manager.getSector(coord);
+        if (entity == entt::null || !sector)
+            return;
+
+        // Root children only, as in drainPendingSectorAssignments.
+        const auto* parent = registry.try_get<components::ParentComponent>(entity);
+        if (!parent || parent->parent != sceneGraph->GetRoot().getHandle())
+            return;
+
+        // An always-loaded one stays listed: reconcileAlwaysLoadedEntities strips it at Save World.
+        const auto assignment = resolveEntityAssignment(scene::Entity(entity));
+        if (!assignment.isSpatial())
+            return;
+
+        const uint8_t mappedGrid = findEntityGrid(uuid);
+        if (mappedGrid < gridCount())
+        {
+            // It stayed alive through an unload or Play entry and is still mapped.
+            const auto& mappedManager = gridRuntime(mappedGrid).manager;
+            const world::SectorCoord mappedCoord = mappedManager.getEntitySector(uuid);
+            if (mappedGrid == gridIndex && mappedCoord == coord)
+                return;
+
+            // It moved away while this sector was out of memory. Only the list entry goes:
+            // removeEntityFromSector would drop the mapping to its real sector too. The file is stale,
+            // but it is rewritten only when the sector that has the entity now can be saved.
+            std::erase(sector->entityUUIDs, uuid);
+            if (!gameplaySession && canReceiveEntity(mappedManager.getSector(mappedCoord)))
+                sector->dirty = true;
+            return;
+        }
+
+        const bool staysHere = assignment.gridIndex == gridIndex && assignment.coord == coord;
+        if (staysHere || gameplaySession)
+        {
+            moveSectorEntryKeepingDirty(manager, coord, gridRuntime(assignment.gridIndex).manager,
+                                        assignment.coord, uuid);
+            return;
+        }
+
+        // Moved in the editor before its sector loaded: migrate it as onTransformChanged does.
+        manager.removeEntityFromSector(uuid, coord);
+        if (canReceiveEntity(gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord)))
+            assignToResidentSector(assignment.gridIndex, assignment.coord, uuid);
+        else
+            queueSectorAssignment(uuid);
     }
 
     void WorldSectorServiceImpl::queueSectorAssignment(const EntityHandle& entity)
@@ -2022,8 +2097,8 @@ namespace services
     {
         auto& runtime = gridRuntime(gridIndex);
 
-        // Remove first: a sector that loaded while the entity was already alive lists its UUID
-        // without mapping it, and assignEntityToSector pushes unconditionally.
+        // Remove first: a loading sector lists every UUID of its file before it maps them, and
+        // assignEntityToSector pushes unconditionally.
         runtime.manager.removeEntityFromSector(uuid, coord);
         runtime.manager.assignEntityToSector(uuid, coord);
         unsavedSectorEntities.insert(uuid);
@@ -2139,8 +2214,8 @@ namespace services
         }
         const bool wasUnsaved = unsavedSectorEntities.erase(uuid) > 0;
 
-        // By entityUUIDs rather than the entity -> sector map: entities that were alive before their
-        // sector loaded are listed but not mapped.
+        // By entityUUIDs rather than the entity -> sector map: a sector that is still loading, and one
+        // that holds an always-loaded entity, list UUIDs that are not mapped.
         bool removed = false;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
@@ -2204,7 +2279,7 @@ namespace services
         // onTransformChanged above - a dirty sector is never auto-unloaded, so migrating during
         // play would pin sectors for the rest of the session. The play->edit restore re-buckets
         // every root child through the same gate, so a flip attempted in play is honoured on stop.
-        if (isPlayMode)
+        if (gameplaySession)
             return;
 
         // VK-1599: a policy edit can change the entity's GRID as well as its spatially-loaded

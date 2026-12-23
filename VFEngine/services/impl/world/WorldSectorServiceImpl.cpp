@@ -100,13 +100,27 @@ namespace services
             //
             // The !spatiallyLoaded early-return above deliberately runs BEFORE this, leaving those
             // UUIDs in the parse-time list for reconcileAlwaysLoadedEntities to strip and count.
-            manager.removeEntityFromSector(uuid, coord);
-            manager.assignEntityToSector(uuid, assignPos);
-            // Entity was loaded from file — don't mark sector as needing save. (Both calls above
-            // set dirty; if assignPos resolved to a DIFFERENT sector the entity genuinely moved,
-            // and that sector stays dirty on purpose.)
-            auto* sector = manager.getSector(coord);
-            if (sector) sector->dirty = false;
+            //
+            // Entity was loaded from file, so nothing needs a save and the dirty flags stay as they
+            // were. VK-1866: kept, not cleared - an unsaved data layer, or a live entity that left
+            // this sector during the same load, may have set this sector's flag.
+            const world::SectorCoord target = manager.worldPositionToSectorCoord(assignPos);
+            moveSectorEntryKeepingDirty(manager, coord, manager, target, uuid);
+
+            // If assignPos resolved to a DIFFERENT sector the entity genuinely moved, and that sector
+            // is dirty on purpose. Not in gameplay: a dirty sector is never auto-unloaded.
+            if (target != coord && !gameplaySession)
+            {
+                if (auto* sector = manager.getSector(target))
+                    sector->dirty = true;
+            }
+        });
+
+        // VK-1866: the loader skips a root that is already alive, but the sector lists it by now.
+        entityLoader.setOnEntityAlreadyAlive([this](uint64_t uuid, uint8_t gridIndex,
+                                                    const world::SectorCoord& coord)
+        {
+            adoptLiveEntity(uuid, gridIndex, coord);
         });
 
         entityLoader.setOnEntityUnloaded([this](uint64_t uuid, uint8_t gridIndex,
@@ -676,8 +690,9 @@ namespace services
         // lastStreamingOrigin is only written on frames the streaming gate was open. With the gate
         // shut (edit mode without editModeStreaming) the streamer never ran, so fall back to the
         // editor viewport camera - the same position the Sector Grid tab centres on.
-        const glm::vec3 origin = (isPlayMode || config.editModeStreaming) ? lastStreamingOrigin
-                                                                          : cachedCameraPos;
+        const glm::vec3 origin = (gameplaySession || config.editModeStreaming)
+                                     ? lastStreamingOrigin
+                                     : cachedCameraPos;
 
         snapshot.valid = true;
         // Clamp into the addressable sector window before the loop below adds +/- radius to it:
@@ -1075,7 +1090,7 @@ namespace services
                 // EditorModeChangedNotification handler below), which destroys every WorldSector
                 // and every dataLayers map with it - so a play-mode write is lost at Stop, not
                 // merely unsaved. The editor blocks layer editing in play mode for that reason.
-                if (!isPlayMode)
+                if (!gameplaySession)
                     sector->dirty = true;
                 return true;
             });
@@ -1090,7 +1105,7 @@ namespace services
 
                 if (sector->dataLayers.erase(cmd.layerName) == 0)
                     return false;
-                if (!isPlayMode)
+                if (!gameplaySession)
                     sector->dirty = true;
                 return true;
             });
@@ -1252,7 +1267,7 @@ namespace services
             [this](const ::events::world::MarkEntitySectorDirtyCommand& cmd)
             {
                 // Edit-mode only: play-mode dirty sectors are pinned (never auto-unloaded)
-                if (!worldMode || isPlayMode) return;
+                if (!worldMode || gameplaySession) return;
                 // VK-1599: the entity lives on exactly one grid; resolve it rather than assuming
                 // the primary, or an edit to a clutter-grid entity would silently not be saved.
                 const uint8_t gridIndex = findEntityGrid(cmd.entityUUID);
@@ -1418,15 +1433,14 @@ namespace services
             [this](const ::events::editor::EditorModeChangedNotification& notif)
             {
                 // VK-1846: before the worldMode gate - the Runtime announces Play while its scene,
-                // and so its world, is still loading.
+                // and so its world, is still loading. VK-1865: it is the service's only play flag, so
+                // a world that opens after this streams as Play, and a Stop with no world open ends it.
                 gameplaySession = (notif.currentMode == services::EditorMode::Play);
 
                 if (!worldMode) return;
 
                 if (notif.currentMode == services::EditorMode::Play)
                 {
-                    isPlayMode = true;
-
                     // VK-1846: entities still waiting for a sector are queued again after Stop.
                     stashPendingSectorAssignments();
 
@@ -1472,7 +1486,7 @@ namespace services
                             // VK-1846: the file lacks this sector's unsaved edits, so destroying its
                             // entities would make a prefab dropped since the last Save World vanish
                             // from Play. They stay alive; when the sector streams in, the loader
-                            // skips every root that already exists.
+                            // skips every root that already exists (adoptLiveEntity, VK-1866).
                             if (sector.dirty || sector.filePath.empty())
                                 return;
 
@@ -1523,7 +1537,6 @@ namespace services
                 }
                 else if (notif.currentMode == services::EditorMode::Edit)
                 {
-                    isPlayMode = false;
                     playRestorePending = true; // VK-1846: the snapshot restore reloads the world
                     physicsSnapshots.clear();
                     animationSnapshots.clear();
@@ -1791,7 +1804,8 @@ namespace services
                     // clear and the entity-delete auto-unregister are worldMode-gated, so any
                     // source still registered here becomes permanently unreachable and would
                     // pin sectors in the next world. This is also the only cleanup path a
-                    // shipped Runtime has - it never publishes EditorModeChangedNotification.
+                    // shipped Runtime has while it plays: it announces Play once, before its first
+                    // world opens, and Edit only at shutdown.
                     clearStreamingSources();
 
                     worldMode = false;
@@ -2003,7 +2017,7 @@ namespace services
         // re-bakes never compete with loads. This path is still SYNCHRONOUS on the main thread:
         // it is a single stale cell, not a whole-world bake, and running it through the async
         // baker would fight the explicit Generate All the user may have started.
-        if (hlodRegenQueue.empty() || isPlayMode || !worldDefinition.hlodConfig.enabled)
+        if (hlodRegenQueue.empty() || gameplaySession || !worldDefinition.hlodConfig.enabled)
             return;
 
         // VK-1599: "streaming is idle" means EVERY grid. A re-bake reads the primary grid's sector

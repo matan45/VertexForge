@@ -93,6 +93,11 @@ namespace world_test
                 [](const ls::UnregisterSectorLightsCommand&) {});
             d.registerQueryHandler<events::physics::HasRigidBodyQuery>(
                 [](const events::physics::HasRigidBodyQuery&) { return false; });
+            // VK-1865: Play streams around the primary camera; without one, around the last published
+            // camera position (the origin until a test publishes one).
+            d.registerQueryHandler<events::scene::GetPrimaryCameraQuery>(
+                [](const events::scene::GetPrimaryCameraQuery&) -> std::optional<services::EntityHandle>
+                { return std::nullopt; });
             d.registerQueryHandler<events::project::GetCurrentProjectQuery>(
                 [this](const events::project::GetCurrentProjectQuery&) -> std::optional<config::ProjectConfig>
                 {
@@ -264,6 +269,19 @@ namespace world_test
                 uuids.push_back(entity.at("uuid").get<uint64_t>());
             std::sort(uuids.begin(), uuids.end());
             return uuids;
+        }
+
+        world::SectorState stateOf(const world::SectorCoord& coord)
+        {
+            const auto* sector = worldService.getSectorManager().getSector(coord);
+            REQUIRE(sector != nullptr);
+            return sector->state;
+        }
+
+        bool dirty(const world::SectorCoord& coord)
+        {
+            const auto* sector = worldService.getSectorManager().getSector(coord);
+            return sector && sector->dirty;
         }
 
         // Opens the saved world as an editor restart does: no streamed entity is alive.

@@ -256,7 +256,6 @@ namespace services
         // the main thread. Every use is a plain load or store, so the implicit conversions
         // keep the call sites unchanged.
         std::atomic<bool> worldMode = false;
-        bool isPlayMode = false;
 
         // ---- VK-1846: deferred sector assignment ----
         //
@@ -281,8 +280,8 @@ namespace services
         // Assigned since the last Save World. Stop reloads the .vfworld from disk, which knows
         // nothing about them, so loadWorld queues them again.
         std::unordered_set<uint64_t> unsavedSectorEntities;
-        // True in Play and in the Runtime: a gameplay spawn belongs to no file. Unlike isPlayMode it
-        // is also set when Play is announced before a world is open.
+        // True in Play and in the Runtime: a gameplay spawn belongs to no file. Set and cleared with
+        // or without an open world: the Runtime announces Play before its world opens (VK-1865).
         std::atomic<bool> gameplaySession = false;
         // Set on Stop, consumed by the loadWorld the snapshot restore ends in.
         bool playRestorePending = false;
@@ -634,6 +633,15 @@ namespace services
         void drainPendingSectorAssignments();
         // Edit mode. Precondition: canReceiveEntity. Lists the entity in the sector exactly once.
         void assignToResidentSector(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
+        // VK-1866: a root the loader skipped because it is already alive. The sector's load listed it;
+        // this maps it too, by its LIVE position, so its moves are saved and migrate it.
+        void adoptLiveEntity(uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& coord);
+        // VK-1866: moves an entity's entry (from and to may be the same sector) and restores both dirty
+        // flags, which the manager always sets.
+        static void moveSectorEntryKeepingDirty(world::WorldSectorManager& fromManager,
+                                                const world::SectorCoord& from,
+                                                world::WorldSectorManager& toManager,
+                                                const world::SectorCoord& to, uint64_t uuid);
         // Moves the queue into unsavedSectorEntities, so it survives a Play session.
         void stashPendingSectorAssignments();
         void clearPendingSectorAssignments();
