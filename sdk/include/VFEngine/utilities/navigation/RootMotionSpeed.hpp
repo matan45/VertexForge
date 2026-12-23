@@ -13,8 +13,8 @@ namespace navigation
     // Converts a root-motion clip's per-frame planar travel distance into the detour
     // crowd maxSpeed to use this frame.
     //
-    // Why smoothing + a floor: a looping clip emits a zero root-motion delta on the
-    // first frame and on every loop wrap (AnimatorStateMachine::updateRootMotionDelta).
+    // Why smoothing + a floor: a clip's root may stand still for a frame (a planted foot, a held
+    // key), and a frame without an animation step publishes zero.
     // A naive distance/dt would read that single zero frame as a full stop and could
     // trip the agent's stuck-timer. The EMA absorbs the one-frame zero as a small dip,
     // and the floor guarantees a moving agent never drops to a stall speed mid-stride.

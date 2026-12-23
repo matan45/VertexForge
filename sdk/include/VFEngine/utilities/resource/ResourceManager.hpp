@@ -99,6 +99,10 @@ namespace resource {
 		// loadAnimator to read the new file. The cache is per binary: only the calling
 		// module's entry is dropped (RuntimeAnimatorSystem calls it inside Animation.dll).
 		static void invalidateAnimatorCache(const asset::AssetRef& ref);
+		// VK-1867: a reimport rewrites the .vfMesh / .vfAnim under its old GUID. Per binary too, and data
+		// already handed out stays alive with its owners.
+		static void invalidateMeshCache(const asset::AssetRef& ref);
+		static void invalidateAnimationCache(const asset::AssetRef& ref);
 
 		static void init();
 		static void cleanUp();

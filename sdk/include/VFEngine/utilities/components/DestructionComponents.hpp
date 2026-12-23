@@ -65,6 +65,7 @@ namespace components
         float fadeProgress = 0.0f;
         float distanceToCamera = 0.0f;
         uint32_t spawnFrame = 0;
+        glm::vec3 spawnScale{1.0f}; // VK-1873: the fade shrinks from this scale
 
         asset::AssetRef collisionAudioRef;
     };

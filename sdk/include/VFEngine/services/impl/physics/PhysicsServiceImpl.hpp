@@ -3,6 +3,8 @@
 #include "../../interfaces/physics/IPhysicsService.hpp"
 #include "../../providers/physics/IPhysicsProvider.hpp"
 #include "../../events/EventTypes.hpp"
+#include <cstdint>
+#include <string>
 
 namespace services {
 
@@ -69,6 +71,8 @@ namespace services {
             float radius, const glm::quat& rotation, uint16_t layerMask = 0xFFFF) override;
 
     private:
+        uint32_t rebuildBodiesUsingMesh(const std::string& meshPath, int32_t submeshIndex); // VK-1867
+
         IPhysicsProvider* physicsProvider;
         ::events::SubscriptionToken entityDeletedToken;
     };

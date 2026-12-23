@@ -61,6 +61,7 @@ namespace services
         std::vector<FragmentSpawnRequest> buildSpawnRequests(
             const components::DestructibleComponent& destructible,
             const components::TransformComponent& transform,
+            const glm::mat4& sourceWorld,
             const MaterialData& sourceMaterial,
             EntityHandle entity,
             const glm::vec3& fragmentDir, float force);

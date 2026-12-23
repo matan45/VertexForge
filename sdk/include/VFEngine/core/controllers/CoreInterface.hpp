@@ -5,6 +5,7 @@
 
 namespace core {
 	class MainLoop;
+	struct BlitSource;
 }
 
 namespace window {
@@ -53,7 +54,7 @@ namespace controllers {
 		void applyDisplaySettings(types::PresentMode presentMode, types::MsaaSamples msaa);
 
 		// Set blit source provider for runtime (offscreen -> swapchain blit)
-		void setBlitSourceProvider(std::function<void*(uint32_t)> provider);
+		void setBlitSourceProvider(std::function<core::BlitSource(uint32_t)> provider);
 
 		// Set callback to run on the render thread before swapchain present
 		void setPreRenderCallback(std::function<void()> callback);

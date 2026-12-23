@@ -27,6 +27,8 @@ namespace world
     using EntityUnloadedCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord)>;
     using EntityPostLoadCallback = std::function<void(uint64_t uuid, const std::string& meshPath, const std::string& animatorPath)>;
     using EntityPreDestroyCallback = std::function<void(uint64_t entityHandleId)>;
+    // VK-1866: a queued root was skipped because an entity with its UUID is already alive.
+    using EntityAlreadyAliveCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord)>;
 
     // Aggregate sector-entity load progress, for loading-screen / streaming UI.
     // Counts are cumulative load items: queued counts every entity ever queued via
@@ -80,6 +82,7 @@ namespace world
         EntityUnloadedCallback onEntityUnloaded;
         EntityPostLoadCallback onEntityPostLoad;
         EntityPreDestroyCallback onEntityPreDestroy;
+        EntityAlreadyAliveCallback onEntityAlreadyAlive;
     public:
         SectorEntityLoader() = default;
 
@@ -94,6 +97,7 @@ namespace world
         void setOnEntityUnloaded(EntityUnloadedCallback callback) { onEntityUnloaded = std::move(callback); }
         void setOnEntityPostLoad(EntityPostLoadCallback callback) { onEntityPostLoad = std::move(callback); }
         void setOnEntityPreDestroy(EntityPreDestroyCallback callback) { onEntityPreDestroy = std::move(callback); }
+        void setOnEntityAlreadyAlive(EntityAlreadyAliveCallback callback) { onEntityAlreadyAlive = std::move(callback); }
 
         void flush(scene::SceneGraphSystem& sceneGraph) { update(sceneGraph, std::numeric_limits<int>::max()); }
 

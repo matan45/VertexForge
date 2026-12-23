@@ -87,8 +87,9 @@ namespace plugin {
         // Returns the global EventDispatcher singleton.
         virtual events::EventDispatcher& getEventDispatcher() = 0;
 
-        // Track a subscription for automatic cleanup when the plugin is unloaded.
-        // Returns the same token passed in.
+        // Track an EventDispatcher subscription (getEventDispatcher().subscribe<T>) for automatic
+        // cleanup when the plugin is unloaded. Returns the same token passed in.
+        // Not for subscribeEvent tokens: those are already tracked, and are ignored here (VK-1855).
         virtual events::SubscriptionToken managedSubscribe(events::SubscriptionToken token) = 0;
 
         // === Editor Window Registration ===

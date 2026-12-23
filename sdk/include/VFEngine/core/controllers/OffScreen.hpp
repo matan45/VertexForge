@@ -17,6 +17,7 @@
 #include "terrain/TerrainHydraulicErosion.hpp"
 #include "postprocess/PostProcessTypes.hpp"
 #include "postprocess/WeatherPostProcessState.hpp"
+#include "../../graphics/core/BlitSource.hpp"
 #include "../../graphics/render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "../../graphics/render/lighting/LightStreamManager.hpp"
@@ -68,8 +69,12 @@ namespace controllers
         void* render();
         void* render(const std::function<void()>& preRenderCallback);
 
-        // Get the offscreen color image for runtime blit (returns VkImage as void*)
-        void* getColorImage(uint32_t imageIndex) const;
+        // VK-1673: the image render() presents for a swapchain image, and its size (runtime blit)
+        core::BlitSource getPresentImage(uint32_t imageIndex) const;
+
+        // VK-1673: plugin draws queued for a frame that was never rendered (minimized window, hidden
+        // viewport). Main thread, at the top of the frame callback, while the render thread is idle.
+        void dropUnrenderedCustomDraws();
 
         // VK-1651: CPU readback of the final viewport image (thread-safe)
         uint64_t requestViewportReadback(uint32_t settleFrames);
@@ -83,6 +88,7 @@ namespace controllers
         std::string meshLoad(std::string_view meshPath);
         void meshUnload(const std::string& meshId);
         void meshRelease(const std::string& meshPath);
+        void meshReload(const std::string& meshPath);
         void textureRelease(const std::string& texturePath);
         void materialRelease(const std::string& materialPath);
         void meshUpdateCamera(CameraId cameraId, const glm::mat4& view, const glm::mat4& projection,

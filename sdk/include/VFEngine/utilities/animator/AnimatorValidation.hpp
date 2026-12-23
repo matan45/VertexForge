@@ -17,7 +17,8 @@
 // The rules mirror the runtime: graph.parameters of every state-machine layer are merged into
 // one shared map (AnimationLayerStack::initializeSharedParameters), the 1D blend tree sorts its
 // entries itself (BlendTreeEvaluator::compute1DWeights) and reads float parameters, exit time
-// compares fmod(time / duration, 1) (AnimatorStateMachine::checkTransitionConditions).
+// compares the normalized time, which reaches 1 only when a non-looping state holds its end
+// (AnimatorStateMachine::checkTransitionConditions).
 // Header-only.
 namespace animator
 {
@@ -278,11 +279,11 @@ namespace animator
                                  transition.id);
                     }
                     const AnimatorState* source = graph.findStateById(transition.sourceStateId);
-                    if (source != nullptr && !source->loop && transition.exitTime >= 1.0f)
+                    if (source != nullptr && !source->loop && transition.exitTime > 1.0f)
                     {
                         addIssue(issues, GraphIssue::Level::Warning,
-                                 label + " never fires: exitTime >= 1 on a non-looping state (normalized time "
-                                         "stays below 1); use e.g. 0.95",
+                                 label + " never fires: exitTime > 1 on a non-looping state (normalized time "
+                                         "stops at 1); use 1 or less",
                                  layer, 0, transition.id);
                     }
                 }

@@ -20,6 +20,10 @@ namespace destruction
 
         static resource::MeshesData toMeshesData(const FractureResult& result);
 
+        // VK-1868: whether a fragment can be written as a submesh. Cells that fail are dropped before the
+        // connectivity, names, hulls and metadata are built, so all of them count the same fragments.
+        static bool hasUsableGeometry(const resource::MeshData& mesh);
+
     private:
         static std::vector<glm::vec3> generateSeeds(
             const glm::vec3& bboxMin,

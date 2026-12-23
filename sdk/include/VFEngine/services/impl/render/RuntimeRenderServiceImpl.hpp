@@ -4,6 +4,7 @@
 #include "../../events/project/SceneEvents.hpp"
 #include "../../providers/render/IOffScreenProvider.hpp"
 #include "../../providers/render/IPostProcessProvider.hpp"
+#include "PreparedFrameGate.hpp"
 #include <functional>
 
 namespace services {
@@ -17,6 +18,10 @@ namespace services {
         uint32_t viewportHeight = 0;
         uint64_t frameCounter = 0;
         std::function<void()> preOffscreenRenderCallback;
+        // VK-1673: opened by prepareViewport (main thread), taken by renderPreparedViewport (render thread).
+        // The frame handoff orders the two, like lastViewportHandle.
+        PreparedFrameGate preparedFrame;
+        ViewportTextureHandle lastViewportHandle;
 
         events::SubscriptionToken meshDataChangedToken;
         events::SubscriptionToken projectLoadedToken;
@@ -29,7 +34,14 @@ namespace services {
 
         void registerEventHandlers() override;
         
+        // The last rendered viewport. Never prepares or renders anything (VK-1673).
         ViewportTextureHandle getViewportTexture() override;
+
+        // VK-1673: main thread, once per frame, before the render handoff: this frame's CPU-side scene data.
+        void prepareViewport();
+        // VK-1673: render thread (RenderManager's preRenderCallback), after the swapchain image was acquired, so
+        // the scene is rendered into the images of the index that is presented. Renders a prepared frame once.
+        void renderPreparedViewport();
         void resizeViewport(uint32_t width, uint32_t height) override;
         void getViewportSize(uint32_t& width, uint32_t& height) const override;
         
