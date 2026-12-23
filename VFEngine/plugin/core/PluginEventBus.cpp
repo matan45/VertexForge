@@ -1,4 +1,6 @@
+#include "print/Log.hpp"
 #include "PluginEventBus.hpp"
+#include <exception>
 
 namespace plugin
 {
@@ -48,7 +50,16 @@ namespace plugin
 
         for (const auto& sub : handlers)
         {
-            sub.handler(data);
+            // VK-1855: like EventDispatcher::publish, one plugin's exception must not reach the publisher or stop
+            // the other subscribers.
+            try
+            {
+                sub.handler(data);
+            }
+            catch (const std::exception& e)
+            {
+                vfLogError("[PluginEventBus] A handler of '{}' threw: {}", eventName, e.what());
+            }
         }
     }
 }

@@ -91,6 +91,12 @@ namespace plugin {
     //      AnimationLODConfigResult, SetAnimationLODConfigCommand) and IAnimatorProvider::BudgetStats /
     //      LODConfig lose their streaming-init fields. A removal is as breaking as an append. No in-tree
     //      plugin uses them, but every plugin rebuilds.
-    constexpr uint32_t VF_PLUGIN_API_VERSION = 27;
+    // v28: VK-1873 components::FragmentComponent gains `spawnScale` (SDK-exported and reachable through
+    //      PluginContext::getRegistry(), so a plugin built against v27 would lay it out at the wrong size).
+    //      VK-1881 services::IPhysicsProvider loses its unused ragdoll and kinematic virtuals, which shifts
+    //      its later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
+    // VK-1855 (no bump): PluginContext::managedSubscribe keeps its signature; it now ignores subscribeEvent
+    //      tokens, whose ids have the top bit set.
+    constexpr uint32_t VF_PLUGIN_API_VERSION = 28;
 
 }

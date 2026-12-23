@@ -77,7 +77,7 @@ public:
 
         // VK-1449 open-routing: double-clicking a GAS asset publishes
         // "vf.asset.open"; route the gas.* type ids to the matching window.
-        ctx->managedSubscribe(ctx->subscribeEvent("vf.asset.open",
+        ctx->subscribeEvent("vf.asset.open",
             [this](const nlohmann::json& data)
             {
                 const std::string typeId = data.value("typeId", std::string());
@@ -86,7 +86,7 @@ public:
                 else if (typeId == "gas.effect" && effectWindow) effectWindow->open(path);
                 else if (typeId == "gas.cue" && cueWindow) cueWindow->open(path);
                 else if (typeId == "gas.tags" && tagWindow) tagWindow->open(path);
-            }));
+            });
 
         ctx->logInfo("GameplayAbilitySystem initialized (GAS_* components + .vfAbility/.vfGameplayEffect/"
                      ".vfGameplayCue/.vfGameplayTags + _gas_* natives + editor windows)");
@@ -425,11 +425,11 @@ private:
         for (const char* ev : kEvents)
         {
             const std::string name = ev;
-            ctx->managedSubscribe(ctx->subscribeEvent(ev,
+            ctx->subscribeEvent(ev,
                 [this, name](const nlohmann::json& data)
                 {
                     if (debuggerWindow) debuggerWindow->record(name, data);
-                }));
+                });
         }
     }
 

@@ -1331,6 +1331,7 @@ project "Tests"
       "Animation", "ECSRegistry", "AssetDB", "Threading", "Mcp", "Services", "Import",
       "Graphics", "Window", "VFX", "imgui", "ispc_texcomp", "GLFW", "GameExport",
       "ProceduralGen",                      -- heightmap preset table (VK-1653)
+      "Plugin",                             -- PluginEventBus (VK-1855)
       "spdLog", "meshoptimizer", "lz4", "recast",
       "shaderc_shared.lib",
       "ws2_32"                              -- MCP loopback HTTP server (Mcp)

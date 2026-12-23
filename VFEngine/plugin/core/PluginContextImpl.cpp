@@ -66,6 +66,13 @@ namespace plugin {
 
     events::SubscriptionToken PluginContextImpl::managedSubscribe(events::SubscriptionToken token)
     {
+        // VK-1855: cleanupAll gives these tokens to the EventDispatcher; subscribeEvent tracks its own.
+        if (PluginEventBus::isBusToken(token)) {
+            vfLogWarning("[Plugin:{}] managedSubscribe ignored a subscribeEvent token - it is already cleaned up "
+                         "automatically", pluginName);
+            return token;
+        }
+
         managedSubscriptions.push_back(token);
         return token;
     }
