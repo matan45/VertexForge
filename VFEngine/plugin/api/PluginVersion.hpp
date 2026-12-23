@@ -93,7 +93,8 @@ namespace plugin {
     //      plugin uses them, but every plugin rebuilds.
     // v28: VK-1873 components::FragmentComponent gains `spawnScale` (SDK-exported and reachable through
     //      PluginContext::getRegistry(), so a plugin built against v27 would lay it out at the wrong size).
-    //      VK-1881 services::IPhysicsProvider loses its unused ragdoll and kinematic virtuals, which shifts
+    //      VK-1881 services::IPhysicsProvider loses its unused ragdoll and kinematic virtuals, and
+    //      createPhysicsAnimation its position and rotation parameters, which shifts
     //      its later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
     // VK-1855 (no bump): PluginContext::managedSubscribe keeps its signature; it now ignores subscribeEvent
     //      tokens, whose ids have the top bit set.
