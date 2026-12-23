@@ -6,6 +6,7 @@
 #include <glm/glm.hpp>
 #include <entt/entt.hpp>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -60,6 +61,10 @@ namespace render::gpudriven
         // full scene reload. Reuses the eviction path, so it also handles multi-submesh objects.
         void requeueActiveObjects();
 
+        // VK-1867: the same for the objects drawing one mesh. Their slots hold offsets into geometry that has
+        // just been freed; back in the queue, they wait until the mesh has streamed in again.
+        void requeueObjectsUsingMesh(const std::string& meshPath, entt::registry& registry);
+
         const ObjectStreamingStats& getStats() const { return stats; }
         const ObjectStreamConfig& getConfig() const { return config; }
         void setConfig(const ObjectStreamConfig& cfg) { config = cfg; }
@@ -74,6 +79,7 @@ namespace render::gpudriven
 
         uint64_t currentFrame = 0;
 
+        void requeue(uint64_t uuid, ObjectStreamEntry& entry);
         void updatePriorities(const glm::vec3& cameraPosition);
         void processEvictions();
         void processUploads(const ObjectResolvers& resolvers, entt::registry& registry);

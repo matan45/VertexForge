@@ -3,6 +3,7 @@
 #include "../animation/AnimationLayerStack.hpp"
 #include "../animation/AnimatorStateMachine.hpp"
 #include "../../services/events/project/ResourceEvents.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../services/events/scene/ComponentMediaEvents.hpp"
 #include "../../services/events/editor/EditorModeEvents.hpp"
 #include "../../services/events/physics/SocketEvents.hpp"
@@ -54,6 +55,15 @@ namespace controllers
             [](const events::ik::IKChainDataSavedNotification& notification)
             {
                 animation::RuntimeAnimatorSystem::instance().requestMeshReload(notification.meshPath);
+            }));
+        // VK-1870: a mesh or clip was imported again under its old path.
+        forwarders.emplace_back(dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Mesh)
+                    animation::RuntimeAnimatorSystem::instance().requestMeshReload(notification.path);
+                else if (notification.type == resource::AssetType::Animation)
+                    animation::RuntimeAnimatorSystem::instance().requestClipReload(notification.path);
             }));
         forwarders.emplace_back(dispatcher.subscribe<events::scene::MeshDataChangedNotification>(
             [](const events::scene::MeshDataChangedNotification&)

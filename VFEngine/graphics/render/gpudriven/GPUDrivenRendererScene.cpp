@@ -445,6 +445,10 @@ namespace render::gpudriven
         if (meshStreamManager)
         {
             meshStreamManager->unrequestMesh(meshPath);
+
+            // VK-1867: World-mode object slots point into the freed geometry (an in-memory mesh keeps its own).
+            if (objectStreamManager && !meshStreamManager->isInMemoryMesh(meshPath))
+                objectStreamManager->requeueObjectsUsingMesh(meshPath, scene::EntityRegistry::getRegistry());
         }
     }
 

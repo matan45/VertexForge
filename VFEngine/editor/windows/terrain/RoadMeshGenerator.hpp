@@ -88,11 +88,9 @@ namespace windows
         events::SubscriptionToken deletedToken;
         bool subscribed = false;
 
-        // Regenerating a road writes a NEW file rather than overwriting: ResourceManager caches
-        // meshes by GUID and has no invalidateMeshCache (ResourceManager.hpp:39,89-92 — there are
-        // material and terrain-material invalidators but no mesh one), and MeshStreamHandle holds
-        // the file open (MeshStreamHandle.hpp:70). Overwriting in place would show stale geometry
-        // at best and tear a live stream at worst.
+        // Regenerating a road writes a NEW file rather than overwriting: MeshStreamHandle holds the
+        // file open, so overwriting in place could tear a live stream. Only an import's in-place
+        // rewrite is announced to the caches and the renderer (AssetReloadedNotification, VK-1867).
         std::unordered_map<uint64_t, uint32_t> revisionBySpline;
     };
 }

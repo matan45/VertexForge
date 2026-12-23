@@ -62,6 +62,15 @@ namespace core
                     vfLogInfo("PhysicsAdapter: Evicted cached physics shapes for '{}'", notification.path);
                 }
             });
+
+        // VK-1867: AssetLifecycleServiceImpl sends RebuildBodiesUsingMeshCommand after this notification, so the
+        // rebuilt bodies get shapes made from the new file.
+        assetReloadToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Mesh)
+                    physics::PhysicsShapeFactory::evictFromCache(notification.path);
+            });
     }
 
     PhysicsAdapter::~PhysicsAdapter()
@@ -69,6 +78,10 @@ namespace core
         if (assetReleaseToken.isValid())
         {
             events::EventDispatcher::instance().unsubscribe(assetReleaseToken);
+        }
+        if (assetReloadToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
         }
         cleanUp();
     }

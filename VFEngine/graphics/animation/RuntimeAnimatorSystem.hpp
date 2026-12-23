@@ -89,6 +89,7 @@ namespace animation
         {
             std::vector<std::string> animatorPaths;
             std::vector<std::string> meshPaths;
+            std::vector<std::string> clipPaths;
             bool modeTransition = false;
         };
         PendingRequests pendingRequests;
@@ -155,7 +156,9 @@ namespace animation
         // Thread-safe requests (any thread), applied on the main thread at the next
         // syncWithRegistry()/updateEditModePreview(). VK-1656.
         void requestAnimatorReload(std::string path); // absolute .vfAnimator path that was saved
-        void requestMeshReload(std::string path);     // absolute .vfMesh path whose sockets/IK chains were saved
+        // Absolute .vfMesh path whose sockets/IK chains were saved, or that was imported again (VK-1870).
+        void requestMeshReload(std::string path);
+        void requestClipReload(std::string path);     // absolute .vfAnim path that was imported again (VK-1870)
         void requestModeTransition();                 // Play <-> Edit: ends every edit preview
         void markEditPreviewDirty();
 
@@ -285,11 +288,19 @@ namespace animation
         // Destroys the entity's animator when its sources changed, then (re)initializes it.
         void syncEntityAnimator(entt::entity entity, const components::MeshComponent& meshComp);
 
-        // Applies the queued requests (main thread). Animators are destroyed before the cache
-        // entries they point into are dropped; the next sync re-initializes them from disk.
+        // Applies the queued requests (main thread). Animators are destroyed before the cached data they point into
+        // is freed. After a saved .vfAnimator the next sync re-initializes them with default parameters; after a mesh
+        // or clip reload they are rebuilt here and keep their playback state (VK-1870).
         void applyPendingRequests();
         void reloadAnimator(const std::string& path);
-        void reloadMeshes(const std::vector<std::string>& meshPaths);
+        // VK-1870: these two destroy every animator (any of them may point into the dropped data, a retarget source
+        // or a blend-tree clip included) when a path was cached at all, and add them to `released`.
+        void reloadMeshes(const std::vector<std::string>& meshPaths, std::vector<entt::entity>& released);
+        void reloadClips(const std::vector<std::string>& clipPaths, std::vector<entt::entity>& released);
+        // Ends every edit preview and destroys every animator, keeping its playback state in pendingRestores.
+        void releaseAnimators(std::vector<entt::entity>& released);
+        // Builds them again from the current files, continues their playback state and poses them.
+        void rebuildAnimators(const std::vector<entt::entity>& released);
 
         void pruneEditPreviews();
         void releasePreviewPose(entt::entity entity);

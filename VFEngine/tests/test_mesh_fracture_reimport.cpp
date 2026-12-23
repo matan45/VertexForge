@@ -5,6 +5,7 @@
 #include <types/LegacyFractureSettings.hpp>
 #include <asset/AssetMetadataSerializer.hpp>
 #include <config/Config.hpp>
+#include <destruction/VoronoiFracture.hpp>
 #include <resource/AssetTypes.hpp>
 
 #include <algorithm>
@@ -134,6 +135,9 @@ TEST_SUITE("MeshFractureReimport")
         const auto& pieces = before->fractureData->fragments;
         REQUIRE(pieces.size() >= 2);
         const uint32_t submeshes = meshCount(project.fractured());
+        // VK-1868: the header counted fragments that were then skipped.
+        CHECK(submeshes == pieces.size());
+        CHECK(submeshes == before->fractureData->fragmentCount);
 
         const Options recorded = project.recorded();
         CHECK(std::get<bool>(recorded.at("generateFractureData")));
@@ -159,6 +163,23 @@ TEST_SUITE("MeshFractureReimport")
             CHECK(after->fractureData->fragments[i].centerOfMass.y == doctest::Approx(pieces[i].centerOfMass.y));
             CHECK(after->fractureData->fragments[i].centerOfMass.z == doctest::Approx(pieces[i].centerOfMass.z));
         }
+    }
+
+    TEST_CASE("VK-1868: a fragment needs three vertices and three indices")
+    {
+        resource::MeshData mesh;
+        CHECK_FALSE(destruction::VoronoiFracture::hasUsableGeometry(mesh));
+
+        mesh.lodLevels.resize(1);
+        mesh.lodLevels[0].indices = {0, 1, 0};
+        mesh.lodLevels[0].vertices.resize(2); // passed the old filter, and was then skipped by the writer
+        CHECK_FALSE(destruction::VoronoiFracture::hasUsableGeometry(mesh));
+
+        mesh.lodLevels[0].vertices.resize(3);
+        CHECK(destruction::VoronoiFracture::hasUsableGeometry(mesh));
+
+        mesh.lodLevels[0].indices.resize(2);
+        CHECK_FALSE(destruction::VoronoiFracture::hasUsableGeometry(mesh));
     }
 
     TEST_CASE("VK-1847: a default import records fracture as off and writes no fractured mesh")

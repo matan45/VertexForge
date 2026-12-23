@@ -89,6 +89,11 @@ namespace controllers {
 		offScreenController->meshRelease(meshPath);
 	}
 
+	void OffScreen::meshReload(const std::string& meshPath)
+	{
+		offScreenController->meshReload(meshPath);
+	}
+
 	void OffScreen::textureRelease(const std::string& texturePath)
 	{
 		offScreenController->textureRelease(texturePath);

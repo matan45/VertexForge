@@ -20,7 +20,6 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
 #include <chrono>
-#include <cctype>
 #include <filesystem>
 #include <map>
 #include <cstring>
@@ -29,26 +28,6 @@ namespace windows
 {
     namespace
     {
-        std::string normalizePathForCompare(const std::string& path)
-        {
-            if (path.empty())
-                return {};
-
-            std::error_code ec;
-            std::filesystem::path normalized = std::filesystem::weakly_canonical(path, ec);
-            if (ec)
-            {
-                ec.clear();
-                normalized = std::filesystem::absolute(path, ec);
-            }
-
-            std::string result = ec ? path : normalized.string();
-            std::replace(result.begin(), result.end(), '\\', '/');
-            std::transform(result.begin(), result.end(), result.begin(),
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            return result;
-        }
-
         const char* submeshNameOrFallback(const std::vector<services::SubMeshInfo>& subMeshes,
                                           int submeshIndex)
         {
@@ -819,7 +798,18 @@ namespace windows
         releaseNotification.type = resource::AssetType::Mesh;
         dispatcher.publish(releaseNotification);
 
-        convexRebuiltEntityCount = rebuildPhysicsBodiesUsingMesh(activeConvexRegenSubmesh);
+        convexRebuiltEntityCount = 0;
+        try
+        {
+            events::physics::RebuildBodiesUsingMeshCommand rebuild;
+            rebuild.meshPath = meshPath;
+            rebuild.submeshIndex = activeConvexRegenSubmesh;
+            convexRebuiltEntityCount = dispatcher.execute(rebuild);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("Bodies using '{}' were not rebuilt: {}", meshPath, e.what());
+        }
 
         convexRegenStatus = result.message + " (" + std::to_string(result.hullCount) + " hulls)";
         if (convexRebuiltEntityCount > 0)
@@ -827,88 +817,6 @@ namespace windows
             convexRegenStatus += ", rebuilt " + std::to_string(convexRebuiltEntityCount) + " live physics ";
             convexRegenStatus += convexRebuiltEntityCount == 1 ? "body" : "bodies";
         }
-    }
-
-    uint32_t MeshPreviewWindow::rebuildPhysicsBodiesUsingMesh(int32_t regeneratedSubmesh) const
-    {
-        const std::string targetPath = normalizePathForCompare(meshPath);
-        if (targetPath.empty())
-            return 0;
-
-        uint32_t rebuiltCount = 0;
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        events::scene::GetEntitiesWithComponentQuery query;
-        query.componentType = services::ComponentTypeId::Collider;
-
-        std::vector<services::EntityHandle> entities;
-        try
-        {
-            entities = dispatcher.query(query);
-        }
-        catch (const std::exception&)
-        {
-            return 0;
-        }
-
-        for (const auto& entity : entities)
-        {
-            try
-            {
-                events::scene::GetColliderDataQuery colliderQuery;
-                colliderQuery.entity = entity;
-                auto colliderOpt = dispatcher.query(colliderQuery);
-                if (!colliderOpt.has_value())
-                    continue;
-
-                if (colliderOpt->shape != types::ColliderShape::ConvexMesh &&
-                    colliderOpt->shape != types::ColliderShape::TriangleMesh)
-                {
-                    continue;
-                }
-
-                std::string entityMeshPath;
-                if (colliderOpt->meshRef.isValid())
-                {
-                    entityMeshPath = colliderOpt->meshRef.resolve();
-                }
-                else
-                {
-                    events::scene::GetMeshDataQuery meshQuery;
-                    meshQuery.entity = entity;
-                    auto meshOpt = dispatcher.query(meshQuery);
-                    if (meshOpt.has_value() && meshOpt->meshRef.isValid())
-                        entityMeshPath = meshOpt->meshRef.resolve();
-                }
-
-                if (normalizePathForCompare(entityMeshPath) != targetPath)
-                    continue;
-
-                if (regeneratedSubmesh >= 0 &&
-                    colliderOpt->submeshIndex >= 0 &&
-                    colliderOpt->submeshIndex != regeneratedSubmesh)
-                {
-                    continue;
-                }
-
-                events::physics::HasRigidBodyQuery hasBodyQuery;
-                hasBodyQuery.entity = entity;
-                if (!dispatcher.query(hasBodyQuery))
-                    continue;
-
-                events::physics::CreatePhysicsBodyCommand rebuildCmd;
-                rebuildCmd.entity = entity;
-                rebuildCmd.rebuild = true;
-                if (dispatcher.execute(rebuildCmd))
-                    ++rebuiltCount;
-            }
-            catch (const std::exception&)
-            {
-                continue;
-            }
-        }
-
-        return rebuiltCount;
     }
 
     void MeshPreviewWindow::drawSocketPanel()

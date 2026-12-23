@@ -19,6 +19,15 @@ namespace events::lifecycle {
 		std::string_view getName() const override { return "AssetReleaseReady"; }
 	};
 
+	// VK-1867: an import rewrote this mesh or animation in place (same path, same GUID). Published on the main
+	// thread in the AssetLifecycle stage, so subscribers may replace GPU, physics and animation copies at once.
+	struct AssetReloadedNotification : INotification {
+		std::string path;
+		::resource::AssetType type{};
+
+		std::string_view getName() const override { return "AssetReloaded"; }
+	};
+
 	struct AssetAcquiredNotification : INotification {
 		std::string path;
 		::resource::AssetType type{};

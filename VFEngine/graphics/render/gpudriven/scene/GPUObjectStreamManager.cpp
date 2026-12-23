@@ -121,6 +121,34 @@ namespace render::gpudriven
                   sectorId, freedCount);
     }
 
+    void GPUObjectStreamManager::requeue(uint64_t uuid, ObjectStreamEntry& entry)
+    {
+        if (entry.gpuSlot != FreeListAllocator::ALLOCATION_FAILED)
+        {
+            buffer.freeObjectSlot(entry.gpuSlot);
+            buffer.unmapEntitySlot(uuid);
+            entry.gpuSlot = FreeListAllocator::ALLOCATION_FAILED;
+        }
+        entry.state = ObjectStreamState::Queued;
+    }
+
+    void GPUObjectStreamManager::requeueObjectsUsingMesh(const std::string& meshPath, entt::registry& registry)
+    {
+        bool requeued = false;
+        for (auto& [uuid, entry] : entries)
+        {
+            if (entry.state != ObjectStreamState::Active || !registry.valid(entry.entity))
+                continue;
+            const auto* mesh = registry.try_get<components::MeshComponent>(entry.entity);
+            if (!mesh || mesh->meshRef.resolve() != meshPath)
+                continue;
+            requeue(uuid, entry);
+            requeued = true;
+        }
+        if (requeued)
+            buffer.rebuildActiveIndexList();
+    }
+
     void GPUObjectStreamManager::requeueActiveObjects()
     {
         // Mirror processEvictions per-entry: free the resident slot and drop back to Queued so the next
@@ -131,13 +159,7 @@ namespace render::gpudriven
         {
             if (entry.state != ObjectStreamState::Active)
                 continue;
-            if (entry.gpuSlot != FreeListAllocator::ALLOCATION_FAILED)
-            {
-                buffer.freeObjectSlot(entry.gpuSlot);
-                buffer.unmapEntitySlot(uuid);
-                entry.gpuSlot = FreeListAllocator::ALLOCATION_FAILED;
-            }
-            entry.state = ObjectStreamState::Queued;
+            requeue(uuid, entry);
             ++requeued;
         }
         if (requeued > 0)

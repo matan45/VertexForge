@@ -6,6 +6,7 @@
 #include "MeshSerializer.hpp"
 #include "MeshFileLayout.hpp"
 #include "FractureProcessor.hpp"
+#include "destruction/VoronoiFracture.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "config/Config.hpp"
 #include "resource/EndianUtils.hpp"
@@ -16,6 +17,7 @@
 #include "cpumem/CpuMemoryCategories.hpp"
 #include "cpumem/ScopedCpuMemory.hpp"
 
+#include <algorithm>
 #include <semaphore>
 #include <vector>
 #include <fstream>
@@ -1045,6 +1047,14 @@ namespace types
             return;
         }
 
+        // VK-1868: the header, the convex hulls and the .vfmeta all count these fragments, so none may be
+        // skipped below. Checked before the file is opened, which would empty an existing one.
+        if (!std::ranges::all_of(fractureResult.fragmentMeshes.meshes, destruction::VoronoiFracture::hasUsableGeometry))
+        {
+            vfLogError("Fractured mesh of {} not written: a fragment has no geometry", fileName);
+            return;
+        }
+
         // Write single _fractured.vfMesh with all fragments as submeshes
         std::filesystem::path fracturedPath = std::filesystem::path(location) /
             (std::string(fileName) + "_fractured." + FileExtension::mesh);
@@ -1064,10 +1074,6 @@ namespace types
         for (uint32_t i = 0; i < numFragments; ++i)
         {
             const auto& fragMesh = fractureResult.fragmentMeshes.meshes[i];
-            if (fragMesh.lodLevels.empty() || fragMesh.lodLevels[0].vertices.size() < 3 ||
-                fragMesh.lodLevels[0].indices.size() < 3)
-                continue;
-
             std::string fragName = fragMesh.name.empty() ? "fragment_" + std::to_string(i) : fragMesh.name;
             uint32_t nameLen = static_cast<uint32_t>(fragName.size());
             resource::endian::writeLE<uint32_t>(outFile, nameLen);

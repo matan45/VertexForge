@@ -178,6 +178,7 @@ namespace core
 
     private:
         events::SubscriptionToken assetReleaseToken;
+        events::SubscriptionToken assetReloadToken;
         std::unordered_set<uint64_t> waterSensorEntities;
 
         std::future<physics::FixedTimestepResult> asyncStepFuture;

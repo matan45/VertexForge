@@ -105,7 +105,6 @@ namespace windows
         bool drawConvexRegenerationSettings();
         void drawColliderSidecarSummary();
         void pollConvexRegenerationResult();
-        uint32_t rebuildPhysicsBodiesUsingMesh(int32_t regeneratedSubmesh) const;
         void drawSocketGizmo();
         void drawLoadingIndicator(float width, float height);
         void onLoadingComplete();

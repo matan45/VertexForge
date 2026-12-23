@@ -512,6 +512,18 @@ namespace resource
         animatorCache.erase(ref.getGUID());
     }
 
+    void ResourceManager::invalidateMeshCache(const asset::AssetRef& ref)
+    {
+        std::scoped_lock lock(cacheMutex);
+        meshCache.erase(ref.getGUID());
+    }
+
+    void ResourceManager::invalidateAnimationCache(const asset::AssetRef& ref)
+    {
+        std::scoped_lock lock(cacheMutex);
+        animationCache.erase(ref.getGUID());
+    }
+
     std::shared_ptr<retargeting::HumanoidRigData> ResourceManager::loadHumanoidRig(const asset::AssetRef& ref)
     {
         if (!ref.isValid()) return nullptr;

@@ -7,6 +7,7 @@
 #include "resource/ResourceManager.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace animation
@@ -388,6 +389,16 @@ namespace animation
         editPreviewDirty = true;
     }
 
+    void RuntimeAnimatorSystem::requestClipReload(std::string path)
+    {
+        {
+            std::lock_guard<std::mutex> lock(pendingRequestMutex);
+            pendingRequests.clipPaths.push_back(std::move(path));
+            hasPendingRequests = true;
+        }
+        editPreviewDirty = true;
+    }
+
     void RuntimeAnimatorSystem::requestModeTransition()
     {
         {
@@ -429,10 +440,11 @@ namespace animation
             reloadAnimator(path);
         }
 
-        if (!requests.meshPaths.empty())
-        {
-            reloadMeshes(requests.meshPaths);
-        }
+        // One rebuild for both: a reimported file often brings its mesh and its clips together.
+        std::vector<entt::entity> released;
+        reloadMeshes(requests.meshPaths, released);
+        reloadClips(requests.clipPaths, released);
+        rebuildAnimators(released);
     }
 
     void RuntimeAnimatorSystem::reloadAnimator(const std::string& path)
@@ -468,32 +480,98 @@ namespace animation
         resource::ResourceManager::invalidateAnimatorCache(ref);
     }
 
-    void RuntimeAnimatorSystem::reloadMeshes(const std::vector<std::string>& meshPaths)
+    void RuntimeAnimatorSystem::releaseAnimators(std::vector<entt::entity>& released)
     {
-        // Layer stacks and preview sessions point at cached skeletons, and retarget contexts are
-        // built from them (incl. another mesh's skeleton as the retarget source), so every
-        // animator goes before any skeleton entry. The sync that follows re-reads the meshes.
         stopAllEditPreviews();
+
+        auto& registry = scene::EntityRegistry::getRegistry();
         std::vector<entt::entity> all;
         all.reserve(animators.size());
         for (const auto& [entity, stack] : animators)
         {
             all.push_back(entity);
+
+            // The state only fits the assets the stack was built from. No frozen pose: it comes from the old data.
+            const auto* meshComp = registry.valid(entity) ? registry.try_get<components::MeshComponent>(entity) : nullptr;
+            if (meshComp && stack && stack->isInitialized() && animatorSourcesMatch(entity, *meshComp))
+            {
+                pendingRestores[entity] = captureLayerStack(*stack, false);
+            }
         }
         for (auto entity : all)
         {
             destroyEntityAnimator(entity);
         }
+        released.insert(released.end(), all.begin(), all.end());
+    }
 
+    void RuntimeAnimatorSystem::rebuildAnimators(const std::vector<entt::entity>& released)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        for (auto entity : released)
+        {
+            const auto* meshComp = registry.valid(entity) ? registry.try_get<components::MeshComponent>(entity) : nullptr;
+            if (meshComp && meshComp->animatorRef.isValid())
+            {
+                syncEntityAnimator(entity, *meshComp); // takes the pending restore
+                // A paused animator is never evaluated, an off-screen one not before it is seen, and physics may read
+                // the palette first: without this they would show the default state's first frame.
+                evaluatePoseNow(entity);
+            }
+            // After a failed build: a later one may use another animator, which this state does not fit.
+            pendingRestores.erase(entity);
+        }
+    }
+
+    void RuntimeAnimatorSystem::reloadClips(const std::vector<std::string>& clipPaths, std::vector<entt::entity>& released)
+    {
+        // Stacks and their evaluators point into the dropped clips, so `stale` frees them only at the end of this
+        // function, after the stacks are gone.
+        std::vector<std::shared_ptr<resource::AnimationData>> stale;
+        for (const auto& path : clipPaths)
+        {
+            const asset::AssetRef ref = asset::AssetRef::fromPath(path);
+            if (!ref.isValid())
+                continue;
+
+            // This DLL's ResourceManager has its own cache: the EXE's invalidation does not reach it.
+            resource::ResourceManager::invalidateAnimationCache(ref);
+            auto dropped = dataCache.invalidateAnimation(ref.getGUID());
+            stale.insert(stale.end(), std::make_move_iterator(dropped.begin()), std::make_move_iterator(dropped.end()));
+        }
+
+        if (!stale.empty())
+        {
+            releaseAnimators(released);
+        }
+    }
+
+    void RuntimeAnimatorSystem::reloadMeshes(const std::vector<std::string>& meshPaths, std::vector<entt::entity>& released)
+    {
+        std::vector<std::string> cachedPaths;
         for (const auto& path : meshPaths)
         {
-            dataCache.invalidateSkeleton(path);
+            if (dataCache.hasMeshEntry(path))
+            {
+                cachedPaths.push_back(path);
+            }
             // Cache keys are MeshComponent::meshRef.resolve() spellings; the publisher's may differ.
             const std::string canonicalPath = asset::AssetRef::fromPath(path).resolve();
-            if (!canonicalPath.empty() && canonicalPath != path)
+            if (canonicalPath != path && dataCache.hasMeshEntry(canonicalPath))
             {
-                dataCache.invalidateSkeleton(canonicalPath);
+                cachedPaths.push_back(canonicalPath);
             }
+        }
+        if (cachedPaths.empty())
+            return; // nothing here was built from these meshes
+
+        // Layer stacks and preview sessions point at cached skeletons, and retarget contexts are
+        // built from them (incl. another mesh's skeleton as the retarget source), so every
+        // animator goes before any skeleton entry. rebuildAnimators() re-reads the meshes.
+        releaseAnimators(released);
+        for (const auto& path : cachedPaths)
+        {
+            dataCache.invalidateSkeleton(path);
         }
 
         auto& registry = scene::EntityRegistry::getRegistry();

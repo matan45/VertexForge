@@ -1,8 +1,11 @@
 #include "AssetLifecycleServiceImpl.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/AssetLifecycleHelpers.hpp"
+#include "resource/ResourceManager.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/lifecycle/AssetLifecycleEvents.hpp"
+#include "../../events/physics/PhysicsEvents.hpp"
+#include "../../events/project/ResourceEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../data/EntityConversion.hpp"
@@ -10,6 +13,10 @@
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
 #include "asset/AssetRef.hpp"
+#include "print/Log.hpp"
+#include <algorithm>
+#include <exception>
+#include <utility>
 
 namespace services {
 
@@ -32,6 +39,10 @@ namespace services {
 		if (sceneLoadedSubscription.isValid())
 		{
 			dispatcher.unsubscribe(sceneLoadedSubscription);
+		}
+		if (importCompletedSubscription.isValid())
+		{
+			dispatcher.unsubscribe(importCompletedSubscription);
 		}
 	}
 
@@ -118,6 +129,22 @@ namespace services {
 				scene::Entity entity(enttEntity);
 				resource::releaseEntityAssets(entity, lifecycle);
 			});
+
+		// VK-1867: usually published on the import thread, so only queue; update() does the work.
+		importCompletedSubscription = dispatcher.subscribe<events::resource::ImportCompletedNotification>(
+			[this](const events::resource::ImportCompletedNotification& notification)
+			{
+				std::scoped_lock lock(reloadMutex);
+				for (const auto& result : notification.results)
+				{
+					const bool reloadable = result.assetType == resource::AssetType::Mesh ||
+						result.assetType == resource::AssetType::Animation;
+					if (result.success && reloadable && !result.outputPath.empty())
+					{
+						pendingReloads.push_back({result.outputPath, result.assetType});
+					}
+				}
+			});
 	}
 
 	void AssetLifecycleServiceImpl::acquireAllEntityAssets()
@@ -133,8 +160,63 @@ namespace services {
 		}
 	}
 
+	void AssetLifecycleServiceImpl::applyReloads()
+	{
+		std::vector<ReloadRequest> requests;
+		{
+			std::scoped_lock lock(reloadMutex);
+			requests.swap(pendingReloads);
+		}
+		if (requests.empty()) return;
+
+		auto& dispatcher = events::EventDispatcher::instance();
+		std::vector<std::string> done;
+		for (const auto& request : requests)
+		{
+			// The caches key on the path the asset database gives for the GUID, not on the importer's spelling.
+			const auto ref = asset::AssetRef::fromPath(request.path);
+			std::string path = ref.resolve();
+			if (path.empty())
+			{
+				path = request.path;
+			}
+			if (std::find(done.begin(), done.end(), path) != done.end()) continue;
+			done.push_back(path);
+
+			const bool isMesh = request.type == resource::AssetType::Mesh;
+			if (isMesh)
+			{
+				resource::ResourceManager::invalidateMeshCache(ref);
+			}
+			else
+			{
+				resource::ResourceManager::invalidateAnimationCache(ref);
+			}
+
+			events::lifecycle::AssetReloadedNotification notification;
+			notification.path = path;
+			notification.type = request.type;
+			dispatcher.publish(notification);
+
+			if (!isMesh) continue;
+
+			// After the notification: its physics subscriber drops the cached shapes the rebuild would reuse.
+			try
+			{
+				events::physics::RebuildBodiesUsingMeshCommand rebuild;
+				rebuild.meshPath = path;
+				dispatcher.execute(rebuild);
+			}
+			catch (const std::exception& e)
+			{
+				vfLogWarning("Bodies using the reimported mesh '{}' were not rebuilt: {}", path, e.what());
+			}
+		}
+	}
+
 	void AssetLifecycleServiceImpl::update(float deltaTime)
 	{
+		applyReloads();
 		resource::AssetLifecycleManager::instance().tick(deltaTime);
 	}
 

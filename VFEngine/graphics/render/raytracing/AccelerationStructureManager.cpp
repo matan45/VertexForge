@@ -248,6 +248,18 @@ namespace render::raytracing
         std::lock_guard<std::mutex> lock(pendingMutex);
 
         std::string key = makeSubmeshKey(meshPath, submeshName, submeshIndex);
+
+        // VK-1867: first the queued builds. A mesh removed before its first build has no cache entry, and its
+        // build would then read freed geometry.
+        std::erase_if(pendingBLASBuilds, [&](const PendingBLAS& p)
+        {
+            if (p.key != key) return false;
+            auto mapped = geometryOffsetToSubmeshKey.find(makeGeometryOffsetKey(p.vertexOffset, p.indexOffset));
+            if (mapped != geometryOffsetToSubmeshKey.end() && mapped->second == key)
+                geometryOffsetToSubmeshKey.erase(mapped);
+            return true;
+        });
+
         auto it = blasCache.find(key);
         if (it == blasCache.end()) return;
 
@@ -258,12 +270,6 @@ namespace render::raytracing
         invalidatePendingCompaction(it->second.blas);
         destroyBLASEntry(it->second);
         blasCache.erase(it);
-
-        // Also remove from pending builds
-        pendingBLASBuilds.erase(
-            std::remove_if(pendingBLASBuilds.begin(), pendingBLASBuilds.end(),
-                [&key](const PendingBLAS& p) { return p.key == key; }),
-            pendingBLASBuilds.end());
     }
 
     void AccelerationStructureManager::buildPendingBLAS(vk::CommandBuffer cmd,
@@ -931,6 +937,16 @@ namespace render::raytracing
 
         std::lock_guard<std::mutex> lock(pendingMutex);
 
+        // VK-1867: as in notifyMeshRemoved, a tile may leave before its first build.
+        std::erase_if(pendingTerrainBLASBuilds, [&](const PendingBLAS& p)
+        {
+            if (p.key != tileKey) return false;
+            auto mapped = terrainOffsetToTileKey.find(makeGeometryOffsetKey(p.vertexOffset, p.indexOffset));
+            if (mapped != terrainOffsetToTileKey.end() && mapped->second == tileKey)
+                terrainOffsetToTileKey.erase(mapped);
+            return true;
+        });
+
         auto it = terrainBlasCache.find(tileKey);
         if (it == terrainBlasCache.end()) return;
 
@@ -939,11 +955,6 @@ namespace render::raytracing
         invalidatePendingCompaction(it->second.blas);
         destroyBLASEntry(it->second);
         terrainBlasCache.erase(it);
-
-        pendingTerrainBLASBuilds.erase(
-            std::remove_if(pendingTerrainBLASBuilds.begin(), pendingTerrainBLASBuilds.end(),
-                [&tileKey](const PendingBLAS& p) { return p.key == tileKey; }),
-            pendingTerrainBLASBuilds.end());
     }
 
     void AccelerationStructureManager::buildPendingTerrainBLAS(vk::CommandBuffer cmd,

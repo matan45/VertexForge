@@ -159,6 +159,8 @@ namespace controllers
         std::string meshLoad(std::string_view meshPath);
         void meshUnload(const std::string& meshId);
         void meshRelease(const std::string& meshPath);
+        // VK-1867: the file was rewritten in place. Drops both GPU copies and loads the mesh again if it was loaded.
+        void meshReload(const std::string& meshPath);
         void textureRelease(const std::string& texturePath);
         void materialRelease(const std::string& materialPath);
         void meshUpdateCamera(render::occlusion::CameraId cameraId, const glm::mat4& view,

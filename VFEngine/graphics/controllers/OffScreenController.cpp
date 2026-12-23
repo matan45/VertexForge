@@ -299,6 +299,34 @@ namespace controllers
         }
     }
 
+    void OffScreenController::meshReload(const std::string& meshPath)
+    {
+        if (!meshAssetManager) return;
+
+        // The streamed release does not wait for the GPU, and unload waits only when the classic cache has the mesh.
+        waitForIdle();
+
+        const bool wasLoaded = meshAssetManager->isLoaded(meshPath);
+        meshAssetManager->unload(meshPath);
+        meshRelease(meshPath); // the next frame that draws it streams the new file
+
+        auto* handler = getRenderPassHandler();
+        auto* gpu = handler ? handler->getGPUDrivenRenderer() : nullptr;
+        if (auto* shadows = gpu ? gpu->getShadowSystem() : nullptr)
+        {
+            shadows->notifySceneChanged();
+        }
+
+        if (wasLoaded)
+        {
+            meshAssetManager->load(meshPath);
+        }
+        if (bvhManager)
+        {
+            bvhManager->markDirty(); // the bounds may have changed
+        }
+    }
+
     void OffScreenController::textureRelease(const std::string& texturePath)
     {
         auto* handler = getRenderPassHandler();

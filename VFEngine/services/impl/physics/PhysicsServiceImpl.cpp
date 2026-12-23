@@ -11,8 +11,35 @@
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cassert>
+#include <cctype>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace services {
+
+    namespace {
+        std::string normalizePathForCompare(const std::string& path)
+        {
+            if (path.empty())
+                return {};
+
+            std::error_code ec;
+            std::filesystem::path normalized = std::filesystem::weakly_canonical(path, ec);
+            if (ec)
+            {
+                ec.clear();
+                normalized = std::filesystem::absolute(path, ec);
+            }
+
+            std::string result = ec ? path : normalized.string();
+            std::replace(result.begin(), result.end(), '\\', '/');
+            std::transform(result.begin(), result.end(), result.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return result;
+        }
+    }
 
     PhysicsServiceImpl::PhysicsServiceImpl(IPhysicsProvider* physicsProvider)
         : physicsProvider(physicsProvider) {
@@ -129,6 +156,11 @@ namespace services {
                 notification.entity = cmd.entity;
                 ::events::EventDispatcher::instance().publish(notification);
                 return true;
+            });
+
+        dispatcher.registerCommandHandler<events::physics::RebuildBodiesUsingMeshCommand>(
+            [this](const events::physics::RebuildBodiesUsingMeshCommand& cmd) -> uint32_t {
+                return rebuildBodiesUsingMesh(cmd.meshPath, cmd.submeshIndex);
             });
 
         dispatcher.registerCommandHandler<events::physics::DestroyPhysicsBodyCommand>(
@@ -639,6 +671,66 @@ namespace services {
 
     glm::vec3 PhysicsServiceImpl::getLinearVelocity(EntityHandle entity) const {
         return physicsProvider->getLinearVelocity(entity);
+    }
+
+    uint32_t PhysicsServiceImpl::rebuildBodiesUsingMesh(const std::string& meshPath, int32_t submeshIndex) {
+        const std::string target = normalizePathForCompare(meshPath);
+        if (target.empty())
+            return 0;
+
+        // Collected first: a rebuild publishes notifications, whose handlers may touch the registry.
+        auto& registry = scene::EntityRegistry::getRegistry();
+        std::vector<EntityHandle> users;
+        std::unordered_map<std::string, bool> matches; // normalizing asks the disk: once per path
+        for (auto [entity, collider] : registry.view<components::ColliderComponent>().each())
+        {
+            if (collider.shape != components::ColliderShape::ConvexMesh &&
+                collider.shape != components::ColliderShape::TriangleMesh)
+                continue;
+            if (submeshIndex >= 0 && collider.submeshIndex >= 0 && collider.submeshIndex != submeshIndex)
+                continue;
+
+            std::string path;
+            if (collider.meshRef.isValid())
+                path = collider.meshRef.resolve();
+            else if (const auto* mesh = registry.try_get<components::MeshComponent>(entity))
+                path = mesh->meshRef.resolve();
+
+            const auto [match, added] = matches.try_emplace(path, false);
+            if (added)
+                match->second = normalizePathForCompare(path) == target;
+            if (match->second && physicsProvider->hasRigidBody(internal::toHandle(entity)))
+                users.push_back(internal::toHandle(entity));
+        }
+
+        uint32_t rebuilt = 0;
+        for (const auto& entity : users)
+        {
+            // Removing a body also destroys its vehicle, and the new body starts at rest: restore both.
+            const auto before = physicsProvider->getRigidBody(entity);
+            const bool hadVehicle = physicsProvider->hasVehicle(entity);
+
+            events::physics::CreatePhysicsBodyCommand command;
+            command.entity = entity;
+            command.rebuild = true;
+            try {
+                if (!::events::EventDispatcher::instance().execute(command))
+                    continue;
+            } catch (const std::exception& e) {
+                vfLogError("Failed to rebuild the physics body of entity {}: {}", entity.id, e.what());
+                continue;
+            }
+
+            if (hadVehicle && !createVehicle(entity, true))
+                vfLogWarning("The vehicle of entity {} was not rebuilt with its body", entity.id);
+            if (before && before->type == RigidBodyData::Type::Dynamic)
+            {
+                physicsProvider->setLinearVelocity(entity, before->linearVelocity);
+                physicsProvider->setAngularVelocity(entity, before->angularVelocity);
+            }
+            ++rebuilt;
+        }
+        return rebuilt;
     }
 
     void PhysicsServiceImpl::setAngularVelocity(EntityHandle entity, const glm::vec3& velocity) {
