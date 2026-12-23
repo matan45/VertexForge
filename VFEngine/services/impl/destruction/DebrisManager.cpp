@@ -130,6 +130,7 @@ namespace services
         fragment.fadeOutDuration = config.fadeOutDuration;
         fragment.fadeProgress = 0.0f;
         fragment.spawnFrame = frameNumber;
+        fragment.spawnScale = request.scale;
         fragment.collisionAudioRef = request.collisionAudioRef;
     }
 
@@ -468,9 +469,8 @@ namespace services
                 continue;
             }
 
-            // Scale down as fade effect
+            // Scale down as fade effect, from the scale it spawned with (VK-1873)
             auto& transform = view.get<components::TransformComponent>(entity);
-            float scale = 1.0f - fragment.fadeProgress;
             EntityHandle handle;
             handle.id = static_cast<uint64_t>(static_cast<uint32_t>(entity));
 
@@ -478,7 +478,7 @@ namespace services
             transformCmd.entity = handle;
             transformCmd.transform.position = transform.position;
             transformCmd.transform.rotation = transform.rotation;
-            transformCmd.transform.scale = glm::vec3(scale);
+            transformCmd.transform.scale = fragment.spawnScale * (1.0f - fragment.fadeProgress);
             dispatcher.execute(transformCmd);
         }
 

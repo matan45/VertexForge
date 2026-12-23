@@ -8,6 +8,7 @@
 #include "../../data/VFXTypes.hpp"
 #include <scene/Entity.hpp>
 #include <scene/EntityRegistry.hpp>
+#include <scene/HierarchyMatrix.hpp>
 #include <components/Components.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include "DestructionHelpers.hpp"
@@ -78,7 +79,7 @@ namespace services
 
         if (sceneEntity.hasComponent<components::TransformComponent>())
         {
-            snapshot.position = sceneEntity.getComponent<components::TransformComponent>().position;
+            snapshot.position = scene::composeWorldPosition(registry, fromHandle(entity)); // VK-1874
         }
 
         if (sceneEntity.hasComponent<components::DestructibleComponent>())

@@ -19,13 +19,52 @@
 #include <scene/EntityRegistry.hpp>
 #include <components/Components.hpp>
 #include <asset/AssetRef.hpp>
+#include <math/TransformUtils.hpp>
+#include <scene/HierarchyMatrix.hpp>
 #include "DestructionHelpers.hpp"
 #include <print/Log.hpp>
 #include <algorithm>
+#include <cmath>
 
 namespace services
 {
     using namespace services::destruction_internal;
+
+    namespace
+    {
+        // VK-1874: the source's world position, rotation and scale; fragments are scene-root children. Shear (a
+        // rotated child of a non-uniformly scaled parent) has no place in a TransformComponent and is dropped.
+        math::DecomposedTransform worldPlacementOf(const components::TransformComponent& local,
+                                                   const glm::mat4& world)
+        {
+            math::DecomposedTransform placement;
+            placement.position = glm::vec3(world[3]);
+            placement.rotation = local.rotation;
+            placement.scale = local.scale;
+            if (world == local.getMatrix())
+                return placement; // under the scene root: the authored values, exactly
+
+            // Unit axes first: decomposeMatrix rejects a small determinant (a scale of 0.004) and then returns an
+            // uninitialized rotation. A collapsed axis has no rotation to read, so the local values stay.
+            glm::mat4 axes(1.0f);
+            glm::vec3 lengths(0.0f);
+            for (int i = 0; i < 3; ++i)
+            {
+                const glm::vec3 axis(world[i]);
+                lengths[i] = glm::length(axis);
+                if (!(lengths[i] > 1e-12f) || !std::isfinite(lengths[i]))
+                    return placement;
+                axes[i] = glm::vec4(axis / lengths[i], 0.0f);
+            }
+            if (!(std::abs(glm::determinant(axes)) > 1e-6f))
+                return placement;
+
+            const math::DecomposedTransform unit = math::decomposeMatrix(axes);
+            placement.rotation = unit.rotation;
+            placement.scale = unit.scale * lengths;
+            return placement;
+        }
+    }
 
     DestructionServiceImpl::DestructionServiceImpl()
         : debrisManager(std::make_unique<DebrisManager>())
@@ -317,6 +356,7 @@ namespace services
     std::vector<FragmentSpawnRequest> DestructionServiceImpl::buildSpawnRequests(
         const components::DestructibleComponent& destructible,
         const components::TransformComponent& transform,
+        const glm::mat4& sourceWorld,
         const MaterialData& sourceMaterial,
         EntityHandle entity,
         const glm::vec3& fragmentDir, float force)
@@ -364,16 +404,16 @@ namespace services
             fragmentOffsets[i] = centres.centres[i];
         }
 
-        glm::mat4 parentMatrix = transform.getMatrix();
+        const math::DecomposedTransform placement = worldPlacementOf(transform, sourceWorld); // VK-1874
 
         for (uint32_t i = 0; i < fragmentCount; ++i)
         {
-            glm::vec3 worldPos = glm::vec3(parentMatrix * glm::vec4(fragmentOffsets[i], 1.0f));
+            glm::vec3 worldPos = glm::vec3(sourceWorld * glm::vec4(fragmentOffsets[i], 1.0f));
 
             FragmentSpawnRequest req;
             req.position = worldPos;
-            req.rotation = transform.rotation;
-            req.scale = transform.scale;
+            req.rotation = placement.rotation;
+            req.scale = placement.scale;
             req.fractureAssetRef = destructible.fractureAssetRef;
             req.sourceMaterial = sourceMaterial;
             req.mass = massPerFragment;
@@ -396,6 +436,9 @@ namespace services
         scene::Entity sourceEntity(fromHandle(entity));
         const auto& destructible = sourceEntity.getComponent<components::DestructibleComponent>();
         const auto& transform = sourceEntity.getComponent<components::TransformComponent>();
+        // VK-1874: composed from the local chain, so it does not wait for this frame's Transforms task.
+        const glm::mat4 sourceWorld =
+            scene::composeWorldMatrix(scene::EntityRegistry::getRegistry(), fromHandle(entity));
         if (!destructible.fractureAssetRef.isValid())
         {
             vfLogWarning("Destruction: entity {} has no fracture asset reference", entity.id);
@@ -411,7 +454,8 @@ namespace services
         }
         glm::vec3 fragmentDir = glm::length(impactDir) > 0.001f
             ? glm::normalize(impactDir) : glm::vec3(0.0f, 1.0f, 0.0f);
-        auto requests = buildSpawnRequests(destructible, transform, sourceMaterial, entity, fragmentDir, force);
+        auto requests =
+            buildSpawnRequests(destructible, transform, sourceWorld, sourceMaterial, entity, fragmentDir, force);
         uint32_t fragmentCount = static_cast<uint32_t>(requests.size());
 
         // Hide original entity immediately to prevent visual overlap with fragments
@@ -425,7 +469,7 @@ namespace services
         if (destructible.propagationRadius > 0.0f)
         {
             PropagationRequest propReq;
-            propReq.epicenter = transform.position;
+            propReq.epicenter = glm::vec3(sourceWorld[3]);
             propReq.radius = destructible.propagationRadius;
             propReq.baseDamage = destructible.propagationDamage;
             propReq.damageType = components::DamageType::Explosive;

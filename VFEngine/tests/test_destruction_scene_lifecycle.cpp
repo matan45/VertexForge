@@ -30,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // VK-1828 (+ VK-1833): the Runtime now runs the destruction service too, so its scene lifecycle matters in shipped
@@ -46,6 +47,8 @@
 //   .vfpak); a missing one is an error, logged once per fracture mesh.
 // - VK-1849: a full budget with spawns waiting fades out sleeping fragments, the farthest from the camera first
 //   (nothing was ever evicted, and the distance was measured from the world origin).
+// - VK-1873: a fading fragment shrinks from the scale it spawned with.
+// - VK-1874: fragments, propagation and explosions use WORLD transforms of parented entities.
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -86,6 +89,9 @@ namespace
         std::vector<BodyCommand> bodyCommands; // in order
         std::vector<MaterialCommand> materialCommands; // in order
         std::vector<glm::vec3> positions; // SetTransformCommand positions of the entities in `created` (VK-1842)
+        std::vector<glm::vec3> rotations; // and their rotations and scales (VK-1873, VK-1874)
+        std::vector<glm::vec3> scales;
+        std::vector<std::pair<entt::entity, glm::vec3>> impulses; // ApplyImpulseCommand (VK-1874)
     };
 
     // Stubs the commands and the query DebrisManager sends, for one test, and removes them again together with every
@@ -125,7 +131,11 @@ namespace
                 {
                     // Only this test's fragments: a fading fragment another test left would be moved too.
                     if (std::find(l->created.begin(), l->created.end(), fromHandle(c.entity)) != l->created.end())
+                    {
                         l->positions.push_back(c.transform.position);
+                        l->rotations.push_back(c.transform.rotation);
+                        l->scales.push_back(c.transform.scale);
+                    }
                 });
             d.registerCommandHandler<scn::SetEntityActiveCommand>([](const scn::SetEntityActiveCommand&) {});
             d.registerCommandHandler<scn::AddMeshComponentCommand>(
@@ -175,7 +185,8 @@ namespace
                 });
             d.registerCommandHandler<phys::SetPhysicsPositionCommand>([](const phys::SetPhysicsPositionCommand&) {});
             d.registerCommandHandler<phys::SetPhysicsRotationCommand>([](const phys::SetPhysicsRotationCommand&) {});
-            d.registerCommandHandler<phys::ApplyImpulseCommand>([](const phys::ApplyImpulseCommand&) {});
+            d.registerCommandHandler<phys::ApplyImpulseCommand>(
+                [l](const phys::ApplyImpulseCommand& c) { l->impulses.emplace_back(fromHandle(c.entity), c.impulse); });
             // Every body sleeps at once: a fragment is Sleeping after the update that spawned it.
             d.registerQueryHandler<phys::IsBodySleepingQuery>([](const phys::IsBodySleepingQuery&) { return true; });
         }
@@ -277,6 +288,47 @@ namespace
         REQUIRE(fragmentOf(fragment).state == components::FragmentState::Sleeping);
         return fragment;
     }
+
+    void checkVec3(const glm::vec3& actual, const glm::vec3& expected)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            CAPTURE(i);
+            CHECK(actual[i] == doctest::Approx(expected[i]).epsilon(0.001));
+        }
+    }
+
+    // An entity with a LOCAL transform under `parent` (none: a root), destroyed at the end of the test (VK-1874).
+    struct PlacedEntity
+    {
+        entt::entity handle = entt::null;
+
+        PlacedEntity(const glm::vec3& position, const glm::vec3& rotation, const glm::vec3& scale,
+                     entt::entity parent = entt::null)
+        {
+            scene::Entity entity("vk1874_entity");
+            handle = entity.getHandle();
+            auto& transform = entity.getComponent<components::TransformComponent>();
+            transform.position = position;
+            transform.rotation = rotation;
+            transform.scale = scale;
+            if (parent != entt::null)
+                scene::EntityRegistry::getRegistry().emplace_or_replace<components::ParentComponent>(handle, parent);
+        }
+        ~PlacedEntity()
+        {
+            auto& registry = scene::EntityRegistry::getRegistry();
+            if (registry.valid(handle)) // a destroyed destructible is gone already
+                registry.destroy(handle);
+        }
+        PlacedEntity(const PlacedEntity&) = delete;
+        PlacedEntity& operator=(const PlacedEntity&) = delete;
+
+        components::DestructibleComponent& makeDestructible() const
+        {
+            return scene::EntityRegistry::getRegistry().emplace<components::DestructibleComponent>(handle);
+        }
+    };
 
     // How many SetMaterialDataCommands the entity received, and the default material of the last one (invalid when
     // none).
@@ -721,5 +773,150 @@ TEST_SUITE("DestructionSceneLifecycle")
             }
         }
         CHECK(errors == 1);
+    }
+
+    TEST_CASE("VK-1873: a fading fragment shrinks from its spawn scale, also when it is reused")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        const asset::AssetRef mesh = fragmentMesh();
+        DebrisRun run;
+
+        services::FragmentSpawnRequest request = fragmentRequest(mesh, 0);
+        request.scale = glm::vec3(3.0f, 0.2f, 1.0f);
+        run.manager.requestSpawn({request});
+        run.step(2); // spawned, then half faded
+        REQUIRE(log.scales.size() == 2);
+        checkVec3(log.scales[0], glm::vec3(3.0f, 0.2f, 1.0f));
+        checkVec3(log.scales[1], glm::vec3(1.5f, 0.1f, 0.5f));
+        run.step(); // pooled, no transform
+        REQUIRE(log.scales.size() == 2);
+
+        request.scale = glm::vec3(-2.0f, 4.0f, 1.0f); // mirrored
+        run.manager.requestSpawn({request});
+        run.step(2);
+        REQUIRE(log.created.size() == 1); // the pooled entity, reused
+        REQUIRE(log.scales.size() == 4);
+        checkVec3(log.scales[2], glm::vec3(-2.0f, 4.0f, 1.0f));
+        checkVec3(log.scales[3], glm::vec3(-1.0f, 2.0f, 0.5f));
+    }
+
+    TEST_CASE("VK-1874: a parented destructible's fragments spawn at its world position, rotation and scale")
+    {
+        nlohmann::json fragments = nlohmann::json::array();
+        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({1.0f, 0.0f, 0.0f})}}));
+        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({0.0f, 2.0f, 0.0f})}}));
+        nlohmann::json meta;
+        meta["guid"] = asset::AssetGUID::generate().toString();
+        meta["type"] = "Mesh";
+        meta["fractureData"] = nlohmann::json::object({{"fragmentCount", 2}, {"fragments", fragments}});
+        packed_game::PackedGameFolder game(L"VertexForge_VK1874_Destruction",
+                                           {{"Assets/Meshes/vk1874_rock.vfMesh.vfmeta", meta.dump()}});
+
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+
+        glm::vec3 parentRotation(0.0f, 0.0f, 90.0f);
+        glm::vec3 parentScale(2.0f);
+        glm::vec3 localRotation(0.0f);
+        glm::vec3 localScale(1.0f, 0.5f, 1.0f);
+        glm::vec3 first, second, rotation, scale;
+        SUBCASE("moved, rotated and scaled parent")
+        {
+            // Local (0,5,0) + centre * (1,0.5,1) = (1,5,0) and (0,6,0); doubled (2,10,0) and (0,12,0); a quarter turn
+            // about Z maps (x,y) to (-y,x): (-10,2,0) and (-12,0,0); the parent adds (30,0,0).
+            first = glm::vec3(20.0f, 2.0f, 0.0f);
+            second = glm::vec3(18.0f, 0.0f, 0.0f);
+            rotation = parentRotation;
+            scale = glm::vec3(2.0f, 1.0f, 2.0f);
+        }
+        SUBCASE("a tiny scale still has a rotation")
+        {
+            parentScale = glm::vec3(0.001f); // (1,5,0) -> (-0.005, 0.001), (0,6,0) -> (-0.006, 0)
+            first = glm::vec3(29.995f, 0.001f, 0.0f);
+            second = glm::vec3(29.994f, 0.0f, 0.0f);
+            rotation = parentRotation;
+            scale = glm::vec3(0.001f, 0.0005f, 0.001f);
+        }
+        SUBCASE("a collapsed axis has none: the local rotation and scale stay")
+        {
+            parentRotation = glm::vec3(0.0f);
+            parentScale = glm::vec3(1.0f, 1.0f, 0.0f);
+            localRotation = glm::vec3(0.0f, 0.0f, 90.0f);
+            localScale = glm::vec3(1.0f);
+            first = glm::vec3(30.0f, 6.0f, 0.0f); // the turn maps the centres to (0,1,0) and (-2,0,0)
+            second = glm::vec3(28.0f, 5.0f, 0.0f);
+            rotation = localRotation;
+            scale = localScale;
+        }
+
+        const PlacedEntity parent(glm::vec3(30.0f, 0.0f, 0.0f), parentRotation, parentScale);
+        const PlacedEntity rock(glm::vec3(0.0f, 5.0f, 0.0f), localRotation, localScale, parent.handle);
+        auto& destructible = rock.makeDestructible();
+        destructible.fractureAssetRef =
+            asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), "Assets/Meshes/vk1874_rock.vfMesh");
+        destructible.fragmentCount = 2;
+
+        service.triggerDestruction(toHandle(rock.handle), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 1.0f);
+        service.update(0.016f);
+        REQUIRE(log.positions.size() == 2);
+        const glm::vec3 expected[] = {first, second};
+        for (size_t i = 0; i < 2; ++i)
+        {
+            // Absolute: most of the expected components are zero.
+            CHECK(glm::distance(log.positions[i], expected[i]) < 0.0002f);
+            CHECK(glm::distance(log.rotations[i], rotation) < 0.01f);
+            checkVec3(log.scales[i] / scale, glm::vec3(1.0f));
+        }
+    }
+
+    TEST_CASE("VK-1874: propagation and explosions measure parented entities in world space")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const glm::vec3 noRotation(0.0f);
+        const glm::vec3 one(1.0f);
+
+        // Far from anything another test left. The child is at (5000, 0, 5) in the world, (0, 0, 5) locally.
+        const PlacedEntity parent(glm::vec3(5000.0f, 0.0f, 0.0f), noRotation, one);
+        const PlacedEntity child(glm::vec3(0.0f, 0.0f, 5.0f), noRotation, one, parent.handle);
+        child.makeDestructible();
+
+        SUBCASE("an explosion reaches the child where it is")
+        {
+            registry.emplace<components::RigidBodyComponent>(child.handle);
+            dst::ExplosionDamageCommand explosion;
+            explosion.center = glm::vec3(5000.0f, 0.0f, 0.0f);
+            explosion.radius = 10.0f;
+            explosion.damage = 40.0f;
+            explosion.force = 20.0f;
+            explosion.upwardBias = 0.5f;
+            ::events::EventDispatcher::instance().execute(explosion);
+            service.update(0.016f);
+
+            // Distance 5 of 10: half of everything.
+            CHECK(service.getHealth(toHandle(child.handle)) == doctest::Approx(80.0f));
+            REQUIRE(log.impulses.size() == 1);
+            CHECK(log.impulses[0].first == child.handle);
+            CHECK(glm::distance(log.impulses[0].second, glm::vec3(0.0f, 5.0f, 10.0f)) < 0.001f);
+        }
+        SUBCASE("a destroyed child propagates from its world position")
+        {
+            const PlacedEntity source(glm::vec3(0.0f), noRotation, one, parent.handle); // world (5000, 0, 0)
+            auto& destructible = source.makeDestructible();
+            destructible.fractureAssetRef = fragmentMesh();
+            destructible.fragmentCount = 1;
+            destructible.propagationRadius = 10.0f;
+            destructible.propagationDamage = 50.0f;
+
+            service.triggerDestruction(toHandle(source.handle), glm::vec3(5000.0f, 0.0f, 0.0f),
+                                       glm::vec3(0.0f, 1.0f, 0.0f), 1.0f);
+            service.update(0.016f);
+            CHECK(service.getHealth(toHandle(child.handle)) == doctest::Approx(75.0f)); // 100 - 50 / 2
+        }
     }
 }
