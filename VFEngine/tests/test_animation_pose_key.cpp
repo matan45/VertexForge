@@ -36,7 +36,7 @@ namespace
         return graph;
     }
 
-    // One state: a 1D tree over "speed" from `slow` (0) to run (1). The tree's own duration is `slow`'s.
+    // One state: a 1D tree over "speed" from `slow` (0) to run (1).
     animator::AnimatorGraph treeGraph(const std::string& slow)
     {
         animator::AnimatorGraph graph;
@@ -128,6 +128,7 @@ namespace
         return equal;
     }
 
+    // Seconds for a clip state, cycles for a blend tree (VK-1875).
     void seek(AnimationLayerStack& stack, float stateTime)
     {
         animation::AnimatorStateMachineState state = stack.getBaseStateMachine()->getMachineState();
@@ -195,21 +196,24 @@ TEST_SUITE("VK-1853 animation pose key")
         CHECK(sharePose(*a, *b));
     }
 
-    TEST_CASE("VK-1853 each clip of a tree has its own phase")
+    TEST_CASE("VK-1875 the clips of a tree share its phase")
     {
-        // The soldier's case: the tree's duration is the idle's (1.5 s here), the run lasts 0.8 s. 0.01 s and 0.06 s are
-        // one step of the idle and two steps of the run.
+        // idle lasts 1.5 s and run 0.8 s. A phase step is 0.05 of a cycle whichever of them plays.
         const Rig rig;
         const animator::AnimatorData data = singleGraph(treeGraph("idle"));
         const auto a = rig.make(data);
         const auto b = rig.make(data);
         seek(*a, 0.01f);
-        seek(*b, 0.06f);
-        CHECK(sharePose(*a, *b)); // speed 0: idle only
-
-        a->setFloat("speed", 1.0f);
-        b->setFloat("speed", 1.0f);
-        CHECK_FALSE(sharePose(*a, *b)); // run only
+        for (const float speed : {0.0f, 0.5f, 1.0f}) // idle only, both, run only
+        {
+            CAPTURE(speed);
+            a->setFloat("speed", speed);
+            b->setFloat("speed", speed);
+            seek(*b, 0.06f);
+            CHECK_FALSE(sharePose(*a, *b));
+            seek(*b, 0.04f);
+            CHECK(sharePose(*a, *b));
+        }
     }
 
     TEST_CASE("VK-1853 an overlay layer is part of the pose while it has weight")
@@ -320,7 +324,7 @@ TEST_SUITE("VK-1853 animation pose key")
         int split = 0;
         for (int i = 0; i < 2000; ++i)
         {
-            // Inside walk's 1 s, so the update below does not wrap the tree's time.
+            // Inside one cycle, so neither phase wraps.
             const float time = between(0.05f, 0.9f);
             const float speed = between(0.0f, 1.0f);
             seek(*a, time);
@@ -353,6 +357,7 @@ TEST_SUITE("VK-1853 animation pose key")
         CHECK(animation::posePhaseBucket(clip, 0.26f) == 5u);
         CHECK(animation::posePhaseBucket(clip, 2.26f) == 5u);
         CHECK(animation::posePhaseBucket(clip, 0.999f) == 19u);
+        CHECK(animation::posePhaseBucket(clip, 1.0f) == 19u); // a held one-shot shows its last key (VK-1879)
 
         clip.ticksPerSecond = 0.0f; // 24, as in the evaluator
         CHECK(animation::posePhaseBucket(clip, 0.26f) == 5u);

@@ -241,15 +241,18 @@ TEST_SUITE("AnimatorValidation")
             graph.transitions[0].exitTime = -0.5f;
             expectIssue(validate(graph), "negative exitTime", Level::Warning);
         }
-        SUBCASE("exit time >= 1 on a non-looping state never fires")
+        SUBCASE("exit time > 1 on a non-looping state never fires")
         {
             animator::AnimatorGraph graph = locomotionGraph();
             graph.states[0].loop = false;
             graph.transitions[0].hasExitTime = true;
-            graph.transitions[0].exitTime = 1.0f;
+            graph.transitions[0].exitTime = 1.01f;
             expectIssue(validate(graph), "never fires", Level::Warning);
 
-            // A looping source wraps its normalized time, so 1.0 is fine there.
+            // A one-shot holds its end at exactly 1 (VK-1879).
+            graph.transitions[0].exitTime = 1.0f;
+            CHECK_FALSE(findIssue(validate(graph), "never fires").has_value());
+
             graph.states[0].loop = true;
             CHECK_FALSE(findIssue(validate(graph), "never fires").has_value());
         }

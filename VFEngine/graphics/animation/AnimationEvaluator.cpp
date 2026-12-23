@@ -1,5 +1,6 @@
 #include "AnimationEvaluator.hpp"
 #include "RetargetContext.hpp"
+#include "PlayheadMath.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #define GLM_ENABLE_EXPERIMENTAL
@@ -263,9 +264,7 @@ namespace animation
 
     float AnimationEvaluator::wrapToClip(float timeInTicks) const
     {
-        if (animationData->duration > 0.0f)
-            timeInTicks = std::fmod(timeInTicks, animationData->duration);
-        return timeInTicks;
+        return wrapClipTicks(timeInTicks, animationData->duration);
     }
 
     int AnimationEvaluator::findRootMotionBone(size_t boneCount) const
@@ -564,8 +563,7 @@ namespace animation
             skeletonData->inverseBindPoses.size()
         });
 
-        if (animationData->duration > 0.0f)
-            timeInTicks = std::fmod(timeInTicks, animationData->duration);
+        timeInTicks = wrapToClip(timeInTicks);
 
         for (size_t i = 0; i < boneCount; ++i)
         {

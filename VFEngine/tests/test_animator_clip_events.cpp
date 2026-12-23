@@ -17,8 +17,8 @@
 // VK-1425 (Part A): AnimatorStateMachine::fireTriggeredEvents() now fires BOTH
 // the state-level events authored on the AnimatorState AND the timeline notify
 // events baked into the loaded .vfAnim clip (resource::AnimationData::events).
-// startTransition() also resets eventLastLoopCount so the first frame of a new
-// state does not spuriously fire every clip event with normalizedTime > 0.
+// The first frame of a new state does not spuriously fire every clip event with
+// normalizedTime > 0: the events are those of the playhead's own step (VK-1871).
 //
 // These are CPU-only: the state machine is driven with hand-built SkeletonData +
 // AnimationData and a load callback that returns the in-memory clip (no GPU, no
@@ -49,7 +49,7 @@ namespace
         return s;
     }
 
-    // A 1.0-second clip (duration is stored in ticks; getAnimationDuration() divides
+    // A 1.0-second clip (duration is stored in ticks; clipSeconds() divides
     // by ticksPerSecond => 24/24 = 1.0s). One position channel on "Root" keeps the
     // evaluator happy; the clip's own timeline events live in `events`.
     resource::AnimationData makeClip(std::vector<animator::AnimationEvent> events)
@@ -227,12 +227,8 @@ TEST_SUITE("AnimatorClipEvents")
         sm.initializeFromGraph(graph, &skeleton,
             [&clip](const std::string&) -> const resource::AnimationData* { return &clip; });
 
-        // The crossing test is (prev, curr]. The 0.0 event only fires when a loop
-        // wrap makes the looped-branch (t <= curr) include it, OR is excluded for a
-        // non-looping play (0.0 is never > prev for the very first frame where
-        // prev==0). The 1.0 event fires when curr reaches exactly 1.0 before wrap.
-        // Drive a SINGLE clean play to t=1.0 in one 1.0s step so curr==fmod(1.0)=0
-        // with prev==0 — verify behaviour is deterministic and finite-firing.
+        // The crossing test is (prev, curr], and the frame a state starts to play
+        // includes its start.
         std::vector<std::string> all;
         for (int i = 0; i < 10; ++i) // 0.1s * 10 = 1.0s
         {
@@ -241,24 +237,20 @@ TEST_SUITE("AnimatorClipEvents")
                 all.push_back(n);
         }
 
-        // "one" (normalizedTime 1.0) is crossed when curr reaches 1.0. On a
-        // non-looping clip the playhead lands on stateTime 1.0 at frame 10 where
-        // curr=fmod(1.0,1.0)=0 and prev=0.9 => looped branch (t>0.9 || t<=0.0)
-        // fires "one" (1.0 > 0.9). It must fire exactly once.
+        // A non-looping playhead stops at 1.0 in frame 10 and crosses "one" there (VK-1879).
         CHECK(countName(all, "one") == 1);
-        // "zero" fires once via that same looped branch (0.0 <= 0.0).
+        // "zero" fires in the first frame.
         CHECK(countName(all, "zero") == 1);
     }
 
-    // -------- Transition no-spam: the eventLastLoopCount reset fix --------
+    // -------- Transition no-spam --------
     TEST_CASE("transition out of a looped state does not spam clip events on the new state's first frame")
     {
         auto skeleton = makeSkeleton();
 
-        // Two states. State 1 loops (so currentLoopCount/eventLastLoopCount grow).
-        // State 2's clip has several events at normalizedTime > 0. Before the fix,
-        // the first frame of state 2 saw currentLoopCount(0) != eventLastLoopCount(>0)
-        // and treated it as a wrap, firing EVERY event with t > 0.
+        // Two states. State 1 loops, so its loop count grows. State 2's clip has several
+        // events at normalizedTime > 0. Before VK-1425 the first frame of state 2 took the
+        // reset loop count for a wrap and fired EVERY event with t > 0.
         animator::AnimatorGraph graph;
         {
             animator::AnimatorState s1;
@@ -295,7 +287,7 @@ TEST_SUITE("AnimatorClipEvents")
         REQUIRE(sm.getMachineState().currentLoopCount >= 1);
 
         // Force an immediate (non-blended) transition to state 2. stateTime resets
-        // to 0 and eventLastLoopCount must reset to 0 too.
+        // to 0, and so does the loop count.
         sm.forceTransitionTo(2u, /*blendDuration*/ 0.0f);
         REQUIRE(sm.getCurrentAnimatorState()->id == 2);
         CHECK(sm.getMachineState().currentLoopCount == 0);
@@ -335,8 +327,8 @@ TEST_SUITE("AnimatorClipEvents")
         state.loop = false;
         state.events = {{"btState", 0.40f, ""}};
 
-        // A blend tree with one entry. getAnimationDuration() resolves the duration
-        // from the first valid entry's clip via the load callback. fireTriggeredEvents
+        // A blend tree with one entry. Its length is that of the contributing clips
+        // (weightedDuration), found via the load callback. fireTriggeredEvents
         // takes the blendTree branch and does NOT pull clip-timeline events.
         animator::BlendTreeData tree;
         tree.type = animator::BlendTreeType::BlendTree1D;

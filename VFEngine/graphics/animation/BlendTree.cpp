@@ -1,5 +1,6 @@
 #include "BlendTree.hpp"
 #include "RetargetContext.hpp"
+#include "PlayheadMath.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -96,7 +97,7 @@ namespace animation
         const animator::BlendTreeData& blendTree,
         const animator::AnimatorRuntimeParameters& params,
         const resource::SkeletonData& skeleton,
-        float stateTime,
+        float phase,
         const AnimationLoadCallback& loadCallback,
         const RetargetContext* retarget,
         BlendTreeClipCache* cache) const
@@ -104,14 +105,14 @@ namespace animation
         const std::vector<float> weights = computeWeights(blendTree, params);
 
         glm::vec3 unused;
-        return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, false, unused, retarget, cache);
+        return evaluateAndBlend(blendTree, weights, skeleton, phase, loadCallback, false, unused, retarget, cache);
     }
 
     std::vector<glm::mat4> BlendTreeEvaluator::evaluate(
         const animator::BlendTreeData& blendTree,
         const animator::AnimatorRuntimeParameters& params,
         const resource::SkeletonData& skeleton,
-        float stateTime,
+        float phase,
         const AnimationLoadCallback& loadCallback,
         glm::vec3& outRootPosition,
         const RetargetContext* retarget,
@@ -119,7 +120,7 @@ namespace animation
     {
         const std::vector<float> weights = computeWeights(blendTree, params);
 
-        return evaluateAndBlend(blendTree, weights, skeleton, stateTime, loadCallback, true, outRootPosition, retarget,
+        return evaluateAndBlend(blendTree, weights, skeleton, phase, loadCallback, true, outRootPosition, retarget,
                                 cache);
     }
 
@@ -127,7 +128,7 @@ namespace animation
         const animator::BlendTreeData& blendTree,
         const animator::AnimatorRuntimeParameters& params,
         const resource::SkeletonData& skeleton,
-        float stateTime,
+        float phase,
         const AnimationLoadCallback& loadCallback,
         glm::vec3& outRootPosition,
         const RetargetContext* retarget,
@@ -159,7 +160,7 @@ namespace animation
             }
 
             const AnimationEvaluator& evaluator = clips.acquire(i, *animData, skeleton, retarget);
-            float timeInTicks = evaluator.secondsToTicks(stateTime);
+            const float timeInTicks = phase * animData->duration;
 
             // evaluateAndBlend() skips a source whose evaluator holds no bones, which is exactly when the local
             // pose (and so this sample) fails.
@@ -211,6 +212,26 @@ namespace animation
         normalizeActiveWeights(activeWeights);
         for (size_t i = 0; i < out.size(); ++i)
             out[i].weight = activeWeights[i];
+    }
+
+    float BlendTreeEvaluator::weightedDuration(
+        const animator::BlendTreeData& blendTree,
+        const animator::AnimatorRuntimeParameters& params,
+        const AnimationLoadCallback& loadCallback) const
+    {
+        std::vector<ClipContribution> contributions;
+        collectContributions(blendTree, params, loadCallback, contributions);
+
+        float seconds = 0.0f;
+        float weight = 0.0f;
+        for (const ClipContribution& contribution : contributions)
+        {
+            if (!(contribution.clip->duration > 0.0f))
+                continue;
+            seconds += contribution.weight * clipSeconds(*contribution.clip);
+            weight += contribution.weight;
+        }
+        return weight > 0.0f ? seconds / weight : 0.0f;
     }
 
     std::vector<float> BlendTreeEvaluator::compute1DWeights(
@@ -355,7 +376,7 @@ namespace animation
         const animator::BlendTreeData& blendTree,
         const std::vector<float>& weightsIn,
         const resource::SkeletonData& skeleton,
-        float stateTime,
+        float phase,
         const AnimationLoadCallback& loadCallback,
         bool trackRootMotion,
         glm::vec3& outRootPosition,
@@ -391,7 +412,7 @@ namespace animation
             }
 
             const AnimationEvaluator& evaluator = clips.acquire(i, *animData, skeleton, retarget);
-            float timeInTicks = evaluator.secondsToTicks(stateTime);
+            const float timeInTicks = phase * animData->duration;
 
             if (trackRootMotion)
             {

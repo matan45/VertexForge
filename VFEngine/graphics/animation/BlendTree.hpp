@@ -53,13 +53,15 @@ namespace animation
     class VF_ANIMATION_API BlendTreeEvaluator
     {
     public:
+        // phase (VK-1875): the fraction of a cycle played, shared by every clip, so clips of different lengths stay in
+        // step. weightedDuration() is the length of that cycle.
         // cache (VK-1852): the clip evaluators kept from the last evaluation; null loads every clip afresh. The
         // result is the same.
         std::vector<glm::mat4> evaluate(
             const animator::BlendTreeData& blendTree,
             const animator::AnimatorRuntimeParameters& params,
             const resource::SkeletonData& skeleton,
-            float stateTime,
+            float phase,
             const AnimationLoadCallback& loadCallback,
             const RetargetContext* retarget = nullptr,
             BlendTreeClipCache* cache = nullptr) const;
@@ -68,7 +70,7 @@ namespace animation
             const animator::BlendTreeData& blendTree,
             const animator::AnimatorRuntimeParameters& params,
             const resource::SkeletonData& skeleton,
-            float stateTime,
+            float phase,
             const AnimationLoadCallback& loadCallback,
             glm::vec3& outRootPosition,
             const RetargetContext* retarget = nullptr,
@@ -81,7 +83,7 @@ namespace animation
             const animator::BlendTreeData& blendTree,
             const animator::AnimatorRuntimeParameters& params,
             const resource::SkeletonData& skeleton,
-            float stateTime,
+            float phase,
             const AnimationLoadCallback& loadCallback,
             glm::vec3& outRootPosition,
             const RetargetContext* retarget = nullptr,
@@ -93,6 +95,13 @@ namespace animation
             const animator::AnimatorRuntimeParameters& params,
             const AnimationLoadCallback& loadCallback,
             std::vector<ClipContribution>& out) const;
+
+        // VK-1875: the length in seconds of the tree's cycle for these parameters: the contributing clips' lengths by
+        // weight. A clip of zero length (a still pose) has no cycle and does not count. 0 when nothing contributes.
+        [[nodiscard]] float weightedDuration(
+            const animator::BlendTreeData& blendTree,
+            const animator::AnimatorRuntimeParameters& params,
+            const AnimationLoadCallback& loadCallback) const;
 
     private:
         // The tree's weights for the current parameters, shared by evaluate() and sampleRootPosition() (VK-1838).
@@ -112,7 +121,7 @@ namespace animation
             const animator::BlendTreeData& blendTree,
             const std::vector<float>& weights,
             const resource::SkeletonData& skeleton,
-            float stateTime,
+            float phase,
             const AnimationLoadCallback& loadCallback,
             bool trackRootMotion,
             glm::vec3& outRootPosition,

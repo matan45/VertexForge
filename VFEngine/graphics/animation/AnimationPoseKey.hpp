@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PlayheadMath.hpp"
 #include "resource/Types.hpp"
 #include <algorithm>
 #include <array>
@@ -61,17 +62,20 @@ namespace animation
         };
     };
 
-    // The step of the clip's own cycle that `seconds` falls into. The evaluator wraps a time into the clip the same way,
-    // so clips of different lengths in one blend tree each get their own phase.
+    // The step of a cycle that a phase (0..1) falls into.
+    [[nodiscard]] inline std::uint32_t phaseBucket(float phase)
+    {
+        return static_cast<std::uint32_t>(std::clamp(phase * POSE_PHASE_STEPS, 0.0f, POSE_PHASE_STEPS - 1.0f));
+    }
+
+    // The step of the clip's cycle that `seconds` falls into, wrapped as the evaluator wraps it.
     [[nodiscard]] inline std::uint32_t posePhaseBucket(const resource::AnimationData& clip, float seconds)
     {
         if (!(clip.duration > 0.0f))
             return 0;
-        const float ticksPerSecond = clip.ticksPerSecond > 0.0f ? clip.ticksPerSecond : 24.0f;
-        float phase = std::fmod(seconds * ticksPerSecond, clip.duration) / clip.duration;
+        float phase = wrapClipTicks(seconds * clipTicksPerSecond(clip), clip.duration) / clip.duration;
         if (phase < 0.0f)
             phase += 1.0f;
-        const float step = std::clamp(phase * POSE_PHASE_STEPS, 0.0f, POSE_PHASE_STEPS - 1.0f);
-        return static_cast<std::uint32_t>(step);
+        return phaseBucket(phase);
     }
 }

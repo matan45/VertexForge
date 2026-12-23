@@ -226,6 +226,8 @@ namespace animation
             machineState.isPlaying = layerSnap.isPlaying;
             machineState.currentLoopCount = layerSnap.currentLoopCount;
             machineState.previousNormalizedTime = layerSnap.previousNormalizedTime;
+            // Not in the snapshot. 0 would let an exit time this loop already passed be evaluated again (VK-1871).
+            machineState.exitTimeEvaluatedAtLoop = layerSnap.currentLoopCount;
 
             layerStack.restoreLayerState(static_cast<uint32_t>(i), machineState,
                                           layerSnap.clipTime, layerSnap.clipPlaying, layerSnap.weight);

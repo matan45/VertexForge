@@ -256,7 +256,7 @@ namespace controllers
         const auto& machineState = sm->getMachineState();
         result.currentStateId = machineState.currentStateId;
         result.previousStateId = machineState.previousStateId;
-        result.stateTime = machineState.stateTime;
+        result.stateTime = sm->getStateTimeSeconds();
         result.isBlending = machineState.isBlending;
         result.blendProgress = (machineState.blendDuration > 0.0f)
             ? (machineState.blendElapsed / machineState.blendDuration)

@@ -86,14 +86,12 @@ namespace animation
             if (!fired.event)
                 continue;
 
-            // The firing layer's state (IAnimationEventListener's stateName), not the base layer's.
-            const AnimatorStateMachine* machine = stack.getLayerStateMachine(fired.layerIndex);
-            const animator::AnimatorState* state = machine ? machine->getCurrentAnimatorState() : nullptr;
-
             FiredAnimationEvent copy;
             copy.entity = entity;
             copy.eventName = fired.event->name;
-            copy.stateName = state ? state->name : std::string{};
+            // The state that fired it (IAnimationEventListener's stateName), not the base layer's, nor the state a
+            // transition entered in the same frame (VK-1872).
+            copy.stateName = fired.state ? fired.state->name : std::string{};
             copy.payload = fired.event->payload;
             firedEventOutbox.push_back(std::move(copy));
         }
@@ -119,8 +117,8 @@ namespace animation
 
         // The detour crowd owns a NavmeshAgent's translation, so root motion must never be
         // added to the transform for one (that would double-move on top of the crowd).
-        //   - rootMotionDriven (VK-1408): publish the per-frame planar distance (even 0 on a
-        //     loop wrap so the consumer's EMA sees it) to PACE the crowd's maxSpeed.
+        //   - rootMotionDriven (VK-1408): publish the per-frame planar distance (even 0, so
+        //     the consumer's EMA sees it) to PACE the crowd's maxSpeed.
         //   - otherwise: root motion is purely cosmetic. It was extracted only to keep the
         //     body rendering in-place (AnimationEvaluator pins the root bone to its bind pose)
         //     while the crowd moves the entity at its configured maxSpeed (nav-paced

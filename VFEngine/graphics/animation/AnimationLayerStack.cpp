@@ -135,7 +135,13 @@ namespace animation
                 }
             }
         }
-        layer.hasMask = layer.boneMask.any();
+        // VK-1878: a mask that matches no bone selects none. It used to count as no mask, so the layer moved every bone.
+        layer.hasMask = true;
+        if (layer.boneMask.none())
+        {
+            vfLogWarning("[AnimationLayerStack] Bone mask '{}' matches no bone of the skeleton, so layer '{}' moves nothing",
+                         maskDef.name, layer.name);
+        }
     }
 
     void AnimationLayerStack::resolveBoneMasks()
@@ -169,8 +175,10 @@ namespace animation
             const animator::BoneMaskDefinition* maskDef = findBoneMaskDefinition(maskName);
             if (!maskDef)
             {
-                vfLogWarning("[AnimationLayerStack] Bone mask '{}' not found", maskName);
-                layer.hasMask = false;
+                vfLogWarning("[AnimationLayerStack] Bone mask '{}' not found, so layer '{}' moves nothing", maskName,
+                             layer.name);
+                layer.boneMask.reset();
+                layer.hasMask = true;
                 continue;
             }
 
@@ -241,22 +249,7 @@ namespace animation
 
         layer.clipTime += deltaTime * layer.clipSpeed;
 
-        float tps = layer.directClipData->ticksPerSecond > 0.0f
-                        ? layer.directClipData->ticksPerSecond : 24.0f;
-        float durationSec = layer.directClipData->duration / tps;
-
-        if (durationSec > 0.0f)
-        {
-            if (layer.clipLoop)
-            {
-                while (layer.clipTime >= durationSec)
-                    layer.clipTime -= durationSec;
-            }
-            else
-            {
-                layer.clipTime = std::min(layer.clipTime, durationSec);
-            }
-        }
+        foldPlayhead(layer.clipTime, clipSeconds(*layer.directClipData), layer.clipLoop);
     }
 
     void AnimationLayerStack::update(float deltaTime)
@@ -296,7 +289,7 @@ namespace animation
                     else
                         layer.stateMachine->advanceWithoutPose(deltaTime);
                     for (const animator::AnimationEvent* event : layer.stateMachine->getFiredEvents())
-                        firedEvents.push_back(FiredLayerEvent{event, layerIndex});
+                        firedEvents.push_back(FiredLayerEvent{event, layerIndex, layer.stateMachine->getFiredEventsState()});
                 }
             }
             else

@@ -321,6 +321,8 @@ namespace animation
         }
 
         layer.clipTime = clipTime;
+        if (layer.directClipData)
+            foldPlayhead(layer.clipTime, clipSeconds(*layer.directClipData), layer.clipLoop); // the clip may be shorter now
         layer.clipPlaying = clipPlaying;
     }
 

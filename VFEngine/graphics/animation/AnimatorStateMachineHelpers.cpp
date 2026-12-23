@@ -1,5 +1,6 @@
 #include "AnimatorStateMachine.hpp"
 #include "AnimationPoseKey.hpp"
+#include "PlayheadMath.hpp"
 #include <cmath>
 
 namespace animation
@@ -59,35 +60,28 @@ namespace animation
         }
     }
 
-    float AnimatorStateMachine::getAnimationDuration(uint32_t stateId) const
+    float AnimatorStateMachine::getStateDurationSeconds(uint32_t stateId) const
     {
         if (activeGraph)
         {
             const animator::AnimatorState* animState = activeGraph->findStateById(stateId);
-            if (animState && animState->blendTree.has_value() && !animState->blendTree->entries.empty())
+            if (animState && animState->blendTree.has_value())
             {
-                for (const auto& entry : animState->blendTree->entries)
-                {
-                    if (entry.animationRef.isValid() && animationLoadCallback)
-                    {
-                        const resource::AnimationData* data = animationLoadCallback(entry.animationRef.resolve());
-                        if (data)
-                        {
-                            float tps = data->ticksPerSecond > 0.0f ? data->ticksPerSecond : 24.0f;
-                            return data->duration / tps;
-                        }
-                    }
-                }
+                if (!animationLoadCallback)
+                    return 0.0f;
+                return blendTreeEvaluator.weightedDuration(*animState->blendTree, *parameters, animationLoadCallback);
             }
         }
 
         auto it = loadedAnimations.find(stateId);
         if (it != loadedAnimations.end() && it->second)
-        {
-            float tps = it->second->ticksPerSecond > 0.0f ? it->second->ticksPerSecond : 24.0f;
-            return it->second->duration / tps;
-        }
+            return clipSeconds(*it->second);
         return 0.0f;
+    }
+
+    float AnimatorStateMachine::statePeriod(uint32_t stateId) const
+    {
+        return hasBlendTree(stateId) ? 1.0f : getStateDurationSeconds(stateId);
     }
 
     bool AnimatorStateMachine::hasBlendTree(uint32_t stateId) const
@@ -109,9 +103,9 @@ namespace animation
             return false;
 
         // One word per clip: the entry, its weight step and its phase step.
-        const auto pushClip = [&key, this](uint32_t entry, uint32_t weightStep, const resource::AnimationData& clip)
+        const auto pushClip = [&key](uint32_t entry, uint32_t weightStep, uint32_t phaseStep)
         {
-            return key.push((entry << 16) | (weightStep << 8) | posePhaseBucket(clip, state.stateTime));
+            return key.push((entry << 16) | (weightStep << 8) | phaseStep);
         };
 
         // The branches of evaluateStatePose().
@@ -119,7 +113,7 @@ namespace animation
         {
             const auto it = loadedAnimations.find(animState->id);
             return it != loadedAnimations.end() && it->second && key.push(1u)
-                && pushClip(0u, static_cast<uint32_t>(POSE_WEIGHT_STEPS), *it->second);
+                && pushClip(0u, static_cast<uint32_t>(POSE_WEIGHT_STEPS), posePhaseBucket(*it->second, state.stateTime));
         }
 
         std::vector<ClipContribution> contributions;
@@ -141,35 +135,37 @@ namespace animation
         // The count keeps this machine's words apart from the next layer's.
         if (!key.push(static_cast<uint32_t>(contributions.size())))
             return false;
+        // VK-1875: the clips of a tree share its phase.
+        const uint32_t phaseStep = phaseBucket(normalizedPlayhead(state.stateTime, 1.0f));
         for (const ClipContribution& contribution : contributions)
         {
             const auto weightStep = static_cast<uint32_t>(std::lround(contribution.weight * POSE_WEIGHT_STEPS));
-            if (!pushClip(contribution.entry, weightStep, *contribution.clip))
+            if (!pushClip(contribution.entry, weightStep, phaseStep))
                 return false;
         }
         return true;
     }
 
     std::vector<glm::mat4> AnimatorStateMachine::evaluateBlendTreePose(
-        const animator::AnimatorState& animState, float time, BlendTreeClipCache& clips) const
+        const animator::AnimatorState& animState, float phase, BlendTreeClipCache& clips) const
     {
         if (!animState.blendTree.has_value() || !skeletonData || !animationLoadCallback)
             return {};
 
         return blendTreeEvaluator.evaluate(
-            animState.blendTree.value(), *parameters, *skeletonData, time, animationLoadCallback, retargetContext,
+            animState.blendTree.value(), *parameters, *skeletonData, phase, animationLoadCallback, retargetContext,
             &clips);
     }
 
     std::vector<glm::mat4> AnimatorStateMachine::evaluateBlendTreePose(
-        const animator::AnimatorState& animState, float time, BlendTreeClipCache& clips,
+        const animator::AnimatorState& animState, float phase, BlendTreeClipCache& clips,
         glm::vec3& outRootPosition) const
     {
         if (!animState.blendTree.has_value() || !skeletonData || !animationLoadCallback)
             return {};
 
         return blendTreeEvaluator.evaluate(
-            animState.blendTree.value(), *parameters, *skeletonData, time, animationLoadCallback, outRootPosition,
+            animState.blendTree.value(), *parameters, *skeletonData, phase, animationLoadCallback, outRootPosition,
             retargetContext, &clips);
     }
 }

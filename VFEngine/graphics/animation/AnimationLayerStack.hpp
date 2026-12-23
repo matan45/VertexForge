@@ -53,6 +53,7 @@ namespace animation
     {
         const animator::AnimationEvent* event = nullptr;
         uint32_t layerIndex = 0;
+        const animator::AnimatorState* state = nullptr; // the state that fired it, also when a transition left it since
     };
 
 #pragma warning(push)

@@ -22,6 +22,7 @@ namespace animation
     {
         uint32_t currentStateId = 0;
         uint32_t previousStateId = 0;
+        // Seconds for a clip state, cycles (0..1) for a blend tree, whose length changes with its weights (VK-1875).
         float stateTime = 0.0f;
         float previousStateTime = 0.0f;
         float blendWeight = 0.0f;
@@ -75,12 +76,20 @@ namespace animation
         bool initialized = false;
 
         bool rootMotionEnabled = false;
-        bool rootMotionFirstFrame = true;
-        glm::vec3 previousRootPosition{0.0f};
         glm::vec3 rootMotionDelta{0.0f};
-        uint32_t rootMotionLastLoopCount = 0;
 
-        uint32_t eventLastLoopCount = 0;
+        // What one state's playhead covered in the last step (VK-1869): events and root motion read it, so neither
+        // compares this frame with a remembered one. A restore, a reset or a transition has nothing to keep in step.
+        struct PlayheadStep
+        {
+            uint32_t stateId = 0;
+            float from = 0.0f;
+            float to = 0.0f;
+            uint32_t wraps = 0;
+        };
+        PlayheadStep currentStep;
+        PlayheadStep previousStep;
+        bool leftInstantly = false; // this step ended in a transition without a blend: its motion is previousStep's
     public:
        explicit AnimatorStateMachine();
         ~AnimatorStateMachine();
@@ -136,8 +145,12 @@ namespace animation
         void setMachineState(const AnimatorStateMachineState& newState);
         bool isRootMotionEnabled() const { return rootMotionEnabled; }
 
+        // Seconds. A blend tree's is the weighted length of the clips that contribute now (VK-1875).
         float getCurrentStateDuration() const;
+        // 0..1; reaches 1 when a non-looping state holds its end (VK-1879).
         float getNormalizedStateTime() const;
+        // The current state's time in seconds, also for a blend tree, whose stateTime counts cycles (VK-1875).
+        float getStateTimeSeconds() const;
 
         // Seconds-per-frame of the current state's clip (1 / ticksPerSecond, i.e. one source
         // animation frame). Falls back to 1/30s when no clip is resolvable. Used by the prefab-
@@ -145,7 +158,7 @@ namespace animation
         float getCurrentClipFrameDuration() const;
 
         // Editor-only absolute seek (VK-1433 prefab-rig preview scrub). Sets the current state's
-        // stateTime to clamp(t,0,1)*duration, cancels any in-progress blend, and re-evaluates the
+        // stateTime to that fraction of its period, cancels any in-progress blend, and re-evaluates the
         // pose at that time — WITHOUT firing transitions/events. Play (update()) is unchanged.
         void setNormalizedStateTime(float t);
 
@@ -156,6 +169,8 @@ namespace animation
         const animator::AnimatorGraph* getActiveGraph() const { return activeGraph; }
 
         const std::vector<const animator::AnimationEvent*>& getFiredEvents() const { return firedEventsThisFrame; }
+        // The state that fired them: the one a transition left, when it started in the same step (VK-1872).
+        const animator::AnimatorState* getFiredEventsState() const { return firedEventsState; }
 
         void setRootMotionEnabled(bool enabled);
         glm::vec3 consumeRootMotionDelta();
@@ -166,10 +181,14 @@ namespace animation
         void executeTransition(const animator::AnimatorTransition& transition);
         void startTransition(const animator::AnimatorTransition& transition);
         void updateBlending(float deltaTime);
+        // The state's playhead moved by deltaTime, folded into its period.
+        PlayheadStep advancePlayhead(uint32_t stateId, float time, float deltaTime) const;
         void advanceStateTime(float deltaTime);
         void advancePreviousStateTime(float deltaTime);
+        // A restored time may lie past the end of a clip that got shorter since.
+        void foldRestoredTime(uint32_t stateId, float& time) const;
         void evaluateCurrentPose();
-        void evaluateBlendingPose(glm::vec3& outRootPosition);
+        void evaluateBlendingPose();
         std::vector<glm::mat4> evaluateStatePose(uint32_t stateId, float time,
                                                    StateEvaluators& evaluators,
                                                    glm::vec3* outRootPos) const;
@@ -179,20 +198,23 @@ namespace animation
         // VK-1838: shared by update() and advanceWithoutPose(): time, blend, transitions and events. False when the
         // machine did not run (uninitialized, no graph or paused).
         bool stepPlayhead(float deltaTime);
-        // VK-1838: the root position evaluateCurrentPose() passes to updateRootMotionDelta(), on every path, without
-        // evaluating a pose. Requires activeGraph and skeletonData.
-        glm::vec3 sampleCurrentRootPosition();
+        // VK-1838, VK-1869: the root motion of the last step, the same for update() and advanceWithoutPose(). It is
+        // summed per clip over the time each playhead covered, so a loop wrap, a transition or a weight change adds no
+        // jump. Requires activeGraph and skeletonData.
+        glm::vec3 computeRootMotionDelta();
+        bool stepRootDelta(const PlayheadStep& step, StateEvaluators& evaluators, glm::vec3& outDelta) const;
         bool sampleStateRootPosition(uint32_t stateId, float time,
                                      StateEvaluators& evaluators,
                                      glm::vec3& outRootPosition) const;
-        void updateRootMotionDelta(const glm::vec3& currentRootPosition);
         bool loadAnimationForState(uint32_t stateId);
         void loadBlendTreeAnimations(const animator::AnimatorState& state);
-        float getAnimationDuration(uint32_t stateId) const;
+        // The length of a cycle in stateTime's own unit: seconds for a clip, 1 for a blend tree, 0 without a clip.
+        float statePeriod(uint32_t stateId) const;
+        float getStateDurationSeconds(uint32_t stateId) const;
         bool hasBlendTree(uint32_t stateId) const;
-        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float time,
+        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float phase,
                                                      BlendTreeClipCache& clips) const;
-        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float time,
+        std::vector<glm::mat4> evaluateBlendTreePose(const animator::AnimatorState& state, float phase,
                                                      BlendTreeClipCache& clips, glm::vec3& outRootPosition) const;
 
         bool shouldEvaluateExitTime(const animator::AnimatorTransition& transition,
@@ -200,6 +222,7 @@ namespace animation
 
         void fireTriggeredEvents();
         std::vector<const animator::AnimationEvent*> firedEventsThisFrame;
+        const animator::AnimatorState* firedEventsState = nullptr;
     };
 #pragma warning(pop)
 }
