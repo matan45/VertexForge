@@ -254,6 +254,17 @@ namespace animation
         return palette.empty() ? nullptr : &palette;
     }
 
+    bool RuntimeAnimatorSystem::evaluatePoseNow(entt::entity entity)
+    {
+        AnimationLayerStack* stack = getLayerStack(entity);
+        if (!stack || !stack->isInitialized())
+            return false;
+
+        stack->evaluatePoseNow();
+        applyIKPostProcess(entity, stack, scene::EntityRegistry::getRegistry()); // the palette is new, so no IK twice
+        return true;
+    }
+
     void RuntimeAnimatorSystem::syncWithRegistry()
     {
         applyPendingRequests();

@@ -180,7 +180,7 @@ namespace core::physics
         // Ragdoll
         bool createRagdoll(uint64_t entityId, const RagdollBuildResult& buildResult);
         void destroyRagdoll(uint64_t entityId);
-        bool hasRagdoll(uint64_t entityId) const;
+        bool isRagdollActive(uint64_t entityId) const;
         void activateRagdoll(uint64_t entityId);
         void deactivateRagdoll(uint64_t entityId);
         bool getRagdollPose(uint64_t entityId, JPH::SkeletonPose& outPose) const;
@@ -189,21 +189,17 @@ namespace core::physics
         void driveRagdollToPose(uint64_t entityId, const JPH::SkeletonPose& targetPose,
                                 const std::vector<float>& perBoneStrength,
                                 const std::vector<float>& perBoneMaxTorque);
-        void driveRagdollRoot(uint64_t entityId, const JPH::SkeletonPose& targetPose,
-                              float strength, float deltaTime);
+        void driveRagdollRoot(uint64_t entityId, const JPH::SkeletonPose& targetPose, float strength);
         void setRagdollMotorsOff(uint64_t entityId);
         bool isRagdollBelowVelocityThreshold(uint64_t entityId, float linearThreshold,
                                              float angularThreshold) const;
-        bool createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult,
-                                        const glm::vec3& entityPosition = glm::vec3(0.0f));
+        bool createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult);
         void destroyKinematicBoneBodies(uint64_t entityId);
         void updateKinematicBonePoses(uint64_t entityId,
                                        const std::vector<glm::mat4>& boneWorldTransforms,
                                        const std::vector<int>& physicsToAnimBoneIndex);
 
         void transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose);
-        void transitionToKinematic(uint64_t entityId, const RagdollBuildResult& buildResult,
-                                    const glm::vec3& entityPosition);
 
         // Character controller
         bool addCharacter(uint64_t entityId, const CharacterCreateInfo& info);

@@ -158,6 +158,12 @@ namespace animation
             rootMotionDelta = computeRootMotionDelta();
     }
 
+    void AnimatorStateMachine::evaluatePoseNow()
+    {
+        if (initialized && activeGraph && skeletonData)
+            evaluateCurrentPose();
+    }
+
     void AnimatorStateMachine::fireTriggeredEvents()
     {
         if (!activeGraph)

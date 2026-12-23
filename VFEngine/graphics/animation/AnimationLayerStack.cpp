@@ -312,6 +312,19 @@ namespace animation
         blendLayers();
     }
 
+    void AnimationLayerStack::evaluatePoseNow()
+    {
+        if (!initialized)
+            return;
+
+        for (auto& layer : layers)
+        {
+            if (layer.weight > 0.001f && layer.sourceMode == animator::LayerSourceMode::StateMachine && layer.stateMachine)
+                layer.stateMachine->evaluatePoseNow();
+        }
+        blendLayers(); // a direct clip is sampled at its clipTime here
+    }
+
     void AnimationLayerStack::evaluateBaseLayerPose()
     {
         auto& baseLayer = layers[0];

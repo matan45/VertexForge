@@ -107,6 +107,10 @@ namespace animation
         // root motion samples only the root bone. getBoneMatrices() is left as it was.
         void advanceWithoutPose(float deltaTime);
 
+        // VK-1882: brings getBoneMatrices() up to the playhead, which advanceWithoutPose() leaves behind. Nothing else
+        // changes: no time, transition, fired event or root motion.
+        void evaluatePoseNow();
+
         // This machine's own pose, the input of the layer blend: no other layer and no IK, and stale while the
         // animator advances without a pose (a follower, off screen, throttled). What is drawn is
         // RuntimeAnimatorSystem::findDrawnPalette() (VK-1851).

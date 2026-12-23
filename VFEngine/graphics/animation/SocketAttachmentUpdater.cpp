@@ -3,6 +3,7 @@
 #include "AnimationLayerStack.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "components/PhysicsAnimationComponent.hpp"
 #include "animator/SocketTypes.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -108,7 +109,12 @@ namespace animation
                 continue;
 
             auto& transforms = socketTransformCache[entity];
-            animator->computeSocketTransforms(skeleton->sockets, transforms);
+            // VK-1880: a ragdoll, and the blend back from it, is drawn with its override palette, not the animator's.
+            const auto* physicsAnim = registry.try_get<components::PhysicsAnimationComponent>(entity);
+            if (physicsAnim && !physicsAnim->overrideBoneMatrices.empty())
+                animator->computeSocketTransforms(skeleton->sockets, physicsAnim->overrideBoneMatrices, transforms);
+            else
+                animator->computeSocketTransforms(skeleton->sockets, transforms);
         }
     }
 

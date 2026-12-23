@@ -504,14 +504,9 @@ namespace services
 
             entt::entity entity = entries[i].entity;
             EntityHandle handle = entries[i].handle;
-            const auto& transform = registry.get<components::TransformComponent>(entity);
             auto& physAnimComp = registry.get<components::PhysicsAnimationComponent>(entity);
 
-            glm::vec3 eulerRad = glm::radians(transform.rotation);
-            glm::quat rotQuat = glm::quat(eulerRad);
-
-            bool created = physicsProvider->createPhysicsAnimation(
-                handle, physAnimComp.config, *skeletonData, transform.position, rotQuat);
+            bool created = physicsProvider->createPhysicsAnimation(handle, physAnimComp.config, *skeletonData);
 
             if (!created)
             {
@@ -524,17 +519,10 @@ namespace services
                 continue;
             }
 
-            if (physAnimComp.config.defaultMode == types::PhysicsAnimationMode::Ragdoll ||
-                physAnimComp.config.defaultMode == types::PhysicsAnimationMode::PoweredRagdoll)
-            {
-                physicsProvider->activateRagdoll(handle);
-                physAnimComp.currentMode = physAnimComp.config.defaultMode;
-            }
-            else
-            {
-                physicsProvider->createKinematicBones(handle, transform.position);
-                physAnimComp.currentMode = physAnimComp.config.defaultMode;
-            }
+            // VK-1877: an animated character has no bone bodies. It starts there, and any other default is a normal
+            // mode change, which places the bodies on the pose and suspends the gameplay collider.
+            physAnimComp.currentMode = types::PhysicsAnimationMode::Animated;
+            physicsProvider->setPhysicsAnimationMode(handle, physAnimComp.config.defaultMode);
 
             physAnimComp.isInitialized = true;
             activePhysicsAnimationEntities.insert(handle);

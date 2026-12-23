@@ -187,8 +187,9 @@ TEST_SUITE("VK-1851 drawn palette")
         CHECK(countOf(scene, "->getBoneMatrices()") == 0u);
 
         const std::string converter = compactSource("VFEngine/core/physics/PhysicsSkeletonConverter.cpp");
-        CHECK(countOf(converter, "worldTransform=fallbackAnimWorldTransforms[i];") == 0u);
-        CHECK(countOf(converter, "worldTransform=fallbackTransform(i);") == 2u);
+        // The guard against a short palette lives in ragdollPalette (test_ragdoll_pose_space.cpp).
+        CHECK(countOf(converter, "return::physics::ragdollPalette(") == 1u);
+        CHECK(countOf(converter, "animatedPalette[") == 0u);
     }
 
     TEST_CASE("VK-1851 an animator physics reads is posed off screen and at any distance")
@@ -203,7 +204,7 @@ TEST_SUITE("VK-1851 drawn palette")
     {
         const std::string adapter = compactSource("VFEngine/core/adapters/physics/PhysicsAdapterAnimationOps.cpp");
         CHECK(countOf(adapter, "::physics::boneWorldTransforms(drawnPalette(entity),state.skeletonData.bindPoses,entityWorld)") == 1u);
-        CHECK(countOf(adapter, "createKinematicBoneBodies(entity.id,state.buildResult,entityPos);followDrawnPose(entity.id,state);") == 2u);
+        CHECK(countOf(adapter, "createKinematicBoneBodies(entity.id,state.buildResult);followDrawnPose(entity.id,state);") == 2u);
         // Leaving Kinematic: the bodies would drift on with their last velocity.
         CHECK(countOf(adapter, "followDrawnPose(entity.id,state);}else{physicsWorld->destroyKinematicBoneBodies(entity.id);}") == 1u);
 

@@ -33,27 +33,22 @@ namespace core::physics
         static JPH::Ref<JPH::Skeleton> convertFullSkeleton(
             const resource::SkeletonData& skeletonData);
 
-        static JPH::SkeletonPose buildPhysicsSkeletonPose(
+        // VK-1883, VK-1884: the ragdoll pose that stands on the bones. boneWorlds: one world transform per animation bone
+        // (::physics::boneWorldTransforms). Joints are relative to rootOffset and hold no scale, as Jolt needs.
+        static JPH::SkeletonPose buildWorldPose(
             const JPH::Skeleton* physicsSkeleton,
-            const std::vector<glm::mat4>& animBoneWorldTransforms,
+            const std::vector<glm::mat4>& boneWorlds,
             const std::vector<int>& physicsToAnimBoneIndex,
-            const glm::vec3& entityPosition = glm::vec3(0.0f));
+            const glm::vec3& rootOffset);
 
-        // Animator output is skinning matrices (globalInverse * boneModel * inverseBind);
-        // this recovers model space before building the pose
-        static JPH::SkeletonPose buildTargetPoseFromAnimatorMatrices(
-            const JPH::Skeleton* physicsSkeleton,
-            const std::vector<glm::mat4>& animatorSkinningMatrices,
-            const std::vector<int>& physicsToAnimBoneIndex,
-            const resource::SkeletonData& skeletonData,
-            const glm::vec3& entityPosition = glm::vec3(0.0f),
-            const glm::quat& entityRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
-
+        // VK-1876: the palette that draws the character at its ragdoll (::physics::ragdollPalette). animatedPalette places the
+        // bones without a body.
         static std::vector<glm::mat4> ragdollPoseToSkinningMatrices(
             const JPH::SkeletonPose& ragdollPose,
             const SkeletonConversionResult& conversion,
             const resource::SkeletonData& skeletonData,
-            const std::vector<glm::mat4>& fallbackAnimWorldTransforms);
+            const std::vector<glm::mat4>& animatedPalette,
+            const glm::mat4& entityWorld);
 
         static glm::mat4 toGlmMat4(const JPH::Mat44& m);
         static JPH::Mat44 toJoltMat44(const glm::mat4& m);

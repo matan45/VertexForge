@@ -203,6 +203,11 @@ namespace animation
         // until the next animation update or animator change, so never store it.
         [[nodiscard]] const std::vector<glm::mat4>* findDrawnPalette(entt::entity entity) const;
 
+        // VK-1882: brings that palette (layers and IK) up to the animator's playhead, advancing nothing. An animator off
+        // screen or far away keeps playing but holds its last drawn pose (VK-1850); call this before physics takes the
+        // pose over. Main frame thread, outside updateAll(). False without an initialized animator.
+        bool evaluatePoseNow(entt::entity entity);
+
         void syncWithRegistry();
 
         void clearAll();

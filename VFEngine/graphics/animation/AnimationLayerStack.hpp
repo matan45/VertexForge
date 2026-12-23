@@ -78,6 +78,10 @@ namespace animation
         // advances it; no pose is evaluated and getBoneMatrices() is left as it was.
         void advanceWithoutPose(float deltaTime);
 
+        // VK-1882: composes the pose of the current playheads without advancing anything (time, transitions, events, root
+        // motion). For a stack whose palette is old, because advanceWithoutPose() moved it on. IK is not included.
+        void evaluatePoseNow();
+
         // Evaluate the current (frame-0 / rest) pose into finalBoneMatrices WITHOUT
         // advancing time, firing transitions, or collecting events. For the edit-mode
         // socket-attachment preview (VK-1407). Idempotent.
@@ -157,6 +161,10 @@ namespace animation
 
         // Socket computation
         void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
+                                      std::vector<glm::mat4>& outSocketModelTransforms) const;
+        // VK-1880: on another palette than this stack's own: the one a ragdoll is drawn with.
+        void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
+                                      const std::vector<glm::mat4>& palette,
                                       std::vector<glm::mat4>& outSocketModelTransforms) const;
 
         // Snapshot/restore support

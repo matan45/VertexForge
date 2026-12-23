@@ -274,7 +274,15 @@ namespace animation
         const std::vector<animator::SocketDefinition>& sockets,
         std::vector<glm::mat4>& outSocketModelTransforms) const
     {
-        if (!skeletonData || finalBoneMatrices.empty() || sockets.empty())
+        computeSocketTransforms(sockets, finalBoneMatrices, outSocketModelTransforms);
+    }
+
+    void AnimationLayerStack::computeSocketTransforms(
+        const std::vector<animator::SocketDefinition>& sockets,
+        const std::vector<glm::mat4>& palette,
+        std::vector<glm::mat4>& outSocketModelTransforms) const
+    {
+        if (!skeletonData || palette.empty() || sockets.empty())
         {
             outSocketModelTransforms.clear();
             return;
@@ -286,11 +294,11 @@ namespace animation
         {
             const auto& socket = sockets[i];
             if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(finalBoneMatrices.size()) &&
+                socket.boneIndex < static_cast<int32_t>(palette.size()) &&
                 socket.boneIndex < static_cast<int32_t>(skeletonData->bindPoses.size()))
             {
                 glm::vec3 boneMeshPos = glm::vec3(
-                    finalBoneMatrices[socket.boneIndex]
+                    palette[socket.boneIndex]
                     * skeletonData->bindPoses[socket.boneIndex]
                     * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 

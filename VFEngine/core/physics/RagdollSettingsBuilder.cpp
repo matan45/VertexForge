@@ -1,5 +1,6 @@
 #include "RagdollSettingsBuilder.hpp"
 #include "JoltConversions.hpp"
+#include "physics/BonePoseMath.hpp"
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -12,8 +13,7 @@ namespace core::physics
     RagdollBuildResult RagdollSettingsBuilder::build(
         const types::PhysicsAnimationConfig& config,
         const resource::SkeletonData& skeletonData,
-        const glm::vec3& entityWorldPosition,
-        const glm::quat& entityWorldRotation)
+        const glm::mat4& entityWorld)
     {
         RagdollBuildResult result;
 
@@ -36,8 +36,6 @@ namespace core::physics
             return result;
         }
 
-        glm::mat4 entityTransform = glm::translate(glm::mat4(1.0f), entityWorldPosition) * glm::mat4_cast(entityWorldRotation);
-
         result.settings = new JPH::RagdollSettings();
         result.settings->mSkeleton = result.skeletonConversion.physicsSkeleton;
 
@@ -58,13 +56,13 @@ namespace core::physics
                 return result;
             }
 
-            // bindPoses[i] is the bone's world-space transform at bind time
-            glm::mat4 boneWorld = entityTransform * skeletonData.bindPoses[animBoneIdx];
+            // VK-1884: bindPoses[i] is in mesh space and may hold the import scale, which a body cannot.
+            glm::mat4 boneWorld = ::physics::withoutScale(entityWorld * skeletonData.bindPoses[animBoneIdx]);
             JPH::Mat44 joltBoneWorld = PhysicsSkeletonConverter::toJoltMat44(boneWorld);
             boneWorldMatrices[p] = joltBoneWorld;
 
             glm::vec3 bonePos = glm::vec3(boneWorld[3]);
-            glm::quat boneRot = glm::normalize(glm::quat_cast(boneWorld));
+            glm::quat boneRot = glm::quat_cast(boneWorld);
 
             JPH::Ref<JPH::Shape> shape = createBoneShape(*mapping);
             if (shape == nullptr)

@@ -61,8 +61,11 @@ namespace core
             return t * t * (3.0f - 2.0f * t);
         }
 
-        void getEntityWorldTransform(entt::registry& registry, entt::entity entity,
-                                     glm::vec3& outPosition, glm::quat& outRotation)
+        // VK-1883: the entity's LOCAL transform, on purpose. Gameplay bodies are created from it and synced back to it
+        // (PhysicsPlayModeEnter, syncStandardPhysicsEntity), so it is where a suspended one must return. Bones and
+        // ragdolls live in the world: they use scene::composeWorldMatrix.
+        void getGameplayBodyTransform(entt::registry& registry, entt::entity entity,
+                                      glm::vec3& outPosition, glm::quat& outRotation)
         {
             outPosition = glm::vec3(0.0f);
             outRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
@@ -77,13 +80,13 @@ namespace core
 
     bool PhysicsAdapter::createPhysicsAnimation(services::EntityHandle entity,
                                                  const types::PhysicsAnimationConfig& config,
-                                                 const resource::SkeletonData& skeletonData,
-                                                 const glm::vec3& entityPosition,
-                                                 const glm::quat& entityRotation)
+                                                 const resource::SkeletonData& skeletonData)
     {
         if (!physicsWorld) return false;
 
-        auto buildResult = physics::RagdollSettingsBuilder::build(config, skeletonData, entityPosition, entityRotation);
+        const auto enttEntity = static_cast<entt::entity>(static_cast<uint32_t>(entity.id));
+        const glm::mat4 entityWorld = scene::composeWorldMatrix(scene::EntityRegistry::getRegistry(), enttEntity);
+        auto buildResult = physics::RagdollSettingsBuilder::build(config, skeletonData, entityWorld);
         if (!buildResult.success)
         {
             vfLogWarning("Failed to build ragdoll settings for entity {}: {}", entity.id, buildResult.errorMessage);
@@ -138,7 +141,7 @@ namespace core
         const bool canResyncGameplayBody =
             registry.valid(enttEntity) && registry.all_of<components::TransformComponent>(enttEntity);
         if (canResyncGameplayBody)
-            getEntityWorldTransform(registry, enttEntity, entityPos, entityRot);
+            getGameplayBodyTransform(registry, enttEntity, entityPos, entityRot);
 
         physicsWorld->destroyKinematicBoneBodies(entity.id);
         physicsWorld->destroyRagdoll(entity.id);
@@ -153,110 +156,9 @@ namespace core
         return physicsAnimationEntities.contains(entity.id);
     }
 
-    void PhysicsAdapter::activateRagdoll(services::EntityHandle entity)
-    {
-        if (!physicsWorld) return;
-        physicsWorld->activateRagdoll(entity.id);
-        // VK-1437 fix #A: suspend the entity's gameplay collider while it ragdolls so the ragdoll
-        // bones don't fight a coexisting capsule (mirrors UE disabling the capsule during ragdoll).
-        physicsWorld->setEntityRigidBodyEnabled(entity.id, false);
-    }
-
-    void PhysicsAdapter::deactivateRagdoll(services::EntityHandle entity)
-    {
-        if (!physicsWorld) return;
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto enttEntity = static_cast<entt::entity>(static_cast<uint32_t>(entity.id));
-        glm::vec3 entityPos;
-        glm::quat entityRot;
-        getEntityWorldTransform(registry, enttEntity, entityPos, entityRot);
-
-        physicsWorld->deactivateRagdoll(entity.id);
-        physicsWorld->setEntityRigidBodyTransform(entity.id, entityPos, entityRot);
-        physicsWorld->setEntityRigidBodyEnabled(entity.id, true); // VK-1437 fix #A: restore gameplay collider
-    }
-
     bool PhysicsAdapter::isRagdollActive(services::EntityHandle entity) const
     {
-        return physicsWorld && physicsWorld->hasRagdoll(entity.id);
-    }
-
-    bool PhysicsAdapter::createKinematicBones(services::EntityHandle entity, const glm::vec3& entityPosition)
-    {
-        if (!physicsWorld) return false;
-        auto it = physicsAnimationEntities.find(entity.id);
-        if (it == physicsAnimationEntities.end()) return false;
-        return physicsWorld->createKinematicBoneBodies(entity.id, it->second.buildResult, entityPosition);
-    }
-
-    void PhysicsAdapter::destroyKinematicBones(services::EntityHandle entity)
-    {
-        if (physicsWorld) physicsWorld->destroyKinematicBoneBodies(entity.id);
-    }
-
-    void PhysicsAdapter::updateKinematicBones(services::EntityHandle entity,
-                                               const std::vector<glm::mat4>& boneWorldTransforms,
-                                               float /*deltaTime: the bodies move in the physics steps*/)
-    {
-        if (!physicsWorld) return;
-        auto it = physicsAnimationEntities.find(entity.id);
-        if (it == physicsAnimationEntities.end()) return;
-
-        const auto& conversion = it->second.buildResult.skeletonConversion;
-        physicsWorld->updateKinematicBonePoses(entity.id, boneWorldTransforms, conversion.physicsToAnimBoneIndex);
-    }
-
-    std::vector<glm::mat4> PhysicsAdapter::getRagdollBoneMatrices(
-        services::EntityHandle entity,
-        const resource::SkeletonData& skeletonData,
-        const std::vector<glm::mat4>& fallbackAnimWorldTransforms) const
-    {
-        if (!physicsWorld) return {};
-
-        auto it = physicsAnimationEntities.find(entity.id);
-        if (it == physicsAnimationEntities.end()) return {};
-
-        const auto& conversion = it->second.buildResult.skeletonConversion;
-        JPH::SkeletonPose ragdollPose;
-        ragdollPose.SetSkeleton(conversion.physicsSkeleton);
-
-        if (!physicsWorld->getRagdollPose(entity.id, ragdollPose)) return {};
-
-        return physics::PhysicsSkeletonConverter::ragdollPoseToSkinningMatrices(
-            ragdollPose, conversion, skeletonData, fallbackAnimWorldTransforms);
-    }
-
-    void PhysicsAdapter::transitionToRagdoll(services::EntityHandle entity,
-                                              const std::vector<glm::mat4>& currentBoneWorldTransforms,
-                                              const glm::vec3& entityPosition)
-    {
-        if (!physicsWorld) return;
-        auto it = physicsAnimationEntities.find(entity.id);
-        if (it == physicsAnimationEntities.end()) return;
-
-        const auto& conversion = it->second.buildResult.skeletonConversion;
-        JPH::SkeletonPose currentPose = physics::PhysicsSkeletonConverter::buildPhysicsSkeletonPose(
-            conversion.physicsSkeleton, currentBoneWorldTransforms,
-            conversion.physicsToAnimBoneIndex, entityPosition);
-
-        physicsWorld->transitionToRagdoll(entity.id, currentPose);
-
-        auto enttEntity = static_cast<entt::entity>(static_cast<uint32_t>(entity.id));
-        auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(enttEntity);
-        if (animator) animator->pause();
-    }
-
-    void PhysicsAdapter::transitionToKinematic(services::EntityHandle entity, const glm::vec3& entityPosition)
-    {
-        if (!physicsWorld) return;
-        auto it = physicsAnimationEntities.find(entity.id);
-        if (it == physicsAnimationEntities.end()) return;
-
-        physicsWorld->transitionToKinematic(entity.id, it->second.buildResult, entityPosition);
-
-        auto enttEntity = static_cast<entt::entity>(static_cast<uint32_t>(entity.id));
-        auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(enttEntity);
-        if (animator) animator->play();
+        return physicsWorld && physicsWorld->isRagdollActive(entity.id);
     }
 
     void PhysicsAdapter::applyRagdollImpulse(services::EntityHandle entity, const glm::vec3& impulse)
@@ -296,50 +198,34 @@ namespace core
         types::PhysicsAnimationMode oldMode = physAnimComp.currentMode;
         if (oldMode == newMode) return;
 
-        glm::vec3 entityPos;
-        glm::quat entityRot;
-        getEntityWorldTransform(registry, enttEntity, entityPos, entityRot);
+        // VK-1882: an animated character off screen or far away holds the pose it was last drawn with. The bodies must
+        // start at the pose it has now.
+        if (oldMode == types::PhysicsAnimationMode::Animated)
+            animation::RuntimeAnimatorSystem::instance().evaluatePoseNow(enttEntity);
 
         auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(enttEntity);
-        const auto& conversion = state.buildResult.skeletonConversion;
 
         bool oldUsesRagdollBodies = ::physics::usesRagdollBodies(oldMode);
         bool newUsesRagdollBodies = ::physics::usesRagdollBodies(newMode);
 
         if (!oldUsesRagdollBodies && newUsesRagdollBodies)
         {
-            // Spawn ragdoll bodies at the current animated pose
-            physicsWorld->destroyKinematicBoneBodies(entity.id);
-
-            JPH::SkeletonPose currentPose;
-            const std::vector<glm::mat4>& palette = drawnPalette(enttEntity);
-            if (!palette.empty())
-            {
-                currentPose = physics::PhysicsSkeletonConverter::buildTargetPoseFromAnimatorMatrices(
-                    conversion.physicsSkeleton, palette,
-                    conversion.physicsToAnimBoneIndex, state.skeletonData, entityPos, entityRot);
-            }
-            else
-            {
-                // No evaluated pose yet: bind pose (bindPoses are model-space bind transforms)
-                currentPose = physics::PhysicsSkeletonConverter::buildPhysicsSkeletonPose(
-                    conversion.physicsSkeleton, state.skeletonData.bindPoses,
-                    conversion.physicsToAnimBoneIndex, entityPos);
-            }
-            physicsWorld->transitionToRagdoll(entity.id, currentPose);
+            // Spawn the ragdoll on the drawn pose, or the bind pose without one (VK-1883, VK-1884)
+            const auto& conversion = state.buildResult.skeletonConversion;
+            const glm::mat4 entityWorld = scene::composeWorldMatrix(registry, enttEntity);
+            physicsWorld->transitionToRagdoll(
+                entity.id,
+                physics::PhysicsSkeletonConverter::buildWorldPose(
+                    conversion.physicsSkeleton,
+                    ::physics::boneWorldTransforms(drawnPalette(enttEntity), state.skeletonData.bindPoses, entityWorld),
+                    conversion.physicsToAnimBoneIndex, glm::vec3(entityWorld[3])));
         }
         else if (oldUsesRagdollBodies && !newUsesRagdollBodies)
         {
-            // Capture the last physics-driven pose so it can crossfade back to animation
-            if (!physAnimComp.overrideBoneMatrices.empty())
-            {
-                physAnimComp.capturedPoseMatrices = physAnimComp.overrideBoneMatrices;
-                physAnimComp.blendOutProgress = 0.0f;
-            }
             physicsWorld->deactivateRagdoll(entity.id);
             if (newMode == types::PhysicsAnimationMode::Kinematic)
             {
-                physicsWorld->createKinematicBoneBodies(entity.id, state.buildResult, entityPos);
+                physicsWorld->createKinematicBoneBodies(entity.id, state.buildResult);
                 followDrawnPose(entity.id, state);
             }
         }
@@ -347,7 +233,7 @@ namespace core
         {
             if (newMode == types::PhysicsAnimationMode::Kinematic)
             {
-                physicsWorld->createKinematicBoneBodies(entity.id, state.buildResult, entityPos);
+                physicsWorld->createKinematicBoneBodies(entity.id, state.buildResult);
                 followDrawnPose(entity.id, state);
             }
             else
@@ -363,9 +249,14 @@ namespace core
         {
         case ::physics::GameplayColliderAction::Suspend: physicsWorld->setEntityRigidBodyEnabled(entity.id, false); break;
         case ::physics::GameplayColliderAction::Restore:
-            physicsWorld->setEntityRigidBodyTransform(entity.id, entityPos, entityRot);
+        {
+            glm::vec3 bodyPosition;
+            glm::quat bodyRotation;
+            getGameplayBodyTransform(registry, enttEntity, bodyPosition, bodyRotation);
+            physicsWorld->setEntityRigidBodyTransform(entity.id, bodyPosition, bodyRotation);
             physicsWorld->setEntityRigidBodyEnabled(entity.id, true);
             break;
+        }
         case ::physics::GameplayColliderAction::None: break;
         }
 
@@ -392,9 +283,21 @@ namespace core
         {
             state.blendInProgress = oldMode == types::PhysicsAnimationMode::Ragdoll ? 1.0f : 0.0f;
         }
-        if (!newUsesRagdollBodies)
+        if (oldUsesRagdollBodies && newMode == types::PhysicsAnimationMode::Animated &&
+            !physAnimComp.overrideBoneMatrices.empty())
         {
-            physAnimComp.overrideBoneMatrices.clear();
+            // Crossfade from the last physics-driven pose. The override stays, so that pose is still drawn until
+            // updatePhysicsAnimations blends from it; clearing it showed the animated pose for one frame (VK-1881).
+            physAnimComp.capturedPoseMatrices = physAnimComp.overrideBoneMatrices;
+            physAnimComp.blendOutProgress = 0.0f;
+        }
+        else
+        {
+            // Only Animated blends out. A blend left unfinished here would run at the next return to Animated.
+            physAnimComp.capturedPoseMatrices.clear();
+            physAnimComp.blendOutProgress = 1.0f;
+            if (!newUsesRagdollBodies)
+                physAnimComp.overrideBoneMatrices.clear();
         }
 
         physAnimComp.currentMode = newMode;
@@ -527,7 +430,8 @@ namespace core
                 {
                     physAnimComp.overrideBoneMatrices =
                         physics::PhysicsSkeletonConverter::ragdollPoseToSkinningMatrices(
-                            ragdollPose, conversion, state.skeletonData, drawnPalette(entity));
+                            ragdollPose, conversion, state.skeletonData, drawnPalette(entity),
+                            scene::composeWorldMatrix(registry, entity));
                 }
 
                 updateSettleDetection(entityId, state, physAnimComp);
@@ -536,20 +440,16 @@ namespace core
             {
                 const auto& conversion = state.buildResult.skeletonConversion;
                 const std::vector<glm::mat4>& animMatrices = drawnPalette(entity);
+                const glm::mat4 entityWorld = scene::composeWorldMatrix(registry, entity);
 
                 // Drive joint motors toward last frame's animator pose; targets are
                 // consumed by the next physics step
                 if (!animMatrices.empty())
                 {
-                    glm::vec3 entityPos;
-                    glm::quat entityRot;
-                    getEntityWorldTransform(registry, entity, entityPos, entityRot);
-
-                    JPH::SkeletonPose targetPose =
-                        physics::PhysicsSkeletonConverter::buildTargetPoseFromAnimatorMatrices(
-                            conversion.physicsSkeleton, animMatrices,
-                            conversion.physicsToAnimBoneIndex, state.skeletonData,
-                            entityPos, entityRot);
+                    JPH::SkeletonPose targetPose = physics::PhysicsSkeletonConverter::buildWorldPose(
+                        conversion.physicsSkeleton,
+                        ::physics::boneWorldTransforms(animMatrices, state.skeletonData.bindPoses, entityWorld),
+                        conversion.physicsToAnimBoneIndex, glm::vec3(entityWorld[3]));
 
                     state.hitReactions.update(deltaTime);
                     std::vector<float> effectiveStrengths = ::physics::resolveEffectiveStrengths(
@@ -559,8 +459,11 @@ namespace core
                                                      state.maxTorques);
                     physicsWorld->driveRagdollRoot(
                         entityId, targetPose,
-                        physAnimComp.config.rootMotorStrength * physAnimComp.globalMotorStrength,
-                        deltaTime);
+                        physAnimComp.config.rootMotorStrength * physAnimComp.globalMotorStrength);
+                }
+                else
+                {
+                    physicsWorld->driveRagdollRoot(entityId, JPH::SkeletonPose(), 0.0f); // nothing to follow
                 }
 
                 // Visual pose comes from the ragdoll (motors make it track the animation)
@@ -569,7 +472,7 @@ namespace core
                 if (physicsWorld->getRagdollPose(entityId, ragdollPose))
                 {
                     auto ragdollMatrices = physics::PhysicsSkeletonConverter::ragdollPoseToSkinningMatrices(
-                        ragdollPose, conversion, state.skeletonData, animMatrices);
+                        ragdollPose, conversion, state.skeletonData, animMatrices, entityWorld);
 
                     if (state.blendInProgress < 1.0f && !animMatrices.empty())
                     {
