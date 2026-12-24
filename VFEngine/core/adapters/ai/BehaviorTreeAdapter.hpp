@@ -68,9 +68,9 @@ namespace core
                                                   behaviortree::Blackboard& blackboard,
                                                   bool isFirstTick) override;
 
-        behaviortree::BTNodeStatus executePlayAnimation(services::EntityHandle entity,
-                                                         const std::string& stateName,
-                                                         bool waitForCompletion) override;
+        behaviortree::AnimationPlayback getAnimationPlayback(services::EntityHandle entity) override;
+
+        bool startAnimationState(services::EntityHandle entity, const std::string& stateName) override;
 
         behaviortree::BTNodeStatus executeScriptTask(services::EntityHandle entity,
                                                       const std::string& scriptPath,

@@ -817,29 +817,47 @@ namespace core
         return step.status;
     }
 
-    BTNodeStatus BehaviorTreeAdapter::executePlayAnimation(services::EntityHandle entity,
-                                                            const std::string& stateName,
-                                                            bool waitForCompletion)
+    AnimationPlayback BehaviorTreeAdapter::getAnimationPlayback(services::EntityHandle entity)
     {
-        if (stateName.empty())
-            return BTNodeStatus::Failure;
+        services::events::animator::GetEntityAnimatorPlaybackQuery query;
+        query.entity = entity;
+        services::AnimatorPlaybackInfo info = events::EventDispatcher::instance().query(query);
 
-        auto& dispatcher = events::EventDispatcher::instance();
+        AnimationPlayback playback;
+        playback.ready = info.valid;
+        if (!info.valid)
+        {
+            // VK-1894: animators are created while the frame is prepared, after the behavior trees ran, so on the
+            // first tick of Play a mesh with an animator asset does not have one yet.
+            auto& registry = scene::EntityRegistry::getRegistry();
+            const auto* mesh = services::internal::isValidHandle(entity, registry)
+                                   ? registry.try_get<components::MeshComponent>(services::internal::fromHandle(entity))
+                                   : nullptr;
+            playback.pending = mesh && mesh->animatorRef.isValid();
+            return playback;
+        }
 
+        playback.stateName = std::move(info.stateName);
+        playback.normalizedTime = info.normalizedTime;
+        playback.durationSeconds = info.durationSeconds;
+        playback.loopCount = info.loopCount;
+        return playback;
+    }
+
+    bool BehaviorTreeAdapter::startAnimationState(services::EntityHandle entity, const std::string& stateName)
+    {
         services::events::animator::ForceEntityTransitionToCommand transitionCmd;
         transitionCmd.entity = entity;
         transitionCmd.stateName = stateName;
-        dispatcher.execute(transitionCmd);
+        if (events::EventDispatcher::instance().execute(transitionCmd))
+            return true;
 
-        if (waitForCompletion)
+        if (warnOnce(entity.id, "anim:" + stateName))
         {
-            services::events::animator::GetEntityAnimatorNormalizedTimeQuery timeQuery;
-            timeQuery.entity = entity;
-            float normalizedTime = dispatcher.query(timeQuery);
-            return normalizedTime >= 1.0f ? BTNodeStatus::Success : BTNodeStatus::Running;
+            vfLogWarning("BT PlayAnimation: the animator of entity {} has no state '{}' on its base layer", entity.id,
+                         stateName);
         }
-
-        return BTNodeStatus::Success;
+        return false;
     }
 
     BTNodeStatus BehaviorTreeAdapter::executeScriptTask(services::EntityHandle entity,

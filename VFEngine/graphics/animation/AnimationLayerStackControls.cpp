@@ -247,8 +247,7 @@ namespace animation
     {
         if (!layers.empty() && layers[0].stateMachine)
         {
-            layers[0].stateMachine->forceTransitionTo(stateName, blendDuration);
-            return true;
+            return layers[0].stateMachine->forceTransitionTo(stateName, blendDuration);
         }
         return false;
     }

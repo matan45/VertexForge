@@ -88,6 +88,11 @@ namespace services
         return animatorProvider->getNormalizedTime(entity);
     }
 
+    AnimatorPlaybackInfo AnimatorComponentService::getPlayback(EntityHandle entity) const
+    {
+        return animatorProvider->getPlayback(entity);
+    }
+
     bool AnimatorComponentService::hasAnimator(EntityHandle entity) const
     {
         return animatorProvider->hasAnimator(entity);
@@ -205,6 +210,12 @@ namespace services
             [this](const events::animator::GetEntityAnimatorNormalizedTimeQuery& query)
             {
                 return getNormalizedTime(query.entity);
+            });
+
+        dispatcher.registerQueryHandler<events::animator::GetEntityAnimatorPlaybackQuery>(
+            [this](const events::animator::GetEntityAnimatorPlaybackQuery& query)
+            {
+                return getPlayback(query.entity);
             });
 
         dispatcher.registerQueryHandler<events::animator::HasEntityAnimatorQuery>(

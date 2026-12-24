@@ -162,8 +162,9 @@ namespace animation
         // pose at that time — WITHOUT firing transitions/events. Play (update()) is unchanged.
         void setNormalizedStateTime(float t);
 
-        void forceTransitionTo(uint32_t stateId, float blendDuration = 0.25f);
-        void forceTransitionTo(const std::string& stateName, float blendDuration = 0.25f);
+        // False when the graph has no such state (VK-1894); the current one then plays on.
+        bool forceTransitionTo(uint32_t stateId, float blendDuration = 0.25f);
+        bool forceTransitionTo(const std::string& stateName, float blendDuration = 0.25f);
 
         const animator::AnimatorData* getAnimatorData() const { return animatorData; }
         const animator::AnimatorGraph* getActiveGraph() const { return activeGraph; }

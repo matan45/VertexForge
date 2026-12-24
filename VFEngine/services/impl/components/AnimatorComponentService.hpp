@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../data/EntityHandle.hpp"
+#include "../../data/AnimatorDebugTypes.hpp"
 #include <string>
 
 namespace events { class EventDispatcher; }
@@ -35,6 +36,7 @@ namespace services
         bool isBlending(EntityHandle entity) const;
         std::string getCurrentState(EntityHandle entity) const;
         float getNormalizedTime(EntityHandle entity) const;
+        AnimatorPlaybackInfo getPlayback(EntityHandle entity) const;
         bool hasAnimator(EntityHandle entity) const;
 
         bool forceTransitionTo(EntityHandle entity, const std::string& stateName, float blendDuration);

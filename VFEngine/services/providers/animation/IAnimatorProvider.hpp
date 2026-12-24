@@ -50,6 +50,7 @@ namespace services
         [[nodiscard]] virtual bool isBlending(EntityHandle entity) const = 0;
         [[nodiscard]] virtual std::string getCurrentState(EntityHandle entity) const = 0;
         [[nodiscard]] virtual float getNormalizedTime(EntityHandle entity) const = 0;
+        [[nodiscard]] virtual AnimatorPlaybackInfo getPlayback(EntityHandle entity) const = 0;
         [[nodiscard]] virtual bool hasAnimator(EntityHandle entity) const = 0;
 
         virtual bool forceTransitionTo(EntityHandle entity, const std::string& stateName, float blendDuration) = 0;

@@ -6,11 +6,20 @@
 #include <unordered_set>
 #include <memory>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace behaviortree
 {
+    // One run of a PlayAnimation node (VK-1894): the state is started once, then only watched.
+    struct PlayAnimationRun
+    {
+        bool started = false;
+        float pendingTime = 0.0f;           // seconds spent waiting for the animator to be created
+        std::optional<BTNodeStatus> result; // set once the run is over
+    };
+
     struct BTNodeRuntime
     {
         BTNodeStatus lastStatus = BTNodeStatus::Failure;
@@ -23,6 +32,8 @@ namespace behaviortree
         // (VK-1457). Updated in tickNode whenever a node returns a terminal status; distinct from
         // lastStatus, which can be Running.
         BTNodeStatus lastCompletedStatus = BTNodeStatus::Failure;
+
+        PlayAnimationRun playAnimation;
     };
 
     // Live state for a Service node (VK-1456). Kept SEPARATE from BTNodeRuntime/nodeStates:
@@ -72,6 +83,17 @@ namespace behaviortree
         float legTimeout = 30.0f;        // seconds per leg before the task fails (0 = never)
     };
 
+    // What the owner's animator does on its base layer (VK-1894), read by PlayAnimation every tick.
+    struct AnimationPlayback
+    {
+        bool ready = false;   // an animator runs; the fields after pending are only valid then
+        bool pending = false; // none yet, but the entity has an animator asset, so one is about to be created
+        std::string stateName;
+        float normalizedTime = 0.0f;  // 0..1: a one-shot holds at 1, a loop wraps before it
+        float durationSeconds = 0.0f; // 0 = a state without a clip
+        uint32_t loopCount = 0;       // wraps since the state was entered
+    };
+
     class IBTTaskExecutor
     {
     public:
@@ -82,9 +104,12 @@ namespace behaviortree
                                            Blackboard& blackboard,
                                            bool isFirstTick) = 0;
 
-        virtual BTNodeStatus executePlayAnimation(services::EntityHandle entity,
-                                                   const std::string& stateName,
-                                                   bool waitForCompletion) = 0;
+        // VK-1894: PlayAnimation's two halves. The runtime decides when a run starts and when it is over, so
+        // reading the playback must never touch the animator.
+        virtual AnimationPlayback getAnimationPlayback(services::EntityHandle entity) = 0;
+
+        // Restarts the state from its beginning. False when the animator has no such state.
+        virtual bool startAnimationState(services::EntityHandle entity, const std::string& stateName) = 0;
 
         virtual BTNodeStatus executeScriptTask(services::EntityHandle entity,
                                                 const std::string& scriptPath,
@@ -256,6 +281,7 @@ namespace behaviortree
         BTNodeStatus tickService(const BTNode& node, float dt, IBTTaskExecutor* executor);
         BTNodeStatus tickTask(const BTNode& node, float dt, IBTTaskExecutor* executor);
         BTNodeStatus tickDynamicSubTree(const BTNode& node, float dt, IBTTaskExecutor* executor);
+        BTNodeStatus tickPlayAnimation(const BTNode& node, float dt, BTNodeRuntime& state, IBTTaskExecutor* executor);
 
         // Abort + drop the nested dynamic-subtree runtime attached to nodeId, if any.
         void teardownNested(uint32_t nodeId, IBTTaskExecutor* executor);
@@ -266,6 +292,9 @@ namespace behaviortree
 
         BTNodeRuntime& getNodeState(uint32_t nodeId);
         void resetSubtreeState(uint32_t nodeId, IBTTaskExecutor* executor);
+        // VK-1894: the finished nodes below (and at) nodeId start a new run on their next tick (isFirstTick).
+        // Erases nothing, and leaves a node that still runs (a Parallel's sibling) alone.
+        void markRestart(uint32_t nodeId);
         void abortSubtree(uint32_t nodeId, IBTTaskExecutor* executor);
         bool evaluateCondition(const BTNode& node) const;
 

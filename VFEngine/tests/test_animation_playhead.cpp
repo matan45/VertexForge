@@ -515,6 +515,53 @@ TEST_SUITE("Animation playhead")
         }
     }
 
+    TEST_CASE("VK-1894 forceTransitionTo restarts a state it finds and reports one it does not")
+    {
+        const Rig rig;
+        const animator::AnimatorGraph graph = graphOf({clipState(1, "Idle", "idle", true),
+                                                       clipState(2, "Walk", "walk", true),
+                                                       clipState(3, "Swing", "walk", false)});
+        const auto sm = rig.machine(graph);
+
+        CHECK_FALSE(sm->forceTransitionTo("Jump", 0.0f));
+        CHECK_FALSE(sm->forceTransitionTo(9u, 0.0f));
+        CHECK(sm->getMachineState().currentStateId == 1u);
+
+        // A loop never reads 1: its count of wraps tells that it has played once.
+        CHECK(sm->forceTransitionTo("Walk", 0.0f));
+        for (int i = 0; i < 12; ++i)
+        {
+            step(*sm, 0.1f);
+            CHECK(sm->getNormalizedStateTime() < 1.0f);
+        }
+        CHECK(sm->getMachineState().currentLoopCount == 1u);
+        CHECK(sm->forceTransitionTo("Walk", 0.0f));
+        CHECK(sm->getMachineState().currentLoopCount == 0u);
+        CHECK(sm->getNormalizedStateTime() == 0.0f);
+
+        // A one-shot holds at exactly 1 until it is started again.
+        CHECK(sm->forceTransitionTo(3u, 0.0f));
+        for (int i = 0; i < 12; ++i)
+            step(*sm, 0.1f);
+        CHECK(sm->getNormalizedStateTime() == 1.0f);
+        CHECK(sm->getMachineState().currentLoopCount == 0u);
+        CHECK(sm->forceTransitionTo("Swing", 0.0f));
+        CHECK(sm->getNormalizedStateTime() == 0.0f);
+    }
+
+    TEST_CASE("VK-1894 a layer stack reports a missing base state")
+    {
+        const Rig rig;
+        animator::AnimatorData data;
+        data.graph = makeTwinGraph(false, 0.0f);
+        const auto stack = rig.stack(data);
+        const uint32_t before = stack->getBaseStateMachine()->getMachineState().currentStateId;
+        CHECK_FALSE(stack->forceTransitionTo("Jump", 0.0f));
+        CHECK(stack->getBaseStateMachine()->getMachineState().currentStateId == before);
+        CHECK(stack->forceTransitionTo("Run", 0.0f));
+        CHECK(stack->getBaseStateMachine()->getMachineState().currentStateId != before);
+    }
+
     TEST_CASE("VK-1878 a mask that matches no bone, or does not exist, selects no bone")
     {
         const Rig rig;

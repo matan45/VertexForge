@@ -281,12 +281,14 @@ namespace behaviortree::catalog
                 }));
 
             specs.push_back(makeSpec(BTNodeType::PlayAnimation, NodeCategory::Task, 0, 0,
-                "Forces the entity's animator into stateName; succeeds at once, or when the state finishes with "
-                "waitForCompletion.",
+                "Plays the animator state stateName on the base layer. Succeeds at once (a state that is already "
+                "playing is not restarted), or with waitForCompletion when it has played. Fails without an "
+                "animator or with an unknown state.",
                 {
-                    stringParam("stateName", std::string(), true, "Animator state to transition to."),
+                    stringParam("stateName", std::string(), true, "Animator state to play."),
                     boolParam("waitForCompletion", false,
-                        "Keep running until the state's normalized time reaches 1.")
+                        "Restart the state and keep running until it has played once: a one-shot's end, a loop's "
+                        "first cycle, or a transition out of it.")
                 }));
 
             specs.push_back(makeSpec(BTNodeType::SetBlackboardValue, NodeCategory::Task, 0, 0,

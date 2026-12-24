@@ -167,15 +167,15 @@ namespace animation
         loadAnimationForState(state.currentStateId);
     }
 
-    void AnimatorStateMachine::forceTransitionTo(uint32_t stateId, float blendDuration)
+    bool AnimatorStateMachine::forceTransitionTo(uint32_t stateId, float blendDuration)
     {
         if (!activeGraph)
-            return;
+            return false;
 
         const animator::AnimatorState* targetState = activeGraph->findStateById(stateId);
         if (!targetState)
         {
-            return;
+            return false;
         }
 
         animator::AnimatorTransition tempTransition;
@@ -184,20 +184,21 @@ namespace animation
         tempTransition.blendDuration = blendDuration;
 
         startTransition(tempTransition);
+        return true;
     }
 
-    void AnimatorStateMachine::forceTransitionTo(const std::string& stateName, float blendDuration)
+    bool AnimatorStateMachine::forceTransitionTo(const std::string& stateName, float blendDuration)
     {
         if (!activeGraph)
-            return;
+            return false;
 
         const animator::AnimatorState* targetState = activeGraph->findStateByName(stateName);
         if (!targetState)
         {
-            return;
+            return false;
         }
 
-        forceTransitionTo(targetState->id, blendDuration);
+        return forceTransitionTo(targetState->id, blendDuration);
     }
 
     void AnimatorStateMachine::setMachineState(const AnimatorStateMachineState& newState)

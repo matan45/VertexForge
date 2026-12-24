@@ -256,8 +256,11 @@ struct AbortRecorder : behaviortree::IBTTaskExecutor {
                                              behaviortree::Blackboard&, bool) override {
         return behaviortree::BTNodeStatus::Running;
     }
-    behaviortree::BTNodeStatus executePlayAnimation(services::EntityHandle, const std::string&, bool) override {
-        return behaviortree::BTNodeStatus::Success;
+    behaviortree::AnimationPlayback getAnimationPlayback(services::EntityHandle) override {
+        return {};
+    }
+    bool startAnimationState(services::EntityHandle, const std::string&) override {
+        return true;
     }
     behaviortree::BTNodeStatus executeScriptTask(services::EntityHandle, const std::string&, const std::string&,
                                                  behaviortree::Blackboard&, float) override {

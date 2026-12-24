@@ -34,6 +34,7 @@ namespace controllers
         [[nodiscard]] bool isBlending(entt::entity entity) const;
         [[nodiscard]] std::string getCurrentState(entt::entity entity) const;
         [[nodiscard]] float getNormalizedTime(entt::entity entity) const;
+        [[nodiscard]] services::AnimatorPlaybackInfo getPlayback(entt::entity entity) const;
         [[nodiscard]] bool hasAnimator(entt::entity entity) const;
 
         bool forceTransitionTo(entt::entity entity, const std::string& stateName, float blendDuration);

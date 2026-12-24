@@ -18,6 +18,9 @@ namespace behaviortree
         // sub-millisecond interval could otherwise drain the accumulator hundreds of times in one frame,
         // stalling on synchronous work (e.g. LineOfSightRefresh raycasts). Normal ticks fire 0-1 times.
         constexpr int kMaxServiceFiresPerTick = 4;
+        // VK-1894: animators are created after the tree's first tick in Play, so PlayAnimation waits this long
+        // (seconds) for one before it fails.
+        constexpr float kMaxAnimatorWait = 1.0f;
 
         std::string normalizeRuntimePath(std::string path)
         {
@@ -67,6 +70,12 @@ namespace behaviortree
 
         BTNodeStatus status = tickNode(treeData->graph.rootNodeId, deltaTime, executor);
 
+        // VK-1894: a finished tree starts over on the next tick.
+        if (status != BTNodeStatus::Running)
+        {
+            markRestart(treeData->graph.rootNodeId);
+        }
+
         // Any service not visited this frame left the active path -> fire onServiceEnd and drop it.
         endInactiveServices(executor);
 
@@ -101,6 +110,20 @@ namespace behaviortree
         for (const auto* child : children)
         {
             resetSubtreeState(child->id, executor);
+        }
+    }
+
+    void BehaviorTreeRuntime::markRestart(uint32_t nodeId)
+    {
+        auto it = nodeStates.find(nodeId);
+        // A Parallel can finish while a sibling still runs. Restarting that one would reset its Wait, resubmit
+        // its EQS query and re-issue its destination on every pass, so it would never get anywhere.
+        if (it == nodeStates.end() || it->second.lastStatus == BTNodeStatus::Running) return;
+
+        it->second.isFirstTick = true;
+        for (const auto* child : treeData->graph.getChildren(nodeId))
+        {
+            markRestart(child->id);
         }
     }
 
@@ -442,6 +465,10 @@ namespace behaviortree
             {
                 return BTNodeStatus::Success;
             }
+            if (childStatus == BTNodeStatus::Success)
+            {
+                markRestart(children[0]->id); // VK-1894: the next tick is a new run of the child
+            }
             return BTNodeStatus::Running;
         }
 
@@ -469,6 +496,7 @@ namespace behaviortree
             if (childStatus != BTNodeStatus::Running)
             {
                 state.elapsedTime = cooldownTime;
+                markRestart(children[0]->id); // VK-1894: after the cooldown the child runs again
             }
             return childStatus;
         }
@@ -726,10 +754,7 @@ namespace behaviortree
 
         case BTNodeType::PlayAnimation:
         {
-            if (!executor) return BTNodeStatus::Failure;
-            std::string stateName = getNodeProperty<std::string>(node, "stateName", std::string{});
-            bool waitForCompletion = getNodeProperty<bool>(node, "waitForCompletion", false);
-            return executor->executePlayAnimation(ownerEntity, stateName, waitForCompletion);
+            return tickPlayAnimation(node, dt, state, executor);
         }
 
         case BTNodeType::SetBlackboardValue:
@@ -799,6 +824,53 @@ namespace behaviortree
         default:
             return BTNodeStatus::Failure;
         }
+    }
+
+    BTNodeStatus BehaviorTreeRuntime::tickPlayAnimation(const BTNode& node, float dt, BTNodeRuntime& state,
+                                                        IBTTaskExecutor* executor)
+    {
+        const std::string stateName = getNodeProperty<std::string>(node, "stateName", std::string{});
+        if (!executor || stateName.empty()) return BTNodeStatus::Failure;
+        const bool waitForCompletion = getNodeProperty<bool>(node, "waitForCompletion", false);
+
+        PlayAnimationRun& run = state.playAnimation;
+        if (state.isFirstTick) run = PlayAnimationRun{};
+        // A Parallel ticks its finished children again until it finishes itself: do not play the state twice.
+        if (run.result.has_value()) return *run.result;
+
+        const auto finish = [&run](BTNodeStatus status)
+        {
+            run.result = status;
+            return status;
+        };
+
+        const AnimationPlayback playback = executor->getAnimationPlayback(ownerEntity);
+        if (!playback.ready)
+        {
+            run.pendingTime += dt;
+            const bool keepWaiting = playback.pending && !run.started && run.pendingTime < kMaxAnimatorWait;
+            return keepWaiting ? BTNodeStatus::Running : finish(BTNodeStatus::Failure);
+        }
+
+        const bool inState = playback.stateName == stateName;
+        if (!run.started)
+        {
+            // Without waiting the node can run every frame, and restarting the state each time would freeze it on
+            // its first frame. A one-shot that has ended (held at 1) is played again.
+            const bool keepsPlaying = !waitForCompletion && inState && playback.normalizedTime < 1.0f;
+            if (!keepsPlaying && !executor->startAnimationState(ownerEntity, stateName))
+            {
+                return finish(BTNodeStatus::Failure);
+            }
+            run.started = true;
+            return waitForCompletion ? BTNodeStatus::Running : finish(BTNodeStatus::Success);
+        }
+
+        // Over at a one-shot's end, after a loop's first cycle, or once the animator has moved on by itself. A state
+        // without a clip has nothing to wait for.
+        const bool playedOnce = playback.normalizedTime >= 1.0f || playback.loopCount > 0 ||
+                                playback.durationSeconds <= 0.0f;
+        return !inState || playedOnce ? finish(BTNodeStatus::Success) : BTNodeStatus::Running;
     }
 
     BTNodeStatus BehaviorTreeRuntime::tickDynamicSubTree(const BTNode& node, float dt, IBTTaskExecutor* executor)

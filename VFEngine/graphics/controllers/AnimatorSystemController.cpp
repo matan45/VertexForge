@@ -203,6 +203,25 @@ namespace controllers
         return 0.0f;
     }
 
+    services::AnimatorPlaybackInfo AnimatorSystemController::getPlayback(entt::entity entity) const
+    {
+        services::AnimatorPlaybackInfo info;
+        const auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(entity);
+        if (!animator || !animator->isInitialized())
+            return info;
+
+        const auto* currentState = animator->getCurrentAnimatorState();
+        if (!currentState)
+            return info;
+
+        info.valid = true;
+        info.stateName = currentState->name;
+        info.normalizedTime = animator->getNormalizedStateTime();
+        info.durationSeconds = animator->getCurrentStateDuration();
+        info.loopCount = animator->getMachineState().currentLoopCount;
+        return info;
+    }
+
     bool AnimatorSystemController::hasAnimator(entt::entity entity) const
     {
         return animation::RuntimeAnimatorSystem::instance().hasAnimator(entity);
@@ -212,12 +231,7 @@ namespace controllers
                                                      float blendDuration)
     {
         auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(entity);
-        if (animator)
-        {
-            animator->forceTransitionTo(stateName, blendDuration);
-            return true;
-        }
-        return false;
+        return animator && animator->forceTransitionTo(stateName, blendDuration);
     }
 
     void AnimatorSystemController::setRootMotion(entt::entity entity, bool enabled)

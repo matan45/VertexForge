@@ -109,6 +109,12 @@ namespace core
         return withEntityOr<float>(entity, 0.0f, [&](entt::entity e) { return controller->getNormalizedTime(e); });
     }
 
+    services::AnimatorPlaybackInfo AnimatorAdapter::getPlayback(services::EntityHandle entity) const
+    {
+        return withEntityOr<services::AnimatorPlaybackInfo>(entity, services::AnimatorPlaybackInfo{},
+            [&](entt::entity e) { return controller->getPlayback(e); });
+    }
+
     bool AnimatorAdapter::hasAnimator(services::EntityHandle entity) const
     {
         return withEntityOr<bool>(entity, false, [&](entt::entity e) { return controller->hasAnimator(e); });

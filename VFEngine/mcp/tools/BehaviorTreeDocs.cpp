@@ -298,6 +298,9 @@ NodeSpec := {type*, name? (default = type), id?, position? [x, y],
   target) into a Float key, so "within range" is one BlackboardCondition whose `compareValue` is the range.
   LineOfSightRefresh writes visibility into a Bool key, FocusUpdate the target's position into a Vec3 key, EQSRefresh
   re-runs an EQS template (section 8).
+- PlayAnimation starts an animator state once per run of the node. With `waitForCompletion` it stays Running until the
+  state has played once, so it can fill a guarded branch (Attack) for the length of the swing. Without it the node
+  succeeds at once and leaves a state that is already playing alone, so a branch may tick it every frame.
 
 ## 6. Movement
 

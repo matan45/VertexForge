@@ -23,6 +23,17 @@ namespace services
         bool result = false;
     };
 
+    // The base layer's playhead, read in one query (VK-1894). Not valid without an initialized animator, or when
+    // the base layer has no state machine.
+    struct AnimatorPlaybackInfo
+    {
+        bool valid = false;
+        std::string stateName;
+        float normalizedTime = 0.0f;  // 0..1: a one-shot holds at 1, a loop wraps before it
+        float durationSeconds = 0.0f; // 0 = a state without a clip
+        uint32_t loopCount = 0;       // wraps since the state was entered
+    };
+
     struct AnimatorRuntimeDebugData
     {
         bool isValid = false;

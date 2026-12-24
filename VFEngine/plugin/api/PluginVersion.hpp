@@ -96,6 +96,9 @@ namespace plugin {
     //      VK-1881 services::IPhysicsProvider loses its unused ragdoll and kinematic virtuals, and
     //      createPhysicsAnimation its position and rotation parameters, which shifts
     //      its later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
+    //      VK-1894 services::IAnimatorProvider gains getPlayback, which shifts its later vtable slots, and
+    //      behaviortree::IBTTaskExecutor replaces executePlayAnimation with getAnimationPlayback and
+    //      startAnimationState.
     // VK-1855 (no bump): PluginContext::managedSubscribe keeps its signature; it now ignores subscribeEvent
     //      tokens, whose ids have the top bit set.
     constexpr uint32_t VF_PLUGIN_API_VERSION = 28;
