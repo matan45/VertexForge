@@ -372,18 +372,101 @@ TEST_SUITE("VfxFramesInFlight")
     TEST_CASE("VFX slots: a new owner neither simulates nor draws what the last one left")
     {
         // Until its first tick the slot's config and state are the last owner's, and its draw command until its first
-        // simulation. The next recorded frame clears the slots that are in both sets.
+        // simulation. Its particles and its ribbon head would live on after that. The next recorded frame clears them,
+        // and the draw command of the slots that are in both draw sets.
         const std::string code = compactSource("graphics/controllers/VFXSceneRenderer.cpp");
-        CHECK(code.find("voidVFXSceneRenderer::clearDrawCommandOfNewSlot(uint32_temitterIndex)"
-                        "{liveDrawSlots.insert(emitterIndex);staleDrawSlots.insert(emitterIndex);}") != std::string::npos);
+        CHECK(code.find("voidVFXSceneRenderer::clearNewSlot(uint32_temitterIndex)"
+                        "{newSlots.insert(emitterIndex);liveDrawSlots.insert(emitterIndex);"
+                        "staleDrawSlots.insert(emitterIndex);}") != std::string::npos);
+        // reloadMesh() clears draw commands too, but the particles stay: nothing else marks a slot as new.
+        CHECK(code.find("newSlots.insert(") == code.rfind("newSlots.insert("));
         checkInOrder(bodyOf(code, "VFXInstanceIdVFXSceneRenderer::createChannel(", "voidVFXSceneRenderer::emitToChannel("),
-                     {"gpuBufferManager->allocateEmitter(", "clearDrawCommandOfNewSlot(allocation.emitterIndex);"});
+                     {"gpuBufferManager->allocateEmitter(", "clearNewSlot(allocation.emitterIndex);"});
         checkInOrder(bodyOf(code, "voidVFXSceneRenderer::configureInstanceEmitter(",
-                            "voidVFXSceneRenderer::clearDrawCommandOfNewSlot("),
+                            "voidVFXSceneRenderer::clearNewSlot("),
                      {"instance.simulatesThisTick=false;", "emitterPool->acquire();", "gpuBufferManager->allocateEmitter(",
-                      "if(instance.gpuDriven){", "clearDrawCommandOfNewSlot(instance.gpuEmitterIndex);"});
+                      "if(instance.gpuDriven){", "clearNewSlot(instance.gpuEmitterIndex);"});
         const std::string header = compactSource("graphics/controllers/VFXSceneRenderer.hpp");
         CHECK(header.find("boolsimulatesThisTick=false;") != std::string::npos);
+    }
+
+    TEST_CASE("VFX slots: the particles and the ribbon head of the last owner are cleared before the simulation")
+    {
+        // The barrier before it waits for the previous frame's simulation and draws, the one after it for the clear.
+        const std::string record = bodyOf(compactSource("graphics/controllers/VFXSceneRendererRender.cpp"),
+                                          "voidVFXSceneRenderer::recordComputeCommands(",
+                                          "voidVFXSceneRenderer::recordGPUDrawCommands(");
+        checkInOrder(record, {
+            "gpuComputePipeline->insertBarriersBeforeTransfer(",
+            "gpuBufferManager->clearNewSlots(cmd,newSlots);newSlots.clear();",
+            "gpuComputePipeline->insertBarriersBeforeCompute(",
+            "gpuComputePipeline->dispatch(",
+        });
+
+        const std::string clear = bodyOf(compactSource("graphics/render/vfx/compute/GPUVFXBufferManagerUpdate.cpp"),
+                                         "voidGPUVFXBufferManager::clearNewSlots(",
+                                         "voidGPUVFXBufferManager::clearEventBuffer(");
+        checkInOrder(clear, {
+            "if(!particleBufferCleared){cmd.fillBuffer(particleBuffer,0,getParticleBufferSize(),0);}",
+            "for(constuint32_tslot:slots)",
+            // A slot freed meanwhile: its range may be part of a live emitter's.
+            "if(slot>=maxEmitters||!emitterSlots[slot]){continue;}",
+            "if(particleBufferCleared){cmd.fillBuffer(particleBuffer,",
+            "(emitterParticleOffsets[slot])*sizeof(GPUParticle),",
+            "(emitterParticleCounts[slot])*sizeof(GPUParticle),0);}",
+            "cmd.fillBuffer(ribbonHeadBuffer,static_cast<vk::DeviceSize>(slot)*sizeof(uint32_t),sizeof(uint32_t),0);",
+            "particleBufferCleared=true;",
+        });
+
+        // What makes zeroed memory empty: a particle of size 0 is dead, and the head bounds the segments drawn.
+        const std::string shader = compactSource("../resources/shaders/vfx/vfx_particle_sim.glsl");
+        checkInOrder(shader, {
+            "boolwasActive=(p.size>0.0);",
+            "uintusedPoints=min(head,config.maxTrailPoints);",
+            "uintsegments=(usedPoints>1u)?(usedPoints-1u):0u;",
+        });
+    }
+
+    TEST_CASE("VFX ribbons: a frame's simulation sees the trail that the previous frame's wrote")
+    {
+        // The barrier after the dispatches makes the ring and the head visible to the draws only. The next frame's
+        // dispatches write both again, and atomicAdd reads the head.
+        const std::string code = compactSource("graphics/render/vfx/compute/GPUVFXComputePipeline.cpp");
+        checkInOrder(bodyOf(code, "voidGPUVFXComputePipeline::insertBarriersBeforeCompute(",
+                            "voidGPUVFXComputePipeline::insertChildSpawnComputeBarrier("), {
+            "for(constvk::BufferribbonBuffer:{cachedBuffers.ribbonRingBuffer,cachedBuffers.ribbonHeadBuffer})",
+            "ribbonBarrier.dstAccessMask=vk::AccessFlagBits::eShaderRead|vk::AccessFlagBits::eShaderWrite;",
+            "ribbonBarrier.buffer=ribbonBuffer;",
+            "barriers.push_back(ribbonBarrier);",
+            "cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eComputeShader,",
+        });
+
+        // The head of a new slot is cleared in between.
+        checkInOrder(bodyOf(code, "voidGPUVFXComputePipeline::insertBarriersBeforeTransfer(",
+                            "voidGPUVFXComputePipeline::insertTransferToTransferBarrier("), {
+            "barriers[3].srcAccessMask=vk::AccessFlagBits::eShaderRead|vk::AccessFlagBits::eShaderWrite;",
+            "barriers[3].dstAccessMask=vk::AccessFlagBits::eTransferWrite;",
+            "barriers[3].buffer=cachedBuffers.ribbonHeadBuffer;",
+        });
+    }
+
+    TEST_CASE("VFX seek: the next tick keeps the given time and does not sweep from an unset transform")
+    {
+        // A scene restore seeks an instance before its first tick, so prevWorldTransform is still the identity.
+        const std::string seek = bodyOf(compactSource("graphics/controllers/VFXSceneRenderer.cpp"),
+                                        "voidVFXSceneRenderer::seekInstance(",
+                                        "voidVFXSceneRenderer::applySignificanceCap(");
+        checkInOrder(seek, {
+            "inst.emissionTime=emissionTime;",
+            "inst.spawnAccumulator=spawnAccumulator;",
+            "inst.firstFrame=true;",
+        });
+
+        const std::string firstTick = bodyOf(compactSource("graphics/controllers/VFXSceneRendererGPU.cpp"),
+                                             "if(instance.firstFrame){", "}");
+        CHECK(firstTick.find("instance.prevWorldTransform=instance.worldTransform;") != std::string::npos);
+        CHECK(firstTick.find("emissionTime") == std::string::npos);
+        CHECK(firstTick.find("spawnAccumulator") == std::string::npos);
     }
 
     TEST_CASE("VFX events are read only after the frame that wrote them has finished")
@@ -447,7 +530,7 @@ TEST_SUITE("VfxFramesInFlight")
 
         // A mesh reimported meanwhile is drawn with its new index count; no dispatch writes a cleared command again.
         const std::string clearDraw = bodyOf(code, "voidGPUVFXBufferManager::clearDrawCommand(",
-                                             "voidGPUVFXBufferManager::clearParticleBufferIfNeeded(");
+                                             "voidGPUVFXBufferManager::clearNewSlots(");
         checkInOrder(clearDraw, {
             "if(!simulating&&changedIndexCounts.erase(emitterIndex)>0)",
             "commandOffset+offsetof(VFXDrawIndirectCommand,indexCount),sizeof(uint32_t),",

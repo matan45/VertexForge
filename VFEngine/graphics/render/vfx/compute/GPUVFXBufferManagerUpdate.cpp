@@ -263,26 +263,38 @@ namespace render::vfx
         cmd.fillBuffer(drawCommandBuffer, commandOffset, sizeof(VFXDrawIndirectCommand), 0);
     }
 
-    void GPUVFXBufferManager::clearParticleBufferIfNeeded(vk::CommandBuffer cmd)
+    void GPUVFXBufferManager::clearNewSlots(vk::CommandBuffer cmd, const std::unordered_set<uint32_t>& slots)
     {
-        if (!initialized || !particleBuffer || particleBufferCleared)
+        if (!initialized)
         {
             return;
         }
 
-        cmd.fillBuffer(particleBuffer, 0, getParticleBufferSize(), 0);
+        // Zeroed particles are dead: the simulation and the draws skip a particle of size 0.
+        if (!particleBufferCleared)
+        {
+            cmd.fillBuffer(particleBuffer, 0, getParticleBufferSize(), 0);
+        }
+
+        for (const uint32_t slot : slots)
+        {
+            // The range of a slot that was freed again may be part of another slot's by now.
+            if (slot >= maxEmitters || !emitterSlots[slot])
+            {
+                continue;
+            }
+
+            if (particleBufferCleared)
+            {
+                cmd.fillBuffer(particleBuffer,
+                               static_cast<vk::DeviceSize>(emitterParticleOffsets[slot]) * sizeof(GPUParticle),
+                               static_cast<vk::DeviceSize>(emitterParticleCounts[slot]) * sizeof(GPUParticle), 0);
+            }
+            // The head counts the trail points written so far, so a cleared one leaves nothing of the old ring to draw.
+            cmd.fillBuffer(ribbonHeadBuffer, static_cast<vk::DeviceSize>(slot) * sizeof(uint32_t), sizeof(uint32_t), 0);
+        }
+
         particleBufferCleared = true;
-    }
-
-    void GPUVFXBufferManager::clearRibbonHead(vk::CommandBuffer cmd, uint32_t emitterIndex)
-    {
-        if (!initialized || emitterIndex >= maxEmitters || !ribbonHeadBuffer)
-        {
-            return;
-        }
-
-        vk::DeviceSize offset = static_cast<vk::DeviceSize>(emitterIndex) * sizeof(uint32_t);
-        cmd.fillBuffer(ribbonHeadBuffer, offset, sizeof(uint32_t), 0);
     }
 
     void GPUVFXBufferManager::clearEventBuffer(vk::CommandBuffer cmd)

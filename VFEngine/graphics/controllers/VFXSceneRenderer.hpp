@@ -222,6 +222,8 @@ namespace controllers
         // next recordComputeCommands clears it even when the emitter is throttled and does not write a new one.
         // Newly allocated slots too: theirs is the last owner's, or was never written.
         std::unordered_set<uint32_t> staleDrawSlots;
+        // Slots that got an owner since the last recordComputeCommands, which clears their particles and ribbon heads.
+        std::unordered_set<uint32_t> newSlots;
 
         // VK-1453 (Phase 4) — parsed-config cache (skip re-reading .vfVFX on repeat
         // spawns) + dormant fire-and-forget instance pool for cheap reuse.
@@ -513,7 +515,7 @@ namespace controllers
         void reviveDormantInstance(VFXRuntimeInstance& instance, const VFXRuntimeParams& params,
                                    const render::vfx::VFXEmitterConfig& baseConfig,
                                    const vfx::VFXScalabilityLevel& level);
-        void clearDrawCommandOfNewSlot(uint32_t emitterIndex);
+        void clearNewSlot(uint32_t emitterIndex);
         void retireInstanceToDormant(VFXInstanceId id);
 
         // VK-1501: resolve a GPU-driven parent's OnDeath/OnCollision fast-path children into

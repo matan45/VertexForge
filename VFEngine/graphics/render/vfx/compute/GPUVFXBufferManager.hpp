@@ -182,8 +182,9 @@ namespace render::vfx
         // VK-1460: zero a single emitter's draw command (used by the selective per-frame
         // clear so temporally-throttled emitters keep their command on off-frames).
         void clearDrawCommand(vk::CommandBuffer cmd, uint32_t emitterIndex);
-        void clearRibbonHead(vk::CommandBuffer cmd, uint32_t emitterIndex);
-        void clearParticleBufferIfNeeded(vk::CommandBuffer cmd);
+        // Removes what the last owners of these slots left: their particles and their ribbon heads. The first call
+        // clears the whole particle buffer.
+        void clearNewSlots(vk::CommandBuffer cmd, const std::unordered_set<uint32_t>& slots);
 
         struct EmitterAllocation
         {

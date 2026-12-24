@@ -140,6 +140,7 @@ namespace controllers
         if (bindlessTextures) { bindlessTextures->cleanup(); bindlessTextures.reset(); }
         if (gpuBufferManager) { gpuBufferManager->cleanup(); gpuBufferManager.reset(); }
         staleDrawSlots.clear();
+        newSlots.clear();
     }
 
     void VFXSceneRenderer::setSceneColliders(const std::vector<render::vfx::GPUCollider>& colliders)

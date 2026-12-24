@@ -38,7 +38,8 @@ namespace controllers
             gpuBufferManager->getParticleBuffer()
         );
 
-        gpuBufferManager->clearParticleBufferIfNeeded(cmd);
+        gpuBufferManager->clearNewSlots(cmd, newSlots);
+        newSlots.clear();
         gpuBufferManager->uploadStateBuffer(cmd);
         gpuBufferManager->uploadSpawnRequestBuffer(cmd);
 

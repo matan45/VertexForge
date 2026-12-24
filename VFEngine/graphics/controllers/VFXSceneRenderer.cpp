@@ -564,7 +564,7 @@ namespace controllers
 
         instances.emplace(id, std::move(instance));
         emitterIndexToInstanceId[allocation.emitterIndex] = id;
-        clearDrawCommandOfNewSlot(allocation.emitterIndex);
+        clearNewSlot(allocation.emitterIndex);
         registry[path] = id;
         channelOrder.push_back(id);
 
@@ -797,7 +797,7 @@ namespace controllers
                         std::min(instance.gpuParticleCount, static_cast<uint32_t>(maxParticlesCap));
                 }
 
-                clearDrawCommandOfNewSlot(instance.gpuEmitterIndex);
+                clearNewSlot(instance.gpuEmitterIndex);
 
                 vfLogDebug("Created GPU-driven VFX instance {} with {} particles at offset {}",
                            id, instance.gpuParticleCount, instance.gpuParticleOffset);
@@ -817,9 +817,10 @@ namespace controllers
         }
     }
 
-    void VFXSceneRenderer::clearDrawCommandOfNewSlot(uint32_t emitterIndex)
+    void VFXSceneRenderer::clearNewSlot(uint32_t emitterIndex)
     {
-        // The next recordComputeCommands clears the slots that are in both sets.
+        // The next recordComputeCommands does it. It clears the draw command of a slot that is in both draw sets.
+        newSlots.insert(emitterIndex);
         liveDrawSlots.insert(emitterIndex);
         staleDrawSlots.insert(emitterIndex);
     }
@@ -1344,9 +1345,9 @@ namespace controllers
         auto& inst = it->second;
         inst.emissionTime = emissionTime;
         inst.spawnAccumulator = spawnAccumulator;
-        inst.waitingTime = 0.0f;
-        inst.waitingSpawns = 0;
-        inst.firstFrame = false;
+        // The next tick starts at the transform it finds, not with a sweep from the last simulated one, which a new
+        // instance does not have. It goes on from both values above.
+        inst.firstFrame = true;
     }
 
     void VFXSceneRenderer::applySignificanceCap()

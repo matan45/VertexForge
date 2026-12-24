@@ -407,7 +407,7 @@ namespace render::vfx
         vk::Buffer eventBuffer)
     {
         std::vector<vk::BufferMemoryBarrier> barriers;
-        barriers.reserve(6);
+        barriers.reserve(8);
 
         vk::BufferMemoryBarrier stateBarrier{};
         stateBarrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
@@ -453,6 +453,19 @@ namespace render::vfx
             spawnRequestBarrier.offset = 0;
             spawnRequestBarrier.size = VK_WHOLE_SIZE;
             barriers.push_back(spawnRequestBarrier);
+        }
+
+        // The head of a new slot was cleared. No transfer writes the ring, but the previous frame's simulation wrote
+        // both, and insertBarriersAfterCompute made that visible to the draws only.
+        for (const vk::Buffer ribbonBuffer : {cachedBuffers.ribbonRingBuffer, cachedBuffers.ribbonHeadBuffer})
+        {
+            vk::BufferMemoryBarrier ribbonBarrier{};
+            ribbonBarrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+            ribbonBarrier.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+            ribbonBarrier.buffer = ribbonBuffer;
+            ribbonBarrier.offset = 0;
+            ribbonBarrier.size = VK_WHOLE_SIZE;
+            barriers.push_back(ribbonBarrier);
         }
 
         if (cachedBuffers.childSpawnBuffer)
@@ -596,7 +609,7 @@ namespace render::vfx
         vk::Buffer drawCommandBuffer,
         vk::Buffer particleBuffer)
     {
-        std::vector<vk::BufferMemoryBarrier> barriers(3);
+        std::vector<vk::BufferMemoryBarrier> barriers(4);
 
         barriers[0].srcAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
         barriers[0].dstAccessMask = vk::AccessFlagBits::eTransferWrite;
@@ -615,6 +628,12 @@ namespace render::vfx
         barriers[2].buffer = particleBuffer;
         barriers[2].offset = 0;
         barriers[2].size = VK_WHOLE_SIZE;
+
+        barriers[3].srcAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+        barriers[3].dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+        barriers[3].buffer = cachedBuffers.ribbonHeadBuffer;
+        barriers[3].offset = 0;
+        barriers[3].size = VK_WHOLE_SIZE;
 
         if (cachedBuffers.spawnRequestBuffer)
         {
