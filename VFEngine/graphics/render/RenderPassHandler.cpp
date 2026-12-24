@@ -272,12 +272,13 @@ namespace render
 
     void RenderPassHandler::destroyPluginTexture2D(plugin::PluginTextureHandle handle)
     {
-        // VK-1488: drop any UI external-texture binding before the image is destroyed so
-        // no stale descriptor lingers in the UI/billboard bindless tables.
+        // VK-1488: drop any UI external-texture binding with the image, so no stale descriptor
+        // lingers in the UI/billboard tables. After destroyTexture2D(), which waits for the GPU:
+        // a frame in flight may still use those descriptors.
         std::string uiKey = pluginTextureManager->removeUITexture(handle);
+        pluginTextureManager->destroyTexture2D(handle);
         if (!uiKey.empty())
             unregisterExternalTexture(uiKey);
-        pluginTextureManager->destroyTexture2D(handle);
     }
 
     std::string RenderPassHandler::registerPluginUITexture(plugin::PluginTextureHandle handle)
@@ -290,8 +291,12 @@ namespace render
     void RenderPassHandler::unregisterPluginUITexture(plugin::PluginTextureHandle handle)
     {
         std::string uiKey = pluginTextureManager->removeUITexture(handle);
-        if (!uiKey.empty())
-            unregisterExternalTexture(uiKey);
+        if (uiKey.empty())
+            return;
+
+        // Rare, like destroyTexture2D(): wait, a frame in flight may still use the descriptors.
+        device.getLogicalDevice().waitIdle();
+        unregisterExternalTexture(uiKey);
     }
 
     void RenderPassHandler::bindWorldMask(plugin::PluginTextureHandle handle,

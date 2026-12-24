@@ -80,27 +80,24 @@ namespace core
         if (it == controllers.end())
             return;
 
-        // Drop the UI/Billboard external-texture cache entry BEFORE destroying the underlying
-        // vk::ImageView/vk::Sampler. Without this the descriptor sets in those caches retain
-        // dangling handles; any subsequent UIImage referencing __rtt_<id>__ would sample freed
-        // memory. controller->cleanUp() already does device.waitIdle() inside viewport->cleanUp,
-        // so it is safe to assume no GPU command buffer references the descriptor after we
-        // unregister and then tear down the views.
+        // cleanUp() goes first: it waits for the GPU, and a frame in flight may still use the descriptor sets and
+        // bindless slots dropped below. They point at destroyed views only until this function returns; nothing
+        // records in between.
         if (it->second)
         {
+            it->second->cleanUp();
+
             const auto& key = it->second->getTextureKey();
             if (!key.empty())
             {
                 if (auto* passHandler = getMainRenderPassHandler())
                 {
                     passHandler->unregisterExternalTexture(key);
-                    // VK-1418: drop the per-image scene-bindless material slots for this RTT.
-                    // controller->cleanUp() below waitIdles, so no in-flight submission references
-                    // these slots; the default texture takes their place after unregister.
+                    // VK-1418: drop the per-image scene-bindless material slots for this RTT; the
+                    // default texture takes their place.
                     releaseMaterialBindlessSlots(passHandler, id, key);
                 }
             }
-            it->second->cleanUp();
         }
         controllers.erase(it);
     }
@@ -265,27 +262,24 @@ namespace core
         std::lock_guard lock(controllersMutex);
 
         auto* controller = getController(id);
-        if (!controller)
+        if (!controller || (w == controller->getWidth() && h == controller->getHeight()))
             return;
 
-        // viewport->resize destroys the per-slot color images (and their vk::ImageView handles)
-        // before allocating new ones. Drop the UI/Billboard cache entry first so non-current
-        // swapchain slots don't keep descriptors pointing at the about-to-be-freed views — the
-        // next render() and the adapter's repoint loop will re-register the fresh views.
+        // resize() goes first: it waits for the GPU (never for an unchanged size, hence the return above), and a frame
+        // in flight may still use the descriptor sets and bindless slots dropped below. They point at the old, freed
+        // views, so they must go too: the repoint loop in renderAll registers the new views.
+        controller->resize(w, h);
+
         const auto& key = controller->getTextureKey();
         if (!key.empty())
         {
             if (auto* passHandler = getMainRenderPassHandler())
             {
                 passHandler->unregisterExternalTexture(key);
-                // VK-1418: the per-slot color images (and their views) are about to be freed, so
-                // drop the bindless material slots too. renderAll re-reserves them with the fresh
-                // views on the next frame. controller->resize waitIdles before freeing the views.
+                // VK-1418: the bindless material slots too. renderAll reserves them again.
                 releaseMaterialBindlessSlots(passHandler, id, key);
             }
         }
-
-        controller->resize(w, h);
     }
 
     void RenderTextureAdapter::setEnabled(rendertexture::RenderTextureId id, bool enabled)
