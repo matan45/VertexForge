@@ -14,6 +14,7 @@
 //      composing each child's partWorld from its parent's socket world transform.
 //   3. each IK chain: feed the runtime target from the bound part's grip socket.
 //   4. each body part with chains: IKPostProcessor::applyIK on its bone matrices.
+//   5. with chains, step 2 again: Play places attachments on the bones as IK left them.
 //
 // The pure math is factored into the free functions in namespace prefabrig below so
 // it is unit-testable on the CPU with hand-built SkeletonData/SocketDefinition
@@ -43,7 +44,7 @@ namespace controllers
     struct PrefabRigPart
     {
         std::string meshPath;           // .vfMesh (skeletal or static)
-        std::string animatorPath;       // empty => static part (no animator)
+        std::string animatorPath;       // empty => no animator (a static part, or a skinned one in its bind pose)
         std::string retargetPath;       // empty => no retarget (.vfretarget map)
 
         int parentPartIndex = -1;       // -1 => root part
@@ -149,13 +150,14 @@ namespace controllers
         size_t partCount() const { return parts.size(); }
 
         // --- Accessors for Layer B (rendering) ------------------------------
-        // Composed (post-IK) bone matrices for a skeletal part; empty for static parts
-        // or an out-of-range index.
+        // Composed (post-IK) bone matrices for an animated part; identities (the bind pose) for a part
+        // without an animator; empty for an out-of-range index.
         const std::vector<glm::mat4>& boneMatrices(size_t part) const;
         // Model->world matrix for a part (root = preview/turntable model matrix).
         glm::mat4 partWorld(size_t part) const;
         // Mesh path of a part (for the renderer to load geometry), "" if out of range.
         const std::string& meshPath(size_t part) const;
+        // The part's mesh has a skeleton, with or without an animator.
         bool isSkeletalPart(size_t part) const;
 
         // Read-only skeleton (bind poses + per-bone parentIndex + bone names) for a skeletal
@@ -275,7 +277,7 @@ namespace controllers
 
             glm::mat4 partWorld{1.0f};
 
-            // Identity bone set for static parts (Layer B feeds this to the skinned pipeline).
+            // Identity bone set for parts without an animator (Layer B feeds this to the skinned pipeline).
             std::vector<glm::mat4> identityBones;
         };
 

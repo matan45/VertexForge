@@ -5,6 +5,8 @@
 #include "PrefabRigBonePick.hpp"    // Phase 1b screen-space bone-pick math
 #include "PrefabRigValidation.hpp"  // prefabrigval::childHasDroppedTranslation
 #include "../../camera/OrbitCamera.hpp"
+#include "../animation/AnimationSocketPanel.hpp" // drawSocketRotation
+#include "animator/SocketMath.hpp"
 #include "MeshSocketWriter.hpp"
 #include "MeshIKChainWriter.hpp"
 #include "imgui.h"
@@ -167,6 +169,7 @@ namespace windows
         // after the attachment chain), not the turntable-local matrix. The gizmo still edits the
         // part's OWN socket offset, so we transform between socket-local and world through partWorld.
         auto& socket = ctx.editSockets[ctx.selectedSocketIndex];
+        if (socket.boneIndex >= 0) return; // a skinned mesh without an animator: its sockets ride bones too
         glm::mat4 model = partWorldLive(ctx.selectedPart);
         glm::mat4 objectMatrix = model * socket.getLocalOffsetMatrix();
 
@@ -184,10 +187,8 @@ namespace windows
                                  socketGizmoOp, ImGuizmo::LOCAL, glm::value_ptr(objectMatrix)))
         {
             glm::mat4 localMatrix = glm::inverse(model) * objectMatrix;
-            float translation[3], rotation[3], scale[3];
-            ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(localMatrix), translation, rotation, scale);
-            socket.localPosition = glm::vec3(translation[0], translation[1], translation[2]);
-            socket.localRotation = glm::quat(glm::radians(glm::vec3(rotation[0], rotation[1], rotation[2])));
+            socket.localPosition = glm::vec3(localMatrix[3]);
+            socket.localRotation = ::physics::rotationWithoutScale(localMatrix);
             pushEditSocketsForPart(ctx.selectedPart); // live: next update() re-resolves
         }
 
@@ -738,13 +739,8 @@ namespace windows
                 socket.localPosition = glm::vec3(0.0f); // a zero-offset socket lands exactly on its joint
                 pushEditSocketsForPart(ctx.selectedPart);
             }
-            glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.localRotation));
-            float rot[3] = {eulerDeg.x, eulerDeg.y, eulerDeg.z};
-            if (ImGui::DragFloat3("Rotation##bone", rot, 0.5f))
-            {
-                socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
+            if (animation::drawSocketRotation("Rotation##bone", socket.localRotation))
                 pushEditSocketsForPart(ctx.selectedPart);
-            }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Turns the socket relative to the bone; an attached object turns with the bone");
         }
@@ -837,13 +833,8 @@ namespace windows
                 socket.localPosition = glm::vec3(0.0f); // a zero-offset socket lands at the part origin
                 pushEditSocketsForPart(ctx.selectedPart);
             }
-            glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.localRotation));
-            float rot[3] = {eulerDeg.x, eulerDeg.y, eulerDeg.z};
-            if (ImGui::DragFloat3("Rotation##static", rot, 0.5f))
-            {
-                socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
+            if (animation::drawSocketRotation("Rotation##static", socket.localRotation))
                 pushEditSocketsForPart(ctx.selectedPart);
-            }
 
             ImGui::TextDisabled("Gizmo:");
             ImGui::SameLine();

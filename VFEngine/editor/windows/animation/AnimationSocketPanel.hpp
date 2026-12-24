@@ -8,6 +8,10 @@
 
 namespace windows::animation
 {
+    // The rotation field of every socket editor, in the Euler angles entity transforms and animation_list_sockets use.
+    // True when the user changed it.
+    bool drawSocketRotation(const char* label, glm::quat& rotation);
+
     class AnimationSocketPanel
     {
     private:

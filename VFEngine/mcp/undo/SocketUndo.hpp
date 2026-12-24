@@ -27,8 +27,8 @@ namespace mcp::undo
         uint32_t parent = 0;  // Attached: the recorded parent id
         std::string socket;   // Attached
         bool active = true;   // Attached
-        // The child's local transform, restored last: AttachToSocket overwrites the position and
-        // DetachFromSocket leaves the last socket WORLD position in it.
+        // The child's local transform, restored last: AttachToSocket overwrites the position, and
+        // DetachFromSocket all of it (the pose the child was drawn at).
         std::optional<services::TransformData> transform;
     };
 

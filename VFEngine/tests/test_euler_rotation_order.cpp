@@ -288,15 +288,12 @@ TEST_SUITE("EulerRotationOrder")
         CHECK(usesZyxAngles("e=glm::eulerAngles(q);"));
         CHECK_FALSE(usesZyxAngles("q=glm::quat(1.0f,0.0f,0.0f,0.0f);p=glm::quat();r=glm::quat_cast(m);"));
 
-        // These edit a STORED QUATERNION (sockets, bone shapes, reflected fields) or an angle field with one reader
+        // These edit a STORED QUATERNION (bone shapes, reflected fields) or an angle field with one reader
         // (combo steps) through a matching pair, so the order never leaves them.
         const std::vector<std::string> allowed = {
             "VFEngine/editor/windows/animation/AnimationPhysicsPanel.cpp",
             "VFEngine/editor/windows/animation/AnimationSkeletonPanel.cpp",
-            "VFEngine/editor/windows/animation/AnimationSocketPanel.cpp",
             "VFEngine/editor/windows/details/MetaComponentDrawer.cpp",
-            "VFEngine/editor/windows/preview/MeshPreviewWindow.cpp",
-            "VFEngine/editor/windows/preview/PrefabAuthoringPanels.cpp",
             "VFEngine/utilities/vfx/VFXComboTimeline.hpp",
         };
 

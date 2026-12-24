@@ -3,6 +3,9 @@
 #include "PreviewInputHandler.hpp"
 #include "PreviewToolbar.hpp"
 #include "../../camera/OrbitCamera.hpp"
+#include "../animation/AnimationSocketPanel.hpp" // drawSocketRotation
+#include "animator/SocketMath.hpp"
+#include "math/TransformUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "MeshSocketWriter.hpp"
 #include "resource/ConvexDecompositionSidecar.hpp"
@@ -387,11 +390,8 @@ namespace windows
                                  socketGizmoOp, socketGizmoMode, glm::value_ptr(objectMatrix)))
         {
             glm::mat4 localMatrix = glm::inverse(model) * objectMatrix;
-            float translation[3], rotation[3], scale[3];
-            ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(localMatrix),
-                                                  translation, rotation, scale);
-            socket.localPosition = glm::vec3(translation[0], translation[1], translation[2]);
-            socket.localRotation = glm::quat(glm::radians(glm::vec3(rotation[0], rotation[1], rotation[2])));
+            socket.localPosition = glm::vec3(localMatrix[3]);
+            socket.localRotation = ::physics::rotationWithoutScale(localMatrix);
         }
     }
 
@@ -935,7 +935,7 @@ namespace windows
                 newSocket.name = newSocketName;
                 newSocket.targetBoneName.clear();
                 newSocket.boneIndex = -1;
-                newSocket.localRotation = glm::quat(glm::radians(newSocketEulerDeg));
+                newSocket.localRotation = math::quatFromEulerDegrees(newSocketEulerDeg);
                 sockets.push_back(newSocket);
 
                 newSocketName[0] = '\0';
@@ -1008,12 +1008,7 @@ namespace windows
                     socket.localPosition = glm::vec3(pos[0], pos[1], pos[2]);
                 }
 
-                glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.localRotation));
-                float rot[3] = {eulerDeg.x, eulerDeg.y, eulerDeg.z};
-                if (ImGui::DragFloat3("Rotation##staticSocketEdit", rot, 0.5f))
-                {
-                    socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
-                }
+                animation::drawSocketRotation("Rotation##staticSocketEdit", socket.localRotation);
 
                 ImGui::Spacing();
                 ImGui::TextDisabled("Gizmo:");

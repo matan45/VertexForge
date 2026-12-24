@@ -110,6 +110,7 @@ namespace controllers
 
             const bool wantsAnimator = !src.animatorPath.empty();
             const bool hasSkeleton = !part.skeleton.bones.empty();
+            part.skeletal = hasSkeleton;
 
             if (wantsAnimator && hasSkeleton)
             {
@@ -140,8 +141,7 @@ namespace controllers
                         },
                         part.retarget.get());
 
-                    part.skeletal = part.stack->isInitialized();
-                    if (!part.skeletal)
+                    if (!part.stack->isInitialized())
                     {
                         vfLogWarning("[PrefabRigAssembly] Part {} animator '{}' failed to initialize",
                                      i, src.animatorPath);
@@ -160,9 +160,10 @@ namespace controllers
                              i, src.meshPath, src.animatorPath);
             }
 
-            // Static parts feed an identity bone set to the skinned pipeline (Layer B).
-            if (!part.skeletal)
-                part.identityBones.assign(1, glm::mat4(1.0f));
+            // Parts without an animator feed an identity bone set to the skinned pipeline (Layer B): a skinned mesh
+            // is then drawn in its bind pose.
+            if (!part.stack)
+                part.identityBones.assign(std::max<size_t>(1, part.skeleton.bones.size()), glm::mat4(1.0f));
         }
 
         // Resolve attachment socket indices on the parent part (by name).
@@ -407,7 +408,7 @@ namespace controllers
                 part.stack->update(dt);
         }
 
-        // --- 2-4. resolve attachments + feed/apply IK (shared with the scrub paths) -------
+        // --- 2-5. resolve attachments + feed/apply IK (shared with the scrub paths) -------
         resolveAttachmentsAndIK();
     }
 
@@ -416,45 +417,51 @@ namespace controllers
         if (!built)
             return;
 
-        // A socket in its part's model space: on the live pose of an animated part, else its offset from the mesh
-        // origin. One rule for attachments and IK grips (VK-1893: a grip on a skinned part ignored its bone).
+        // A socket in its part's model space: on its bone, in the live pose or the bind pose of a part without an
+        // animator; on a static part its offset from the mesh origin. One rule for attachments and IK grips (VK-1893: a
+        // grip on a skinned part ignored its bone, and so did a child of a part without an animator).
         const auto socketModel = [](const Part& owner, const animator::SocketDefinition& socket)
         {
-            return owner.stack
-                ? prefabrig::socketModelTransform(owner.stack->getBoneMatrices(), owner.skeleton.bindPoses, socket)
+            return owner.skeletal
+                ? prefabrig::socketModelTransform(owner.stack ? owner.stack->getBoneMatrices() : owner.identityBones,
+                                                  owner.skeleton.bindPoses, socket)
                 : socket.getLocalOffsetMatrix();
         };
 
         // --- 2. resolve the attachment chain (topological, parent-before-child) ----------
-        for (size_t idx : topoOrder)
+        const auto resolveAttachments = [&]
         {
-            Part& part = parts[idx];
-
-            if (part.parentIndex < 0 || part.parentIndex >= static_cast<int>(parts.size()))
+            for (size_t idx : topoOrder)
             {
-                // Root part: world = preview/turntable model matrix, then the editor-transient
-                // gizmo transform (so a root gizmo edit moves the WHOLE rig, descendants included),
-                // then the prefab's authored local transform (rotation/scale/position) so the
-                // preview matches the scene viewport.
-                part.partWorld = rootModelMatrix * part.previewTransform * part.localTransform;
-                continue;
+                Part& part = parts[idx];
+
+                if (part.parentIndex < 0 || part.parentIndex >= static_cast<int>(parts.size()))
+                {
+                    // Root part: world = preview/turntable model matrix, then the editor-transient
+                    // gizmo transform (so a root gizmo edit moves the WHOLE rig, descendants included),
+                    // then the prefab's authored local transform (rotation/scale/position) so the
+                    // preview matches the scene viewport.
+                    part.partWorld = rootModelMatrix * part.previewTransform * part.localTransform;
+                    continue;
+                }
+
+                Part& parent = parts[static_cast<size_t>(part.parentIndex)];
+
+                glm::mat4 parentSocketModel(1.0f);
+                if (part.parentSocketIndex >= 0 &&
+                    part.parentSocketIndex < static_cast<int>(parent.sockets.size()))
+                {
+                    parentSocketModel = socketModel(parent, parent.sockets[part.parentSocketIndex]);
+                }
+
+                const glm::mat4 socketWorld = parent.partWorld * parentSocketModel;
+                // Attachment compose, then the part's editor-transient gizmo transform in its own local
+                // space (descendants compose off this partWorld, so they follow the gizmo edit too).
+                part.partWorld = prefabrig::composeChildWorld(socketWorld, part.attachRotationDeg, part.attachScale)
+                                 * part.previewTransform;
             }
-
-            Part& parent = parts[static_cast<size_t>(part.parentIndex)];
-
-            glm::mat4 parentSocketModel(1.0f);
-            if (part.parentSocketIndex >= 0 &&
-                part.parentSocketIndex < static_cast<int>(parent.sockets.size()))
-            {
-                parentSocketModel = socketModel(parent, parent.sockets[part.parentSocketIndex]);
-            }
-
-            const glm::mat4 socketWorld = parent.partWorld * parentSocketModel;
-            // Attachment compose, then the part's editor-transient gizmo transform in its own local
-            // space (descendants compose off this partWorld, so they follow the gizmo edit too).
-            part.partWorld = prefabrig::composeChildWorld(socketWorld, part.attachRotationDeg, part.attachScale)
-                             * part.previewTransform;
-        }
+        };
+        resolveAttachments();
 
         // --- 3. feed each IK chain's runtime target from its bound grip socket ------------
         for (size_t i = 0; i < chains.size(); ++i)
@@ -517,6 +524,10 @@ namespace controllers
             for (size_t k = 0; k < bodyChainIndices.size(); ++k)
                 chains[bodyChainIndices[k]].runtimeState = bodyStates[k];
         }
+
+        // --- 5. what hangs on a bone that IK moved follows it: the game places attachments after IK ---
+        if (!chains.empty())
+            resolveAttachments();
     }
 
     // ----------------------------------------------------------------------

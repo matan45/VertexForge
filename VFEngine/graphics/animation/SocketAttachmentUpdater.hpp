@@ -30,11 +30,19 @@ namespace animation
         // calls this so a socket that is still missing afterwards is reported again.
         void resetMissingSocketWarnings();
 
+        // Puts an entity on a socket. Its own rotation and scale are offsets from the socket and stay as they are; its
+        // local position becomes the place it is drawn at, in the space of its scene parent. Its children move with it.
+        static void placeOnSocket(entt::entity attachedEntity, const glm::mat4& socketWorld);
+
+        // Call before the attachment is removed: makes the whole local transform the pose the entity is drawn at, so it
+        // stays there. Changes nothing when no socket has placed it.
+        static void releaseInPlace(entt::entity attachedEntity);
+
     private:
         void buildSocketTransformCache();
         void resolveAttachmentParent(entt::entity attachedEntity);
         void applyAttachmentTransform(entt::entity attachedEntity);
-        // Shared tail: compose final world = parentWorld * socketModelTransform * entityLocal.
+        // Shared tail: places the entity at parentWorld * socketModelTransform.
         void applyModelOffset(entt::entity attachedEntity, entt::entity parentEntity,
                               const glm::mat4& socketModelTransform);
         // Depth-first, parent-first resolve so chained sockets converge in one frame.
