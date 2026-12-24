@@ -106,9 +106,8 @@ namespace windows
         // selected item, not just the focused one.
         void setSelectionProvider(std::function<std::vector<std::string>()> provider);
 
-        // True while an import is running. Reimport is disabled then, because
-        // Import::location is a process-wide static that two concurrent imports
-        // would fight over.
+        // True while an import is running. Reimport is disabled then: two imports
+        // could write the same files, and there is only one progress window.
         void setImportInFlightProvider(std::function<bool()> provider);
 
         void processModals(const fs::path& currentPath, const fs::path& selectedFile);

@@ -389,10 +389,9 @@ namespace services
         // keyed by path and never re-reads a resident key — so without this the viewport
         // draws the pre-reimport atlas until the editor restarts.
         //
-        // NOTE: this fires on the importer's DETACHED WORKER THREAD (see
-        // ContentBrowserReimport::run). invalidateFont is safe there by construction: it
-        // only queues the path under a mutex, and the atlas teardown happens on the
-        // render thread when TextFontCache drains the queue. Do not add render work here.
+        // This fires on the main thread (VK-1892), while the atlas belongs to the render
+        // thread: invalidateFont only queues the path under a mutex, and the teardown
+        // happens there when TextFontCache drains the queue. Do not add render work here.
         importCompletedToken = dispatcher.subscribe<events::resource::ImportCompletedNotification>(
             [this](const events::resource::ImportCompletedNotification& notification)
             {

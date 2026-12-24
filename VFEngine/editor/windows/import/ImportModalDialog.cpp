@@ -1,14 +1,14 @@
 #include "ImportModalDialog.hpp"
 #include "ImportOptionsWidgets.hpp"
-#include "events/EventDispatcher.hpp"
-#include "events/project/ResourceEvents.hpp"
+#include "../../fileops/ImportJobRunner.hpp"
+#include "data/DTOs.hpp"
 #include "files/FileUtils.hpp"
 #include "Import.hpp"
 #include "config/Config.hpp"
 #include <resource/AssetTypes.hpp>
 #include <imgui.h>
 #include <algorithm>
-#include <thread>
+#include <utility>
 
 namespace windows
 {
@@ -76,8 +76,6 @@ namespace windows
         {
             ImGui::OpenPopup("Import Files");
         }
-
-        auto& dispatcher = events::EventDispatcher::instance();
 
         // Check if the popup modal is open
         if (ImGui::BeginPopupModal("Import Files", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
@@ -197,7 +195,6 @@ namespace windows
             {
                 // Convert to Import controller format
                 std::vector<importConfig::ImportFiles> importFiles;
-                std::vector<std::string> filePaths;
                 for (size_t i = 0; i < requests.size(); ++i)
                 {
                     const auto& req = requests[i];
@@ -210,47 +207,10 @@ namespace windows
                     config.audioConfig.forceMono = audioForceMono;
                     config.customOptions = customOptions[i];
                     importFiles.emplace_back(req.path, config);
-                    filePaths.push_back(req.path);
                 }
 
-                events::resource::ImportStartedNotification startNotif;
-                startNotif.files = filePaths;
-                dispatcher.publish(startNotif);
-
-                // Reset cancellation flag before starting import
-                controllers::Import::resetCancellation();
-
-                // Run import in background thread to not block UI
-                std::thread([importFiles = std::move(importFiles)]()
-                {
-                    auto& dispatcher = events::EventDispatcher::instance();
-
-                    auto progressCallback = [&dispatcher](std::string_view currentFile,
-                                                          uint32_t /*fileIndex*/,
-                                                          uint32_t /*totalFiles*/,
-                                                          float fileProgress)
-                    {
-                        events::resource::ImportProgressNotification progressNotif;
-                        progressNotif.currentFile = std::string(currentFile);
-                        progressNotif.progress = fileProgress;
-                        dispatcher.publish(progressNotif);
-                    };
-
-                    auto result = controllers::Import::importFiles(importFiles, progressCallback);
-
-                    events::resource::ImportCompletedNotification completeNotif;
-                    for (const auto& fileResult : result.fileResults)
-                    {
-                        services::ImportResult res;
-                        res.sourcePath = fileResult.sourcePath;
-                        res.outputPath = fileResult.outputPath;
-                        res.assetType = fileResult.assetType;
-                        res.success = fileResult.success;
-                        res.errorMessage = fileResult.errorMessage;
-                        completeNotif.results.push_back(res);
-                    }
-                    dispatcher.publish(completeNotif);
-                }).detach();
+                // VK-1892: the folder is read here, so browsing elsewhere cannot redirect the import.
+                ImportJobRunner::instance().start(std::move(importFiles), controllers::Import::getLocation());
 
                 ImGui::CloseCurrentPopup();
                 openModal = false;

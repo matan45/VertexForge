@@ -1,17 +1,13 @@
 #include "ContentBrowserReimport.hpp"
+#include "../../fileops/ImportJobRunner.hpp"
 #include "Import.hpp"
 #include "types/LegacyFractureSettings.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "resource/FontResource.hpp"
-#include "events/EventDispatcher.hpp"
-#include "events/project/ResourceEvents.hpp"
-#include "print/Log.hpp"
 #include "string/StringUtil.hpp"
 
 #include <algorithm>
 #include <string_view>
-#include <thread>
-#include <utility>
 #include <variant>
 
 namespace fs = std::filesystem;
@@ -199,54 +195,8 @@ namespace windows::reimport
         importConfig::ImportConfig config;
         config.customOptions = options;
 
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        events::resource::ImportStartedNotification startNotif;
-        startNotif.files = {sourcePath};
-        dispatcher.publish(startNotif);
-
-        controllers::Import::resetCancellation();
-
-        // Same shape as the import dialog: a detached worker so the UI keeps
-        // drawing, with progress and completion surfaced through notifications.
-        std::thread([sourcePath, destination = destDir.string(), config = std::move(config)]()
-        {
-            auto& threadDispatcher = events::EventDispatcher::instance();
-
-            // Import::location is a process-wide static that normally tracks the
-            // content browser's directory. Setting it here — rather than before the
-            // thread starts — means navigating away cannot retarget this reimport.
-            controllers::Import::setLocation(destination);
-
-            auto progressCallback = [&threadDispatcher](std::string_view currentFile,
-                                                        uint32_t /*fileIndex*/,
-                                                        uint32_t /*totalFiles*/,
-                                                        float fileProgress)
-            {
-                events::resource::ImportProgressNotification progressNotif;
-                progressNotif.currentFile = std::string(currentFile);
-                progressNotif.progress = fileProgress;
-                threadDispatcher.publish(progressNotif);
-            };
-
-            const auto result = controllers::Import::importFiles(
-                {importConfig::ImportFiles(sourcePath, config)}, progressCallback);
-
-            events::resource::ImportCompletedNotification completeNotif;
-            for (const auto& fileResult : result.fileResults)
-            {
-                services::ImportResult res;
-                res.sourcePath = fileResult.sourcePath;
-                res.outputPath = fileResult.outputPath;
-                res.assetType = fileResult.assetType;
-                res.success = fileResult.success;
-                res.errorMessage = fileResult.errorMessage;
-                completeNotif.results.push_back(res);
-            }
-            threadDispatcher.publish(completeNotif);
-
-            vfLogInfo("Reimported {} ({} succeeded, {} failed)", sourcePath,
-                      result.successCount, result.failureCount);
-        }).detach();
+        // VK-1892: the asset's own folder goes with the job. Import::location stays where the content browser
+        // put it, so the next dialog import still lands in the folder on screen.
+        ImportJobRunner::instance().start({importConfig::ImportFiles(sourcePath, config)}, destDir.string());
     }
 }

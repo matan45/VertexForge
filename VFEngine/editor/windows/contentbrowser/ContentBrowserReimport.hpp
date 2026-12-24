@@ -45,7 +45,7 @@ namespace windows::reimport
     // Re-runs the importer on `sourcePath`, writing into `destDir` with `options`.
     // Publishes the same Import{Started,Progress,Completed} notifications as the
     // import dialog, so the progress window and the content browser refresh
-    // themselves. Returns immediately; the import runs on a detached thread.
+    // themselves. Returns immediately; ImportJobRunner runs the import on its own thread.
     void run(const std::string& sourcePath, const std::filesystem::path& destDir,
              const std::map<std::string, importConfig::ImportOptionValue>& options);
 }

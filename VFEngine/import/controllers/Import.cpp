@@ -240,6 +240,11 @@ namespace controllers
         location = newLocation;
     }
 
+    std::string Import::getLocation()
+    {
+        return location;
+    }
+
     void Import::initialize()
     {
         // Import DLL has its own copy of Utilities (static lib), so its
@@ -334,6 +339,11 @@ namespace controllers
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         resetCancellation();
+    }
+
+    bool Import::isImporting()
+    {
+        return activeImports.load() != 0;
     }
 
     void Import::setupPipeline()

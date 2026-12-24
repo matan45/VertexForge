@@ -11,6 +11,7 @@
 #include "impl/editor/EditorKeybindingServiceImpl.hpp"
 #include "editor/EditorBootstrap.hpp"
 #include "../splash/SplashScreen.hpp"
+#include "../fileops/ImportJobRunner.hpp"
 #include "impl/physics/PhysicsPlayModeHandler.hpp"
 #include "impl/vfx/VFXPlayModeHandler.hpp"
 #include "impl/render/RenderTexturePlayModeHandler.hpp"
@@ -163,6 +164,10 @@ namespace handlers
                 }
             }
 
+            // VK-1892: announces the imports that finished since the last frame. Their subscribers register
+            // assets and drop loaded copies, so here: main thread, no graph task in flight, render thread idle.
+            windows::ImportJobRunner::instance().publishCompleted();
+
             // VK-1650 / VK-1653: MCP tool calls run FIRST, on the main thread, with no graph
             // task in flight AND the render thread idle. MainLoop::run called
             // renderController->beginFrame() before this callback, which waits for the
@@ -261,6 +266,10 @@ namespace handlers
             frameTaskGraph->unregisterEventHandlers();
             frameTaskGraph.reset();
         }
+
+        // VK-1892: waits for the editor's own imports without announcing them. Before Import::shutdown(), which
+        // stops the JobSystem their threads use.
+        windows::ImportJobRunner::instance().shutdown();
 
         // Import shuts down before the plugin DLLs unload: plugin-registered
         // importers (and the pipeline that may reference them) must be torn

@@ -130,7 +130,7 @@ namespace services {
 				resource::releaseEntityAssets(entity, lifecycle);
 			});
 
-		// VK-1867: usually published on the import thread, so only queue; update() does the work.
+		// VK-1867: only queue; update() does the work in the AssetLifecycle stage, with no frame task running.
 		importCompletedSubscription = dispatcher.subscribe<events::resource::ImportCompletedNotification>(
 			[this](const events::resource::ImportCompletedNotification& notification)
 			{

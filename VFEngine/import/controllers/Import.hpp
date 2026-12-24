@@ -57,11 +57,15 @@ namespace controllers
                                         ImportProgressCallback progressCallback = nullptr);
         // Same as importFiles, but writes into an explicit folder instead of the
         // process-wide location (which tracks the content browser). Used by the
-        // MCP server so agent imports never redirect the user's next import.
+        // MCP server so agent imports never redirect the user's next import, and
+        // by the editor's ImportJobRunner (VK-1892).
         static ImportResult importFilesInto(const std::vector<importConfig::ImportFiles>& paths,
                                             std::string_view targetLocation,
                                             ImportProgressCallback progressCallback = nullptr);
+        // VK-1892: main thread only, like getLocation(). An import running on another
+        // thread takes a copy instead of reading the location itself.
         static void setLocation(std::string_view newLocation);
+        static std::string getLocation();
         static void initialize();
         static void shutdown();
 
@@ -83,6 +87,8 @@ namespace controllers
 
         // Blocks until no import is running (requests cancellation first).
         static void waitForIdle();
+        // Any caller's import, the MCP server's included. Any thread.
+        static bool isImporting();
 
         // Cancellation support
         static void requestCancel();
