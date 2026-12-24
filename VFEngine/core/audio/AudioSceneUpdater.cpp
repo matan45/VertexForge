@@ -96,9 +96,12 @@ namespace core::audio {
             glm::vec3 position = glm::vec3(worldTransform.worldMatrix[3]);
 
             // The listener looks where the image does, also under a parent and with a script-owned view.
-            glm::vec3 forward = math::forwardFromWorldMatrix(glm::inverse(camera.viewMatrix));
+            const glm::mat4 cameraWorld = glm::inverse(camera.viewMatrix);
+            const glm::vec3 forward = math::forwardFromWorldMatrix(cameraWorld);
 
-            glm::vec3 up(0.0f, 1.0f, 0.0f);
+            // The camera's own up: the world's is parallel to forward when a top-down camera looks straight down, which
+            // leaves the listener without a left and right.
+            const glm::vec3 up = glm::normalize(glm::vec3(cameraWorld[1]));
 
             updateListenerFromCamera(position, forward, up, dt);
 

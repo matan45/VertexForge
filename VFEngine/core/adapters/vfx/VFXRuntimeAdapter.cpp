@@ -534,6 +534,8 @@ namespace core
                 break;
 
             const auto& collider = view.get<components::ColliderComponent>(entity);
+            if (collider.isTrigger)
+                continue; // nothing collides with a trigger
             const glm::mat4& world = view.get<components::WorldTransformComponent>(entity).worldMatrix;
 
             // The offset turns and scales with the entity, and the shape takes its scale as a physics body does.
