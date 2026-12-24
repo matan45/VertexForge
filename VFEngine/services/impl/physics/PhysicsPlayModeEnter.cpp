@@ -6,6 +6,7 @@
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "components/ControllerComponents.hpp"
+#include "math/TransformUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "threading/JobSystem.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -57,8 +58,7 @@ namespace services
             physicsProvider->addRigidBody(handle, rbData, colData);
             physicsProvider->setPosition(handle, transform.position);
 
-            glm::quat rotQuat = glm::quat(glm::radians(transform.rotation));
-            physicsProvider->setRotation(handle, rotQuat);
+            physicsProvider->setRotation(handle, math::quatFromEulerDegrees(transform.rotation));
             activePhysicsBodies.insert(handle);
 
         }
@@ -81,8 +81,7 @@ namespace services
             physicsProvider->addRigidBody(handle, rbData, colData);
             physicsProvider->setPosition(handle, transform.position);
 
-            glm::quat rotQuat = glm::quat(glm::radians(transform.rotation));
-            physicsProvider->setRotation(handle, rotQuat);
+            physicsProvider->setRotation(handle, math::quatFromEulerDegrees(transform.rotation));
             activePhysicsBodies.insert(handle);
         }
 

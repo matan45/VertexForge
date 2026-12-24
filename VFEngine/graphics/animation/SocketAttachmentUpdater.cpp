@@ -5,6 +5,7 @@
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "animator/SocketTypes.hpp"
+#include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/quaternion.hpp>
 
@@ -391,7 +392,8 @@ namespace animation
         if (registry.all_of<components::TransformComponent>(attachedEntity))
         {
             const auto& transform = registry.get<components::TransformComponent>(attachedEntity);
-            glm::mat4 rot = glm::mat4_cast(glm::quat(glm::radians(transform.rotation)));
+            // VK-1890: the order TransformComponent::getMatrix() uses; glm::quat(vec3) composes the other one.
+            glm::mat4 rot = glm::mat4_cast(math::quatFromEulerDegrees(transform.rotation));
             entityLocal = rot * glm::scale(glm::mat4(1.0f), transform.scale);
         }
 

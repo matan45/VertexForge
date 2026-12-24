@@ -5,6 +5,7 @@
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/scene/ComponentMediaEvents.hpp"
@@ -288,7 +289,7 @@ namespace services
 
                     ::events::physics::SetPhysicsRotationCommand rotationCmd;
                     rotationCmd.entity = bodyHandle;
-                    rotationCmd.rotation = glm::quat(glm::radians(transform.rotation));
+                    rotationCmd.rotation = math::quatFromEulerDegrees(transform.rotation);
                     physicsDispatcher.execute(rotationCmd);
                 }
 

@@ -3,6 +3,7 @@
 #include "IKPostProcess.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "asset/AssetRef.hpp"
 #include "resource/ResourceManager.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -142,8 +143,7 @@ namespace animation
         {
             auto& transform = registry.get<components::TransformComponent>(entity);
             delta *= transform.scale;
-            glm::quat rotation = glm::quat(glm::radians(transform.rotation));
-            transform.position += rotation * delta;
+            transform.position += math::quatFromEulerDegrees(transform.rotation) * delta;
             transform.isDirty = true;
         }
     }

@@ -5,6 +5,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/CoreComponents.hpp"
 #include "components/PhysicsComponents.hpp"
+#include "math/TransformUtils.hpp"
 #include "../../services/events/EventDispatcher.hpp"
 #include "../../services/events/project/SceneEvents.hpp"
 #include "../../services/events/project/ResourceEvents.hpp"
@@ -538,10 +539,7 @@ namespace core
             render::vfx::GPUCollider gpu{};
             glm::vec3 worldPos = transform.position + collider.offset;
 
-            // Convert Euler rotation (degrees) to quaternion
-            glm::vec3 radians = glm::radians(transform.rotation);
-            glm::quat quat = glm::quat(radians);
-
+            const glm::quat quat = math::quatFromEulerDegrees(transform.rotation);
             gpu.rotation = glm::vec4(quat.x, quat.y, quat.z, quat.w);
 
             switch (collider.shape)

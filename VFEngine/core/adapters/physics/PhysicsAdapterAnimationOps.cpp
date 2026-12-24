@@ -7,6 +7,7 @@
 #include "../../services/events/EventDispatcher.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "physics/BonePoseMath.hpp"
 #include "physics/RagdollSafety.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -73,7 +74,7 @@ namespace core
             {
                 const auto& transform = registry.get<components::TransformComponent>(entity);
                 outPosition = transform.position;
-                outRotation = glm::quat(glm::radians(transform.rotation));
+                outRotation = math::quatFromEulerDegrees(transform.rotation);
             }
         }
     }

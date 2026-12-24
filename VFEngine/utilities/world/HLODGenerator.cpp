@@ -1,5 +1,6 @@
 #include "HLODGenerator.hpp"
 #include "WorldSectorSerialization.hpp"
+#include "../math/TransformUtils.hpp"
 #include "../resource/MeshStreamHandle.hpp"
 #include "../resource/MeshletTypes.hpp"
 #include "../print/Log.hpp"
@@ -27,7 +28,7 @@ namespace world
         if (transformJson.contains("rotation"))
         {
             auto& r = transformJson["rotation"];
-            rotation = {glm::radians(r[0].get<float>()), glm::radians(r[1].get<float>()), glm::radians(r[2].get<float>())};
+            rotation = {r[0].get<float>(), r[1].get<float>(), r[2].get<float>()};
         }
         if (transformJson.contains("scale"))
         {
@@ -35,13 +36,8 @@ namespace world
             scale = {s[0].get<float>(), s[1].get<float>(), s[2].get<float>()};
         }
 
-        glm::mat4 model(1.0f);
-        model = glm::translate(model, position);
-        model = glm::rotate(model, rotation.y, glm::vec3(0, 1, 0));
-        model = glm::rotate(model, rotation.x, glm::vec3(1, 0, 0));
-        model = glm::rotate(model, rotation.z, glm::vec3(0, 0, 1));
-        model = glm::scale(model, scale);
-        return model;
+        // VK-1890: the same order as TransformComponent::getMatrix, or the HLOD is turned away from its entity.
+        return math::composeMatrix(position, rotation, scale);
     }
 
     bool HLODGenerator::collectSectorGeometry(const std::string& sectorFilePath,

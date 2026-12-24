@@ -1,6 +1,7 @@
 #include "PrefabRigAssembly.hpp"
 
 #include "../../animation/IKPostProcess.hpp"
+#include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include "asset/AssetRef.hpp"
 #include "resource/ResourceManager.hpp"
@@ -49,7 +50,7 @@ namespace controllers
             // Mirror SocketAttachmentUpdater::applyModelOffset (SocketAttachmentUpdater.cpp:310-318):
             // entityLocal carries rotation + scale only; the socket's translation is the sole
             // positional contribution (the child's own translation is dropped).
-            const glm::mat4 rot = glm::mat4_cast(glm::quat(glm::radians(childRotationDeg)));
+            const glm::mat4 rot = glm::mat4_cast(math::quatFromEulerDegrees(childRotationDeg)); // VK-1890
             const glm::mat4 entityLocal = rot * glm::scale(glm::mat4(1.0f), childScale);
             return socketWorld * entityLocal;
         }

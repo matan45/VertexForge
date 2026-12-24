@@ -8,8 +8,11 @@
 #include "events/editor/SculptModeEvents.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
 #include "events/project/SceneEvents.hpp"
+#include "math/TransformUtils.hpp"
 #include <imgui.h>
 #include <glm/gtc/type_ptr.hpp>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -118,7 +121,7 @@ namespace windows
             {
                 events::scene::SetTransformCommand cmd;
                 cmd.entity = activeEntity;
-                cmd.transform = decomposeTransformMatrix(objectMatrix);
+                cmd.transform = decomposeTransformMatrix(objectMatrix, pristine);
                 dispatcher.execute(cmd);
             }
         }
@@ -247,24 +250,27 @@ namespace windows
 
     glm::mat4 ViewPortGizmo::buildTransformMatrix(const services::TransformData& transform) const
     {
-        float translation[3] = {transform.position.x, transform.position.y, transform.position.z};
-        float rotation[3] = {transform.rotation.x, transform.rotation.y, transform.rotation.z};
-        float scale[3] = {transform.scale.x, transform.scale.y, transform.scale.z};
+        // A zero axis has no direction for ImGuizmo to turn.
+        glm::vec3 scale = transform.scale;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (std::abs(scale[i]) < std::numeric_limits<float>::epsilon()) scale[i] = std::copysign(0.001f, scale[i]);
+        }
 
-        glm::mat4 mat(1.0f);
-        ImGuizmo::RecomposeMatrixFromComponents(translation, rotation, scale, glm::value_ptr(mat));
-        return mat;
+        // VK-1890: not ImGuizmo's Recompose/DecomposeMatrix, whose angles are Rz * Ry * Rx.
+        return math::composeMatrix(transform.position, transform.rotation, scale);
     }
 
-    services::TransformData ViewPortGizmo::decomposeTransformMatrix(const glm::mat4& matrix) const
+    services::TransformData ViewPortGizmo::decomposeTransformMatrix(const glm::mat4& matrix,
+                                                                    const services::TransformData& previous) const
     {
-        float translation[3], rotation[3], scale[3];
-        ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(matrix), translation, rotation, scale);
+        const math::DecomposedTransform edited =
+            math::decomposeEditedMatrix(matrix, {previous.position, previous.rotation, previous.scale});
 
         services::TransformData result;
-        result.position = glm::vec3(translation[0], translation[1], translation[2]);
-        result.rotation = glm::vec3(rotation[0], rotation[1], rotation[2]);
-        result.scale = glm::vec3(scale[0], scale[1], scale[2]);
+        result.position = edited.position;
+        result.rotation = edited.rotation;
+        result.scale = edited.scale;
 
         return result;
     }

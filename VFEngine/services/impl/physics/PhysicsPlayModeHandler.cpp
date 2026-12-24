@@ -12,6 +12,7 @@
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "components/ControllerComponents.hpp"
+#include "math/TransformUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "threading/JobSystem.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -274,9 +275,7 @@ namespace services
         rootMotionLastSyncPos[handle] = transform.position;
         physicsProvider->setPosition(handle, transform.position);
 
-        glm::vec3 eulerRad = glm::radians(transform.rotation);
-        glm::quat rotQuat = glm::quat(eulerRad);
-        physicsProvider->setRotation(handle, rotQuat);
+        physicsProvider->setRotation(handle, math::quatFromEulerDegrees(transform.rotation));
 
         transform.isDirty = true;
     }
@@ -306,10 +305,8 @@ namespace services
 
         if (!allRotationFrozen)
         {
-            glm::quat physRot = snapshot.rotation;
-            glm::vec3 eulerRad = glm::eulerAngles(physRot);
-            glm::vec3 eulerDeg = glm::degrees(eulerRad);
-            transform.rotation = eulerDeg;
+            // VK-1890: written in getMatrix's order, or the mesh would be drawn turned away from its body.
+            transform.rotation = math::eulerDegreesFromQuat(snapshot.rotation, transform.rotation);
         }
 
         transform.isDirty = true;
@@ -578,8 +575,7 @@ namespace services
             info.stepHeight = controller.stepHeight;
             info.collisionLayer = collider.collisionLayer;
 
-            glm::vec3 eulerRad = glm::radians(transform.rotation);
-            glm::quat rotQuat = glm::quat(eulerRad);
+            const glm::quat rotQuat = math::quatFromEulerDegrees(transform.rotation);
 
             EntityHandle handle = internal::toHandle(entity);
 

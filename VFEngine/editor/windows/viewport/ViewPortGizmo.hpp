@@ -61,7 +61,8 @@ namespace windows
 
     private:
         glm::mat4 buildTransformMatrix(const services::TransformData& transform) const;
-        services::TransformData decomposeTransformMatrix(const glm::mat4& matrix) const;
+        services::TransformData decomposeTransformMatrix(const glm::mat4& matrix,
+                                                         const services::TransformData& previous) const;
 
         void beginDrag(const std::vector<services::EntityHandle>& selectedEntities,
                        services::EntityHandle activeEntity,

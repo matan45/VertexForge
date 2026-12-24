@@ -7,6 +7,7 @@
 #include "../../data/EntityConversion.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -146,7 +147,7 @@ namespace services {
                 try {
                     physicsProvider->addRigidBody(cmd.entity, rbData, colData);
                     physicsProvider->setPosition(cmd.entity, transform.position);
-                    physicsProvider->setRotation(cmd.entity, glm::quat(glm::radians(transform.rotation)));
+                    physicsProvider->setRotation(cmd.entity, math::quatFromEulerDegrees(transform.rotation));
                 } catch (const std::exception& e) {
                     vfLogError("Failed to create runtime physics body for entity {}: {}", cmd.entity.id, e.what());
                     return false;

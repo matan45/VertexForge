@@ -8,6 +8,7 @@
 #include <scene/EntityRegistry.hpp>
 #include <scene/Entity.hpp>
 #include <components/Components.hpp>
+#include <math/TransformUtils.hpp>
 #include "DestructionHelpers.hpp"
 #include <print/Log.hpp>
 #include <algorithm>
@@ -284,7 +285,7 @@ namespace services
 
         ::events::physics::SetPhysicsRotationCommand rotCmd;
         rotCmd.entity = fragmentHandle;
-        rotCmd.rotation = glm::quat(glm::radians(request.rotation));
+        rotCmd.rotation = math::quatFromEulerDegrees(request.rotation);
         dispatcher.execute(rotCmd);
 
         if (glm::length(request.impulse) > 0.001f)
