@@ -110,16 +110,13 @@ namespace windows::animation
             seekToTime(frameToTime(ctx.currentFrame), ctx.animationData, ctx.instanceId);
         }
 
-        if (ctx.events && !ctx.events->empty())
+        if (!ctx.events.empty())
         {
-            drawEventMarkers(*ctx.events, ctx.animationData->duration, ctx.firstFrame);
+            drawEventMarkers(ctx.events, ctx.animationData->duration, ctx.firstFrame);
         }
 
-        if (ctx.events)
-        {
-            ImGui::Spacing();
-            drawEventEditor(*ctx.events, ctx.animationPath);
-        }
+        ImGui::Spacing();
+        drawEventEditor(ctx.events, ctx.savedEvents, ctx.animationPath);
     }
 
     void AnimationTimelinePanel::drawEventMarkers(const std::vector<animator::AnimationEvent>& events,
@@ -165,13 +162,14 @@ namespace windows::animation
     }
 
     void AnimationTimelinePanel::drawEventEditor(std::vector<animator::AnimationEvent>& events,
+                                                   std::vector<animator::AnimationEvent>& savedEvents,
                                                    const std::string& animationPath)
     {
         if (ImGui::CollapsingHeader("Animation Events"))
         {
             ImGui::Indent(10.0f);
 
-            drawEventSaveButton(events, animationPath);
+            drawEventSaveButton(events, savedEvents, animationPath);
             drawEventList(events);
             drawAddEventForm(events);
 
@@ -180,6 +178,7 @@ namespace windows::animation
     }
 
     void AnimationTimelinePanel::drawEventSaveButton(const std::vector<animator::AnimationEvent>& events,
+                                                      std::vector<animator::AnimationEvent>& savedEvents,
                                                       const std::string& animationPath)
     {
         if (animationPath.empty()) return;
@@ -196,6 +195,8 @@ namespace windows::animation
         {
             eventSaveSuccess = types::AnimationEventWriter::saveEventsToAnimation(animationPath, events);
             eventSaveMessageTimer = 3.0f;
+            if (eventSaveSuccess)
+                savedEvents = events;
         }
         ImGui::PopStyleColor(2);
 

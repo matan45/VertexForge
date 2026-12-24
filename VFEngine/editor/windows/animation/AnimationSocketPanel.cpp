@@ -36,6 +36,7 @@ namespace windows::animation
     }
 
     bool AnimationSocketPanel::draw(std::vector<animator::SocketDefinition>& sockets,
+                                     std::vector<animator::SocketDefinition>& savedSockets,
                                      int& selectedChannel,
                                      const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                                      const std::unordered_map<std::string, size_t>& boneNameToIndex,
@@ -65,6 +66,7 @@ namespace windows::animation
         if (sockets.empty())
         {
             ImGui::TextDisabled("No sockets defined");
+            drawSaveButton(sockets, savedSockets, meshPath); // deleting the last socket is saved too
             return changed;
         }
 
@@ -90,7 +92,7 @@ namespace windows::animation
 
         ImGui::Spacing();
         ImGui::Separator();
-        drawSaveButton(sockets, meshPath);
+        drawSaveButton(sockets, savedSockets, meshPath);
 
         return changed;
     }
@@ -253,6 +255,7 @@ namespace windows::animation
     }
 
     void AnimationSocketPanel::drawSaveButton(const std::vector<animator::SocketDefinition>& sockets,
+                                               std::vector<animator::SocketDefinition>& savedSockets,
                                                const std::string& meshPath)
     {
         if (saveMessageTimer > 0.0f)
@@ -260,7 +263,7 @@ namespace windows::animation
             saveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        const bool canSave = !meshPath.empty(); // an empty list too: that is how the last socket is deleted
+        const bool canSave = !meshPath.empty() && (!sockets.empty() || !savedSockets.empty());
 
         if (!canSave) ImGui::BeginDisabled();
 
@@ -272,6 +275,7 @@ namespace windows::animation
             saveMessageTimer = 3.0f;
             if (saveSuccess)
             {
+                savedSockets = sockets;
                 events::socket::SocketDataSavedNotification notif;
                 notif.meshPath = meshPath;
                 events::EventDispatcher::instance().publish(notif);
@@ -284,6 +288,10 @@ namespace windows::animation
         if (meshPath.empty())
         {
             ImGui::TextDisabled("Load a mesh first to save sockets");
+        }
+        else if (!canSave)
+        {
+            ImGui::TextDisabled("No sockets to save");
         }
 
         if (saveMessageTimer > 0.0f)

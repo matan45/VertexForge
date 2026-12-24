@@ -26,8 +26,10 @@
 #include "../../render/mesh/SkinnedMeshTypes.hpp" // pulls <vulkan/vulkan.hpp> (vk::Sampler/Fence)
 #include "../../render/tools/ImmediateDebugTypes.hpp"
 #include "PrefabRigAssembly.hpp"
+#include "resource/AssetTypes.hpp"
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +84,11 @@ namespace controllers
         // assembly WITHOUT any waitIdle / pipeline teardown / mesh reload. Returns false if the
         // structure drifted (or nothing is built) so the caller can fall back to buildFromDesc().
         bool updateTransformsFromDesc(const PrefabRigDesc& desc);
+
+        // A file changed under its old path: a mesh or clip was imported again, a .vfAnimator was saved. While the rig
+        // uses it, updateTransformsFromDesc() fails, so the caller rebuilds, and the rebuild reads the file again. The
+        // sockets and IK chains edited here and not saved yet stay.
+        void onAssetReloaded(resource::AssetType type, const std::string& path);
 
         // Advances the assembly (animators -> attachments -> IK), then re-uploads each skeletal
         // part's composed bone matrices to its pipeline.
@@ -175,7 +182,8 @@ namespace controllers
         // Rebuilt each frame in render() from the live assembly (Phase 1 debug overlay).
         render::mesh::ImmediateDebugDrawList overlayLines;
 
-        PrefabRigAssembly assembly;
+        std::optional<PrefabRigAssembly> assembly{std::in_place}; // never empty; a reload replaces it
+        bool reloadRequested = false;
 
         // One pipeline per part. A null entry means "part not renderable" (e.g. mesh failed to
         // load); render() skips nulls. Index is parallel to assembly part indices.

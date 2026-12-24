@@ -71,6 +71,7 @@ namespace controllers
             part.stack.reset();
         parts.clear();
         chainConfigs.clear();
+        loadedChainConfigs.clear();
         chains.clear();
         topoOrder.clear();
         built = false;
@@ -107,6 +108,7 @@ namespace controllers
             // meshes carry a SOK2 block. loadSockets unifies both.
             if (const std::vector<animator::SocketDefinition>* socks = dataCache.loadSockets(src.meshPath))
                 part.sockets = *socks;
+            part.loadedSockets = part.sockets;
 
             const bool wantsAnimator = !src.animatorPath.empty();
             const bool hasSkeleton = !part.skeleton.bones.empty();
@@ -208,6 +210,7 @@ namespace controllers
             }
             chains.push_back(std::move(c));
         }
+        loadedChainConfigs = chainConfigs;
 
         resolveTopologicalOrder();
 
@@ -260,6 +263,42 @@ namespace controllers
                 c.targetSocketIndex = -1;
             }
         }
+    }
+
+    PrefabRigAssembly::AuthoringEdits PrefabRigAssembly::authoringEdits() const
+    {
+        AuthoringEdits edits;
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            if (parts[i].sockets != parts[i].loadedSockets)
+                edits.sockets.push_back({i, parts[i].meshPath, parts[i].sockets});
+        }
+        if (chainConfigs != loadedChainConfigs)
+            edits.chains = chainConfigs;
+        return edits;
+    }
+
+    void PrefabRigAssembly::applyAuthoringEdits(const AuthoringEdits& edits)
+    {
+        for (const AuthoringEdits::PartSockets& edited : edits.sockets)
+        {
+            if (edited.part >= parts.size() || parts[edited.part].meshPath != edited.meshPath)
+                continue;
+
+            Part& part = parts[edited.part];
+            part.sockets = edited.sockets;
+            for (animator::SocketDefinition& socket : part.sockets)
+                socket.boneIndex = part.skeleton.getBoneIndex(socket.targetBoneName); // the new mesh may order them differently
+        }
+        if (!edits.sockets.empty())
+            reresolveSocketBindings();
+
+        const auto sameChain = [](const animator::ik::IKChainConfig& a, const animator::ik::IKChainConfig& b)
+        {
+            return a.chainName == b.chainName;
+        };
+        if (std::equal(edits.chains.begin(), edits.chains.end(), chainConfigs.begin(), chainConfigs.end(), sameChain))
+            chainConfigs = edits.chains;
     }
 
     bool PrefabRigAssembly::updateTransformsFromDesc(const PrefabRigDesc& desc)
@@ -557,6 +596,14 @@ namespace controllers
         if (part >= parts.size())
             return empty;
         return parts[part].meshPath;
+    }
+
+    const std::string& PrefabRigAssembly::animatorPath(size_t part) const
+    {
+        static const std::string empty;
+        if (part >= parts.size())
+            return empty;
+        return parts[part].animatorPath;
     }
 
     bool PrefabRigAssembly::isSkeletalPart(size_t part) const

@@ -22,7 +22,9 @@ namespace windows::animation
         float saveMessageTimer = 0.0f;
         
     public:
+        // savedSockets: the sockets as the mesh file has them; the save button updates them.
         bool draw(std::vector<animator::SocketDefinition>& sockets,
+                  std::vector<animator::SocketDefinition>& savedSockets,
                   int& selectedChannel,
                   const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                   const std::unordered_map<std::string, size_t>& boneNameToIndex,
@@ -39,6 +41,7 @@ namespace windows::animation
                                    const std::unordered_map<std::string, size_t>& boneNameToIndex,
                                    int selectedChannel);
         void drawSaveButton(const std::vector<animator::SocketDefinition>& sockets,
+                            std::vector<animator::SocketDefinition>& savedSockets,
                             const std::string& meshPath);
     };
 }

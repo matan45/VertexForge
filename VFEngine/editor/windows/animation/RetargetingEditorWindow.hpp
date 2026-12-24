@@ -7,6 +7,7 @@
 #include "resource/Types.hpp"
 #include "retargeting/RetargetTypes.hpp"
 #include "providers/PreviewInstanceId.hpp"
+#include "events/EventTypes.hpp"
 #include "providers/animation/IAnimationPreviewProvider.hpp"
 #include <memory>
 #include <string>
@@ -41,12 +42,15 @@ namespace windows
             std::string rigGuid;     // hex GUID of the saved .vfrig
             bool loaded = false;
             int selectedRole = 0;    // for overlay highlight
+            bool meshReimported = false;
         };
 
         void drawSide(const char* id, Side& side);
         void drawRoleTable(const char* id, Side& side);
         void drawSkeletonOverlay(const char* id, const Side& side);
         void drawPreview();
+        void applyPreview(bool play);
+        void followReimports(); // VK-1898: the open window follows a reimport of its meshes and of the source clip
         bool loadMesh(Side& side, const std::string& meshPath);
         bool loadRigInto(Side& side, const std::string& rigPath); // edit-existing path
         void save();
@@ -77,6 +81,8 @@ namespace windows
         std::vector<services::EvaluatedBoneInfo> evaluatedBones;
         std::string sourceAnimPath;
         std::string loadedPreviewMeshPath;
+        bool previewOutdated = false;
+        events::SubscriptionToken assetReloadToken;
         bool previewInitialized = false;
         bool previewCleanedUp = false;
         bool meshInPreview = false;

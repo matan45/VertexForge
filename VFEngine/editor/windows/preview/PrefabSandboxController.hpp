@@ -71,5 +71,10 @@ namespace windows
         // never the dtor (it can run after the EventDispatcher is gone at shutdown).
         bool transformsDirty = false;
         events::SubscriptionToken transformChangedToken;
+
+        // VK-1898: a mesh or clip was imported again, or a file (a .vfAnimator) was saved. Both take the same path as a
+        // transform edit: the preview refuses the cheap sync when its rig uses the file, and the fallback rebuilds the rig.
+        events::SubscriptionToken assetReloadToken;
+        events::SubscriptionToken assetSavedToken;
     };
 }

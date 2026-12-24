@@ -157,6 +157,8 @@ namespace controllers
         glm::mat4 partWorld(size_t part) const;
         // Mesh path of a part (for the renderer to load geometry), "" if out of range.
         const std::string& meshPath(size_t part) const;
+        // Path of a part's .vfAnimator, "" without one or out of range.
+        const std::string& animatorPath(size_t part) const;
         // The part's mesh has a skeleton, with or without an animator.
         bool isSkeletalPart(size_t part) const;
 
@@ -182,6 +184,22 @@ namespace controllers
         // would otherwise leave those cached indices stale (attachment / IK silently follows the
         // wrong socket until a full rebuild). The next resolveAttachmentsAndIK() uses fresh indices.
         void reresolveSocketBindings();
+
+        // The sockets and IK chain configs edited since build(). They exist nowhere else until they are saved to the
+        // mesh, so a rig built again because a file changed takes them over: apply them after its build().
+        struct AuthoringEdits
+        {
+            struct PartSockets
+            {
+                size_t part = 0;
+                std::string meshPath;
+                std::vector<animator::SocketDefinition> sockets;
+            };
+            std::vector<PartSockets> sockets;                 // edited parts only
+            std::vector<animator::ik::IKChainConfig> chains;  // all of them, empty when none was edited
+        };
+        AuthoringEdits authoringEdits() const;
+        void applyAuthoringEdits(const AuthoringEdits& edits);
 
         // --- IK overlay state (read-only, populated by update()) ------------
         // Resolved per-chain data for an editor overlay: which body part solves it, the resolved
@@ -260,6 +278,7 @@ namespace controllers
             std::unique_ptr<animation::AnimationLayerStack> stack;  // built last, destroyed first
 
             std::vector<animator::SocketDefinition> sockets;        // editable authoring copy
+            std::vector<animator::SocketDefinition> loadedSockets;  // as build() read them
 
             int parentIndex = -1;
             int parentSocketIndex = -1;                             // index into parent.sockets, -1 if absent
@@ -307,6 +326,7 @@ namespace controllers
 
         std::vector<Part> parts;
         std::vector<animator::ik::IKChainConfig> chainConfigs; // editable; parallel to `chains`
+        std::vector<animator::ik::IKChainConfig> loadedChainConfigs; // as build() got them
         std::vector<Chain> chains;
         std::vector<size_t> topoOrder;                         // part indices, parents before children
 

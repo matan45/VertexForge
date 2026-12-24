@@ -10,6 +10,7 @@
 namespace windows::animation
 {
     bool AnimationIKChainPanel::draw(std::vector<animator::ik::IKChainConfig>& chains,
+                                      std::vector<animator::ik::IKChainConfig>& savedChains,
                                       int& selectedChannel,
                                       const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                                       const std::unordered_map<std::string, size_t>& boneNameToIndex,
@@ -40,6 +41,7 @@ namespace windows::animation
         if (chains.empty())
         {
             ImGui::TextDisabled("No IK chains defined");
+            drawSaveButton(chains, savedChains, meshPath); // deleting the last chain is saved too
             return changed;
         }
 
@@ -65,7 +67,7 @@ namespace windows::animation
 
         ImGui::Spacing();
         ImGui::Separator();
-        drawSaveButton(chains, meshPath);
+        drawSaveButton(chains, savedChains, meshPath);
 
         return changed;
     }
@@ -344,6 +346,7 @@ namespace windows::animation
     }
 
     void AnimationIKChainPanel::drawSaveButton(const std::vector<animator::ik::IKChainConfig>& chains,
+                                                std::vector<animator::ik::IKChainConfig>& savedChains,
                                                 const std::string& meshPath)
     {
         if (saveMessageTimer > 0.0f)
@@ -351,7 +354,7 @@ namespace windows::animation
             saveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        bool canSave = !meshPath.empty() && !chains.empty();
+        const bool canSave = !meshPath.empty() && (!chains.empty() || !savedChains.empty());
 
         if (!canSave) ImGui::BeginDisabled();
 
@@ -363,6 +366,7 @@ namespace windows::animation
             saveMessageTimer = 3.0f;
             if (saveSuccess)
             {
+                savedChains = chains;
                 events::ik::IKChainDataSavedNotification notif;
                 notif.meshPath = meshPath;
                 events::EventDispatcher::instance().publish(notif);
@@ -376,7 +380,7 @@ namespace windows::animation
         {
             ImGui::TextDisabled("Load a mesh first to save IK chains");
         }
-        else if (chains.empty())
+        else if (!canSave)
         {
             ImGui::TextDisabled("No IK chains to save");
         }

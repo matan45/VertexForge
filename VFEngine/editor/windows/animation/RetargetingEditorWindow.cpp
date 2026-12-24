@@ -6,17 +6,20 @@
 #include "resource/ResourceManager.hpp"
 #include "retargeting/RetargetAsset.hpp"
 #include "retargeting/HumanoidBoneAutoMap.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "nfd/FileDialog.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/project/ResourceEvents.hpp"
 #include "events/animation/AnimationPreviewEvents.hpp"
+#include "events/lifecycle/AssetLifecycleEvents.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 #include <filesystem>
 #include <ctime>
 #include <algorithm>
+#include <utility>
 
 namespace fs = std::filesystem;
 using retargeting::HumanoidBoneRole;
@@ -79,10 +82,26 @@ namespace windows
             windowTitle = "Animation Retargeting (new)";
         else
             windowTitle = "Animation Retargeting: " + fs::path(retargetPath).filename().string();
+
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Mesh)
+                {
+                    for (Side* side : {&source, &target})
+                        side->meshReimported |= asset::isSameAsset(notification.path, side->meshPath);
+                }
+                else if (notification.type == resource::AssetType::Animation)
+                {
+                    previewOutdated |= asset::isSameAsset(notification.path, sourceAnimPath);
+                }
+            });
     }
 
     RetargetingEditorWindow::~RetargetingEditorWindow()
     {
+        if (assetReloadToken.isValid())
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
         cleanUpPreview();
     }
 
@@ -389,6 +408,63 @@ namespace windows
         ImGui::PopID();
     }
 
+    void RetargetingEditorWindow::applyPreview(bool play)
+    {
+        const auto iid = previewInstanceId();
+        if (loadedPreviewMeshPath != target.meshPath)
+        {
+            services::events::animpreview::LoadAnimationPreviewMeshCommand mc;
+            mc.instanceId = iid;
+            mc.meshPath = target.meshPath;
+            meshInPreview = events::EventDispatcher::instance().execute(mc);
+            loadedPreviewMeshPath = target.meshPath;
+        }
+        if (meshInPreview)
+        {
+            services::events::animpreview::LoadRetargetedAnimationPreviewCommand rc;
+            rc.instanceId = iid;
+            rc.sourceAnimationPath = sourceAnimPath;
+            rc.sourceMeshPath = source.meshPath;
+            rc.sourceRig = source.rig;
+            rc.targetRig = target.rig;
+            rc.map = mapData;
+            animInPreview = events::EventDispatcher::instance().execute(rc);
+            if (animInPreview)
+            {
+                if (play)
+                {
+                    services::events::animpreview::PlayAnimationCommand pc;
+                    pc.instanceId = iid;
+                    events::EventDispatcher::instance().execute(pc);
+                }
+                statusMessage = "Previewing retargeted clip.";
+            }
+            else
+            {
+                statusMessage = "Retarget preview failed (check role mapping).";
+            }
+        }
+    }
+
+    void RetargetingEditorWindow::followReimports()
+    {
+        for (Side* side : {&source, &target})
+        {
+            if (!std::exchange(side->meshReimported, false))
+                continue;
+
+            // loadMesh() maps the bones from scratch; the mapping edited here stays.
+            retargeting::HumanoidRigData rig = side->rig;
+            loadMesh(*side, side->meshPath);
+            side->rig = std::move(rig);
+            loadedPreviewMeshPath.clear(); // the preview loads the target mesh again
+            previewOutdated = true;
+        }
+
+        if (std::exchange(previewOutdated, false) && animInPreview)
+            applyPreview(false); // it goes on playing, or stays paused
+    }
+
     void RetargetingEditorWindow::drawPreview()
     {
         ImGui::TextUnformatted("Retarget Preview");
@@ -412,39 +488,7 @@ namespace windows
         const bool canPreview = source.loaded && target.loaded && !sourceAnimPath.empty();
         if (!canPreview) ImGui::BeginDisabled();
         if (ImGui::Button("Apply Retarget Preview"))
-        {
-            const auto iid = previewInstanceId();
-            if (loadedPreviewMeshPath != target.meshPath)
-            {
-                services::events::animpreview::LoadAnimationPreviewMeshCommand mc;
-                mc.instanceId = iid;
-                mc.meshPath = target.meshPath;
-                meshInPreview = events::EventDispatcher::instance().execute(mc);
-                loadedPreviewMeshPath = target.meshPath;
-            }
-            if (meshInPreview)
-            {
-                services::events::animpreview::LoadRetargetedAnimationPreviewCommand rc;
-                rc.instanceId = iid;
-                rc.sourceAnimationPath = sourceAnimPath;
-                rc.sourceMeshPath = source.meshPath;
-                rc.sourceRig = source.rig;
-                rc.targetRig = target.rig;
-                rc.map = mapData;
-                animInPreview = events::EventDispatcher::instance().execute(rc);
-                if (animInPreview)
-                {
-                    services::events::animpreview::PlayAnimationCommand pc;
-                    pc.instanceId = iid;
-                    events::EventDispatcher::instance().execute(pc);
-                    statusMessage = "Previewing retargeted clip.";
-                }
-                else
-                {
-                    statusMessage = "Retarget preview failed (check role mapping).";
-                }
-            }
-        }
+            applyPreview(true);
         if (!canPreview) ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Play"))
@@ -491,6 +535,8 @@ namespace windows
 
         if (!previewInitialized)
             initPreview();
+
+        followReimports();
 
         ImGui::SetNextWindowSize(editor::preview::initialWindowSize("Retargeting", ImVec2(1100, 640)),
                                  ImGuiCond_FirstUseEver);

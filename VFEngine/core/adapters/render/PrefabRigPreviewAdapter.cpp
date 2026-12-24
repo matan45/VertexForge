@@ -1,10 +1,48 @@
 #include "PrefabRigPreviewAdapter.hpp"
+#include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
+#include "../../services/events/project/ResourceEvents.hpp"
 
 namespace core
 {
+    PrefabRigPreviewAdapter::PrefabRigPreviewAdapter()
+    {
+        // VK-1898: published in the AssetLifecycle stage, before the preview window of this frame is drawn.
+        auto& dispatcher = events::EventDispatcher::instance();
+        assetReloadToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                onAssetChanged(notification.type, notification.path);
+            });
+        // Any saved file: a controller compares the path with the .vfAnimators its rig uses.
+        assetSavedToken = dispatcher.subscribe<events::resource::AssetSavedNotification>(
+            [this](const events::resource::AssetSavedNotification& notification)
+            {
+                onAssetChanged(resource::AssetType::Animator, notification.filePath);
+            });
+    }
+
     PrefabRigPreviewAdapter::~PrefabRigPreviewAdapter() noexcept
     {
+        for (events::SubscriptionToken* token : {&assetReloadToken, &assetSavedToken})
+        {
+            if (token->isValid())
+            {
+                events::EventDispatcher::instance().unsubscribe(*token);
+            }
+        }
         controllers.clear();
+    }
+
+    void PrefabRigPreviewAdapter::onAssetChanged(resource::AssetType type, const std::string& path)
+    {
+        for (const auto& [instanceId, controller] : controllers)
+        {
+            if (controller)
+            {
+                controller->onAssetReloaded(type, path);
+            }
+        }
     }
 
     controllers::PrefabRigPreviewController*

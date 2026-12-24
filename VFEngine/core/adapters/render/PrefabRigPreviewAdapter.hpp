@@ -9,6 +9,7 @@
 
 #include "../../services/providers/render/IPrefabRigPreviewProvider.hpp"
 #include "../../graphics/controllers/preview/PrefabRigPreviewController.hpp"
+#include "../../services/events/EventTypes.hpp"
 #include <memory>
 #include <unordered_map>
 
@@ -19,9 +20,11 @@ namespace core
     private:
         std::unordered_map<services::PreviewInstanceId,
                            std::unique_ptr<::controllers::PrefabRigPreviewController>> controllers;
+        events::SubscriptionToken assetReloadToken;
+        events::SubscriptionToken assetSavedToken;
 
     public:
-        explicit PrefabRigPreviewAdapter() = default;
+        explicit PrefabRigPreviewAdapter();
         ~PrefabRigPreviewAdapter() noexcept override;
 
         void initPrefabRigPreview(services::PreviewInstanceId instanceId) override;
@@ -81,5 +84,6 @@ namespace core
     private:
         controllers::PrefabRigPreviewController* getController(services::PreviewInstanceId instanceId) const;
         static ::controllers::PrefabRigDesc toDesc(const services::PrefabRigDescDTO& dto);
+        void onAssetChanged(resource::AssetType type, const std::string& path);
     };
 }

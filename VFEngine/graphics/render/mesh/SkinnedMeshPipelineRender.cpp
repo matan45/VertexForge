@@ -67,6 +67,7 @@ namespace render::mesh
     {
         if (!loadedMesh) return;
 
+        device.getLogicalDevice().waitIdle(); // a submitted preview frame may still draw it
         destroyMeshGPUBuffers();
         loadedMesh.reset();
     }
