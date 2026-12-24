@@ -362,8 +362,10 @@ namespace render::gpudriven
     uint64_t MergedMeshBuffer::residentBytes(const MergedMeshInfo& mesh) const
     {
         uint64_t bytes = 0;
-        for (const SubmeshLocation& submesh : mesh.submeshes)
+        for (uint32_t i = 0; i < mesh.submeshCount; ++i)
         {
+            // mesh.submeshes is a copy from reserveMesh, taken before any LOD was ready.
+            const SubmeshLocation& submesh = allSubmeshLocations[mesh.firstSubmeshIndex + i];
             for (uint32_t lod = 0; lod < LOD_LEVEL_COUNT; ++lod)
             {
                 if (submesh.lodStates[lod] != LODStreamState::Ready)

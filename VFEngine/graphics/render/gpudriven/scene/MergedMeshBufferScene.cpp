@@ -41,6 +41,16 @@ namespace render::gpudriven
                 obj.textureIndices1 = glm::uvec4(INVALID_TEXTURE_INDEX);
             }
         }
+
+        // VK-1582: near edge of the dither fade band (squared), read by the task shader
+        // as uintBitsToFloat(obj.instanceData.y). 0 = no near fade. end^2 lives in aabbMin.w.
+        // Both instanced paths of updateObjects call it; the one for large scenes once left it out.
+        void writeStartFade(GPUObjectData& obj, const mesh::MeshRenderData& meshRender)
+        {
+            const float startFadeSq = meshRender.startFadeDistance > 0.0f
+                ? meshRender.startFadeDistance * meshRender.startFadeDistance : 0.0f;
+            std::memcpy(&obj.instanceData.y, &startFadeSq, sizeof(float));
+        }
     }
 
     void MergedMeshBuffer::populateLODData(GPUObjectData& obj,
@@ -394,11 +404,7 @@ namespace render::gpudriven
 
                     std::memcpy(&obj.aabbMax.w, &instanceCount, sizeof(uint32_t));
                     obj.instanceData.w = currentInstanceCount; // instanceOffset
-                    // VK-1582: near edge of the dither fade band (squared), read by the task shader
-                    // as uintBitsToFloat(obj.instanceData.y). 0 = no near fade. end^2 lives in aabbMin.w.
-                    float startFadeSq = meshRender.startFadeDistance > 0.0f
-                        ? meshRender.startFadeDistance * meshRender.startFadeDistance : 0.0f;
-                    std::memcpy(&obj.instanceData.y, &startFadeSq, sizeof(float));
+                    writeStartFade(obj, meshRender);
                     obj.flags |= ObjectFlags::Instanced;
 
                     for (uint32_t i = 0; i < instanceCount; ++i)
@@ -505,6 +511,7 @@ namespace render::gpudriven
 
                     std::memcpy(&obj.aabbMax.w, &instanceCount, sizeof(uint32_t));
                     obj.instanceData.w = currentInstanceCount;
+                    writeStartFade(obj, meshRender);
                     obj.flags |= ObjectFlags::Instanced;
 
                     for (uint32_t i = 0; i < instanceCount; ++i)
