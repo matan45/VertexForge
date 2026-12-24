@@ -43,6 +43,23 @@ namespace
         }
         return result;
     }
+
+    // The matrix the entity's local transform is relative to; nullopt when that is the world.
+    std::optional<glm::mat4> localFrame(const entt::registry& registry, entt::entity entity)
+    {
+        // A socket moves the entity without being its parent: only the drawn matrix tells where it is.
+        const auto* socket = registry.try_get<components::SocketAttachmentComponent>(entity);
+        const auto* world = registry.try_get<components::WorldTransformComponent>(entity);
+        const auto* local = registry.try_get<components::TransformComponent>(entity);
+        if (socket && socket->isActive && socket->parentEntity != entt::null && world && local)
+            return world->worldMatrix * glm::inverse(math::composeMatrix(local->position, local->rotation, local->scale));
+
+        const auto* parent = registry.try_get<components::ParentComponent>(entity);
+        if (!parent || parent->parent == entt::null)
+            return std::nullopt;
+        const auto* parentWorld = registry.try_get<components::WorldTransformComponent>(parent->parent);
+        return parentWorld ? std::optional<glm::mat4>(parentWorld->worldMatrix) : std::nullopt;
+    }
 }
 
 namespace services
@@ -182,43 +199,32 @@ namespace services
         // Compute the local transform from world transform
         TransformData localTransform = worldTransform;
 
-        if (sceneEntity.hasComponent<components::ParentComponent>())
+        if (const auto frame = localFrame(registry, sceneEntity.getHandle()))
         {
-            auto parentHandle = sceneEntity.getComponent<components::ParentComponent>().parent;
-            if (parentHandle != entt::null)
+            const float determinant = glm::determinant(*frame);
+            if (!isFinite(*frame) || !std::isfinite(determinant) ||
+                std::abs(determinant) <= kMinInvertibleDeterminant)
             {
-                scene::Entity parentEntity(parentHandle);
-                if (parentEntity.hasComponent<components::WorldTransformComponent>())
-                {
-                    // Get parent's world matrix and invert it
-                    const auto& parentWorld = parentEntity.getComponent<components::WorldTransformComponent>().worldMatrix;
-                    const float determinant = glm::determinant(parentWorld);
-                    if (!isFinite(parentWorld) || !std::isfinite(determinant) ||
-                        std::abs(determinant) <= kMinInvertibleDeterminant)
-                    {
-                        return;
-                    }
-                    glm::mat4 parentWorldInverse = glm::inverse(parentWorld);
-                    if (!isFinite(parentWorldInverse))
-                    {
-                        return;
-                    }
+                return;
+            }
+            const glm::mat4 frameInverse = glm::inverse(*frame);
+            if (!isFinite(frameInverse))
+            {
+                return;
+            }
 
-                    // Local = inverse(parentWorld) * worldMatrix
-                    glm::mat4 localMatrix = parentWorldInverse * worldMatrix;
-                    if (!isFinite(localMatrix))
-                    {
-                        return;
-                    }
+            const glm::mat4 localMatrix = frameInverse * worldMatrix;
+            if (!isFinite(localMatrix))
+            {
+                return;
+            }
 
-                    // Decompose to get local transform
-                    auto decomposed = math::decomposeMatrix(localMatrix);
-                    localTransform = TransformData{decomposed.position, decomposed.rotation, decomposed.scale};
-                    if (!isFinite(localTransform))
-                    {
-                        return;
-                    }
-                }
+            // Decompose to get local transform
+            auto decomposed = math::decomposeMatrix(localMatrix);
+            localTransform = TransformData{decomposed.position, decomposed.rotation, decomposed.scale};
+            if (!isFinite(localTransform))
+            {
+                return;
             }
         }
 

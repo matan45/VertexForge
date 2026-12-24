@@ -7,6 +7,7 @@
 #include <scene/EntityRegistry.hpp>
 #include <components/Components.hpp>
 #include <data/EntityConversion.hpp>
+#include <math/TransformUtils.hpp>
 #include <events/EventDispatcher.hpp>
 #include <events/scene/EntityTransformEvents.hpp>
 #include <events/editor/UndoRedoEvents.hpp>
@@ -238,6 +239,39 @@ TEST_CASE("singular parent world transform cannot corrupt child local transform"
     service.setWorldTransform(child, transformAt(glm::vec3(10.0f, 20.0f, 30.0f)));
 
     CHECK(approxVec(localPositionOf(child), glm::vec3(2.0f, 3.0f, 4.0f)));
+}
+
+TEST_CASE("a world transform given to an entity on a socket is stored as its offset from the socket") {
+    TestEntities fixture;
+    auto& service = transformService();
+    const auto owner = fixture.createWithTransform(glm::vec3(0.0f));
+    const auto sceneParent = fixture.createWithTransform(glm::vec3(50.0f, 0.0f, 0.0f));
+    const auto held = fixture.createWithTransform(glm::vec3(0.0f));
+    fixture.parent(held, sceneParent);
+    const entt::entity entity = services::internal::fromHandle(held);
+    auto& attachment = fixture.registry.emplace<components::SocketAttachmentComponent>(entity);
+    attachment.parentEntity = services::internal::fromHandle(owner);
+
+    // Drawn on a socket at (1, 2, 3) that is turned by yaw 60; its own offset from it is roll 30.
+    fixture.registry.get<components::TransformComponent>(entity).position = glm::vec3(-49.0f, 2.0f, 3.0f);
+    fixture.registry.get<components::TransformComponent>(entity).rotation = glm::vec3(0.0f, 0.0f, 30.0f);
+    const auto drawnWith = [](float roll) {
+        return math::composeMatrix(glm::vec3(1.0f, 2.0f, 3.0f), glm::vec3(0.0f, 60.0f, 0.0f), glm::vec3(1.0f)) *
+               math::composeMatrix(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, roll), glm::vec3(1.0f));
+    };
+    fixture.registry.get<components::WorldTransformComponent>(entity).worldMatrix = drawnWith(30.0f);
+
+    const auto wanted = math::decomposeMatrix(drawnWith(70.0f));
+    service.setWorldTransform(held, transformAt(wanted.position, wanted.rotation, wanted.scale));
+
+    // The socket update keeps the rotation and writes the position again. Relative to the scene parent it was
+    // yaw 60, roll 70, and the socket then turned it twice.
+    CHECK(approxVec(fixture.registry.get<components::TransformComponent>(entity).rotation,
+                    glm::vec3(0.0f, 0.0f, 70.0f), 1e-2f));
+
+    attachment.isActive = false; // switched off: its scene parent places it again
+    service.setWorldTransform(held, transformAt(glm::vec3(60.0f, 0.0f, 0.0f)));
+    CHECK(approxVec(localPositionOf(held), glm::vec3(10.0f, 0.0f, 0.0f)));
 }
 
 TEST_CASE("local-space undo command applies and reverts through the service") {
