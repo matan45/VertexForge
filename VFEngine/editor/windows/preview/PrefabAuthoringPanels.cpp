@@ -854,7 +854,7 @@ namespace windows
 
         ImGui::Separator();
         if (socketSaveTimer > 0.0f) socketSaveTimer -= ImGui::GetIO().DeltaTime;
-        bool canSave = !partMeshPath(ctx.selectedPart).empty() && !ctx.editSockets.empty();
+        const bool canSave = !partMeshPath(ctx.selectedPart).empty(); // an empty list too: that deletes the last socket
         if (!canSave) ImGui::BeginDisabled();
         if (ImGui::Button("Save Sockets to Mesh##static"))
         {

@@ -260,7 +260,7 @@ namespace windows::animation
             saveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        bool canSave = !meshPath.empty() && !sockets.empty();
+        const bool canSave = !meshPath.empty(); // an empty list too: that is how the last socket is deleted
 
         if (!canSave) ImGui::BeginDisabled();
 
@@ -284,10 +284,6 @@ namespace windows::animation
         if (meshPath.empty())
         {
             ImGui::TextDisabled("Load a mesh first to save sockets");
-        }
-        else if (sockets.empty())
-        {
-            ImGui::TextDisabled("No sockets to save");
         }
 
         if (saveMessageTimer > 0.0f)

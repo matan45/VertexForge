@@ -64,6 +64,7 @@ namespace windows
         bool hasSkeleton = false;
         std::vector<std::string> boneNames;
         std::vector<animator::SocketDefinition> sockets;
+        std::vector<animator::SocketDefinition> savedSockets; // as the mesh file has them
 
         // VK-1427 Phase 3: static-mesh socket authoring (numeric fields + ImGuizmo).
         // Editing is enabled only for static meshes here; skeletal sockets stay

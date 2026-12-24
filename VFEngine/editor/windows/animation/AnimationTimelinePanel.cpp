@@ -189,8 +189,7 @@ namespace windows::animation
             eventSaveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        bool canSave = !events.empty();
-        if (!canSave) ImGui::BeginDisabled();
+        // An empty list is saved too: that is how the last event is deleted.
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.15f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.2f, 0.65f, 0.2f, 1.0f));
         if (ImGui::Button("Save Events"))
@@ -199,7 +198,6 @@ namespace windows::animation
             eventSaveMessageTimer = 3.0f;
         }
         ImGui::PopStyleColor(2);
-        if (!canSave) ImGui::EndDisabled();
 
         if (eventSaveMessageTimer > 0.0f)
         {

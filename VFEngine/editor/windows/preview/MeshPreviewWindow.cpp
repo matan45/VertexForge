@@ -219,13 +219,14 @@ namespace windows
         lodQuery.instanceId = services::PreviewInstanceId(this);
         lodLevels = events::EventDispatcher::instance().query(lodQuery);
 
-        // VK-1898: an import writes no sockets, so after a reload this window may hold a static mesh's only copy
-        // (saved or not). They stay, and can be saved into the new file, unless that file has its own.
-        const bool wasStatic = !hasSkeleton;
-        std::vector<animator::SocketDefinition> previousSockets = std::exchange(sockets, {});
+        // VK-1898: a reimport keeps the mesh's saved sockets, so after a reload the file has them. Edits made here since
+        // the last save are only in this window: they stay, and can still be saved.
+        const bool unsavedSockets = sockets != savedSockets;
+        std::vector<animator::SocketDefinition> editedSockets = std::exchange(sockets, {});
         loadSkeletonData();
-        if (wasStatic && !hasSkeleton && sockets.empty())
-            sockets = std::move(previousSockets);
+        savedSockets = sockets;
+        if (unsavedSockets && !hasSkeleton)
+            sockets = std::move(editedSockets);
     }
 
     void MeshPreviewWindow::loadSkeletonData()
@@ -1045,7 +1046,7 @@ namespace windows
             socketSaveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        bool canSave = !meshPath.empty() && !sockets.empty();
+        const bool canSave = !meshPath.empty() && (!sockets.empty() || !savedSockets.empty());
 
         if (!canSave) ImGui::BeginDisabled();
 
@@ -1057,6 +1058,7 @@ namespace windows
             socketSaveMessageTimer = 3.0f;
             if (socketSaveSuccess)
             {
+                savedSockets = sockets;
                 events::socket::SocketDataSavedNotification notif;
                 notif.meshPath = meshPath;
                 events::EventDispatcher::instance().publish(notif);
@@ -1066,7 +1068,7 @@ namespace windows
 
         if (!canSave) ImGui::EndDisabled();
 
-        if (sockets.empty())
+        if (!canSave)
         {
             ImGui::TextDisabled("No sockets to save");
         }
