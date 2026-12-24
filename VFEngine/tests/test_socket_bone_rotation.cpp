@@ -552,6 +552,23 @@ TEST_SUITE("Socket bone rotation")
         // It stayed at (0, 1.5, 0), on the forearm as it was before IK.
         const glm::mat4 expected = bodyWorld * moved({0.5f, 1.0f, 0.0f}) * turned(-90.0f, kZ);
         CHECK(sameMatrix(rig.partWorld(1), expected, 1e-3f));
+
+        // At half weight the hand goes half way. A transform edit, a seek and a frame step resolve the rig again
+        // between two updates: they solved IK on the pose it had already bent, so the hand went half way once more.
+        rig.editableChains()[0].weight = 0.5f;
+        rig.update(kFrame);
+        const auto handAt = [&rig] { return originOf(rig.boneMatrices(0)[2] * rig.skeleton(0).bindPoses[2]); };
+        const glm::vec3 halfWay(0.5f, 1.5f, 0.0f);
+        REQUIRE(closeTo(handAt(), halfWay, 1e-3f));
+        const glm::mat4 attached = rig.partWorld(1);
+        REQUIRE(rig.updateTransformsFromDesc(desc));
+        CHECK(closeTo(handAt(), halfWay, 1e-3f));
+        CHECK(sameMatrix(rig.partWorld(1), attached));
+        rig.setNormalizedTime(0, 0.5f);
+        CHECK(closeTo(handAt(), halfWay, 1e-3f));
+        rig.stepFrame(0, 1);
+        CHECK(closeTo(handAt(), halfWay, 1e-3f));
+        CHECK(sameMatrix(rig.partWorld(1), attached));
     }
 
     TEST_CASE("VK-1890 an attached entity's rotation is composed as TransformComponent composes it")

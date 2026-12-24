@@ -342,8 +342,8 @@ namespace controllers
         }
 
         // Recompose partWorld now so a same-frame partWorld() read (the gizmo anchor) is consistent.
-        // The per-frame update() also calls this; doing it here is cheap and keeps the read coherent.
-        resolveAttachmentsAndIK();
+        // The per-frame update() resolves too; doing it here is cheap and keeps the read coherent.
+        resolveAgain();
         return true;
     }
 
@@ -448,6 +448,16 @@ namespace controllers
         }
 
         // --- 2-5. resolve attachments + feed/apply IK (shared with the scrub paths) -------
+        resolveAttachmentsAndIK();
+    }
+
+    void PrefabRigAssembly::resolveAgain()
+    {
+        for (Part& part : parts)
+        {
+            if (part.stack)
+                part.stack->evaluateRestPose(); // composes the last evaluated poses, advances nothing
+        }
         resolveAttachmentsAndIK();
     }
 
@@ -733,7 +743,7 @@ namespace controllers
         stack->setNormalizedTime(std::clamp(current + normDelta, 0.0f, 1.0f));
 
         // Re-resolve so attached parts and IK follow the new pose immediately.
-        resolveAttachmentsAndIK();
+        resolveAgain();
     }
 
     void PrefabRigAssembly::setNormalizedTime(size_t part, float t)
@@ -742,7 +752,7 @@ namespace controllers
             return;
 
         parts[part].stack->setNormalizedTime(t);
-        resolveAttachmentsAndIK();
+        resolveAgain();
     }
 
     float PrefabRigAssembly::normalizedTime(size_t part) const

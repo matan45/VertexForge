@@ -314,7 +314,11 @@ namespace controllers
         void resolveTopologicalOrder();
         // Resolve the attachment chain (topological) then feed + apply IK. Shared by update() and
         // the frame-step / seek paths (which advance one animator, then re-resolve the rig).
+        // IK bends the palettes in place, so they must hold the animators' own poses here.
         void resolveAttachmentsAndIK();
+        // Outside update(): gives every part its animator's pose back, without the IK of the last resolve, then
+        // resolves. Solving again on a bent pose reached further for the target than the chain's weight says.
+        void resolveAgain();
         // Builds a RetargetContext for a skeletal part from a .vfretarget map path. Mirrors
         // RuntimeAnimatorSystem::makeRetargetContext. nullptr if unavailable/empty.
         std::unique_ptr<animation::RetargetContext> buildRetargetForPart(const Part& part,
