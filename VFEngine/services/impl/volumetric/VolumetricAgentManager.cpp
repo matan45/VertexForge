@@ -6,6 +6,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -265,19 +266,37 @@ namespace services
                     }
                     transform.position = local;
 
-                    // Face the travel direction: yaw (rotation.y, 0 = +Z) and, with alignPitch, pitch (rotation.x;
-                    // a positive angle tips +Z down). The angles are the local rotation (an unrotated parent).
+                    // Face the travel direction: yaw (0 = +Z) and, with alignPitch, pitch (a positive angle tips +Z
+                    // down). The angles are the local rotation (an unrotated parent).
                     const float horizontalSpeed = std::sqrt(agent.velocity.x * agent.velocity.x +
                                                             agent.velocity.z * agent.velocity.z);
-                    if (horizontalSpeed > 1.0e-3f)
-                    {
-                        const float targetYaw = glm::degrees(std::atan2(agent.velocity.x, agent.velocity.z));
-                        transform.rotation.y = turnToward(transform.rotation.y, targetYaw, settings.turnSpeed, deltaTime);
-                    }
+                    const float targetYaw = glm::degrees(std::atan2(agent.velocity.x, agent.velocity.z));
                     if (settings.alignPitch && glm::length(agent.velocity) > 1.0e-3f)
                     {
+                        // The nose pitches first, then turns about the vertical. rotation.x and .y turn the other way
+                        // round (Rx * Ry * Rz), so both angles are read from the drawn axes; the right axis still
+                        // tells the yaw when the nose is vertical.
+                        const glm::quat facing = math::quatFromEulerDegrees(transform.rotation);
+                        const glm::vec3 right = facing * glm::vec3(1.0f, 0.0f, 0.0f);
+                        const glm::vec3 nose = facing * glm::vec3(0.0f, 0.0f, 1.0f);
+                        const float yawRadians = std::atan2(-right.z, right.x);
+                        const float ahead = nose.x * std::sin(yawRadians) + nose.z * std::cos(yawRadians);
+
+                        float yaw = glm::degrees(yawRadians);
+                        if (horizontalSpeed > 1.0e-3f)
+                            yaw = turnToward(yaw, targetYaw, settings.turnSpeed, deltaTime);
                         const float targetPitch = -glm::degrees(std::atan2(agent.velocity.y, horizontalSpeed));
-                        transform.rotation.x = turnToward(transform.rotation.x, targetPitch, settings.turnSpeed, deltaTime);
+                        const float pitch = turnToward(glm::degrees(std::atan2(-nose.y, ahead)), targetPitch,
+                                                       settings.turnSpeed, deltaTime);
+
+                        transform.rotation = math::eulerDegreesFromQuat(
+                            math::quatFromEulerDegrees(glm::vec3(0.0f, yaw, 0.0f)) *
+                                math::quatFromEulerDegrees(glm::vec3(pitch, 0.0f, 0.0f)),
+                            transform.rotation);
+                    }
+                    else if (horizontalSpeed > 1.0e-3f)
+                    {
+                        transform.rotation.y = turnToward(transform.rotation.y, targetYaw, settings.turnSpeed, deltaTime);
                     }
                     transform.isDirty = true;
                 }

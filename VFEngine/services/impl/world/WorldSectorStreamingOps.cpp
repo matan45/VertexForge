@@ -2434,9 +2434,11 @@ namespace services
         if (transformOpt.has_value())
         {
             pose.position = transformOpt->position;
-            // VK-1593: the engine's single source of truth for forward-from-Euler-degrees,
-            // shared with AudioAPI and AudioSceneUpdater. Do not re-derive it here.
-            pose.forward = math::forwardFromEulerDegrees(transformOpt->rotation);
+            // From the view, not from the angles above: a decomposed yaw past 90 comes back as (180, 180 - yaw, 180),
+            // which would mirror the direction.
+            if (const auto* camera = scene::EntityRegistry::getRegistry().try_get<components::CameraComponent>(
+                    internal::fromHandle(*primaryCameraOpt)))
+                pose.forward = math::forwardFromWorldMatrix(glm::inverse(camera->viewMatrix));
         }
 
         return pose;

@@ -175,9 +175,26 @@ public class Transform {
             z = atan2(-m01, m00);
         }
 
-        return new Vec3f(
+        Vec3f angles = new Vec3f(
             x * Transform::RAD_TO_DEG,
             y * Transform::RAD_TO_DEG,
             z * Transform::RAD_TO_DEG);
+
+        // Two triples give the same rotation and their sizes add up to 540. The
+        // smaller one is returned: a yaw of 120 is (0, 120, 0), not
+        // (180, 60, 180), so rotate() can add to a single angle.
+        Vec3f sizes = angles.abs();
+        if (sizes.x + sizes.y + sizes.z <= 270.0) {
+            return angles;
+        }
+        float yaw = 180.0 - angles.y;
+        if (angles.y < 0.0) { yaw = -180.0 - angles.y; }
+        return new Vec3f(Transform::oppositeAngle(angles.x), yaw, Transform::oppositeAngle(angles.z));
+    }
+
+    // The angle half a turn away, within -180 to 180
+    private static function oppositeAngle(float angle): float {
+        if (angle > 0.0) { return angle - 180.0; }
+        return angle + 180.0;
     }
 }

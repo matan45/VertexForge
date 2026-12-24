@@ -126,11 +126,26 @@ namespace math
         return result;
     }
 
-    // Unit forward vector from an Euler rotation in DEGREES (x = pitch, y = yaw),
-    // in the engine's right-handed, -Z-forward convention. Single source of truth
-    // for AudioAPI (play-time source direction) and AudioSceneUpdater (per-frame
-    // emitter follow + listener forward). Extracted verbatim from the previously
-    // duplicated inline math so behaviour is unchanged.
+    // The rotation (Euler degrees) of an entity standing on a surface: turned by yawDegrees about its own up axis, which
+    // is then tipped onto `normal` (unit length).
+    inline glm::vec3 eulerDegreesOnSurface(const glm::vec3& normal, float yawDegrees)
+    {
+        const glm::vec3 yaw(0.0f, yawDegrees, 0.0f);
+        const glm::quat tilt(glm::vec3(0.0f, 1.0f, 0.0f), normal); // the shortest turn from up to the normal
+        return eulerDegreesFromQuat(tilt * quatFromEulerDegrees(yaw), yaw);
+    }
+
+    // The unit direction an entity is drawn to point: its local -Z (as cameras and lights) turned by its world matrix.
+    // World -Z when the matrix has collapsed that axis.
+    inline glm::vec3 forwardFromWorldMatrix(const glm::mat4& worldMatrix)
+    {
+        const glm::vec3 forward = -glm::vec3(worldMatrix[2]);
+        const float length = glm::length(forward);
+        return length > 1e-8f ? forward / length : glm::vec3(0.0f, 0.0f, -1.0f);
+    }
+
+    // Unit forward vector (-Z) of a CAMERA's own Euler rotation in DEGREES (x = pitch, y = yaw), which turns by yaw
+    // first (VK-1350). An entity turns in another order: its direction is forwardFromWorldMatrix.
     inline glm::vec3 forwardFromEulerDegrees(const glm::vec3& eulerDegrees)
     {
         const float yawRad = glm::radians(eulerDegrees.y);
