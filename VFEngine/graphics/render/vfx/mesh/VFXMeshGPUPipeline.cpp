@@ -200,7 +200,7 @@ namespace render::vfx
 
         cachedParticleBuffer = nullptr;
         cachedParticleBufferSize = 0;
-        cachedConfigBuffer = nullptr;
+        cachedConfigBuffer = {};
         cachedConfigBufferSize = 0;
         sceneDepthImageView = nullptr;
         descriptorsNeedUpdate = true;
@@ -239,9 +239,9 @@ namespace render::vfx
         bindings[1].descriptorCount = 1;
         bindings[1].stageFlags = vk::ShaderStageFlagBits::eVertex;
 
-        // Binding 3: Emitter config SSBO
+        // Binding 3: Emitter config SSBO (DYNAMIC: one copy per frame in flight)
         bindings[2].binding = 3;
-        bindings[2].descriptorType = vk::DescriptorType::eStorageBuffer;
+        bindings[2].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         bindings[2].descriptorCount = 1;
         bindings[2].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 
@@ -271,13 +271,15 @@ namespace render::vfx
     void VFXMeshGPUPipeline::createDescriptorPool()
     {
         // VK-1481: a single set-0 (no per-texture cloning). Depth is the only combined-image-sampler.
-        std::array<vk::DescriptorPoolSize, 3> poolSizes{};
+        std::array<vk::DescriptorPoolSize, 4> poolSizes{};
         poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
         poolSizes[0].descriptorCount = 1;                      // camera UBO
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         poolSizes[1].descriptorCount = 1;                      // scene depth
         poolSizes[2].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[2].descriptorCount = 3;                      // VK-1526: particle + config + material SSBO
+        poolSizes[2].descriptorCount = 2;                      // VK-1526: particle + material SSBO
+        poolSizes[3].type = vk::DescriptorType::eStorageBufferDynamic;
+        poolSizes[3].descriptorCount = 1;                      // config SSBO (per-frame)
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());

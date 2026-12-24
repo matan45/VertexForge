@@ -66,7 +66,7 @@ namespace render::vfx
         vk::Buffer cachedParticleBuffer;
         vk::DeviceSize cachedParticleBufferSize = 0;
 
-        vk::Buffer cachedConfigBuffer;
+        GPUVFXFrameBuffer cachedConfigBuffer;
         vk::DeviceSize cachedConfigBufferSize = 0;
 
         // Default texture (white 1x1)
@@ -132,7 +132,7 @@ namespace render::vfx
         void setSceneDepthImageView(vk::ImageView depthView);
 
         void updateParticleBuffer(vk::Buffer particleBuffer, vk::DeviceSize particleBufferSize);
-        void updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize);
+        void updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize);
 
         void setEmitterTexture(uint32_t emitterIndex, const std::string& texturePath);
         void setEmitterRenderingConfig(uint32_t emitterIndex, float alphaClipThreshold, ::vfx::VFXBlendMode blendMode,

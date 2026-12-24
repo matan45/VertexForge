@@ -27,16 +27,20 @@ namespace render::vfx
         vk::PipelineLayout pipelineLayout;
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet descriptorSet;
+        // One set per copy of the per-frame buffers: an UpdateAfterBind layout allows no dynamic offsets.
+        std::array<vk::DescriptorSet, core::MAX_FRAMES_IN_FLIGHT> descriptorSets{};
+        std::array<bool, core::MAX_FRAMES_IN_FLIGHT> descriptorsNeedUpdate{};
 
         bool initialized = false;
-        bool descriptorsNeedUpdate = true;
 
         GPUVFXBufferSet cachedBuffers{};
 
         // VK-1502: depth-buffer collision. Camera is bound as a read-only SSBO (binding 12) and last-frame
         // scene depth as a per-frame-in-flight combined-image-sampler array (binding 13). When no valid
         // last-frame depth is available, all slots point at a 1x1 fallback (value 1.0 = far = "no hit").
+        // The camera also has a copy per frame in flight, which dispatch() fills from cpuCamera.
+        static constexpr vk::DeviceSize CAMERA_COPY_SIZE = 256; // minStorageBufferOffsetAlignment is 256 at most
+        static_assert(sizeof(GPUVFXCameraUBO) <= CAMERA_COPY_SIZE);
         vk::Buffer cameraSSBO;
         core::VulkanAllocation cameraSSBOAllocation;
         void* cameraSSBOMapped = nullptr;
@@ -112,8 +116,8 @@ namespace render::vfx
         void createPipelineLayout();
         void createComputePipeline();
         void createDescriptorPool();
-        void allocateDescriptorSet();
+        void allocateDescriptorSets();
         void createDepthCollisionResources(); // VK-1502: camera SSBO + depth sampler + 1x1 fallback depth image
-        void writeDescriptors();
+        void writeDescriptors(uint32_t copy);
     };
 }

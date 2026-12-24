@@ -64,7 +64,7 @@ namespace render::vfx
         vk::Buffer cachedParticleBuffer;
         vk::DeviceSize cachedParticleBufferSize = 0;
 
-        vk::Buffer cachedConfigBuffer;
+        GPUVFXFrameBuffer cachedConfigBuffer;
         vk::DeviceSize cachedConfigBufferSize = 0;
 
         vk::Image defaultTextureImage;
@@ -139,7 +139,7 @@ namespace render::vfx
         void setSceneDepthImageView(vk::ImageView depthView);
 
         void updateParticleBuffer(vk::Buffer particleBuffer, vk::DeviceSize particleBufferSize);
-        void updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize);
+        void updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize);
 
         void setEmitterMesh(uint32_t emitterIndex, const std::string& meshPath);
         void setEmitterTexture(uint32_t emitterIndex, const std::string& texturePath);

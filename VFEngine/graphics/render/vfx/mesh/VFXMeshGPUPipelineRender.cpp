@@ -55,7 +55,7 @@ namespace render::vfx
         }
     }
 
-    void VFXMeshGPUPipeline::updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize)
+    void VFXMeshGPUPipeline::updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize)
     {
         if (configBuffer != cachedConfigBuffer || configBufferSize != cachedConfigBufferSize)
         {
@@ -92,7 +92,7 @@ namespace render::vfx
         particleInfo.range = cachedParticleBufferSize;
 
         vk::DescriptorBufferInfo configInfo{};
-        configInfo.buffer = cachedConfigBuffer;
+        configInfo.buffer = cachedConfigBuffer.buffer; // dynamic: recordCommandsInline binds the frame's copy
         configInfo.offset = 0;
         configInfo.range = cachedConfigBufferSize;
 
@@ -128,7 +128,7 @@ namespace render::vfx
         writes[2].dstSet = dstSet;
         writes[2].dstBinding = 3;
         writes[2].descriptorCount = 1;
-        writes[2].descriptorType = vk::DescriptorType::eStorageBuffer;
+        writes[2].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         writes[2].pBufferInfo = &configInfo;
 
         writes[3].dstSet = dstSet;
@@ -401,8 +401,9 @@ namespace render::vfx
         }
 
         // VK-1481: set 0 (camera/particle/config/depth) is constant across the pass — bind once.
+        // The config SSBO (binding 3) is dynamic: bind this frame's copy.
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                               0, defaultDescriptorSet, {});
+                               0, defaultDescriptorSet, cachedConfigBuffer.dynamicOffset());
 
         // VK-1481: shared bindless texture set (set 4) — bind once; emitters pick a slot via push constant.
         if (bindless)

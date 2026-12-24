@@ -59,7 +59,7 @@ namespace render::vfx
         // Cached particle buffer info
         vk::Buffer cachedParticleBuffer;
         vk::DeviceSize cachedParticleBufferSize = 0;
-        vk::Buffer cachedConfigBuffer;
+        GPUVFXFrameBuffer cachedConfigBuffer;
         vk::DeviceSize cachedConfigBufferSize = 0;
 
         // Default texture (neutral-normal 1x1) — still the binding-4 scene-depth fallback.
@@ -109,7 +109,7 @@ namespace render::vfx
 
         void setSceneDepthImageView(vk::ImageView depthView);
         void updateParticleBuffer(vk::Buffer particleBuffer, vk::DeviceSize particleBufferSize);
-        void updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize);
+        void updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize);
 
         void setEmitterDistortionTexture(uint32_t emitterIndex, const std::string& texturePath);
         void setEmitterDistortionConfig(uint32_t emitterIndex, float strength);

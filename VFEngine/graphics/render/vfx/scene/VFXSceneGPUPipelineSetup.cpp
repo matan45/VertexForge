@@ -47,9 +47,9 @@ namespace render::vfx
         bindings[1].descriptorCount = 1;
         bindings[1].stageFlags = vk::ShaderStageFlagBits::eVertex;
 
-        // Binding 3: Emitter config SSBO
+        // Binding 3: Emitter config SSBO (DYNAMIC: one copy per frame in flight)
         bindings[2].binding = 3;
-        bindings[2].descriptorType = vk::DescriptorType::eStorageBuffer;
+        bindings[2].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         bindings[2].descriptorCount = 1;
         bindings[2].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 
@@ -88,9 +88,9 @@ namespace render::vfx
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         poolSizes[1].descriptorCount = 1;                      // scene depth
         poolSizes[2].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[2].descriptorCount = 2;                      // particle + config
+        poolSizes[2].descriptorCount = 1;                      // particle
         poolSizes[3].type = vk::DescriptorType::eStorageBufferDynamic;
-        poolSizes[3].descriptorCount = 1;                      // render-data SSBO (per-frame)
+        poolSizes[3].descriptorCount = 2;                      // config + render-data SSBO (per-frame)
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());

@@ -188,7 +188,7 @@ namespace render::vfx
 
         cachedParticleBuffer = nullptr;
         cachedParticleBufferSize = 0;
-        cachedConfigBuffer = nullptr;
+        cachedConfigBuffer = {};
         cachedConfigBufferSize = 0;
         sceneDepthImageView = nullptr;
         descriptorsNeedUpdate = true;

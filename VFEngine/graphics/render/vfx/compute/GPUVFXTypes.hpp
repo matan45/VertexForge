@@ -574,18 +574,38 @@ namespace render::vfx
     };
     static_assert(sizeof(GPUTerrainHeightfield) == 32, "GPUTerrainHeightfield must be 32 bytes");
 
+    // A host-visible buffer the CPU writes in every frame. It holds one copy per frame in flight, copySize bytes each,
+    // and the shaders read the copy of the frame being recorded: through a dynamic offset, or a descriptor set per copy.
+    struct GPUVFXFrameBuffer
+    {
+        vk::Buffer buffer;
+        vk::DeviceSize copySize = 0;
+        const uint32_t* frameIndex = nullptr; // GPUVFXBufferManager's current copy
+
+        uint32_t currentCopy() const { return frameIndex ? *frameIndex : 0u; }
+        uint32_t dynamicOffset() const { return static_cast<uint32_t>(currentCopy() * copySize); }
+        explicit operator bool() const { return static_cast<bool>(buffer); }
+        bool operator==(const GPUVFXFrameBuffer&) const = default;
+    };
+
+    // Every copy starts at an offset Vulkan accepts: minStorageBufferOffsetAlignment is 256 at most.
+    static_assert(sizeof(GPUEmitterConfig) % 256 == 0);
+    static_assert(GPUVFXConstants::LUT_CHANNELS * GPUVFXConstants::LUT_RESOLUTION * sizeof(glm::vec4) % 256 == 0);
+    static_assert(GPUVFXConstants::MAX_SCENE_COLLIDERS * sizeof(GPUCollider) % 256 == 0);
+    static_assert(GPUVFXConstants::MAX_TERRAIN_HEIGHTFIELD_BYTES % 256 == 0);
+
     struct GPUVFXBufferSet
     {
         vk::Buffer particleBuffer;
-        vk::Buffer configBuffer;
+        GPUVFXFrameBuffer configBuffer;
         vk::Buffer stateBuffer;
         vk::Buffer drawCommandBuffer;
-        vk::Buffer lutBuffer;
+        GPUVFXFrameBuffer lutBuffer;
         vk::Buffer ribbonRingBuffer;
         vk::Buffer ribbonHeadBuffer;
         vk::Buffer eventBuffer;
-        vk::Buffer colliderBuffer;
-        vk::Buffer terrainBuffer;
+        GPUVFXFrameBuffer colliderBuffer;
+        GPUVFXFrameBuffer terrainBuffer;
         vk::Buffer spawnRequestBuffer;
         vk::Buffer childSpawnBuffer; // VK-1501: GPU event->child request ring (binding 11)
     };

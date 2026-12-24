@@ -31,7 +31,7 @@ namespace render::vfx
         createPipelineLayout();
         createComputePipeline();
         createDescriptorPool();
-        allocateDescriptorSet();
+        allocateDescriptorSets();
         createDepthCollisionResources(); // VK-1502
 
         initialized = true;
@@ -178,24 +178,28 @@ namespace render::vfx
 
         std::array<vk::DescriptorPoolSize, 2> poolSizes{};
         poolSizes[0].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[0].descriptorCount = 13; // 0-11 buffers + 12 camera SSBO (VK-1502)
+        poolSizes[0].descriptorCount = 13 * core::MAX_FRAMES_IN_FLIGHT; // 0-11 buffers + 12 camera SSBO (VK-1502)
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
-        poolSizes[1].descriptorCount = core::MAX_FRAMES_IN_FLIGHT; // 13 = prevFrameDepth[] (VK-1502)
+        poolSizes[1].descriptorCount = core::MAX_FRAMES_IN_FLIGHT * core::MAX_FRAMES_IN_FLIGHT; // 13 = prevFrameDepth[] (VK-1502)
 
-        descriptorPool = core::PipelineUtilities::createUpdateAfterBindPool(vkDevice, 1, poolSizes.data(), static_cast<uint32_t>(poolSizes.size()));
+        descriptorPool = core::PipelineUtilities::createUpdateAfterBindPool(vkDevice, core::MAX_FRAMES_IN_FLIGHT, poolSizes.data(), static_cast<uint32_t>(poolSizes.size()));
     }
 
-    void GPUVFXComputePipeline::allocateDescriptorSet()
+    void GPUVFXComputePipeline::allocateDescriptorSets()
     {
         vk::Device vkDevice = device.getLogicalDevice();
 
+        std::array<vk::DescriptorSetLayout, core::MAX_FRAMES_IN_FLIGHT> layouts;
+        layouts.fill(descriptorSetLayout);
+
         vk::DescriptorSetAllocateInfo allocInfo{};
         allocInfo.descriptorPool = descriptorPool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
+        allocInfo.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+        allocInfo.pSetLayouts = layouts.data();
 
         auto result = vkDevice.allocateDescriptorSets(allocInfo);
-        descriptorSet = result[0];
+        std::copy(result.begin(), result.end(), descriptorSets.begin());
+        descriptorsNeedUpdate.fill(true);
     }
 
     void GPUVFXComputePipeline::updateDescriptors(const GPUVFXBufferSet& buffers)
@@ -214,13 +218,13 @@ namespace render::vfx
             buffers.childSpawnBuffer != cachedBuffers.childSpawnBuffer)
         {
             cachedBuffers = buffers;
-            descriptorsNeedUpdate = true;
+            descriptorsNeedUpdate.fill(true);
         }
     }
 
-    void GPUVFXComputePipeline::writeDescriptors()
+    void GPUVFXComputePipeline::writeDescriptors(uint32_t copy)
     {
-        if (!descriptorsNeedUpdate)
+        if (!descriptorsNeedUpdate[copy])
         {
             return;
         }
@@ -230,32 +234,35 @@ namespace render::vfx
         // Buffers ordered by binding index: particle(0), config(1), state(2),
         // drawCommand(3), lut(4), ribbonRing(5), ribbonHead(6), event(7),
         // collider(8), terrain(9), spawnRequest(10), childSpawn(11), camera SSBO(12, VK-1502)
-        std::array<vk::Buffer, 13> bufferHandles = {
-            cachedBuffers.particleBuffer,
-            cachedBuffers.configBuffer,
-            cachedBuffers.stateBuffer,
-            cachedBuffers.drawCommandBuffer,
-            cachedBuffers.lutBuffer,
-            cachedBuffers.ribbonRingBuffer,
-            cachedBuffers.ribbonHeadBuffer,
-            cachedBuffers.eventBuffer,
-            cachedBuffers.colliderBuffer,
-            cachedBuffers.terrainBuffer,
-            cachedBuffers.spawnRequestBuffer,
-            cachedBuffers.childSpawnBuffer,
-            cameraSSBO
+        const auto whole = [](vk::Buffer buffer)
+        {
+            return vk::DescriptorBufferInfo{buffer, 0, VK_WHOLE_SIZE};
+        };
+        const auto copyOf = [copy](const GPUVFXFrameBuffer& frameBuffer)
+        {
+            return vk::DescriptorBufferInfo{frameBuffer.buffer, copy * frameBuffer.copySize, frameBuffer.copySize};
+        };
+        std::array<vk::DescriptorBufferInfo, 13> bufferInfos = {
+            whole(cachedBuffers.particleBuffer),
+            copyOf(cachedBuffers.configBuffer),
+            whole(cachedBuffers.stateBuffer),
+            whole(cachedBuffers.drawCommandBuffer),
+            copyOf(cachedBuffers.lutBuffer),
+            whole(cachedBuffers.ribbonRingBuffer),
+            whole(cachedBuffers.ribbonHeadBuffer),
+            whole(cachedBuffers.eventBuffer),
+            copyOf(cachedBuffers.colliderBuffer),
+            copyOf(cachedBuffers.terrainBuffer),
+            whole(cachedBuffers.spawnRequestBuffer),
+            whole(cachedBuffers.childSpawnBuffer),
+            copyOf({cameraSSBO, CAMERA_COPY_SIZE})
         };
 
-        std::array<vk::DescriptorBufferInfo, 13> bufferInfos{};
         std::array<vk::WriteDescriptorSet, 14> writes{};
 
         for (uint32_t i = 0; i < 13; ++i)
         {
-            bufferInfos[i].buffer = bufferHandles[i];
-            bufferInfos[i].offset = 0;
-            bufferInfos[i].range = VK_WHOLE_SIZE;
-
-            writes[i].dstSet = descriptorSet;
+            writes[i].dstSet = descriptorSets[copy];
             writes[i].dstBinding = i;
             writes[i].descriptorCount = 1;
             writes[i].descriptorType = vk::DescriptorType::eStorageBuffer;
@@ -273,7 +280,7 @@ namespace render::vfx
             depthInfos[i].sampler = depthSampler;
         }
 
-        writes[13].dstSet = descriptorSet;
+        writes[13].dstSet = descriptorSets[copy];
         writes[13].dstBinding = 13;
         writes[13].descriptorCount = core::MAX_FRAMES_IN_FLIGHT;
         writes[13].descriptorType = vk::DescriptorType::eCombinedImageSampler;
@@ -281,24 +288,20 @@ namespace render::vfx
 
         vkDevice.updateDescriptorSets(writes, {});
 
-        descriptorsNeedUpdate = false;
+        descriptorsNeedUpdate[copy] = false;
     }
 
     void GPUVFXComputePipeline::createDepthCollisionResources()
     {
         vk::Device vkDevice = device.getLogicalDevice();
 
-        // Camera SSBO (host-visible, mapped) bound at binding 12; the renderer refreshes it each frame.
+        // Camera SSBO (host-visible, mapped) bound at binding 12; dispatch() fills the frame's copy.
         core::BufferInfoRequest cameraRequest(vkDevice, device.getPhysicalDevice());
         cameraRequest.usage = vk::BufferUsageFlagBits::eStorageBuffer;
         cameraRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-        cameraRequest.size = sizeof(GPUVFXCameraUBO);
+        cameraRequest.size = CAMERA_COPY_SIZE * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(cameraRequest, cameraSSBO, cameraSSBOAllocation, device.getMemoryManager());
         cameraSSBOMapped = cameraSSBOAllocation.mappedPtr;
-        if (cameraSSBOMapped)
-        {
-            std::memcpy(cameraSSBOMapped, &cpuCamera, sizeof(cpuCamera)); // depthCollisionActive defaults to 0 (off)
-        }
 
         depthSampler = core::ImageUtilities::createVFXDepthSampler(vkDevice);
 
@@ -336,20 +339,12 @@ namespace render::vfx
         cpuCamera.time = time;
         cpuCamera.nearPlane = nearPlane;
         cpuCamera.farPlane = farPlane;
-        if (cameraSSBOMapped)
-        {
-            std::memcpy(cameraSSBOMapped, &cpuCamera, sizeof(cpuCamera));
-        }
     }
 
     void GPUVFXComputePipeline::setDepthCollisionState(uint32_t prevDepthSlot, bool active)
     {
         cpuCamera.prevDepthSlot = prevDepthSlot;
         cpuCamera.depthCollisionActive = active ? 1u : 0u;
-        if (cameraSSBOMapped)
-        {
-            std::memcpy(cameraSSBOMapped, &cpuCamera, sizeof(cpuCamera));
-        }
     }
 
     void GPUVFXComputePipeline::setPrevFrameDepthImages(const std::array<vk::ImageView, core::MAX_FRAMES_IN_FLIGHT>& views)
@@ -357,7 +352,7 @@ namespace render::vfx
         if (views != boundDepthViews)
         {
             boundDepthViews = views;
-            descriptorsNeedUpdate = true; // rewrite binding 13 on the next dispatch (image identity changed)
+            descriptorsNeedUpdate.fill(true); // rewrite binding 13 on each set's next dispatch (image identity changed)
         }
     }
 
@@ -376,11 +371,16 @@ namespace render::vfx
             return;
         }
 
-        writeDescriptors();
+        const uint32_t copy = cachedBuffers.configBuffer.currentCopy();
+        if (cameraSSBOMapped)
+        {
+            std::memcpy(static_cast<std::byte*>(cameraSSBOMapped) + copy * CAMERA_COPY_SIZE, &cpuCamera, sizeof(cpuCamera));
+        }
+        writeDescriptors(copy);
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, computePipeline);
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipelineLayout,
-                               0, descriptorSet, {});
+                               0, descriptorSets[copy], {});
 
         uint32_t groupCount = (particleCount + GPUVFXConstants::WORKGROUP_SIZE - 1) /
             GPUVFXConstants::WORKGROUP_SIZE;

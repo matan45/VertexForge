@@ -701,8 +701,8 @@ namespace controllers
 
             const uint32_t slot = instance.gpuEmitterIndex;
             gpuMeshPipeline->setEmitterMesh(slot, instance.config.meshPath);
-            // updateGPU writes this count every tick, but a paused Play has no tick and still dispatches the
-            // simulation. Same condition as updateGPU: another renderMode override draws the quad's count.
+            // updateGPU writes this count every tick, but a paused Play has no tick: clearDrawCommand puts it into the
+            // draw command then. Same condition as updateGPU: another renderMode override draws the quad's count.
             if (instance.config.renderMode == render::vfx::VFXRenderMode::MeshParticle)
             {
                 gpuBufferManager->updateEmitterDrawIndexCount(slot, gpuMeshPipeline->getEmitterMeshIndexCount(slot));

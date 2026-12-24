@@ -64,7 +64,7 @@ namespace render::vfx
         vk::Buffer cachedParticleBuffer;
         vk::DeviceSize cachedParticleBufferSize = 0;
 
-        vk::Buffer cachedConfigBuffer;
+        GPUVFXFrameBuffer cachedConfigBuffer;
         vk::DeviceSize cachedConfigBufferSize = 0;
 
         vk::Buffer cachedRibbonRingBuffer;
@@ -75,7 +75,7 @@ namespace render::vfx
 
         // VK-1474: baked LUT (width curve ch7 / tail gradient ch8), shared with the compute sim
         // buffer. Bound at descriptor binding 7 (vertex stage) so the ribbon shader can sample it.
-        vk::Buffer cachedLutBuffer;
+        GPUVFXFrameBuffer cachedLutBuffer;
         vk::DeviceSize cachedLutBufferSize = 0;
 
         vk::Image defaultTextureImage;
@@ -137,10 +137,10 @@ namespace render::vfx
         void setSceneDepthImageView(vk::ImageView depthView);
 
         void updateParticleBuffer(vk::Buffer particleBuffer, vk::DeviceSize particleBufferSize);
-        void updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize);
+        void updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize);
         void updateRibbonBuffers(vk::Buffer ringBuffer, vk::DeviceSize ringBufferSize,
                                   vk::Buffer headBuffer, vk::DeviceSize headBufferSize);
-        void updateLutBuffer(vk::Buffer lutBuffer, vk::DeviceSize lutBufferSize); // VK-1474
+        void updateLutBuffer(const GPUVFXFrameBuffer& lutBuffer, vk::DeviceSize lutBufferSize); // VK-1474
 
         void setEmitterTexture(uint32_t emitterIndex, const std::string& texturePath);
         void setEmitterRenderingConfig(uint32_t emitterIndex, float alphaClipThreshold, ::vfx::VFXBlendMode blendMode,

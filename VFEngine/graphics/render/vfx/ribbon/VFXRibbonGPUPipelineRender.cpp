@@ -54,7 +54,7 @@ namespace render::vfx
         }
     }
 
-    void VFXRibbonGPUPipeline::updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize)
+    void VFXRibbonGPUPipeline::updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize)
     {
         if (configBuffer != cachedConfigBuffer || configBufferSize != cachedConfigBufferSize)
         {
@@ -78,7 +78,7 @@ namespace render::vfx
         }
     }
 
-    void VFXRibbonGPUPipeline::updateLutBuffer(vk::Buffer lutBuffer, vk::DeviceSize lutBufferSize)
+    void VFXRibbonGPUPipeline::updateLutBuffer(const GPUVFXFrameBuffer& lutBuffer, vk::DeviceSize lutBufferSize)
     {
         if (lutBuffer != cachedLutBuffer || lutBufferSize != cachedLutBufferSize)
         {
@@ -116,7 +116,7 @@ namespace render::vfx
         particleInfo.range = cachedParticleBufferSize;
 
         vk::DescriptorBufferInfo configInfo{};
-        configInfo.buffer = cachedConfigBuffer;
+        configInfo.buffer = cachedConfigBuffer.buffer; // dynamic, like the render data
         configInfo.offset = 0;
         configInfo.range = cachedConfigBufferSize;
 
@@ -138,7 +138,7 @@ namespace render::vfx
         headInfo.range = cachedRibbonHeadBufferSize;
 
         vk::DescriptorBufferInfo lutInfo{};
-        lutInfo.buffer = cachedLutBuffer;
+        lutInfo.buffer = cachedLutBuffer.buffer; // dynamic, like the render data
         lutInfo.offset = 0;
         lutInfo.range = cachedLutBufferSize;
 
@@ -169,7 +169,7 @@ namespace render::vfx
         writes[2].dstSet = dstSet;
         writes[2].dstBinding = 3;
         writes[2].descriptorCount = 1;
-        writes[2].descriptorType = vk::DescriptorType::eStorageBuffer;
+        writes[2].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         writes[2].pBufferInfo = &configInfo;
 
         writes[3].dstSet = dstSet;
@@ -193,7 +193,7 @@ namespace render::vfx
         writes[6].dstSet = dstSet;
         writes[6].dstBinding = 7;
         writes[6].descriptorCount = 1;
-        writes[6].descriptorType = vk::DescriptorType::eStorageBuffer;
+        writes[6].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         writes[6].pBufferInfo = &lutInfo;
 
         // VK-1481 Phase 2: per-emitter render-data SSBO (dynamic: per-frame offset bound at draw time)
@@ -291,12 +291,15 @@ namespace render::vfx
         }
 
         // VK-1481: set 0 (camera/particle/config/depth/ring/head/lut) is constant across the pass — bind
-        // once. The render-data SSBO (binding 8) is dynamic: bind this frame's copy via a per-frame offset.
-        const uint32_t renderDataDynamicOffset =
-            frameIndex * GPUVFXConstants::MAX_EMITTERS *
-            static_cast<uint32_t>(sizeof(VFXEmitterRenderData));
+        // once. The config (binding 3), LUT (binding 7) and render-data (binding 8) SSBOs are dynamic: bind this
+        // frame's copies via per-frame offsets, in binding order.
+        const std::array<uint32_t, 3> dynamicOffsets = {
+            cachedConfigBuffer.dynamicOffset(),
+            cachedLutBuffer.dynamicOffset(),
+            frameIndex * GPUVFXConstants::MAX_EMITTERS * static_cast<uint32_t>(sizeof(VFXEmitterRenderData))
+        };
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                               0, defaultDescriptorSet, renderDataDynamicOffset);
+                               0, defaultDescriptorSet, dynamicOffsets);
 
         // VK-1481: shared bindless texture set (set 4) — bind once; emitters pick a slot via push constant.
         if (bindless)

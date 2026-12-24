@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GPUVFXTypes.hpp"
+#include "VFXPerFrameContents.hpp"
 #include "vfx/VFXChildSpawn.hpp" // VK-1501: child-region capacities (single source of truth)
 #include "../../../core/RenderManager.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
@@ -8,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <vector>
 #include <array>
+#include <unordered_set>
 
 namespace core
 {
@@ -26,7 +28,7 @@ namespace render::vfx
 
         vk::Buffer configBuffer;
         core::VulkanAllocation configAllocation;
-        void* configMapped = nullptr;
+        VFXPerFrameContents configContents;
 
         vk::Buffer stateBuffer;
         core::VulkanAllocation stateAllocation;
@@ -34,13 +36,14 @@ namespace render::vfx
         std::array<vk::Buffer, core::MAX_FRAMES_IN_FLIGHT> stateStagingBuffers{};
         std::array<core::VulkanAllocation, core::MAX_FRAMES_IN_FLIGHT> stateStagingAllocations{};
         std::array<void*, core::MAX_FRAMES_IN_FLIGHT> stateStagingMapped{};
+        VFXPerFrameContents stateContents;
 
         vk::Buffer drawCommandBuffer;
         core::VulkanAllocation drawCommandAllocation;
 
         vk::Buffer lutBuffer;
         core::VulkanAllocation lutAllocation;
-        void* lutMapped = nullptr;
+        VFXPerFrameContents lutContents;
 
         vk::Buffer ribbonRingBuffer;
         core::VulkanAllocation ribbonRingAllocation;
@@ -52,20 +55,24 @@ namespace render::vfx
         std::array<vk::Buffer, core::MAX_FRAMES_IN_FLIGHT> eventReadbackBuffers{};
         std::array<core::VulkanAllocation, core::MAX_FRAMES_IN_FLIGHT> eventReadbackAllocations{};
         std::array<void*, core::MAX_FRAMES_IN_FLIGHT> eventReadbackMapped{};
+        std::array<uint32_t, core::MAX_FRAMES_IN_FLIGHT> eventReadbackTick{}; // tickCount when each was recorded
+        std::vector<GPUVFXEvent> finishedEvents; // of the frames the GPU has finished, for the next readbackEvents()
+        uint32_t finishedRawEventCount = 0;
 
         vk::Buffer colliderBuffer;
         core::VulkanAllocation colliderAllocation;
-        void* colliderMapped = nullptr;
+        VFXPerFrameContents colliderContents;
 
         vk::Buffer terrainBuffer;
         core::VulkanAllocation terrainAllocation;
-        void* terrainMapped = nullptr;
+        VFXPerFrameContents terrainContents;
 
         vk::Buffer spawnRequestBuffer;
         core::VulkanAllocation spawnRequestAllocation;
         std::array<vk::Buffer, core::MAX_FRAMES_IN_FLIGHT> spawnRequestStagingBuffers{};
         std::array<core::VulkanAllocation, core::MAX_FRAMES_IN_FLIGHT> spawnRequestStagingAllocations{};
         std::array<void*, core::MAX_FRAMES_IN_FLIGHT> spawnRequestStagingMapped{};
+        VFXPerFrameContents spawnRequestContents;
 
         // VK-1501: GPU event->child request ring (binding 11). Single device-local, GPU-written
         // buffer (no staging), ping-ponged into two frame-parity halves internally.
@@ -74,7 +81,11 @@ namespace render::vfx
 
         uint32_t maxParticles = 0;
         uint32_t maxEmitters = 0;
-        uint32_t currentFrameIndex = 0;
+        uint32_t currentFrameIndex = 0; // the copy of the frame being recorded; only beginRecord() changes it
+        uint32_t tickCount = 0;         // simulation ticks so far
+        bool tickPending = false;       // a tick that no recorded frame has simulated yet
+        bool simulating = false;        // the frame being recorded simulates a tick
+        std::unordered_set<uint32_t> changedIndexCounts; // slots whose mesh was reloaded since the last simulated tick
         bool initialized = false;
         bool particleBufferCleared = false;
         bool childSpawnCleared = false; // VK-1501: one-time zero of both counter halves on first use
@@ -106,25 +117,26 @@ namespace render::vfx
         bool isInitialized() const { return initialized; }
 
         vk::Buffer getParticleBuffer() const { return particleBuffer; }
-        vk::Buffer getConfigBuffer() const { return configBuffer; }
+        GPUVFXFrameBuffer getConfigBuffer() const { return {configBuffer, getConfigBufferSize(), &currentFrameIndex}; }
         vk::Buffer getStateBuffer() const { return stateBuffer; }
         vk::Buffer getDrawCommandBuffer() const { return drawCommandBuffer; }
-        vk::Buffer getLUTBuffer() const { return lutBuffer; }
+        GPUVFXFrameBuffer getLUTBuffer() const { return {lutBuffer, getLUTBufferSize(), &currentFrameIndex}; }
         vk::Buffer getRibbonRingBuffer() const { return ribbonRingBuffer; }
         vk::Buffer getRibbonHeadBuffer() const { return ribbonHeadBuffer; }
         vk::Buffer getEventBuffer() const { return eventBuffer; }
-        vk::Buffer getColliderBuffer() const { return colliderBuffer; }
-        vk::Buffer getTerrainBuffer() const { return terrainBuffer; }
+        GPUVFXFrameBuffer getColliderBuffer() const { return {colliderBuffer, getColliderBufferSize(), &currentFrameIndex}; }
+        GPUVFXFrameBuffer getTerrainBuffer() const { return {terrainBuffer, getTerrainBufferSize(), &currentFrameIndex}; }
         vk::Buffer getSpawnRequestBuffer() const { return spawnRequestBuffer; }
         vk::Buffer getChildSpawnBuffer() const { return childSpawnBuffer; }
 
         GPUVFXBufferSet getBufferSet() const
         {
-            return {particleBuffer, configBuffer, stateBuffer, drawCommandBuffer,
-                    lutBuffer, ribbonRingBuffer, ribbonHeadBuffer, eventBuffer,
-                    colliderBuffer, terrainBuffer, spawnRequestBuffer, childSpawnBuffer};
+            return {particleBuffer, getConfigBuffer(), stateBuffer, drawCommandBuffer,
+                    getLUTBuffer(), ribbonRingBuffer, ribbonHeadBuffer, eventBuffer,
+                    getColliderBuffer(), getTerrainBuffer(), spawnRequestBuffer, childSpawnBuffer};
         }
 
+        // The size of ONE copy for the config, LUT, collider and terrain buffers, which hold MAX_FRAMES_IN_FLIGHT.
         vk::DeviceSize getParticleBufferSize() const;
         vk::DeviceSize getConfigBufferSize() const;
         vk::DeviceSize getStateBufferSize() const;
@@ -148,6 +160,7 @@ namespace render::vfx
         // The first call zeroes BOTH halves so frame 0's reader can't observe garbage.
         void clearChildSpawnCounters(vk::CommandBuffer cmd, uint32_t writeHalf);
         void copyEventBufferToReadback(vk::CommandBuffer cmd);
+        // The events of every frame the GPU finished since the last call.
         std::vector<GPUVFXEvent> readbackEvents(uint32_t& outEventCount);
         uint32_t getLastRawEventCount() const { return lastRawEventCount; }
 
@@ -159,6 +172,9 @@ namespace render::vfx
 
         void resetActiveCount(vk::CommandBuffer cmd, uint32_t emitterIndex);
         void resetAllActiveCounts(vk::CommandBuffer cmd);
+        // Called once per recorded frame, before anything else that uses a per-frame copy: it moves on to the frame's
+        // own copies. Without a tick since the last recorded frame (Play is paused) it uploads an empty state, and
+        // the frame's dispatches change nothing.
         void uploadStateBuffer(vk::CommandBuffer cmd);
         GPUVFXSpawnRequest* mapSpawnRequestStaging();
         void uploadSpawnRequestBuffer(vk::CommandBuffer cmd);
@@ -195,9 +211,17 @@ namespace render::vfx
             std::fill(emitterSlots.begin(), emitterSlots.end(), false);
             freeList.clear();
             freeList.push_back({0, maxParticles});
+            // The slots get new owners at once: events still on their way belong to the old ones.
+            finishedEvents.clear();
+            eventReadbackTick.fill(tickCount - core::MAX_FRAMES_IN_FLIGHT - 1);
         }
 
-        void advanceFrame() { currentFrameIndex = (currentFrameIndex + 1) % core::MAX_FRAMES_IN_FLIGHT; }
+        // The end of a simulation tick on the main thread; the next recorded frame simulates it.
+        void advanceFrame()
+        {
+            ++tickCount;
+            tickPending = true;
+        }
         uint32_t getCurrentFrameIndex() const { return currentFrameIndex; }
 
     private:
@@ -213,5 +237,7 @@ namespace render::vfx
         bool createSpawnRequestBuffer();
         bool createChildSpawnBuffer();
         void destroyBuffers();
+        void beginRecord();
+        void collectFinishedEvents();
     };
 }
