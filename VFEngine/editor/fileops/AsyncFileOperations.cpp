@@ -223,6 +223,10 @@ namespace windows
                 std::vector<std::string> conflicts;
                 const uint32_t total = static_cast<uint32_t>(paths.size());
 
+                events::undoredo::BeginBatchCommand batchCmd;
+                batchCmd.description = "Delete " + std::to_string(total) + " items";
+                dispatcher.execute(batchCmd);
+
                 for (uint32_t i = 0; i < total; ++i)
                 {
                     events::fileops::DeleteFileCommand cmd;
@@ -242,6 +246,8 @@ namespace windows
                     progressNotif.total = total;
                     dispatcher.publish(progressNotif);
                 }
+
+                dispatcher.execute(events::undoredo::EndBatchCommand{});
 
                 events::fileops::FileOpBatchCompletedNotification completeNotif;
                 completeNotif.success = allSucceeded;
