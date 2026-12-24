@@ -7,6 +7,7 @@
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
 #include "math/TransformUtils.hpp"
+#include "physics/BonePoseMath.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -258,20 +259,21 @@ namespace services
                     // World -> local: the transform is relative to the parent.
                     auto& transform = registry.get<components::TransformComponent>(entity);
                     glm::vec3 local = position;
+                    glm::vec3 heading = agent.velocity;
                     if (const auto* parent = registry.try_get<components::ParentComponent>(entity);
                         parent && parent->parent != entt::null && registry.valid(parent->parent))
                     {
                         const glm::mat4 parentWorld = scene::composeWorldMatrix(registry, parent->parent);
                         local = glm::vec3(glm::inverse(parentWorld) * glm::vec4(position, 1.0f));
+                        heading = glm::inverse(::physics::rotationWithoutScale(parentWorld)) * heading;
                     }
                     transform.position = local;
 
                     // Face the travel direction: yaw (0 = +Z) and, with alignPitch, pitch (a positive angle tips +Z
-                    // down). The angles are the local rotation (an unrotated parent).
-                    const float horizontalSpeed = std::sqrt(agent.velocity.x * agent.velocity.x +
-                                                            agent.velocity.z * agent.velocity.z);
-                    const float targetYaw = glm::degrees(std::atan2(agent.velocity.x, agent.velocity.z));
-                    if (settings.alignPitch && glm::length(agent.velocity) > 1.0e-3f)
+                    // down), in the parent's space as well.
+                    const float horizontalSpeed = std::sqrt(heading.x * heading.x + heading.z * heading.z);
+                    const float targetYaw = glm::degrees(std::atan2(heading.x, heading.z));
+                    if (settings.alignPitch && glm::length(heading) > 1.0e-3f)
                     {
                         // The nose pitches first, then turns about the vertical. rotation.x and .y turn the other way
                         // round (Rx * Ry * Rz), so both angles are read from the drawn axes; the right axis still
@@ -285,7 +287,7 @@ namespace services
                         float yaw = glm::degrees(yawRadians);
                         if (horizontalSpeed > 1.0e-3f)
                             yaw = turnToward(yaw, targetYaw, settings.turnSpeed, deltaTime);
-                        const float targetPitch = -glm::degrees(std::atan2(agent.velocity.y, horizontalSpeed));
+                        const float targetPitch = -glm::degrees(std::atan2(heading.y, horizontalSpeed));
                         const float pitch = turnToward(glm::degrees(std::atan2(-nose.y, ahead)), targetPitch,
                                                        settings.turnSpeed, deltaTime);
 

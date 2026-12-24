@@ -90,13 +90,17 @@ namespace
     };
 
     // The rotation of an alignPitch agent after `steps` updates of 0.05 s on its way from the origin to `goal`.
-    glm::vec3 rotationInFlight(const glm::vec3& startRotation, const glm::vec3& goal, float turnSpeed, int steps)
+    glm::vec3 rotationInFlight(const glm::vec3& startRotation, const glm::vec3& goal, float turnSpeed, int steps,
+                               const glm::vec3& parentRotation = glm::vec3(0.0f))
     {
         events::EventDispatcher::instance().clear();
         scene::EntityRegistry::init();
         auto& registry = scene::EntityRegistry::getRegistry();
 
+        scene::Entity carrier("Carrier");
+        carrier.getComponent<components::TransformComponent>().rotation = parentRotation;
         scene::Entity flyer("Flyer");
+        registry.emplace_or_replace<components::ParentComponent>(flyer.getHandle()).parent = carrier.getHandle();
         flyer.getComponent<components::TransformComponent>().rotation = startRotation;
         auto& agent = registry.emplace_or_replace<components::VolumetricAgentComponent>(flyer.getHandle());
         agent.alignPitch = true;
@@ -112,6 +116,7 @@ namespace
             rotation = registry.get<components::TransformComponent>(flyer.getHandle()).rotation;
         }
         registry.destroy(flyer.getHandle());
+        registry.destroy(carrier.getHandle());
         events::EventDispatcher::instance().clear();
         return rotation;
     }
@@ -237,6 +242,12 @@ TEST_SUITE("DrawnDirection")
             CHECK(glm::distance(drawnAxis(rotation, nose), glm::normalize(goal)) < 1e-2f);
             CHECK(std::abs(drawnAxis(rotation, right).y) < 1e-2f); // it does not bank
         }
+
+        // Under a turned parent too.
+        const glm::vec3 parentTurn(0.0f, 90.0f, 0.0f);
+        const glm::vec3 goal(3.0f, 4.0f, -10.0f);
+        const glm::vec3 local = rotationInFlight(glm::vec3(0.0f), goal, 0.0f, 10, parentTurn);
+        CHECK(glm::distance(glm::vec3(rotated(parentTurn) * rotated(local) * glm::vec4(nose, 0.0f)), glm::normalize(goal)) < 1e-2f);
 
         // Straight up there is no heading: it keeps the one it had.
         const glm::vec3 climbing = rotationInFlight(glm::vec3(0.0f, 50.0f, 0.0f), glm::vec3(0.0f, 20.0f, 0.0f), 0.0f, 10);
