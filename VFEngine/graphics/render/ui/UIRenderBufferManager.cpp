@@ -13,7 +13,6 @@ namespace render::ui
     void UIRenderBufferManager::init()
     {
         createQuadBuffers();
-        createInstanceBuffer();
     }
 
     void UIRenderBufferManager::cleanUp()
@@ -34,15 +33,7 @@ namespace render::ui
             quadIndexBufferAllocation = {};
             quadIndexBuffer = nullptr;
         }
-        if (instanceBuffer)
-        {
-            dev.destroyBuffer(instanceBuffer);
-            device.getMemoryManager().free(instanceBufferAllocation);
-            instanceBufferAllocation = {};
-            instanceBuffer = nullptr;
-        }
-
-        currentInstanceCount = 0;
+        instanceBuffers.cleanUp(device);
     }
 
     void UIRenderBufferManager::createQuadBuffers()
@@ -82,61 +73,8 @@ namespace render::ui
         );
     }
 
-    void UIRenderBufferManager::createInstanceBuffer()
+    void UIRenderBufferManager::updateInstanceBuffer(uint32_t imageIndex, const std::vector<UIImageInstance>& instances)
     {
-        vk::DeviceSize bufferSize = sizeof(UIImageInstance) * maxInstances;
-        core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
-        bufferRequest.size = bufferSize;
-        bufferRequest.usage = vk::BufferUsageFlagBits::eVertexBuffer;
-        bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                   vk::MemoryPropertyFlagBits::eHostCoherent;
-        core::BufferUtilities::createBuffer(bufferRequest, instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
-    }
-
-    void UIRenderBufferManager::resizeInstanceBuffer(uint32_t requiredCount)
-    {
-        if (instanceBuffer)
-        {
-            if (deletionQueue)
-            {
-                deletionQueue->queueBuffer(instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
-            }
-            else
-            {
-                auto& dev = device.getLogicalDevice();
-                dev.waitIdle();
-                dev.destroyBuffer(instanceBuffer);
-                device.getMemoryManager().free(instanceBufferAllocation);
-                instanceBufferAllocation = {};
-            }
-            instanceBuffer = nullptr;
-        }
-
-        maxInstances = requiredCount * 2;
-        createInstanceBuffer();
-    }
-
-    void UIRenderBufferManager::updateInstanceBuffer(const std::vector<UIImageInstance>& instances)
-    {
-        if (instances.empty())
-        {
-            currentInstanceCount = 0;
-            return;
-        }
-
-        uint32_t count = static_cast<uint32_t>(instances.size());
-
-        if (count > maxInstances)
-        {
-            resizeInstanceBuffer(count);
-        }
-
-        currentInstanceCount = count;
-
-        vk::DeviceSize bufferSize = sizeof(UIImageInstance) * currentInstanceCount;
-        if (instanceBufferAllocation.mappedPtr)
-        {
-            std::memcpy(instanceBufferAllocation.mappedPtr, instances.data(), bufferSize);
-        }
+        instanceBuffers.upload(device, deletionQueue, imageIndex, instances);
     }
 }

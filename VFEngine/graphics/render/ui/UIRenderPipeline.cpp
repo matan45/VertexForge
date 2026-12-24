@@ -81,6 +81,8 @@ namespace render::ui
         externalTextureCache.clear();
         scissorGroups.clear();
         totalInstanceCount = 0;
+        preparedInstances.clear();
+        externalRefs.clear();
 
         uiBindless.cleanup();
         bufferManager.cleanUp();

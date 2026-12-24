@@ -1,6 +1,7 @@
 #pragma once
 
 #include "UIRenderTypes.hpp"
+#include "../common/PerImageInstanceBuffers.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vector>
 
@@ -23,10 +24,7 @@ namespace render::ui
         vk::Buffer quadIndexBuffer;
         core::VulkanAllocation quadIndexBufferAllocation;
 
-        vk::Buffer instanceBuffer;
-        core::VulkanAllocation instanceBufferAllocation;
-        uint32_t maxInstances = 4096;
-        uint32_t currentInstanceCount = 0;
+        common::PerImageInstanceBuffers<UIImageInstance> instanceBuffers;
 
     public:
         explicit UIRenderBufferManager(core::Device& device);
@@ -36,16 +34,15 @@ namespace render::ui
         void cleanUp();
         void setDeletionQueue(core::DeferredDeletionQueue* queue) { deletionQueue = queue; }
 
-        void updateInstanceBuffer(const std::vector<UIImageInstance>& instances);
+        // Only for the image being rendered, after the wait for its previous frame.
+        void updateInstanceBuffer(uint32_t imageIndex, const std::vector<UIImageInstance>& instances);
 
         vk::Buffer getQuadVertexBuffer() const { return quadVertexBuffer; }
         vk::Buffer getQuadIndexBuffer() const { return quadIndexBuffer; }
-        vk::Buffer getInstanceBuffer() const { return instanceBuffer; }
-        uint32_t getCurrentInstanceCount() const { return currentInstanceCount; }
+        // Null until updateInstanceBuffer ran for this image.
+        vk::Buffer getInstanceBuffer(uint32_t imageIndex) const { return instanceBuffers.get(imageIndex); }
 
     private:
         void createQuadBuffers();
-        void createInstanceBuffer();
-        void resizeInstanceBuffer(uint32_t requiredCount);
     };
 }

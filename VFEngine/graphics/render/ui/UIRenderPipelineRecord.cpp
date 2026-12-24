@@ -5,7 +5,6 @@
 #include "../../core/Shader.hpp"
 #include "../../core/Texture.hpp"
 #include "../../core/OffScreen.hpp"
-#include "../../core/RenderManager.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "resource/Types.hpp"
@@ -66,13 +65,19 @@ namespace render::ui
         // per swapchain image. The per-image suffix keeps the slots distinct in the bindless
         // table (which dedups by path). Re-pointing the current image's slot is safe: RenderManager
         // waited imagesInFlight[imageIndex] before invoking the preRenderCallback that drives this,
-        // so no in-flight command buffer references the slot, and UpdateAfterBind permits the write.
+        // and a frame only ever draws the slot of its own image (VK-1895, uploadInstances), so no
+        // in-flight command buffer references the slot, and UpdateAfterBind permits the write.
         auto it = externalTextureCache.find(key);
         if (it != externalTextureCache.end())
         {
             auto& entry = it->second;
             if (imageIndex >= entry.bindlessIndices.size())
-                return;
+            {
+                // VK-1895: the swapchain was recreated with more images than this entry was made for.
+                entry.bindlessIndices.resize(swapChain.getImageCount(), render::gpudriven::INVALID_TEXTURE_INDEX);
+                entry.imageViews.resize(swapChain.getImageCount());
+                entry.samplers.resize(swapChain.getImageCount());
+            }
 
             if (entry.bindlessIndices[imageIndex] == render::gpudriven::INVALID_TEXTURE_INDEX)
             {
@@ -144,20 +149,12 @@ namespace render::ui
     {
         scissorGroups.clear();
         totalInstanceCount = 0;
+        preparedInstances.clear();
+        externalRefs.clear();
 
-        if (images.empty())
-        {
-            bufferManager.updateInstanceBuffer({});
-            return;
-        }
+        if (images.empty()) return;
 
-        std::vector<UIImageInstance> allInstances;
-        allInstances.reserve(images.size());
-
-        // Resolve external/RTT slots against the swapchain image being recorded this frame.
-        // setUIImageDrawList runs in the preRenderCallback, after the imagesInFlight wait, so the
-        // acquired index is valid and the slot it points at is not referenced by an in-flight frame.
-        const uint32_t imageIndex = core::RenderManager::getImageIndex();
+        preparedInstances.reserve(images.size());
 
         UIScissorGroup* currentGroup = nullptr;
         glm::ivec4 currentScissor{-1};
@@ -167,17 +164,16 @@ namespace render::ui
             if (image.texturePath.empty()) continue;
 
             std::string resolvedPath = image.texturePath;
-            bool isSynthetic = isSyntheticUITextureKey(resolvedPath);
 
             uint32_t textureIndex = 0;
-            auto extIt = externalTextureCache.find(resolvedPath);
-            if (extIt != externalTextureCache.end())
+            if (isSyntheticUITextureKey(resolvedPath) || externalTextureCache.contains(resolvedPath))
             {
-                if (imageIndex >= extIt->second.bindlessIndices.size()) continue;
-                textureIndex = extIt->second.bindlessIndices[imageIndex];
-                if (textureIndex == render::gpudriven::INVALID_TEXTURE_INDEX) continue;
+                // VK-1895: this runs on the main thread, before the frame's swapchain image is acquired, so
+                // the image's slot is looked up later, in uploadInstances. A texture that is not registered
+                // by then draws nothing.
+                externalRefs.push_back({static_cast<uint32_t>(preparedInstances.size()), resolvedPath});
             }
-            else if (!isSynthetic)
+            else
             {
                 // A file texture that fails to load/register (e.g. the bindless table is
                 // saturated) falls back to the white default at index 0, so the element
@@ -185,10 +181,6 @@ namespace render::ui
                 textureIndex = loadTexture(resolvedPath)
                     ? textureCache.at(resolvedPath).bindlessIndex
                     : 0;
-            }
-            else
-            {
-                continue; // synthetic external texture (RTT / plugin) not registered this frame
             }
 
             glm::ivec4 scissorKey{
@@ -229,7 +221,7 @@ namespace render::ui
             else
             {
                 UITextureBatch batch;
-                batch.firstInstance = static_cast<uint32_t>(allInstances.size());
+                batch.firstInstance = static_cast<uint32_t>(preparedInstances.size());
                 batch.instanceCount = 1;
                 batch.stencilOp = image.stencilOp;
                 batch.stencilRef = image.stencilRef;
@@ -238,16 +230,36 @@ namespace render::ui
                 currentGroup->batches.push_back(std::move(batch));
             }
 
-            allInstances.push_back(inst);
+            preparedInstances.push_back(inst);
         }
 
-        totalInstanceCount = static_cast<uint32_t>(allInstances.size());
-        bufferManager.updateInstanceBuffer(allInstances);
+        totalInstanceCount = static_cast<uint32_t>(preparedInstances.size());
+    }
+
+    void UIRenderPipeline::uploadInstances(uint32_t imageIndex)
+    {
+        if (!initialized || preparedInstances.empty()) return;
+
+        if (externalRefs.empty())
+        {
+            bufferManager.updateInstanceBuffer(imageIndex, preparedInstances);
+            return;
+        }
+
+        resolveExternalInstances(preparedInstances, externalRefs, imageIndex,
+            [this](const std::string& key) -> const std::vector<uint32_t>*
+            {
+                const auto it = externalTextureCache.find(key);
+                return it != externalTextureCache.end() ? &it->second.bindlessIndices : nullptr;
+            },
+            resolvedInstances);
+        bufferManager.updateInstanceBuffer(imageIndex, resolvedInstances);
     }
 
     void UIRenderPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        if (!initialized || totalInstanceCount == 0) return;
+        const vk::Buffer instanceBuffer = bufferManager.getInstanceBuffer(imageIndex);
+        if (!initialized || totalInstanceCount == 0 || !instanceBuffer) return;
 
         bool hasDisplay = !offscreenResources.displayColorImages.empty();
         auto& colorSrc = hasDisplay ? offscreenResources.displayColorImages : offscreenResources.colorImages;
@@ -278,7 +290,7 @@ namespace render::ui
 
         vk::Pipeline currentPipeline = nullptr;
 
-        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), bufferManager.getInstanceBuffer()};
+        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
         commandBuffer.bindIndexBuffer(bufferManager.getQuadIndexBuffer(), 0, vk::IndexType::eUint16);
@@ -359,7 +371,8 @@ namespace render::ui
     void UIRenderPipeline::recordCommandBufferGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex,
                                                            vk::Extent2D targetExtent, bool overlayPass) const
     {
-        if (!initialized || totalInstanceCount == 0) return;
+        const vk::Buffer instanceBuffer = bufferManager.getInstanceBuffer(imageIndex);
+        if (!initialized || totalInstanceCount == 0 || !instanceBuffer) return;
 
         bool anyGroupInPass = false;
         for (const auto& group : scissorGroups)
@@ -390,7 +403,7 @@ namespace render::ui
 
         vk::Pipeline currentPipeline = nullptr;
 
-        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), bufferManager.getInstanceBuffer()};
+        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
         commandBuffer.bindIndexBuffer(bufferManager.getQuadIndexBuffer(), 0, vk::IndexType::eUint16);

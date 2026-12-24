@@ -83,6 +83,10 @@ namespace render
                 });
         }
 
+        // VK-1895: the UI draw list was prepared before this image was acquired. Its external textures get this
+        // image's slots here, after everything that registers one (render textures did so before draw()).
+        if (uiPipelineInitialized) uiPipeline->uploadInstances(imageIndex);
+
         // Lit plugin custom pipelines: pick up the RT shadow mask layout once the
         // RT shadow pipeline comes online — rebuilds them with RT_SHADOW_ENABLED
         // + set 13. Cheap no-op while the layout is unchanged.
