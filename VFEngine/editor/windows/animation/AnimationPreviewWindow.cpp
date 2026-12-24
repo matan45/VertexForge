@@ -219,7 +219,8 @@ namespace windows
                     float physicsHeight = showSocketPanel ? contentSize.y * 0.33f : 0;
                     ImGui::BeginChild("PhysicsPanel", ImVec2(rightPanelWidth, physicsHeight), true);
                     if (physicsPanel.draw(physicsConfig, selectedChannel, evaluatedBones,
-                                          boneNameToIndex, showColliderOverlay, physicsConfigPath))
+                                          boneNameToIndex, globalInverseTransform, showColliderOverlay,
+                                          physicsConfigPath))
                     {
                         buildMappedBoneNames();
                     }

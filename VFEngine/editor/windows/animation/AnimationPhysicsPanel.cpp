@@ -1,4 +1,5 @@
 #include "AnimationPhysicsPanel.hpp"
+#include "physics/BonePoseMath.hpp"
 #include "physics/PhysicsAnimationAsset.hpp"
 #include "nfd/FileDialog.hpp"
 #include "events/EventDispatcher.hpp"
@@ -44,6 +45,7 @@ namespace windows::animation
                                       int& selectedChannel,
                                       const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                                       const std::unordered_map<std::string, size_t>& boneNameToIndex,
+                                      const glm::mat4& globalInverseTransform,
                                       bool& showColliderOverlay,
                                       std::string& configPath)
     {
@@ -55,7 +57,7 @@ namespace windows::animation
         drawFileBar(config, configPath);
         ImGui::Spacing();
 
-        changed |= drawGenerateFromSkeleton(config, evaluatedBones);
+        changed |= drawGenerateFromSkeleton(config, evaluatedBones, globalInverseTransform);
         ImGui::Spacing();
 
         changed |= drawGlobalConfig(config, showColliderOverlay);
@@ -162,7 +164,8 @@ namespace windows::animation
 
     bool AnimationPhysicsPanel::drawGenerateFromSkeleton(
         types::PhysicsAnimationConfig& config,
-        const std::vector<services::EvaluatedBoneInfo>& evaluatedBones)
+        const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
+        const glm::mat4& globalInverseTransform)
     {
         bool changed = false;
         const bool hasBones = !evaluatedBones.empty();
@@ -171,7 +174,7 @@ namespace windows::animation
         if (ImGui::Button("Generate Bodies from Skeleton", ImVec2(-1, 0)))
         {
             if (config.boneBodyMappings.empty() && config.jointLimits.empty())
-                changed |= generateBodiesFromSkeleton(config, evaluatedBones);
+                changed |= generateBodiesFromSkeleton(config, evaluatedBones, globalInverseTransform);
             else
                 ImGui::OpenPopup("Generate Bodies?##physanim");
         }
@@ -194,7 +197,7 @@ namespace windows::animation
 
             if (ImGui::Button("Generate", ImVec2(120, 0)))
             {
-                changed |= generateBodiesFromSkeleton(config, evaluatedBones);
+                changed |= generateBodiesFromSkeleton(config, evaluatedBones, globalInverseTransform);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
@@ -209,7 +212,8 @@ namespace windows::animation
 
     bool AnimationPhysicsPanel::generateBodiesFromSkeleton(
         types::PhysicsAnimationConfig& config,
-        const std::vector<services::EvaluatedBoneInfo>& evaluatedBones)
+        const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
+        const glm::mat4& globalInverseTransform)
     {
         if (evaluatedBones.empty()) return false;
 
@@ -241,14 +245,17 @@ namespace windows::animation
             mapping.restitution = 0.0f;
             mapping.collisionLayer = 255; // inherit global
 
-            const glm::vec3 bonePos = glm::vec3(bone.worldTransform[3]);
-            const glm::quat boneRot = glm::normalize(glm::quat_cast(bone.worldTransform));
+            // Mesh space without the bone's scale, where physics puts the body: sizes and offsets are in the mesh's units.
+            const glm::mat4 boneMesh = globalInverseTransform * bone.worldTransform;
+            const glm::vec3 bonePos = glm::vec3(boneMesh[3]);
+            const glm::quat boneRot = ::physics::rotationWithoutScale(boneMesh);
 
             float boneLength = 0.0f;
             glm::vec3 worldDir(0.0f);
             if (firstChild[i] >= 0)
             {
-                const glm::vec3 childPos = glm::vec3(evaluatedBones[firstChild[i]].worldTransform[3]);
+                const glm::vec3 childPos =
+                    glm::vec3((globalInverseTransform * evaluatedBones[firstChild[i]].worldTransform)[3]);
                 worldDir = childPos - bonePos;
                 boneLength = glm::length(worldDir);
             }

@@ -91,7 +91,8 @@ namespace windows::animation
             {
                 ImDrawList* drawList = ImGui::GetWindowDrawList();
                 colliderOverlay.draw(drawList, viewportPos, availSize, ctx.camera,
-                                     ctx.evaluatedBones, *ctx.physicsConfig, *ctx.boneNameToIndex, ctx.selectedChannel);
+                                     ctx.evaluatedBones, *ctx.physicsConfig, *ctx.boneNameToIndex,
+                                     ctx.globalInverseTransform, ctx.selectedChannel);
             }
 
             if (ctx.showSocketVisualization && ctx.socketDefinitions && !ctx.socketDefinitions->empty() && !ctx.evaluatedBones.empty())
