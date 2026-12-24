@@ -1,6 +1,7 @@
 #include "EditorModeServiceImpl.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
+#include "../../events/scene/SceneSettingsEvents.hpp"
 #include "../../events/scripting/ScriptingEvents.hpp"
 #include "time/Timer.hpp"
 #include "print/Log.hpp"
@@ -20,6 +21,10 @@ namespace services
         if (sceneLoadedToken.isValid())
         {
             dispatcher.unsubscribe(sceneLoadedToken);
+        }
+        if (sceneSavedToken.isValid())
+        {
+            dispatcher.unsubscribe(sceneSavedToken);
         }
         if (sceneClearedToken.isValid())
         {
@@ -272,6 +277,15 @@ namespace services
             {
                 auto& d = events::EventDispatcher::instance();
 
+                // Play snapshots the open scene, and Stop restores that snapshot. While a load, or the last
+                // Stop's restore, is still to come, the open scene is the outgoing one.
+                if (cmd.mode == EditorMode::Play && currentMode == EditorMode::Edit &&
+                    d.query(events::scene::IsSceneLoadPendingQuery{}))
+                {
+                    vfLogError("[EditorMode] Play aborted: the scene is still loading");
+                    return;
+                }
+
                 // Phase 4a: centralized Play gate. Entering Play from Edit requires
                 // compiled scripts; rather than silently refusing (as the toolbar UI
                 // does), build them first and only proceed if the build succeeds. This
@@ -369,6 +383,13 @@ namespace services
                 // selection. Gating on the non-empty list keeps this inert for all
                 // other (ordinary) scene loads.
                 reselectPendingEntities();
+            });
+
+        // Saving under another path makes that file the open one, as in any editor.
+        sceneSavedToken = dispatcher.subscribe<events::scene::SceneSavedNotification>(
+            [this](const events::scene::SceneSavedNotification& n)
+            {
+                currentScenePath = n.scenePath;
             });
 
         sceneClearedToken = dispatcher.subscribe<events::scene::SceneClearedNotification>(

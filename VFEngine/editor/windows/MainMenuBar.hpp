@@ -50,6 +50,7 @@ namespace windows
         nfd::FileDialog fileDialog;
         std::string currentSceneName;
         events::SubscriptionToken sceneLoadedToken;
+        events::SubscriptionToken sceneSavedToken;
         events::SubscriptionToken sceneClearedToken;
 
         IBLWindow* iblWindow = nullptr;

@@ -2,6 +2,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/world/WorldSectorEvents.hpp"
 #include "events/world/HLODEvents.hpp"
+#include "events/editor/EditorModeEvents.hpp"
 #include "events/terrain/TerrainEvents.hpp"
 #include "events/render/ObjectStreamingEvents.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
@@ -151,11 +152,17 @@ namespace windows
                                       "grids (rebindable: Viewport > Cycle Streaming Grid).");
 
                 ImGui::Separator();
+                // In Play the sectors hold gameplay positions, so SaveWorldCommand refuses them.
+                const bool isPlayMode = dispatcher.query(events::editor::IsPlayModeQuery{});
+                ImGui::BeginDisabled(isPlayMode);
                 if (ImGui::Button("Save World"))
                 {
                     events::world::SaveWorldCommand cmd;
                     dispatcher.execute(cmd);
                 }
+                ImGui::EndDisabled();
+                if (isPlayMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Stop Play mode before saving the world");
                 ImGui::SameLine();
                 if (ImGui::Button("Load World..."))
                 {
@@ -198,7 +205,14 @@ namespace windows
                 ImGui::TextDisabled("No world loaded.");
                 ImGui::Spacing();
 
-                if (ImGui::Button("Create New World"))
+                // Creating a world saves it, which Play refuses.
+                const bool isPlayMode = dispatcher.query(events::editor::IsPlayModeQuery{});
+                ImGui::BeginDisabled(isPlayMode);
+                const bool createClicked = ImGui::Button("Create New World");
+                ImGui::EndDisabled();
+                if (isPlayMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Stop Play mode before creating a world");
+                if (createClicked)
                 {
                     showCreationWizard = true;
                     terrainTileSize = events::EventDispatcher::instance().query(

@@ -27,6 +27,13 @@ namespace services
                                               const world::SectorConfig& sectorConfig,
                                               const world::SectorStreamingConfig& streamingConfig)
     {
+        // Creating a world saves it, and Play has only gameplay positions to save.
+        if (gameplaySession)
+        {
+            vfLogError("Cannot create a world in Play mode: stop Play first");
+            return false;
+        }
+
         // Two domains, deliberately: currentWorldPath stays resolved because everything derived
         // from it does file IO, while the copy tagged onto the scene is project-relative so it
         // still names the right world on a player's machine.
@@ -152,11 +159,27 @@ namespace services
         return saveWorld(filePath);
     }
 
+    const char* WorldSectorServiceImpl::saveRefusal() const
+    {
+        // In Play the scene holds gameplay positions, and after Stop it still does until the restore ran.
+        if (gameplaySession)
+            return "Play mode is running, and its positions must not reach the world files (stop Play first)";
+        if (playRestorePending)
+            return "the scene from before Play is still being restored (try again when it is back)";
+        return nullptr;
+    }
+
     bool WorldSectorServiceImpl::saveWorld(const std::string& filePath)
     {
         if (!worldMode)
         {
             vfLogError("Cannot save world: not in world mode");
+            return false;
+        }
+
+        if (const char* refusal = saveRefusal())
+        {
+            vfLogError("Cannot save world: {}", refusal);
             return false;
         }
 
@@ -302,19 +325,27 @@ namespace services
         // one. Both land here, so resolve into the IO domain the rest of this function works in.
         const std::string filePath = resolveProjectPath(rawFilePath);
 
-        // VK-1846: Stop reloads the world from disk, and so does a repartition. Entities assigned
-        // since the last Save World (or still waiting) are not in those files, so queue them again
-        // below. For any other world they mean nothing.
+        // VK-1846: Stop opens the world again, and so does a repartition. Entities assigned since the
+        // last Save World (or still waiting) are not in its files, so queue them again below. For any
+        // other world they mean nothing.
         std::vector<uint64_t> unsavedEntities;
         if (playRestorePending || filePath == currentWorldPath)
         {
             stashPendingSectorAssignments();
             unsavedEntities.assign(unsavedSectorEntities.begin(), unsavedSectorEntities.end());
         }
+
+        // Stop brings the edited world back as it was, not as its files have it: they lack every edit
+        // since the last Save World (moved, changed and deleted entities, data layers, world settings).
+        std::vector<world::WorldSectorManager> restoredSectors;
+        if (playRestorePending && editedWorldIsBack(filePath))
+            restoredSectors = std::exchange(editedSectors, {});
         playRestorePending = false;
 
         world::WorldDefinition newDef;
-        if (!world::WorldDefinitionSerialization::load(filePath, newDef))
+        if (!restoredSectors.empty())
+            newDef = std::move(savedWorldDefinition);
+        else if (!world::WorldDefinitionSerialization::load(filePath, newDef))
             return false;
 
         clearPendingSectorAssignments();
@@ -355,9 +386,23 @@ namespace services
             ::events::EventDispatcher::instance().execute(cmd);
         }
 
+        std::vector<std::pair<uint8_t, world::SectorCoord>> residentSectors;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
         auto& manager = gridRuntime(gridIndex).manager;
+        if (gridIndex < restoredSectors.size())
+        {
+            manager = std::move(restoredSectors[gridIndex]);
+            manager.forEachSector([&](world::WorldSector& sector)
+            {
+                if (sector.state == world::SectorState::Loaded)
+                    residentSectors.emplace_back(gridIndex, sector.coord);
+                // Until activateResidentSector below: on WorldLoadedNotification the terrain and the
+                // ocean queue the tiles of every Loaded sector, and they do it again on activation.
+                sector.state = world::SectorState::Unloaded;
+            });
+            continue;
+        }
         for (const auto& [coord, storedSectorPath] : worldDefinition.grid(gridIndex).sectorFilePaths)
         {
             // Stored relative to the project; resolves to a loose file in the editor and to an
@@ -409,20 +454,62 @@ namespace services
         // the world opened — they never go through the sector spawn path.
         rescanEntityReferences();
 
-        // VK-1846: dead UUIDs drop out in the drain.
+        // VK-1846: dead UUIDs drop out in the drain. A restored sector lists its own already.
         for (const uint64_t uuid : unsavedEntities)
-            queueSectorAssignment(uuid);
+        {
+            if (findEntityGrid(uuid) < gridCount())
+                unsavedSectorEntities.insert(uuid);
+            else
+                queueSectorAssignment(uuid);
+        }
 
         ::events::world::WorldLoadedNotification notif;
         notif.worldPath = filePath;
         ::events::EventDispatcher::instance().publish(notif);
 
+        if (!residentSectors.empty())
+        {
+            for (const auto& [gridIndex, coord] : residentSectors)
+                activateResidentSector(gridIndex, coord);
+            for (auto& grid : grids)
+                grid->streamer.setEnabled(true); // reseed: the streamer did not load these
+        }
+
         return true;
+    }
+
+    bool WorldSectorServiceImpl::editedWorldIsBack(const std::string& worldPath) const
+    {
+        namespace fs = std::filesystem;
+        // As paths: the same file may be spelled with either slash.
+        if (editedSectors.empty() ||
+            fs::path(worldPath).lexically_normal() != fs::path(savedWorldPath).lexically_normal())
+            return false;
+
+        bool allAlive = true;
+        for (const auto& edited : editedSectors)
+        {
+            edited.forEachSector([&allAlive](const world::WorldSector& sector)
+            {
+                if (sector.state != world::SectorState::Loaded)
+                    return;
+                for (const uint64_t uuid : sector.entityUUIDs)
+                    allAlive = allAlive && scene::EntityRegistry::findByUUID(uuid) != entt::null;
+            });
+        }
+        return allAlive;
     }
 
     bool WorldSectorServiceImpl::saveSector(uint8_t gridIndex, const world::SectorCoord& coord,
                                             const std::string& filePath)
     {
+        if (const char* refusal = saveRefusal())
+        {
+            vfLogError("Cannot save sector ({},{}) on grid {}: {}",
+                       coord.x, coord.z, static_cast<int>(gridIndex), refusal);
+            return false;
+        }
+
         auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
         if (!sector)
         {

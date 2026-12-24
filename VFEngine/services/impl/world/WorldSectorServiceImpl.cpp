@@ -808,7 +808,14 @@ namespace services
         dispatcher.registerCommandHandler<::events::world::LoadWorldCommand>(
             [this](const ::events::world::LoadWorldCommand& cmd)
             {
-                return loadWorld(cmd.filePath);
+                if (!loadWorld(cmd.filePath))
+                    return false;
+
+                // The scene names its world from now on, as after createWorld and saveWorld. Without the tag Stop
+                // brought the scene back without a world.
+                sceneGraph->GetRoot().addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
+                    toProjectRelativePath(currentWorldPath);
+                return true;
             });
 
         dispatcher.registerCommandHandler<::events::world::SaveSectorCommand>(
@@ -1446,6 +1453,10 @@ namespace services
                     // VK-1846: entities still waiting for a sector are queued again after Stop.
                     stashPendingSectorAssignments();
                     savedUnsavedSectorEntities = std::exchange(unsavedSectorEntities, {});
+                    // Never the world of an earlier Play: this one may start in a scene without a world.
+                    savedWorldDefinition = {};
+                    savedWorldPath.clear();
+                    editedSectors.clear();
                 }
                 else
                 {
@@ -1471,6 +1482,19 @@ namespace services
                     // stream in based on camera distance (like a fresh world load)
                     savedWorldDefinition = worldDefinition;
                     savedWorldPath = currentWorldPath;
+                    for (const auto& grid : grids)
+                    {
+                        editedSectors.push_back(grid->manager);
+                        // An entity that failed to spawn is listed but was never alive, and
+                        // editedWorldIsBack must not wait for it.
+                        editedSectors.back().forEachSector([](world::WorldSector& sector)
+                        {
+                            if (sector.state != world::SectorState::Loaded)
+                                return;
+                            std::erase_if(sector.entityUUIDs, [](uint64_t uuid)
+                                          { return scene::EntityRegistry::findByUUID(uuid) == entt::null; });
+                        });
+                    }
                     // VK-1591: every sector is force-reset to Unloaded below, so any cached blob
                     // would be orphaned. The drain is a correctness fix beyond the prefetch ring:
                     // a Loading future still in flight would otherwise land in a later poll and
@@ -1482,6 +1506,14 @@ namespace services
                     drainSectorLoads();
                     clearStreamingResidency();
                     entityLoader.clear();
+
+                    // The file lacks this sector's unsaved edits. Reading it would drop a new prefab,
+                    // bring a deleted entity back, and so on, so the sector stays resident as it is.
+                    const auto keepsEdits = [](const world::WorldSector& sector)
+                    {
+                        return sector.state == world::SectorState::Loaded &&
+                               (sector.dirty || sector.filePath.empty());
+                    };
 
                     int loadedCount = 0;
                     int totalStaticEntities = 0;
@@ -1496,11 +1528,7 @@ namespace services
                             if (sector.state != world::SectorState::Loaded || sector.entityUUIDs.empty())
                                 return;
 
-                            // VK-1846: the file lacks this sector's unsaved edits, so destroying its
-                            // entities would make a prefab dropped since the last Save World vanish
-                            // from Play. They stay alive; when the sector streams in, the loader
-                            // skips every root that already exists (adoptLiveEntity, VK-1866).
-                            if (sector.dirty || sector.filePath.empty())
+                            if (keepsEdits(sector)) // VK-1846
                                 return;
 
                             loadedCount++;
@@ -1527,20 +1555,30 @@ namespace services
 
                     entityLoader.flush(*sceneGraph);
 
-                    for (auto& grid : grids)
+                    for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
                     {
-                        grid->manager.forEachSector([](world::WorldSector& sector)
+                        auto& grid = gridRuntime(gridIndex);
+                        std::vector<world::SectorCoord> residentSectors;
+                        grid.manager.forEachSector([&](world::WorldSector& sector)
                         {
+                            if (keepsEdits(sector))
+                            {
+                                // Dirty, so no streamer unloads it in Play.
+                                residentSectors.push_back(sector.coord);
+                                return;
+                            }
                             sector.entityUUIDs.clear();
                             sector.state = world::SectorState::Unloaded;
                         });
+                        for (const auto& coord : residentSectors)
+                            activateResidentSector(gridIndex, coord);
 
                         // Sector states changed wholesale — reseed the streamer's tracking
-                        grid->streamer.setEnabled(true);
+                        grid.streamer.setEnabled(true);
                     }
                     // VK-1595: and drop the freeze with them. Pause promises "resume from exactly
-                    // where you froze", but every sector was just force-reset to Unloaded above, so
-                    // there is nothing left to resume into - a streamer still paused here would
+                    // where you froze", but every saved sector was just force-reset to Unloaded above,
+                    // so there is nothing left to resume into - a streamer still paused here would
                     // leave play mode staring at a completely empty world, with the only cure
                     // buried in the World Sectors window. Same reasoning as the world-close reset;
                     // the session config override is deliberately NOT dropped, it survives a wipe
@@ -1750,8 +1788,12 @@ namespace services
                         // scene still names this world once it ships inside a .vfpak
                         root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
                             toProjectRelativePath(wp);
+                        return;
                     }
                 }
+
+                // The scene Stop brought back has no world, so nothing waits for a restore any more.
+                playRestorePending = false;
             });
 
         // Track entities created in world mode. VK-1846: two notifications, because the creation

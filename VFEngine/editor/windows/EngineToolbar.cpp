@@ -6,6 +6,7 @@
 #include "events/editor/SculptModeEvents.hpp"
 #include "events/editor/EditorSettingsEvents.hpp"
 #include "events/audio/AudioBusEvents.hpp"
+#include "events/scene/SceneSettingsEvents.hpp"
 #include "events/scripting/ScriptingEvents.hpp"
 #include "print/Log.hpp"
 #include <imgui.h>
@@ -164,10 +165,12 @@ namespace windows
         // in the SetEditorModeCommand handler (Phase 4a), which auto-builds when
         // needed and refuses Play only if that build fails — so F5 benefits from
         // auto-build instead of being silently swallowed when scripts are stale.
+        // A pending load (or the restore after Stop) blocks too: Play would snapshot the outgoing scene.
         if (!isPlayMode && isPressed("Editor.Play"))
         {
             bool isSculptMode = dispatcher.query(events::sculpt::IsSculptModeActiveQuery{});
-            if (!isSculptMode)
+            bool isSceneLoading = dispatcher.query(events::scene::IsSceneLoadPendingQuery{});
+            if (!isSculptMode && !isSceneLoading)
             {
                 events::editor::SetEditorModeCommand cmd;
                 cmd.mode = services::EditorMode::Play;
@@ -222,7 +225,8 @@ namespace windows
         if (!isPlayMode)
         {
             bool isSculptMode = dispatcher.query(events::sculpt::IsSculptModeActiveQuery{});
-            bool playDisabled = isSculptMode || !isScriptsCompiled;
+            bool isSceneLoading = dispatcher.query(events::scene::IsSceneLoadPendingQuery{});
+            bool playDisabled = isSculptMode || !isScriptsCompiled || isSceneLoading;
             ImGui::BeginDisabled(playDisabled);
 
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
@@ -242,6 +246,8 @@ namespace windows
                 ImGui::SetTooltip("Exit Sculpt Mode before entering Play Mode");
             if (!isScriptsCompiled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Build Scripts before playing");
+            if (isSceneLoading && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Wait until the scene has loaded");
 
             // VK-1371: Play with the mType debugger attached. Same gate as Play.
             ImGui::SameLine(0.0f, 4.0f);

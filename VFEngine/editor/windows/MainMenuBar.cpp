@@ -67,6 +67,11 @@ namespace windows
                 currentSceneName = std::filesystem::path(n.scenePath).stem().string();
             });
 
+        sceneSavedToken = dispatcher.subscribe<events::scene::SceneSavedNotification>(
+            [this](const events::scene::SceneSavedNotification& n) {
+                currentSceneName = std::filesystem::path(n.scenePath).stem().string();
+            });
+
         sceneClearedToken = dispatcher.subscribe<events::scene::SceneClearedNotification>(
             [this](const events::scene::SceneClearedNotification&) {
                 currentSceneName.clear();
@@ -78,6 +83,8 @@ namespace windows
         auto& dispatcher = events::EventDispatcher::instance();
         if (sceneLoadedToken.isValid())
             dispatcher.unsubscribe(sceneLoadedToken);
+        if (sceneSavedToken.isValid())
+            dispatcher.unsubscribe(sceneSavedToken);
         if (sceneClearedToken.isValid())
             dispatcher.unsubscribe(sceneClearedToken);
     }
@@ -106,6 +113,8 @@ namespace windows
     {
         if (ImGui::BeginMenu("File"))
         {
+            const bool isPlayMode = events::EventDispatcher::instance().query(events::editor::IsPlayModeQuery{});
+
             if (ImGui::MenuItem("New Scene"))
             {
                 events::scene::NewSceneCommand cmd;
@@ -125,7 +134,9 @@ namespace windows
                     events::EventDispatcher::instance().execute(cmd);
                 }
             }
-            else if (ImGui::MenuItem("Save Scene"))
+            // In Play the scene is the running game, so SaveSceneCommand refuses it.
+            else if (ImGui::MenuItem(isPlayMode ? "Save Scene (stop Play first)" : "Save Scene", nullptr, false,
+                                     !isPlayMode))
             {
                 std::vector<std::pair<std::wstring, std::wstring>> fileTypes = {
                     {L"VF Scene Files (*.vfScene)", L"*.vfScene"}

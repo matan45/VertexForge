@@ -11,6 +11,7 @@
 #include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
 #include "../../events/project/ApplicationEvents.hpp"
 #include "../../events/scene/SceneManagementEvents.hpp"
@@ -132,6 +133,19 @@ namespace services
                                  "the scene's volumetric navigation volumes were not loaded");
         }
 
+        // Without an editor mode service (the Runtime, some tests) there is no handler.
+        bool isEditorInPlayMode()
+        {
+            try
+            {
+                return events::EventDispatcher::instance().query(events::editor::IsPlayModeQuery{});
+            }
+            catch (const std::exception&)
+            {
+                return false;
+            }
+        }
+
         // VK-1687: the .vfSettings sidecar SceneSerialization::saveScene writes beside a scene (the
         // same rule as its private getSettingsPathForScene).
         std::filesystem::path starterSceneSettingsPath(const std::filesystem::path& scenePath)
@@ -163,6 +177,18 @@ namespace services
         dispatcher.registerCommandHandler<events::scene::SaveSceneCommand>(
             [this](const events::scene::SaveSceneCommand& cmd)
             {
+                // The scene graph holds the running game in Play, and after Stop until update() has
+                // restored the edited scene. Neither may replace the authored file.
+                if (isEditorInPlayMode())
+                {
+                    vfLogError("Cannot save the scene in Play mode: stop Play first.");
+                    return false;
+                }
+                if (pendingSnapshotRestore)
+                {
+                    vfLogError("Cannot save the scene: the scene from before Play is still being restored.");
+                    return false;
+                }
                 return saveScene(cmd.filePath);
             });
 

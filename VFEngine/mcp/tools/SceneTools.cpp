@@ -1,6 +1,7 @@
 #include "CoreTools.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "ContentHelpers.hpp"
+#include "EnvironmentToolSupport.hpp"
 #include "PathSandbox.hpp"
 #include "TerrainToolSupport.hpp"
 
@@ -16,6 +17,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -261,14 +263,16 @@ namespace mcp::tools
             tool.title = "New scene";
             tool.description =
                 "Clear the current scene and start an empty one (default physics/audio/render settings). "
-                "Unsaved changes are lost - call scene_save first if needed. Not allowed in Play mode.";
+                "Unsaved changes are lost - call scene_save first if needed. Not allowed in Play mode or while a "
+                "scene load is in progress.";
             tool.inputSchema = schema::object(nlohmann::json::object());
             tool.destructive = true;
             tool.handler = [](const nlohmann::json&) -> ToolResult
             {
-                if (isPlayMode())
+                // Also while a load or play_stop's restore is queued: that one would replace the new scene.
+                if (const std::optional<std::string> blocked = env::editBlocker("create a new scene"))
                 {
-                    return ToolResult::error("Cannot create a new scene in Play mode; call play_stop first");
+                    return ToolResult::error(*blocked);
                 }
                 if (!events::EventDispatcher::instance().execute(events::scene::NewSceneCommand{}))
                 {
@@ -332,9 +336,9 @@ namespace mcp::tools
             tool.description =
                 "Save the current scene to a .vfScene file. 'path' is absolute or relative to the project's "
                 "working directory; '.vfScene' is appended when there is no extension. Without 'path' the scene "
-                "is saved over the file it was loaded from (error if it was never loaded from a file). Not allowed in Play mode. Saving "
-                "to a new path does not change the scene's current path - pass 'path' again on later saves, "
-                "or scene_load the file to make it current. Terrain data lives in its own .vfTerrain file, so first "
+                "is saved over the file it was last loaded from or saved to (error when it has none). Saving to a new "
+                "path makes that file the current one. Not allowed in Play mode or while a scene load is in progress. "
+                "Terrain data lives in its own .vfTerrain file, so first "
                 "every terrain with unsaved changes is saved (a never-saved one to terrains/<name>.vfTerrain); if any "
                 "terrain fails to save, the scene is NOT written. The navmesh and the volumetric volumes' grids live in "
                 "files of their own too, which navmesh_bake and volumetric_bake write: a warning names a bake that was "
@@ -351,10 +355,11 @@ namespace mcp::tools
                 auto& dispatcher = events::EventDispatcher::instance();
                 const bool saveTerrains = reader.optBool("saveTerrains", true);
 
-                if (isPlayMode())
+                // In Play, and until play_stop's restore has run, this would write the running game state over
+                // the authored scene.
+                if (const std::optional<std::string> blocked = env::editBlocker("save the scene"))
                 {
-                    // Would write the running game state over the authored scene.
-                    return ToolResult::error("Cannot save the scene in Play mode; call play_stop first");
+                    return ToolResult::error(*blocked);
                 }
 
                 std::filesystem::path target;

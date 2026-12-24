@@ -22,6 +22,10 @@ namespace windows
             [this](const events::scene::SceneLoadedNotification& n) {
                 currentSceneName = std::filesystem::path(n.scenePath).stem().string();
             });
+        sceneSavedToken = dispatcher.subscribe<events::scene::SceneSavedNotification>(
+            [this](const events::scene::SceneSavedNotification& n) {
+                currentSceneName = std::filesystem::path(n.scenePath).stem().string();
+            });
         sceneClearedToken = dispatcher.subscribe<events::scene::SceneClearedNotification>(
             [this](const events::scene::SceneClearedNotification&) {
                 currentSceneName.clear();
@@ -52,6 +56,7 @@ namespace windows
     {
         auto& dispatcher = events::EventDispatcher::instance();
         if (sceneLoadedToken.isValid()) dispatcher.unsubscribe(sceneLoadedToken);
+        if (sceneSavedToken.isValid()) dispatcher.unsubscribe(sceneSavedToken);
         if (sceneClearedToken.isValid()) dispatcher.unsubscribe(sceneClearedToken);
         if (settingsChangedToken.isValid()) dispatcher.unsubscribe(settingsChangedToken);
         if (displaySettingsToken.isValid()) dispatcher.unsubscribe(displaySettingsToken);

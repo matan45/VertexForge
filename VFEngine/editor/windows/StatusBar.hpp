@@ -41,6 +41,7 @@ namespace windows
         const editor::EditorMcpHost* mcpHost = nullptr;
 
         events::SubscriptionToken sceneLoadedToken;
+        events::SubscriptionToken sceneSavedToken;
         events::SubscriptionToken sceneClearedToken;
         events::SubscriptionToken settingsChangedToken;
         events::SubscriptionToken displaySettingsToken;

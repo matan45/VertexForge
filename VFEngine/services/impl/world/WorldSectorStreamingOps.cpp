@@ -485,105 +485,8 @@ namespace services
             if (sector.state == world::SectorState::Loading &&
                 !entityLoader.hasPendingLoadsForSector(gridIndex, sector.coord))
             {
-                sector.state = world::SectorState::Loaded;
+                finishSectorLoad(gridIndex, sector);
                 anySectorBecameLoaded = true;
-
-                // Register sector lights for streaming
-                {
-                    auto& registry = scene::EntityRegistry::getRegistry();
-                    std::vector<uint32_t> lightEntityIds;
-                    for (uint64_t uuid : sector.entityUUIDs)
-                    {
-                        auto ent = scene::EntityRegistry::findByUUID(uuid);
-                        if (ent != entt::null)
-                        {
-                            if (registry.any_of<components::PointLightComponent,
-                                                components::SpotLightComponent>(ent))
-                            {
-                                lightEntityIds.push_back(static_cast<uint32_t>(ent));
-                            }
-                        }
-                    }
-                    if (!lightEntityIds.empty())
-                    {
-                        events::render::lightstreaming::RegisterSectorLightsCommand cmd;
-                        cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                        cmd.lightEntityIds = std::move(lightEntityIds);
-                        ::events::EventDispatcher::instance().execute(cmd);
-                    }
-                }
-
-                // Register sector mesh objects for GPU streaming (including sub-entities)
-                {
-                    auto& registry = scene::EntityRegistry::getRegistry();
-                    std::vector<std::pair<uint64_t, entt::entity>> meshEntities;
-
-                    auto collectMeshEntities = [&](auto&& self, entt::entity ent) -> void
-                    {
-                        if (ent == entt::null || !registry.valid(ent)) return;
-
-                        // VK-1579: only entity-backed meshes register for per-entity GPU object
-                        // streaming (one non-instanced GPUObjectData per submesh). Foliage is
-                        // packed FoliageInstance data on TerrainTile — entity-free by design — and
-                        // renders via the instanced collector (FramePreparationSystem::collectFoliage),
-                        // riding terrain-tile streaming. It must NEVER be materialized as entities
-                        // here, or it would emit one non-instanced object per plant and exhaust
-                        // MAX_GPU_OBJECTS (the exact catastrophe the packed store avoids).
-                        if (registry.any_of<components::MeshComponent>(ent))
-                        {
-                            auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
-                            if (uuidComp)
-                            {
-                                meshEntities.emplace_back(uuidComp->id.getValue(), ent);
-                            }
-                        }
-
-                        auto* childrenComp = registry.try_get<components::ChildrenComponent>(ent);
-                        if (childrenComp)
-                        {
-                            for (auto child : childrenComp->children)
-                            {
-                                self(self, child);
-                            }
-                        }
-                    };
-
-                    for (uint64_t uuid : sector.entityUUIDs)
-                    {
-                        auto ent = scene::EntityRegistry::findByUUID(uuid);
-                        if (ent != entt::null)
-                        {
-                            collectMeshEntities(collectMeshEntities, ent);
-                        }
-                    }
-
-                    if (!meshEntities.empty())
-                    {
-                        events::render::objectstreaming::RegisterSectorObjectsCommand cmd;
-                        cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                        cmd.entities = std::move(meshEntities);
-                        ::events::EventDispatcher::instance().execute(cmd);
-                    }
-                }
-
-                // Clear any unconsumed snapshots for this sector's entities
-                for (uint64_t uuid : sector.entityUUIDs)
-                {
-                    physicsSnapshots.erase(uuid);
-                    animationSnapshots.erase(uuid);
-                    vfxSnapshots.erase(uuid);
-                    audioSnapshots.erase(uuid);
-                }
-
-                ::events::world::SectorLoadedNotification notif;
-                notif.gridIndex = gridIndex;
-                notif.coord = sector.coord;
-                notif.entityCount = static_cast<uint32_t>(sector.entityUUIDs.size());
-                ::events::EventDispatcher::instance().publish(notif);
-
-                // VK-1590: feed the resolver what is actually in the registry, expanded through
-                // each payload's nested children — not the parse-time root list.
-                referenceResolver.onSectorLoaded(expandLiveUUIDs(sector.entityUUIDs));
             }
         });
         }
@@ -606,6 +509,124 @@ namespace services
         // VK-1846: after the Loading -> Loaded transitions, so an entity that waited for a sector
         // joins it in the same frame, before an edit-mode streamer could unload it again.
         drainPendingSectorAssignments();
+    }
+
+    void WorldSectorServiceImpl::finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector)
+    {
+        sector.state = world::SectorState::Loaded;
+
+        // Register sector lights for streaming
+        {
+            auto& registry = scene::EntityRegistry::getRegistry();
+            std::vector<uint32_t> lightEntityIds;
+            for (uint64_t uuid : sector.entityUUIDs)
+            {
+                auto ent = scene::EntityRegistry::findByUUID(uuid);
+                if (ent != entt::null)
+                {
+                    if (registry.any_of<components::PointLightComponent,
+                                        components::SpotLightComponent>(ent))
+                    {
+                        lightEntityIds.push_back(static_cast<uint32_t>(ent));
+                    }
+                }
+            }
+            if (!lightEntityIds.empty())
+            {
+                events::render::lightstreaming::RegisterSectorLightsCommand cmd;
+                cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
+                cmd.lightEntityIds = std::move(lightEntityIds);
+                ::events::EventDispatcher::instance().execute(cmd);
+            }
+        }
+
+        // Register sector mesh objects for GPU streaming (including sub-entities)
+        {
+            auto& registry = scene::EntityRegistry::getRegistry();
+            std::vector<std::pair<uint64_t, entt::entity>> meshEntities;
+
+            auto collectMeshEntities = [&](auto&& self, entt::entity ent) -> void
+            {
+                if (ent == entt::null || !registry.valid(ent)) return;
+
+                // VK-1579: only entity-backed meshes register for per-entity GPU object
+                // streaming (one non-instanced GPUObjectData per submesh). Foliage is
+                // packed FoliageInstance data on TerrainTile — entity-free by design — and
+                // renders via the instanced collector (FramePreparationSystem::collectFoliage),
+                // riding terrain-tile streaming. It must NEVER be materialized as entities
+                // here, or it would emit one non-instanced object per plant and exhaust
+                // MAX_GPU_OBJECTS (the exact catastrophe the packed store avoids).
+                if (registry.any_of<components::MeshComponent>(ent))
+                {
+                    auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
+                    if (uuidComp)
+                    {
+                        meshEntities.emplace_back(uuidComp->id.getValue(), ent);
+                    }
+                }
+
+                auto* childrenComp = registry.try_get<components::ChildrenComponent>(ent);
+                if (childrenComp)
+                {
+                    for (auto child : childrenComp->children)
+                    {
+                        self(self, child);
+                    }
+                }
+            };
+
+            for (uint64_t uuid : sector.entityUUIDs)
+            {
+                auto ent = scene::EntityRegistry::findByUUID(uuid);
+                if (ent != entt::null)
+                {
+                    collectMeshEntities(collectMeshEntities, ent);
+                }
+            }
+
+            if (!meshEntities.empty())
+            {
+                events::render::objectstreaming::RegisterSectorObjectsCommand cmd;
+                cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
+                cmd.entities = std::move(meshEntities);
+                ::events::EventDispatcher::instance().execute(cmd);
+            }
+        }
+
+        // Clear any unconsumed snapshots for this sector's entities
+        for (uint64_t uuid : sector.entityUUIDs)
+        {
+            physicsSnapshots.erase(uuid);
+            animationSnapshots.erase(uuid);
+            vfxSnapshots.erase(uuid);
+            audioSnapshots.erase(uuid);
+        }
+
+        ::events::world::SectorLoadedNotification notif;
+        notif.gridIndex = gridIndex;
+        notif.coord = sector.coord;
+        notif.entityCount = static_cast<uint32_t>(sector.entityUUIDs.size());
+        ::events::EventDispatcher::instance().publish(notif);
+
+        // VK-1590: feed the resolver what is actually in the registry, expanded through
+        // each payload's nested children — not the parse-time root list.
+        referenceResolver.onSectorLoaded(expandLiveUUIDs(sector.entityUUIDs));
+    }
+
+    void WorldSectorServiceImpl::activateResidentSector(uint8_t gridIndex, const world::SectorCoord& coord)
+    {
+        auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
+        if (!sector)
+            return;
+
+        // The bookkeeping of an ordinary load (finalizeSectorLoad), without the file.
+        loadedSectorPool.put(world::sectorRegistrationId(gridIndex, coord), /*cost=*/1,
+                             streamingFrame,
+                             sectorPoolPriority(gridIndex, coord, frameStreamingSources),
+                             /*pinned=*/true);
+        beginSectorActivation(gridIndex, *sector);
+        publishDataLayersLoaded(gridIndex, *sector);
+        finishSectorLoad(gridIndex, *sector);
     }
 
     bool WorldSectorServiceImpl::loadSector(uint8_t gridIndex, const world::SectorCoord& coord)
@@ -1754,14 +1775,7 @@ namespace services
         // VK-1596: the merge also reports whether anything resident is NOT in the file - see the
         // dirty assignment at the end of this function.
         const bool unsavedLayers = world::mergeSectorDataLayers(sector->dataLayers, dataLayers);
-        for (const auto& [layerName, bytes] : sector->dataLayers)
-        {
-            ::events::world::SectorDataLayerLoadedNotification notif;
-            notif.gridIndex = gridIndex;
-            notif.coord = coord;
-            notif.layerName = layerName;
-            ::events::EventDispatcher::instance().publish(notif);
-        }
+        publishDataLayersLoaded(gridIndex, *sector);
 
         sector->entityUUIDs.clear();
         std::vector<std::pair<std::string, nlohmann::json>> entityNamesAndJson;
@@ -1787,6 +1801,18 @@ namespace services
         // dirty flag cleared - after which Save World skipped the sector and the layer was never
         // written. Play mode still must never dirty: that would pin the sector against unload.
         sector->dirty = unsavedLayers && !gameplaySession;
+    }
+
+    void WorldSectorServiceImpl::publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector)
+    {
+        for (const auto& [layerName, bytes] : sector.dataLayers)
+        {
+            ::events::world::SectorDataLayerLoadedNotification notif;
+            notif.gridIndex = gridIndex;
+            notif.coord = sector.coord;
+            notif.layerName = layerName;
+            ::events::EventDispatcher::instance().publish(notif);
+        }
     }
 
     void WorldSectorServiceImpl::rescanEntityReferences()

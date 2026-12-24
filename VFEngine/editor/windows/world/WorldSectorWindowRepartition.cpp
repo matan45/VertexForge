@@ -388,9 +388,9 @@ namespace windows
                 {
                     events::scene::SaveSceneCommand saveCmd;
                     saveCmd.filePath = path;
-                    dispatcher.execute(saveCmd);
-                    repartitionStatus = "Scene saved.";
-                    repartitionStatusIsError = false;
+                    const bool saved = dispatcher.execute(saveCmd);
+                    repartitionStatus = saved ? "Scene saved." : "The scene was NOT saved (see the log).";
+                    repartitionStatusIsError = !saved;
                     ImGui::CloseCurrentPopup();
                 }
             }
