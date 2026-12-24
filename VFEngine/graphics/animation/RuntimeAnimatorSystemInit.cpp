@@ -333,6 +333,16 @@ namespace animation
             return dataCache.loadAnimation(path);
         }, retarget);
 
+        // The skeleton may be another one than before (a reimport, another mesh). The targets stay.
+        if (auto* ik = scene::EntityRegistry::getRegistry().try_get<components::IKTargetComponent>(entity))
+        {
+            for (components::IKChainRuntimeState& state : ik->runtimeStates)
+            {
+                state.resolvedBoneIndices.clear();
+                state.resolvedTipIndex = -1;
+            }
+        }
+
         AnimationLayerStack* rawPtr = layerStack.get();
         animators[entity] = std::move(layerStack);
         setupEntityAnimatorComponent(entity, rawPtr, animatorPath);

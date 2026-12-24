@@ -6,6 +6,13 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include <unordered_set>
 
+namespace
+{
+    // What IKChainRuntimeState::resolvedTipIndex holds while the chain has no bones.
+    constexpr int32_t notLookedUp = -1;
+    constexpr int32_t boneMissing = -2; // said once; looked up again when the chain or the animator is set up anew
+}
+
 namespace animation
 {
     void IKPostProcessor::applyIK(
@@ -32,7 +39,7 @@ namespace animation
         {
             auto& state = runtimeStates[i];
 
-            if (state.resolvedTipIndex < 0)
+            if (state.resolvedTipIndex == notLookedUp)
                 initializeChainRuntime(chains[i], skeleton, state);
 
             if (state.isActive && chains[i].enabled && state.currentWeight > 0.0f)
@@ -63,7 +70,7 @@ namespace animation
         components::IKChainRuntimeState& state)
     {
         state.resolvedBoneIndices.clear();
-        state.resolvedTipIndex = -1;
+        state.resolvedTipIndex = boneMissing;
 
         for (const auto& boneName : config.chainBoneNames)
         {
@@ -78,19 +85,18 @@ namespace animation
             state.resolvedBoneIndices.push_back(idx);
         }
 
-        state.resolvedTipIndex = skeleton.getBoneIndex(config.tipBoneName);
-        if (state.resolvedTipIndex < 0)
+        const int32_t tipIndex = skeleton.getBoneIndex(config.tipBoneName);
+        if (tipIndex < 0)
         {
             vfLogWarning("[IKPostProcessor] Tip bone '{}' not found in skeleton for chain '{}'",
                           config.tipBoneName, config.chainName);
+            state.resolvedBoneIndices.clear();
+            return;
         }
 
-        if (!state.resolvedBoneIndices.empty() &&
-            state.resolvedBoneIndices.back() != state.resolvedTipIndex &&
-            state.resolvedTipIndex >= 0)
-        {
-            state.resolvedBoneIndices.push_back(state.resolvedTipIndex);
-        }
+        state.resolvedTipIndex = tipIndex;
+        if (!state.resolvedBoneIndices.empty() && state.resolvedBoneIndices.back() != tipIndex)
+            state.resolvedBoneIndices.push_back(tipIndex);
     }
 
     void IKPostProcessor::solveChain(

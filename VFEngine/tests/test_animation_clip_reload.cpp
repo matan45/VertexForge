@@ -325,6 +325,32 @@ TEST_SUITE("AnimationClipReload")
         CHECK(hero.drawnX() == doctest::Approx(1.0f));
     }
 
+    TEST_CASE("a mesh reload looks the bones of an IK chain up again")
+    {
+        PlayingEntity hero("VertexForge_IkBonesAfterReload");
+        auto& system = PlayingEntity::system();
+        auto& ik = scene::EntityRegistry::getRegistry().emplace<components::IKTargetComponent>(hero.entity);
+        ik.chains.resize(1);
+        ik.chains[0].tipBoneName = "Root";
+        ik.chains[0].chainBoneNames = {"Root"};
+        ik.runtimeStates.resize(1);
+        ik.runtimeStates[0].resolvedTipIndex = 7; // where the bone was in the old skeleton
+        ik.runtimeStates[0].resolvedBoneIndices = {6, 7};
+        ik.runtimeStates[0].targetPosition = {1.0f, 2.0f, 3.0f};
+        ik.runtimeStates[0].isActive = true;
+
+        system.requestMeshReload(hero.mesh);
+        system.syncWithRegistry();
+        system.updateAll(0.1f);
+
+        const auto& state =
+            scene::EntityRegistry::getRegistry().get<components::IKTargetComponent>(hero.entity).runtimeStates.at(0);
+        CHECK(state.resolvedTipIndex == 0);
+        CHECK(state.resolvedBoneIndices == std::vector<int32_t>{0});
+        CHECK(state.isActive); // its target stays
+        CHECK(state.targetPosition.y == doctest::Approx(2.0f));
+    }
+
     TEST_CASE("VK-1870: a mesh or clip nothing has loaded rebuilds no animator")
     {
         PlayingEntity hero("VertexForge_VK1870_Unused");
