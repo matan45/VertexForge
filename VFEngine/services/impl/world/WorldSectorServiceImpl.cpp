@@ -1602,11 +1602,21 @@ namespace services
                     clearStreamingResidency();
                     entityLoader.clear();
                     worldDefinition = savedWorldDefinition;
+                    // The rebuild below drops the session overrides with the runtimes. Keep those of the
+                    // edited world, not those of a world that a script opened.
+                    std::vector<std::optional<world::SectorStreamingConfig>> keptOverrides;
+                    if (currentWorldPath == savedWorldPath)
+                    {
+                        for (const auto& grid : grids)
+                            keptOverrides.push_back(grid->streamingConfigOverride);
+                    }
                     currentWorldPath = savedWorldPath;
                     // VK-1599: rebuilds every runtime against the restored definition, and clears
                     // the managers on the way - the single clear+setConfig this replaces only ever
                     // covered one grid.
                     rebuildGridRuntimes();
+                    for (size_t i = 0; i < std::min(grids.size(), keptOverrides.size()); ++i)
+                        grids[i]->streamingConfigOverride = keptOverrides[i];
 
                     for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
                     {
