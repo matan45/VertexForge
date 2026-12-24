@@ -139,6 +139,7 @@ namespace controllers
         // VK-1481: tear down the shared bindless table AFTER all pipelines that reference it.
         if (bindlessTextures) { bindlessTextures->cleanup(); bindlessTextures.reset(); }
         if (gpuBufferManager) { gpuBufferManager->cleanup(); gpuBufferManager.reset(); }
+        staleDrawSlots.clear();
     }
 
     void VFXSceneRenderer::setSceneColliders(const std::vector<render::vfx::GPUCollider>& colliders)

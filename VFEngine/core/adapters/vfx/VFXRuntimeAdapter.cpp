@@ -10,6 +10,7 @@
 #include "../../services/events/project/ResourceEvents.hpp"
 #include "../../services/events/terrain/TerrainEvents.hpp"
 #include "../../services/events/terrain/BrushEvents.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include "print/Log.hpp"
@@ -650,6 +651,15 @@ namespace core
                 [this](const events::resource::AssetSavedNotification& n) {
                     std::lock_guard<std::mutex> lock(configInvalidationMutex);
                     pendingConfigInvalidations.push_back(n.filePath);
+                }));
+
+        // VK-1898: published in the AssetLifecycle stage, with the render thread idle, so the mesh is
+        // replaced at once. The effect's config holds only the mesh's path, so it stays cached.
+        terrainSubscriptions.push_back(
+            dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+                [this](const events::lifecycle::AssetReloadedNotification& n) {
+                    if (renderer && n.type == resource::AssetType::Mesh)
+                        renderer->reloadMesh(n.path);
                 }));
     }
 

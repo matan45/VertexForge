@@ -20,6 +20,7 @@
 #include "vfx/VFXChannelMath.hpp"
 #include "vfx/VFXSortOrder.hpp"
 #include "vfx/VFXParameterRegistry.hpp" // VK-1657: blendMode / sortOrder override ranges
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <array>
@@ -671,6 +672,43 @@ namespace controllers
     void VFXSceneRenderer::invalidateConfigCache(const std::string& path)
     {
         configCache.erase(path);
+    }
+
+    void VFXSceneRenderer::reloadMesh(const std::string& assetPath)
+    {
+        if (!gpuMeshPipeline || !gpuMeshCache || !gpuBufferManager)
+        {
+            return;
+        }
+
+        // The cache keys on the path as the effect wrote it, so one asset may be cached under several ids.
+        for (const std::string& meshId : gpuMeshCache->getLoadedMeshIds())
+        {
+            if (asset::isSameAsset(meshId, assetPath))
+            {
+                gpuMeshPipeline->detachMesh(meshId);
+                gpuMeshCache->unloadMesh(meshId); // waits for the GPU
+            }
+        }
+
+        for (const auto& [id, instance] : instances)
+        {
+            if (!instance.gpuDriven || instance.pipelineRenderMode != render::vfx::VFXRenderMode::MeshParticle ||
+                !asset::isSameAsset(instance.config.meshPath, assetPath))
+            {
+                continue;
+            }
+
+            const uint32_t slot = instance.gpuEmitterIndex;
+            gpuMeshPipeline->setEmitterMesh(slot, instance.config.meshPath);
+            // updateGPU writes this count every tick, but a paused Play has no tick and still dispatches the
+            // simulation. Same condition as updateGPU: another renderMode override draws the quad's count.
+            if (instance.config.renderMode == render::vfx::VFXRenderMode::MeshParticle)
+            {
+                gpuBufferManager->updateEmitterDrawIndexCount(slot, gpuMeshPipeline->getEmitterMeshIndexCount(slot));
+            }
+            staleDrawSlots.insert(slot);
+        }
     }
 
     uint32_t VFXSceneRenderer::pickInstanceSeed(uint32_t explicitSeed)

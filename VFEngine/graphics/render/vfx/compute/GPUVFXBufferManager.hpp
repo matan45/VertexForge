@@ -152,6 +152,8 @@ namespace render::vfx
         uint32_t getLastRawEventCount() const { return lastRawEventCount; }
 
         void updateEmitterConfig(uint32_t emitterIndex, const GPUEmitterConfig& config);
+        // VK-1898: only the index count of the draw; the rest of the config is written by the next simulation tick.
+        void updateEmitterDrawIndexCount(uint32_t emitterIndex, uint32_t indexCount);
         void updateEmitterState(uint32_t emitterIndex, const GPUEmitterState& state);
         void updateEmitterLUT(uint32_t emitterIndex, const std::vector<glm::vec4>& lutData);
 

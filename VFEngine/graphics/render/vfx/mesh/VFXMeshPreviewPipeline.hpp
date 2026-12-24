@@ -125,6 +125,7 @@ namespace render::vfx
         // restoring the single-.vfImage path. Loads the material's maps into the set-0 material samplers.
         void setMaterial(const ResolvedVFXMeshMaterial& resolved);
         void setMesh(const std::string& meshPath);
+        const std::string& getMeshPath() const { return currentMeshPath; }
         void setRenderingConfig(float alphaClipThreshold, ::vfx::VFXBlendMode blendMode,
                                 const glm::vec3& glowColor = glm::vec3(1.0f),
                                 float emissiveIntensity = 1.0f,

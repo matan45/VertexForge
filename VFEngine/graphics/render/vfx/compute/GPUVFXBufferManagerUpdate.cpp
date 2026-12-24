@@ -18,6 +18,18 @@ namespace render::vfx
         configs[emitterIndex] = config;
     }
 
+    void GPUVFXBufferManager::updateEmitterDrawIndexCount(uint32_t emitterIndex, uint32_t indexCount)
+    {
+        if (!initialized || emitterIndex >= maxEmitters || !configMapped)
+        {
+            if (initialized && emitterIndex >= maxEmitters)
+                vfLogWarning("GPUVFXBufferManager::updateEmitterDrawIndexCount: invalid emitterIndex {}", emitterIndex);
+            return;
+        }
+
+        static_cast<GPUEmitterConfig*>(configMapped)[emitterIndex].drawIndexCount = indexCount;
+    }
+
     void GPUVFXBufferManager::updateEmitterState(uint32_t emitterIndex, const GPUEmitterState& state)
     {
         if (!initialized || emitterIndex >= maxEmitters || !stateStagingMapped[currentFrameIndex])

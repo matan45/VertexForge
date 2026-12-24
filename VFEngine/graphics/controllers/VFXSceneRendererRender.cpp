@@ -61,10 +61,11 @@ namespace controllers
             }
             for (uint32_t slot : liveDrawSlots)
             {
-                if (keepSlots.find(slot) == keepSlots.end())
+                if (keepSlots.find(slot) == keepSlots.end() || staleDrawSlots.contains(slot))
                     gpuBufferManager->clearDrawCommand(cmd, slot);
             }
             liveDrawSlots = std::move(keepSlots);
+            staleDrawSlots.clear();
         }
 
         gpuComputePipeline->insertTransferToTransferBarrier(

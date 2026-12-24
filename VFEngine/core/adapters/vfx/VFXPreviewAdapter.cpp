@@ -1,9 +1,34 @@
 #include "VFXPreviewAdapter.hpp"
+#include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
+#include "resource/AssetTypes.hpp"
 
 namespace core
 {
+    VFXPreviewAdapter::VFXPreviewAdapter()
+    {
+        // VK-1898: published in the AssetLifecycle stage, before any preview of this frame is recorded.
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type != resource::AssetType::Mesh) return;
+
+                for (const auto& [instanceId, controller] : controllers)
+                {
+                    if (controller)
+                    {
+                        controller->reloadMesh(notification.path);
+                    }
+                }
+            });
+    }
+
     VFXPreviewAdapter::~VFXPreviewAdapter() noexcept
     {
+        if (assetReloadToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+        }
         controllers.clear();
     }
 

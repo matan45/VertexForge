@@ -14,6 +14,7 @@
 #include "../../render/mesh/MeshGPUCache.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "vfx/VFXModifierConfigLoader.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
@@ -249,6 +250,49 @@ namespace controllers
         cleanupOffscreenResources();
 
         initialized = false;
+    }
+
+    void VFXPreviewController::reloadMesh(const std::string& assetPath)
+    {
+        if (!initialized || !previewMeshCache)
+        {
+            return;
+        }
+
+        std::vector<std::pair<render::vfx::VFXMeshPreviewPipeline*, std::string>> users;
+        const auto addUser = [&users, &assetPath](render::vfx::VFXMeshPreviewPipeline* mesh)
+        {
+            if (mesh && asset::isSameAsset(mesh->getMeshPath(), assetPath))
+            {
+                users.emplace_back(mesh, mesh->getMeshPath());
+            }
+        };
+        addUser(meshPipeline.get());
+        for (const auto& bundle : bundles)
+        {
+            addUser(bundle.mesh.get());
+        }
+        for (const auto& [stepIndex, bundle] : parkedBundles) // a seek brings these back without setMesh
+        {
+            addUser(bundle.mesh.get());
+        }
+
+        // All of them let go first: they share one cache entry, and setMesh ignores the path it already has.
+        for (const auto& [mesh, path] : users)
+        {
+            mesh->setMesh("");
+        }
+        for (const std::string& meshId : previewMeshCache->getLoadedMeshIds())
+        {
+            if (asset::isSameAsset(meshId, assetPath))
+            {
+                previewMeshCache->unloadMesh(meshId);
+            }
+        }
+        for (const auto& [mesh, path] : users)
+        {
+            mesh->setMesh(path);
+        }
     }
 
     void VFXPreviewController::setParams(const VFXPreviewParams& params)

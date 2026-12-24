@@ -213,6 +213,9 @@ namespace controllers
         // emitter keeps its (persistent, per-emitter) command on frames it skips dispatch,
         // while slots that transitioned to hidden (culled/inactive) are zeroed.
         std::unordered_set<uint32_t> liveDrawSlots;
+        // VK-1898: slots whose mesh was reloaded. Their old draw command still counts the old mesh's indices, so the
+        // next recordComputeCommands clears it even when the emitter is throttled and does not write a new one.
+        std::unordered_set<uint32_t> staleDrawSlots;
 
         // VK-1453 (Phase 4) — parsed-config cache (skip re-reading .vfVFX on repeat
         // spawns) + dormant fire-and-forget instance pool for cheap reuse.
@@ -396,6 +399,10 @@ namespace controllers
 
         // Drop a cached parsed config so the next spawn of `path` re-reads it from disk.
         void invalidateConfigCache(const std::string& path);
+
+        // VK-1898: a reimport rewrote this mesh; every mesh emitter that draws it takes the new file.
+        // Main thread, with the render thread idle.
+        void reloadMesh(const std::string& assetPath);
 
         struct VFXProxyLight
         {

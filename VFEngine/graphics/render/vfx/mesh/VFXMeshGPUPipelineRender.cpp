@@ -154,10 +154,12 @@ namespace render::vfx
             return;
         }
 
+        // VK-1898: a mesh that cannot be loaded draws nothing; the slot must not keep its previous mesh.
         std::string meshId = meshCache.loadMesh(meshPath);
         if (meshId.empty())
         {
             vfLogWarning("VFXMeshGPUPipeline: Failed to load mesh: {}", meshPath);
+            emitterMeshes.erase(emitterIndex);
             return;
         }
 
@@ -165,6 +167,7 @@ namespace render::vfx
         if (!meshData || meshData->subMeshes.empty())
         {
             vfLogWarning("VFXMeshGPUPipeline: No submeshes in mesh: {}", meshPath);
+            emitterMeshes.erase(emitterIndex);
             return;
         }
 
@@ -172,6 +175,7 @@ namespace render::vfx
         if (!lod0.isValid())
         {
             vfLogWarning("VFXMeshGPUPipeline: Invalid LOD 0 for mesh: {}", meshPath);
+            emitterMeshes.erase(emitterIndex);
             return;
         }
 
@@ -354,6 +358,11 @@ namespace render::vfx
             emitterConfigs.erase(configIt);
         }
         emitterMeshes.erase(emitterIndex);
+    }
+
+    void VFXMeshGPUPipeline::detachMesh(const std::string& meshId)
+    {
+        std::erase_if(emitterMeshes, [&meshId](const auto& entry) { return entry.second.meshId == meshId; });
     }
 
     uint32_t VFXMeshGPUPipeline::getEmitterMeshIndexCount(uint32_t emitterIndex) const

@@ -149,6 +149,8 @@ namespace render::vfx
         void setEmitterRenderingConfig(uint32_t emitterIndex, float alphaClipThreshold, ::vfx::VFXBlendMode blendMode,
                                        const glm::vec3& glowColor = glm::vec3(1.0f), int32_t sortOrder = 0);
         void removeEmitter(uint32_t emitterIndex);
+        // VK-1898: forget the buffers of a mesh the cache is about to destroy, for every emitter that draws it.
+        void detachMesh(const std::string& meshId);
 
         // VK-1481: inject the shared bindless texture table. Must be set BEFORE init() (createPipeline
         // appends its descriptor set layout at set 4).

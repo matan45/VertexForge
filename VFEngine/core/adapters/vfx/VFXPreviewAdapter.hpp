@@ -2,6 +2,7 @@
 
 #include "providers/vfx/IVFXPreviewProvider.hpp"
 #include "../../graphics/controllers/preview/VFXPreviewController.hpp"
+#include "../../services/events/EventTypes.hpp"
 #include <memory>
 #include <unordered_map>
 
@@ -12,9 +13,10 @@ namespace core
     private:
         std::unordered_map<services::PreviewInstanceId, std::unique_ptr<::controllers::VFXPreviewController>>
             controllers;
+        events::SubscriptionToken assetReloadToken;
 
     public:
-        explicit VFXPreviewAdapter() = default;
+        explicit VFXPreviewAdapter();
         ~VFXPreviewAdapter() noexcept override;
 
         void initVFXPreview(services::PreviewInstanceId instanceId) override;
