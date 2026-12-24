@@ -63,6 +63,7 @@ namespace services
         dispatcher.registerQueryHandler<events::undoredo::GetUndoHistoryStatsQuery>(
             [this](const events::undoredo::GetUndoHistoryStatsQuery&)
             {
+                addWorkerEntries();
                 return getHistoryStats();
             });
 
@@ -89,23 +90,52 @@ namespace services
             return;
         }
 
+        if (!isMainThread())
+        {
+            std::lock_guard lock(workerMutex);
+            if (const auto batch = workerBatches.find(std::this_thread::get_id()); batch != workerBatches.end())
+                batch->second->addCommand(std::move(command));
+            else
+                workerEntries.push_back(std::move(command));
+            return;
+        }
+
         if (inBatchMode && currentBatch)
         {
             currentBatch->addCommand(std::move(command));
             return;
         }
 
+        addWorkerEntries();
+        addEntry(std::move(command));
+    }
+
+    void UndoRedoServiceImpl::addEntry(std::unique_ptr<IUndoableCommand> entry)
+    {
         clearStackBytes(redoStack);
 
-        currentBytes += command->getMemoryFootprint();
-        undoStack.push_back(std::move(command));
+        currentBytes += entry->getMemoryFootprint();
+        undoStack.push_back(std::move(entry));
 
         trimUndoStack();
+    }
 
+    void UndoRedoServiceImpl::addWorkerEntries()
+    {
+        std::vector<std::unique_ptr<IUndoableCommand>> entries;
+        {
+            std::lock_guard lock(workerMutex);
+            entries.swap(workerEntries);
+        }
+        for (auto& entry : entries)
+        {
+            addEntry(std::move(entry));
+        }
     }
 
     bool UndoRedoServiceImpl::undo()
     {
+        addWorkerEntries();
         if (!canUndo())
         {
             return false;
@@ -138,6 +168,7 @@ namespace services
 
     bool UndoRedoServiceImpl::redo()
     {
+        addWorkerEntries();
         if (!canRedo())
         {
             return false;
@@ -177,6 +208,9 @@ namespace services
         currentBatch.reset();
         batchDescription.clear();
         inBatchMode = false;
+
+        std::lock_guard lock(workerMutex);
+        workerEntries.clear();
     }
 
     bool UndoRedoServiceImpl::canUndo() const
@@ -271,6 +305,8 @@ namespace services
 
     void UndoRedoServiceImpl::setHistoryLimits(size_t maxDepth, size_t maxBytes)
     {
+        addWorkerEntries();
+
         maxHistoryDepth = maxDepth;
         maxHistoryBytes = maxBytes;
 
@@ -312,6 +348,17 @@ namespace services
 
     void UndoRedoServiceImpl::beginBatch(const std::string& description)
     {
+        if (!isMainThread())
+        {
+            std::lock_guard lock(workerMutex);
+            auto& batch = workerBatches[std::this_thread::get_id()];
+            if (batch)
+                vfLogWarning("Already in batch mode, ignoring beginBatch call");
+            else
+                batch = std::make_unique<BatchUndoCommand>(description);
+            return;
+        }
+
         if (inBatchMode)
         {
             vfLogWarning("Already in batch mode, ignoring beginBatch call");
@@ -325,6 +372,19 @@ namespace services
 
     void UndoRedoServiceImpl::endBatch()
     {
+        if (!isMainThread())
+        {
+            std::lock_guard lock(workerMutex);
+            auto batch = workerBatches.extract(std::this_thread::get_id());
+            if (batch.empty())
+                vfLogWarning("Not in batch mode, ignoring endBatch call");
+            else if (batch.mapped()->hasCommands())
+                workerEntries.push_back(std::move(batch.mapped()));
+            else
+                vfLogInfo("Batch operation had no commands: {}", batch.mapped()->getDescription());
+            return;
+        }
+
         if (!inBatchMode)
         {
             vfLogWarning("Not in batch mode, ignoring endBatch call");
@@ -335,10 +395,8 @@ namespace services
 
         if (currentBatch && currentBatch->hasCommands())
         {
-            clearStackBytes(redoStack);
-            currentBytes += currentBatch->getMemoryFootprint();
-            undoStack.push_back(std::move(currentBatch));
-            trimUndoStack();
+            addWorkerEntries();
+            addEntry(std::move(currentBatch));
         }
         else
         {
