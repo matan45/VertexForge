@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include <imgui_internal.h>
 #include "ImGuizmo.h"
+#include "asset/AssetPathMatch.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include "events/physics/PhysicsEvents.hpp"
@@ -23,6 +24,7 @@
 #include <filesystem>
 #include <map>
 #include <cstring>
+#include <utility>
 
 namespace windows
 {
@@ -43,10 +45,20 @@ namespace windows
     {
         std::filesystem::path path(meshFilePath);
         windowTitle = "Mesh Preview: " + path.filename().string();
+
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Mesh && asset::isSameAsset(notification.path, meshPath))
+                    reloadRequested = true;
+            });
     }
 
     MeshPreviewWindow::~MeshPreviewWindow()
     {
+        if (assetReloadToken.isValid())
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+
         cancelConvexRegen.store(true);
         if (convexRegenFuture.valid())
             convexRegenFuture.wait();
@@ -78,6 +90,14 @@ namespace windows
         {
             initRenderer();
             needsInit = false;
+        }
+
+        // VK-1898: a load still running may have read the old file, so it ends first.
+        if (reloadRequested && !loadingProgress.isLoading())
+        {
+            selectedSubMesh = -1; // the new mesh may have fewer submeshes and LODs
+            selectedLOD = -1;
+            startMeshLoad();
         }
 
         updateAsyncLoading();
@@ -143,6 +163,13 @@ namespace windows
         initCmd.instanceId = services::PreviewInstanceId(this);
         events::EventDispatcher::instance().execute(initCmd);
 
+        startMeshLoad();
+    }
+
+    void MeshPreviewWindow::startMeshLoad()
+    {
+        reloadRequested = false;
+
         services::events::preview::LoadPreviewMeshAsyncCommand loadCmd;
         loadCmd.instanceId = services::PreviewInstanceId(this);
         loadCmd.meshPath = meshPath;
@@ -189,7 +216,13 @@ namespace windows
         lodQuery.instanceId = services::PreviewInstanceId(this);
         lodLevels = events::EventDispatcher::instance().query(lodQuery);
 
+        // VK-1898: an import writes no sockets, so after a reload this window may hold a static mesh's only copy
+        // (saved or not). They stay, and can be saved into the new file, unless that file has its own.
+        const bool wasStatic = !hasSkeleton;
+        std::vector<animator::SocketDefinition> previousSockets = std::exchange(sockets, {});
         loadSkeletonData();
+        if (wasStatic && !hasSkeleton && sockets.empty())
+            sockets = std::move(previousSockets);
     }
 
     void MeshPreviewWindow::loadSkeletonData()

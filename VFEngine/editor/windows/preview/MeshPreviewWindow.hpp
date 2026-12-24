@@ -7,6 +7,7 @@
 #include "animator/SocketTypes.hpp"
 #include "resource/Types.hpp"
 #include "config/Config.hpp"
+#include "events/EventTypes.hpp"
 #include "ConvexDecompositionRegenerator.hpp"
 #include <math/Frustum.hpp>
 #include <glm/glm.hpp>
@@ -56,6 +57,10 @@ namespace windows
 
         services::MeshLoadingProgress loadingProgress;
 
+        // VK-1898: a reimport rewrote this mesh; the next draw loads it again.
+        events::SubscriptionToken assetReloadToken;
+        bool reloadRequested = false;
+
         bool hasSkeleton = false;
         std::vector<std::string> boneNames;
         std::vector<animator::SocketDefinition> sockets;
@@ -95,6 +100,7 @@ namespace windows
 
     private:
         void initRenderer();
+        void startMeshLoad();
         void updateAsyncLoading();
         void drawViewport(float width, float height);
         void drawSubMeshPanel();
