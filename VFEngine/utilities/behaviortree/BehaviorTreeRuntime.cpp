@@ -5,6 +5,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace behaviortree
@@ -29,6 +30,19 @@ namespace behaviortree
         }
     }
 
+    void CooldownTimers::advance(float dt)
+    {
+        for (auto it = remaining.begin(); it != remaining.end();)
+        {
+            it->second -= dt;
+            it = it->second > 0.0f ? std::next(it) : remaining.erase(it);
+        }
+        for (auto& [id, timers] : nested)
+        {
+            timers->advance(dt);
+        }
+    }
+
     void BehaviorTreeRuntime::init(std::shared_ptr<const BehaviorTreeData> data, services::EntityHandle entity)
     {
         treeData = std::move(data);
@@ -41,6 +55,7 @@ namespace behaviortree
         nodeStates.clear();
         serviceStates.clear();
         conditionCache.clear();
+        cooldowns = std::make_shared<CooldownTimers>();
 
         // VK-1457: per-tree state is rebuilt on (re-)init; dynamic-subtree wiring (resolver/injections/
         // nesting context/debugRecording) is configuration set separately and must survive a hot-reload.
@@ -60,6 +75,12 @@ namespace behaviortree
         {
             ++recordTickIndex;
             activeDynamicSubtreePath.clear(); // re-derived this tick if a DynamicSubTree runs
+        }
+
+        // VK-1894: once per frame, whether or not the Cooldown nodes are reached. The root counts for the nested trees.
+        if (nestingDepth == 0)
+        {
+            cooldowns->advance(deltaTime);
         }
 
         // Mark all services unvisited; tickService re-marks the ones reached this frame.
@@ -87,6 +108,7 @@ namespace behaviortree
         nodeStates.clear();
         serviceStates.clear();
         conditionCache.clear();
+        cooldowns = std::make_shared<CooldownTimers>();
         // VK-1457: drop nested dynamic subtrees (they reference tree data being reset).
         nestedRuntimes.clear();
         loggedDynamicErrors.clear();
@@ -483,18 +505,21 @@ namespace behaviortree
                 cooldownTime = std::get<float>(it->second);
             }
 
-            if (state.elapsedTime > 0.0f)
+            // VK-1894: the timer outlives this node's state; elapsedTime only shows it in the debug snapshot.
+            const auto timer = cooldowns->remaining.find(node.id);
+            state.elapsedTime = timer != cooldowns->remaining.end() ? timer->second : 0.0f;
+            if (timer != cooldowns->remaining.end())
             {
-                state.elapsedTime -= dt;
-                if (state.elapsedTime > 0.0f)
-                {
-                    return BTNodeStatus::Failure;
-                }
+                return BTNodeStatus::Failure;
             }
 
             BTNodeStatus childStatus = tickNode(children[0]->id, dt, executor);
             if (childStatus != BTNodeStatus::Running)
             {
+                if (cooldownTime > 0.0f)
+                {
+                    cooldowns->remaining[node.id] = cooldownTime;
+                }
                 state.elapsedTime = cooldownTime;
                 markRestart(children[0]->id); // VK-1894: after the cooldown the child runs again
             }
@@ -940,6 +965,15 @@ namespace behaviortree
             std::vector<std::string> childAncestors = ancestorPaths;
             childAncestors.push_back(norm);
             nested.runtime->setNestingContext(nestingDepth + 1, std::move(childAncestors));
+
+            // VK-1894: the cooldowns of this tree's earlier runs go on. Another (or a reloaded) tree starts without.
+            std::shared_ptr<CooldownTimers>& timers = cooldowns->nested[node.id];
+            if (!timers || timers->data != data)
+            {
+                timers = std::make_shared<CooldownTimers>();
+                timers->data = data;
+            }
+            nested.runtime->cooldowns = timers;
 
             it = nestedRuntimes.emplace(node.id, std::move(nested)).first;
             loggedDynamicErrors.erase(node.id); // a fresh successful build clears any prior error latch

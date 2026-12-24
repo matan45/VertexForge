@@ -36,6 +36,17 @@ namespace behaviortree
         PlayAnimationRun playAnimation;
     };
 
+    // The running Cooldown timers of a tree (VK-1894). Kept apart from nodeStates, which a finished Sequence,
+    // Selector or Repeater erases, and from the nested runtimes, which are dropped when their tree finishes.
+    struct CooldownTimers
+    {
+        std::shared_ptr<const BehaviorTreeData> data;                         // nested only: the tree the ids belong to
+        std::unordered_map<uint32_t, float> remaining;                        // Cooldown node id -> seconds left (> 0)
+        std::unordered_map<uint32_t, std::shared_ptr<CooldownTimers>> nested; // by DynamicSubTree node id
+
+        void advance(float dt);
+    };
+
     // Live state for a Service node (VK-1456). Kept SEPARATE from BTNodeRuntime/nodeStates:
     // service lifetime is owned by the end-of-tick "active-set diff", not by abort/reset erases.
     struct ServiceState
@@ -216,6 +227,9 @@ namespace behaviortree
             std::shared_ptr<const BehaviorTreeData> data;
         };
         std::unordered_map<uint32_t, NestedSubtree> nestedRuntimes;
+
+        // VK-1894: never null. A nested runtime shares the entry its parent keeps for it.
+        std::shared_ptr<CooldownTimers> cooldowns = std::make_shared<CooldownTimers>();
 
         TreeResolver treeResolver;
         // Shared down the nesting chain so a live SetDynamicSubtree injection reaches every level.

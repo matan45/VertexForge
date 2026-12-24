@@ -226,7 +226,9 @@ namespace behaviortree::catalog
                 "Re-runs its child until the child fails, then reports Success (Running until then)."));
 
             specs.push_back(makeSpec(BTNodeType::Cooldown, NodeCategory::Decorator, 1, 1,
-                "Runs its child; after the child finishes, this node fails for cooldownTime seconds.",
+                "Runs its child; after the child finishes, this node fails for cooldownTime seconds. The time runs on "
+                "while the tree is in other branches, and does not interrupt them when it is over. An aborted child "
+                "starts no cooldown.",
                 {
                     floatParam("cooldownTime", 1.0f, 0.0f, 60.0f,
                         "Seconds after the child finishes during which this node fails without running it.")
