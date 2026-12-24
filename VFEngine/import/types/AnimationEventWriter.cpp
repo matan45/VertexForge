@@ -53,15 +53,7 @@ namespace types
 
             file.write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
 
-            uint32_t eventCount = static_cast<uint32_t>(events.size());
-            resource::endian::writeLE<uint32_t>(file, eventCount);
-
-            for (const auto& event : events)
-            {
-                writeString(file, event.name);
-                resource::endian::writeLE<float>(file, event.normalizedTime);
-                writeString(file, event.payload);
-            }
+            writeEventBlock(file, events);
 
             if (file.fail())
             {
@@ -72,6 +64,18 @@ namespace types
 
         vfLogDebug("AnimationEventWriter: Saved {} events to {}", events.size(), animPath);
         return true;
+    }
+
+    void AnimationEventWriter::writeEventBlock(std::ofstream& file, const std::vector<animator::AnimationEvent>& events)
+    {
+        resource::endian::writeLE<uint32_t>(file, static_cast<uint32_t>(events.size()));
+
+        for (const auto& event : events)
+        {
+            writeString(file, event.name);
+            resource::endian::writeLE<float>(file, event.normalizedTime);
+            writeString(file, event.payload);
+        }
     }
 
     void AnimationEventWriter::writeString(std::ofstream& file, const std::string& str)

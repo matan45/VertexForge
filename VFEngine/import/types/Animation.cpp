@@ -1,12 +1,15 @@
 #include "print/Log.hpp"
 #include "Animation.hpp"
+#include "AnimationEventWriter.hpp"
 #include "config/Config.hpp"
+#include "resource/AnimationResource.hpp"
 #include "resource/EndianUtils.hpp"
 
 #include <vector>
 #include <fstream>
 #include <filesystem>
 #include <algorithm>
+#include <system_error>
 
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
@@ -30,6 +33,23 @@ namespace
     glm::vec3 convertVector(const aiVector3D& v)
     {
         return glm::vec3(v.x, v.y, v.z);
+    }
+
+    // Events are authored in the editor and live in the .vfAnim, so a reimport keeps those of the clip it replaces.
+    // Their times are fractions of the clip. Call before the file is opened for writing, which empties it.
+    std::vector<animator::AnimationEvent> eventsToKeep(const std::filesystem::path& clipPath)
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(clipPath, ec))
+            return {};
+
+        if (const auto old = resource::AnimationResource::readClipSummary(clipPath.string()); !old.success)
+        {
+            vfLogError("Reimport of '{}': any events in the old file are lost ({})", clipPath.filename().string(),
+                       old.error);
+            return {};
+        }
+        return resource::AnimationResource::loadAnimation(clipPath.string()).events;
     }
 }
 
@@ -180,6 +200,7 @@ namespace types
         std::filesystem::path outputPath = std::filesystem::path(location) /
                                            (std::string(baseName) + "." + FileExtension::animation);
 
+        const std::vector<animator::AnimationEvent> events = eventsToKeep(outputPath);
         std::ofstream outFile(outputPath, std::ios::binary);
         if (!outFile)
         {
@@ -197,8 +218,7 @@ namespace types
         resource::endian::writeLE<float>(outFile, animData.ticksPerSecond);
         writeChannels(outFile, animData.channels);
 
-        // Write empty event section (events added later via AnimationEventWriter)
-        resource::endian::writeLE<uint32_t>(outFile, 0);
+        AnimationEventWriter::writeEventBlock(outFile, events);
 
         // close() flushes; a failed write or flush leaves the stream failed.
         outFile.close();

@@ -6,6 +6,7 @@
 #include <resource/AnimationResource.hpp>
 #include <resource/AssetTypes.hpp>
 #include <resource/MeshStreamHandle.hpp>
+#include <types/AnimationEventWriter.hpp>
 
 #include <cstdint>
 #include <fstream>
@@ -510,6 +511,44 @@ TEST_SUITE("MeshImport")
         // The mesh pass is skipped entirely.
         for (const auto& entry : fs::directory_iterator(dir))
             CHECK(entry.path().extension() != "." + FileExtension::mesh);
+
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+
+    TEST_CASE("a reimported clip keeps the events authored in the editor")
+    {
+        fs::path dir = makeScratchDir("vf_reimport_clip_events");
+        fs::path src = dir / "animated_instances.dae";
+        writeText(src, makeAnimatedInstancesDae());
+
+        const auto first = importAnimationOnly(dir, src);
+        REQUIRE(first.fileResults.size() == 1);
+        const std::string clip = first.fileResults[0].outputPath;
+        CHECK(resource::AnimationResource::loadAnimation(clip).events.empty());
+        REQUIRE(types::AnimationEventWriter::saveEventsToAnimation(
+            clip, {{"Footstep", 0.25f, "left"}, {"Footstep", 0.75f, ""}}));
+
+        CHECK(importAnimationOnly(dir, src).failureCount == 0);
+        {
+            const auto reimported = resource::AnimationResource::loadAnimation(clip);
+            CHECK(reimported.channels.size() == 1);
+            REQUIRE(reimported.events.size() == 2);
+            CHECK(reimported.events[0].name == "Footstep");
+            CHECK(reimported.events[0].normalizedTime == doctest::Approx(0.25f));
+            CHECK(reimported.events[0].payload == "left");
+            CHECK(reimported.events[1].normalizedTime == doctest::Approx(0.75f));
+            CHECK(reimported.events[1].payload.empty());
+        }
+
+        // An old file that cannot be read does not stop the reimport.
+        writeText(clip, "not a clip");
+        CHECK(importAnimationOnly(dir, src).failureCount == 0);
+        {
+            const auto summary = resource::AnimationResource::readClipSummary(clip);
+            CHECK(summary.success);
+            CHECK(summary.eventCount == 0);
+        }
 
         std::error_code ec;
         fs::remove_all(dir, ec);
