@@ -51,6 +51,7 @@ namespace services
     struct PieSnapshotState
     {
         nlohmann::json json;
+        std::string scenePath; // the edited scene's file, "" when it was never saved
     };
 
     namespace
@@ -366,6 +367,10 @@ namespace services
         }
 
         pieSnapshot = std::make_unique<PieSnapshotState>();
+        // VK-1889: asked now, not at Stop: a scene a script loads in Play moves the tracked path to its own
+        // file, and saving the restored scene would then overwrite that file.
+        pieSnapshot->scenePath =
+            events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{});
         pieSnapshot->json = serialization::SceneSerialization::createSnapshot(*sceneGraph);
 
         // createSnapshot returns an empty/null json on failure.
@@ -408,11 +413,8 @@ namespace services
 
         auto& dispatcher = events::EventDispatcher::instance();
 
-        // Resolve the real scene path BEFORE the prologue's SceneClearedNotification
-        // clears the editor's currentScenePath tracking. The scene was loaded from
-        // disk before Play, so this query is already tracking it; finishLoad's
-        // SceneLoadedNotification then re-publishes it so tracking is restored.
-        std::string scenePath = dispatcher.query(events::scene::GetCurrentScenePathQuery{});
+        // A copy: finishLoad publishes, and a handler may drop the snapshot.
+        const std::string scenePath = pieSnapshot->scenePath;
 
         // Same prologue as performDeferredLoad: block render preparation from
         // touching the registry, tear down IBL/terrain, clear the scene + selection,
@@ -449,6 +451,7 @@ namespace services
 
         // Re-use the exact post-load wiring (IBL, terrain, per-mesh notifications,
         // navmesh, Apply* settings, SceneLoadedNotification, clears transitioning).
+        // The notification also points the editor's scene path tracking back at the edited scene.
         finishLoad(scenePath, ok);
 
         pieSnapshot.reset();

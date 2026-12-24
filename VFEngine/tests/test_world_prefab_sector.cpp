@@ -9,6 +9,8 @@
 // VK-1865: a world that opens after Play was announced (the Runtime's order) streams as Play.
 // VK-1866: a root that is alive before its sector loads is mapped to a sector by its live position, and
 // neither loading nor gameplay moves make a sector dirty.
+// VK-1889: a scene that a script loads in Play does not cost the edited world its unsaved entities
+// (test_play_scene_restore.cpp runs the real Play and Stop).
 
 using world_test::WorldServiceFixture;
 using services::EditorMode;
@@ -182,6 +184,60 @@ TEST_SUITE("WorldPrefabSector")
         f.checkOnlyIn(unsaved, dropSector);
         f.checkOnlyIn(stillQueued, dropSector);
         CHECK(f.listings(spawned).empty());
+    }
+
+    TEST_CASE("VK-1889: a world change during Play does not lose the edited world's unsaved entities")
+    {
+        WorldServiceFixture f("VertexForge_VK1889_Play");
+        f.createWorld();
+        const std::string json = f.jsonAt(dropPosition);
+        REQUIRE(f.worldService.saveWorld({}));
+        const std::string other = f.writeOtherWorld();
+        const uint64_t unsaved = f.uuidOf(f.instantiate(json));
+        f.updateFrames(1);
+        const uint64_t stillQueued = f.uuidOf(f.instantiate(json));
+
+        f.setMode(EditorMode::Edit, EditorMode::Play);
+        SUBCASE("a script loads a scene with another world") { f.switchScene(other); }
+        SUBCASE("a script loads the same scene again") { f.switchScene(f.worldPath()); }
+        SUBCASE("a script loads a scene without a world") { f.switchScene(); }
+        SUBCASE("Clear World in the World Sectors window") { f.worldService.clearWorld(); }
+        f.updateFrames(2);
+        f.setMode(EditorMode::Play, EditorMode::Edit);
+        f.switchScene(f.worldPath()); // the snapshot restore
+
+        REQUIRE(f.updateUntil([&] { return f.assigned(unsaved) && f.assigned(stillQueued); }));
+        f.checkOnlyIn(unsaved, dropSector);
+        f.checkOnlyIn(stillQueued, dropSector);
+        REQUIRE(f.worldService.saveWorld({}));
+        std::vector<uint64_t> both{unsaved, stillQueued};
+        std::sort(both.begin(), both.end());
+        CHECK(f.savedUUIDs(dropSector) == both);
+    }
+
+    TEST_CASE("VK-1889: unsaved entities survive a second Play too, and stay with their own world")
+    {
+        WorldServiceFixture f("VertexForge_VK1889_Twice");
+        f.createWorld();
+        const std::string json = f.jsonAt(dropPosition);
+        const std::string other = f.writeOtherWorld();
+        const uint64_t unsaved = f.uuidOf(f.instantiate(json));
+        f.updateFrames(1);
+
+        for (int play = 0; play < 2; ++play) // the second one starts before the queue was drained
+        {
+            f.setMode(EditorMode::Edit, EditorMode::Play);
+            f.switchScene(other);
+            f.setMode(EditorMode::Play, EditorMode::Edit);
+            f.switchScene(f.worldPath());
+        }
+        REQUIRE(f.updateUntil([&] { return f.assigned(unsaved); }));
+        f.checkOnlyIn(unsaved, dropSector);
+
+        // The user opens another scene: this entity means nothing to its world.
+        f.switchScene(other);
+        f.updateFrames(5);
+        CHECK(f.listings(unsaved).empty());
     }
 
     TEST_CASE("VK-1846: a deleted entity leaves its sector's file, an unloaded one does not")

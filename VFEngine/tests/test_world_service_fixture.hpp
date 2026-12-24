@@ -21,6 +21,7 @@
 #include "impl/world/WorldSectorServiceImpl.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/SceneGraphSystem.hpp"
+#include "world/WorldDefinitionSerialization.hpp"
 #include "world/WorldSectorSerialization.hpp"
 
 #include <doctest.h>
@@ -141,6 +142,26 @@ namespace world_test
             world::SectorStreamingConfig streaming;
             streaming.enableGPUObjectStreaming = false;
             REQUIRE(worldService.createWorld("Test", worldPath(), sectors, streaming));
+        }
+
+        // The file of a second, empty world.
+        std::string writeOtherWorld()
+        {
+            world::WorldDefinition other;
+            other.name = "Other";
+            other.primaryGrid().streamingConfig.enableGPUObjectStreaming = false;
+            const std::string path = (project / "Other.vfworld").string();
+            REQUIRE(world::WorldDefinitionSerialization::save(other, path));
+            return path;
+        }
+
+        // What a scene load does to the service: the clear, then the new scene's world, if it has one.
+        // The entities stay alive.
+        void switchScene(const std::string& worldFile = {})
+        {
+            events::EventDispatcher::instance().publish(events::scene::SceneClearedNotification{});
+            if (!worldFile.empty())
+                REQUIRE(worldService.loadWorld(worldFile));
         }
 
         // Frames until `done`: a sector read may run on a JobSystem worker, when an earlier test

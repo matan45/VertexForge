@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <utility>
 
 namespace services
 {
@@ -1437,13 +1438,24 @@ namespace services
                 // a world that opens after this streams as Play, and a Stop with no world open ends it.
                 gameplaySession = (notif.currentMode == services::EditorMode::Play);
 
+                // VK-1889: also before the gate - a script may have loaded a scene without a world, and
+                // Stop must still give the edited world its unsaved entities back.
+                if (gameplaySession)
+                {
+                    // VK-1846: entities still waiting for a sector are queued again after Stop.
+                    stashPendingSectorAssignments();
+                    savedUnsavedSectorEntities = std::exchange(unsavedSectorEntities, {});
+                }
+                else
+                {
+                    unsavedSectorEntities = std::exchange(savedUnsavedSectorEntities, {});
+                    playRestorePending = true; // VK-1846: the snapshot restore reloads the world
+                }
+
                 if (!worldMode) return;
 
                 if (notif.currentMode == services::EditorMode::Play)
                 {
-                    // VK-1846: entities still waiting for a sector are queued again after Stop.
-                    stashPendingSectorAssignments();
-
                     // VK-1594: a bake is an edit-mode authoring action. Entering play mode stops
                     // it rather than letting workers keep chewing through sector files while the
                     // game runs (and while savedWorldDefinition is swapped out underneath).
@@ -1537,7 +1549,6 @@ namespace services
                 }
                 else if (notif.currentMode == services::EditorMode::Edit)
                 {
-                    playRestorePending = true; // VK-1846: the snapshot restore reloads the world
                     physicsSnapshots.clear();
                     animationSnapshots.clear();
                     vfxSnapshots.clear();

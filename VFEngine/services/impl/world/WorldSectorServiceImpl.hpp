@@ -283,7 +283,7 @@ namespace services
         // True in Play and in the Runtime: a gameplay spawn belongs to no file. Set and cleared with
         // or without an open world: the Runtime announces Play before its world opens (VK-1865).
         std::atomic<bool> gameplaySession = false;
-        // Set on Stop, consumed by the loadWorld the snapshot restore ends in.
+        // Set on every Stop, consumed by the loadWorld the snapshot restore ends in.
         bool playRestorePending = false;
         // True while the sector loader announces an entity it is about to destroy (sector unload).
         // Main-thread only; the entity-deleted handler reads it after gameplaySession.
@@ -375,6 +375,9 @@ namespace services
         // Saved state for play/stop transitions
         world::WorldDefinition savedWorldDefinition;
         std::string savedWorldPath;
+        // VK-1889: the edited world's unsavedSectorEntities during Play. The live set starts empty, so
+        // whatever a script's scene load clears is not the user's work.
+        std::unordered_set<uint64_t> savedUnsavedSectorEntities;
 
         struct AsyncHlodLoadResult
         {
