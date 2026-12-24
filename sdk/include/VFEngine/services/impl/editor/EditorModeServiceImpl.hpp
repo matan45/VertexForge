@@ -27,6 +27,7 @@ namespace services
         // restores from it (preserving unsaved edits) instead of reloading from disk.
         bool snapshotCaptured = false;
         ::events::SubscriptionToken sceneLoadedToken;
+        ::events::SubscriptionToken sceneSavedToken;
         ::events::SubscriptionToken sceneClearedToken;
 
         // Phase 4b: names of the entities that were selected when Stop was pressed.

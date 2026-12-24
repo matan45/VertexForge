@@ -277,13 +277,13 @@ namespace services
         // Notifications may come from a frame-task worker; everything else here is main-thread only.
         std::mutex pendingAssignmentsMutex;
         std::vector<PendingSectorAssignment> pendingAssignments;
-        // Assigned since the last Save World. Stop reloads the .vfworld from disk, which knows
-        // nothing about them, so loadWorld queues them again.
+        // Assigned since the last Save World. The world's files know nothing about them, so loadWorld
+        // queues them again, unless Stop brought their sectors back (editedSectors).
         std::unordered_set<uint64_t> unsavedSectorEntities;
         // True in Play and in the Runtime: a gameplay spawn belongs to no file. Set and cleared with
         // or without an open world: the Runtime announces Play before its world opens (VK-1865).
         std::atomic<bool> gameplaySession = false;
-        // Set on Stop, consumed by the loadWorld the snapshot restore ends in.
+        // Set on every Stop, consumed by the loadWorld the snapshot restore ends in.
         bool playRestorePending = false;
         // True while the sector loader announces an entity it is about to destroy (sector unload).
         // Main-thread only; the entity-deleted handler reads it after gameplaySession.
@@ -375,6 +375,15 @@ namespace services
         // Saved state for play/stop transitions
         world::WorldDefinition savedWorldDefinition;
         std::string savedWorldPath;
+        // The edited world's sectors at Play entry, one manager per grid. loadWorld puts them back after
+        // Stop: the files on disk lack every edit that was not saved before Play.
+        std::vector<world::WorldSectorManager> editedSectors;
+        // The edited world's session overrides when Stop cleared the scene, one per grid. loadWorld gives them
+        // back with editedSectors.
+        std::vector<std::optional<world::SectorStreamingConfig>> stoppedOverrides;
+        // VK-1889: the edited world's unsavedSectorEntities during Play. The live set starts empty, so
+        // whatever a script's scene load clears is not the user's work.
+        std::unordered_set<uint64_t> savedUnsavedSectorEntities;
 
         struct AsyncHlodLoadResult
         {
@@ -623,6 +632,16 @@ namespace services
         void finalizeSectorLoad(uint8_t gridIndex, const world::SectorCoord& coord,
                                 std::vector<nlohmann::json>& entityData,
                                 world::SectorDataLayers& dataLayers);
+        void publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector);
+        // The end of every sector load: state Loaded, GPU registration, SectorLoadedNotification.
+        void finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector);
+        // Makes a sector resident without reading its file: its entities are alive already, and it lists them.
+        void activateResidentSector(uint8_t gridIndex, const world::SectorCoord& coord);
+        // Whether loadWorld is opening the world that was edited before Play, with every entity of its
+        // loaded sectors alive again. False when Stop had to reload the scene from disk.
+        [[nodiscard]] bool editedWorldIsBack(const std::string& worldPath) const;
+        // Why the world's files must not be written now, or nullptr.
+        [[nodiscard]] const char* saveRefusal() const;
         void onTransformChanged(uint64_t uuid, const glm::vec3& newPosition);
 
         // VK-1846: see PendingSectorAssignment. Queueing does nothing outside world mode or during

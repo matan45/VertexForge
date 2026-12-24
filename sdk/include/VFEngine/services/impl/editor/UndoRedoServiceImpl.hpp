@@ -3,6 +3,9 @@
 #include "../../events/EventDispatcher.hpp"
 #include <vector>
 #include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
 
 namespace services
 {
@@ -22,6 +25,16 @@ namespace services
         bool inBatchMode = false;
         std::string batchDescription;
         std::unique_ptr<BatchUndoCommand> currentBatch;
+
+        // Everything above belongs to the thread that built the service, the editor's main thread. File operations
+        // push from a job (AsyncFileOperations): what another thread pushes waits in workerEntries, and the main
+        // thread adds it to the history at its next push, batch, undo, redo, limit change or stats query. A batch
+        // opened by another thread holds that thread's commands only, never an edit made meanwhile.
+        const std::thread::id mainThread = std::this_thread::get_id();
+        std::mutex workerMutex;
+        std::unordered_map<std::thread::id, std::unique_ptr<BatchUndoCommand>> workerBatches; // still open
+        std::vector<std::unique_ptr<IUndoableCommand>> workerEntries; // finished, oldest first
+
         ::events::SubscriptionToken sceneClearedToken;
         ::events::SubscriptionToken settingsChangedToken;
 
@@ -48,6 +61,10 @@ namespace services
         UndoHistoryStats getHistoryStats() const override;
 
     private:
+        bool isMainThread() const { return std::this_thread::get_id() == mainThread; }
+        void addEntry(std::unique_ptr<IUndoableCommand> entry);
+        void addWorkerEntries();
+
         void trimUndoStack();
         void trimRedoStack();
 
