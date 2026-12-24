@@ -20,8 +20,9 @@
 #include <vector>
 
 // VK-1867: a reimport rewrites a .vfMesh or .vfAnim under its old path and GUID, and nothing dropped the copies
-// made from the old file. AssetLifecycleServiceImpl now queues what an import wrote (the notification comes from
-// the import thread) and announces it from update(), the main-thread AssetLifecycle stage.
+// made from the old file. AssetLifecycleServiceImpl now queues what an import wrote and announces it from update(),
+// the AssetLifecycle stage, when no frame task runs. The notification comes on the main thread since VK-1892, but
+// the queue does not depend on it: the first test publishes from another thread.
 
 namespace
 {

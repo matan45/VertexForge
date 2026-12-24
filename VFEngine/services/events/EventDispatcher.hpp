@@ -3,10 +3,12 @@
 #include "EventTypes.hpp"
 #include <any>
 #include <atomic>
+#include <bit>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <string_view>
 #include <typeindex>
 #include <unordered_map>
 #include <vector>
@@ -60,6 +62,23 @@ namespace events {
             std::any handler;
         };
         std::unordered_map<std::type_index, std::vector<SubscriberEntry>> notificationSubscribers;
+
+        // For publish(), which hides a subscriber's exception from the publisher. A subscriber may throw every
+        // frame, so only its 1st, 2nd, 4th, 8th... failure is logged. In the header because a plugin that
+        // publishes does not link EventDispatcher.cpp.
+        static void logSubscriberError(std::string_view notification, SubscriptionToken token, const char* message) {
+            static std::mutex failuresMutex;
+            static std::unordered_map<uint64_t, uint64_t> failures;
+
+            uint64_t count = 0;
+            {
+                std::lock_guard lock(failuresMutex);
+                count = ++failures[token.id];
+            }
+            if (std::has_single_bit(count)) {
+                vfLogError("A subscriber of '{}' threw (failure {}): {}", notification, count, message);
+            }
+        }
 
         std::atomic<uint64_t> nextToken{ 1 };
         mutable std::shared_mutex mutex;
@@ -117,7 +136,8 @@ namespace events {
                 const auto& handler = std::any_cast<const HandlerType&>(entry.handler);
                 handler(notification);
             }
-            catch (const std::exception&) {
+            catch (const std::exception& e) {
+                logSubscriberError(notification.getName(), entry.token, e.what());
             }
         }
     }

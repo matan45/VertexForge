@@ -272,8 +272,9 @@ namespace mcp::tools
                     importError = e.what();
                 }
 
-                // Always complete, so the content browser clears its in-flight state and
-                // the asset database registers whatever was written.
+                // Always complete, so the progress window ends, the content browser reloads its
+                // folder and the asset database registers whatever was written. Announced on the
+                // main thread, like the editor's own imports (VK-1892).
                 std::vector<services::ImportResult> completed;
                 for (const controllers::ImportFileResult& fileResult : result.fileResults)
                 {
