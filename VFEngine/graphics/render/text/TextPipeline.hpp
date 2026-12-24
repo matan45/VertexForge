@@ -52,6 +52,7 @@ namespace render::text
         static constexpr uint32_t MAX_FONT_DESCRIPTORS = 32;
 
         std::vector<FontBatch> fontBatches;
+        std::vector<TextCharInstance> preparedInstances;
         uint32_t totalInstanceCount = 0;
 
     public:
@@ -70,6 +71,9 @@ namespace render::text
         void setExternalCameraBuffer(vk::Buffer buffer) { bufferManager.setExternalCameraBuffer(buffer); }
 
         void setTextDrawList(const std::vector<TextRenderData>& textEntities);
+        // VK-1895: copies the prepared list into the instance buffer of the image being rendered. Call it once
+        // per rendered frame, after the wait for that image's previous frame and before recording.
+        void uploadInstances(uint32_t imageIndex);
 
         void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         void recordCommandBufferGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;

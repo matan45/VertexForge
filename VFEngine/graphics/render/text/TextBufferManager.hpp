@@ -34,8 +34,6 @@ namespace render::text
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                              const glm::vec3& cameraPos) const;
 
-        void updateInstanceBuffer(const std::vector<TextCharInstance>& instances);
-
         vk::Buffer getCameraUBO() const { return cameraUBO; }
 
         void setExternalCameraBuffer(vk::Buffer buffer)

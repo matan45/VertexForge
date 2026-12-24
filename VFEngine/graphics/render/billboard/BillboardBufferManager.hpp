@@ -34,7 +34,7 @@ namespace render::billboard
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                              const glm::vec3& cameraPos, float time) const;
 
-        void updateInstanceBuffer(const std::vector<BillboardRenderData>& billboards);
+        static std::vector<BillboardInstanceData> toInstances(const std::vector<BillboardRenderData>& billboards);
 
         vk::Buffer getCameraUBO() const { return cameraUBO; }
 

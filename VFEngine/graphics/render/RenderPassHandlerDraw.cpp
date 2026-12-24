@@ -92,6 +92,11 @@ namespace render
         // + set 13. Cheap no-op while the layout is unchanged.
         syncCustomPipelineRTShadow();
 
+        // VK-1895: the billboards and the texts also have one instance buffer per image; this image's are idle.
+        if (billboardPipelineInitialized) billboardPipeline->uploadInstances(imageIndex);
+        if (textPipelineInitialized) textPipeline->uploadInstances(imageIndex);
+        if (uiTextPipelineInitialized) uiTextPipeline->uploadInstances(imageIndex);
+
         // GPU pass profiling: readback last frame's timestamps before this
         // frame's graph records new ones into the same per-frame pool slot
         syncGraphProfiler(imageIndex);

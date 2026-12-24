@@ -11,7 +11,6 @@ namespace render::text
     {
         createCameraUBO();
         createQuadBuffers(QUAD_VERTICES, QUAD_INDICES);
-        createInstanceBuffer();
     }
 
     void TextBufferManager::cleanUp()
@@ -56,10 +55,5 @@ namespace render::text
         {
             std::memcpy(cameraUBOAllocation.mappedPtr, &ubo, sizeof(ubo));
         }
-    }
-
-    void TextBufferManager::updateInstanceBuffer(const std::vector<TextCharInstance>& instances)
-    {
-        uploadInstances(instances.data(), static_cast<uint32_t>(instances.size()));
     }
 }

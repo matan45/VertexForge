@@ -404,8 +404,8 @@ namespace controllers
             return nullptr;
 
         // Wait for this image's previous submit before touching its command buffer and the instance
-        // buffer it read (the UI images have one per image, VK-1895; the UI text still shares one),
-        // then write the new draw lists. Matches the per-image fence discipline of the other preview controllers.
+        // buffers it read (one per image, VK-1895), then write the new draw lists. Matches the
+        // per-image fence discipline of the other preview controllers.
         vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
         result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
@@ -418,6 +418,7 @@ namespace controllers
         uiPipeline->setUIImageDrawList(lists.images);
         textPipeline->setUITextDrawList(lists.labels);
         uiPipeline->uploadInstances(imageIndex);
+        textPipeline->uploadInstances(imageIndex);
 
         vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
         commandBuffer.reset();

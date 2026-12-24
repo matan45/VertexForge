@@ -4,7 +4,9 @@
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/DeferredDeletionQueue.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
-#include <cstring>
+#include "PerImageInstanceBuffers.hpp"
+#include <array>
+#include <vector>
 
 namespace render::common
 {
@@ -20,14 +22,11 @@ namespace render::common
         vk::Buffer quadIndexBuffer;
         core::VulkanAllocation quadIndexBufferAllocation;
 
-        vk::Buffer instanceBuffer;
-        core::VulkanAllocation instanceBufferAllocation;
-        uint32_t maxInstances;
-        uint32_t currentInstanceCount = 0;
+        PerImageInstanceBuffers<InstanceT> instanceBuffers;
 
     public:
         explicit QuadBufferManager(core::Device& device, uint32_t initialMaxInstances = 4096)
-            : device{device}, maxInstances{initialMaxInstances}
+            : device{device}, instanceBuffers{initialMaxInstances}
         {
         }
 
@@ -35,8 +34,14 @@ namespace render::common
 
         vk::Buffer getQuadVertexBuffer() const { return quadVertexBuffer; }
         vk::Buffer getQuadIndexBuffer() const { return quadIndexBuffer; }
-        vk::Buffer getInstanceBuffer() const { return instanceBuffer; }
-        uint32_t getCurrentInstanceCount() const { return currentInstanceCount; }
+        // Null until updateInstanceBuffer ran for this image.
+        vk::Buffer getInstanceBuffer(uint32_t imageIndex) const { return instanceBuffers.get(imageIndex); }
+
+        // VK-1895: only for the image being rendered, after the wait for its previous frame.
+        void updateInstanceBuffer(uint32_t imageIndex, const std::vector<InstanceT>& instances)
+        {
+            instanceBuffers.upload(device, deletionQueue, imageIndex, instances);
+        }
 
     protected:
         template<size_t VertCount, size_t IdxCount>
@@ -68,62 +73,6 @@ namespace render::common
                 quadIndexBuffer, indices.data(), indexBufferSize);
         }
 
-        void createInstanceBuffer()
-        {
-            vk::DeviceSize bufferSize = sizeof(InstanceT) * maxInstances;
-            core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
-            bufferRequest.size = bufferSize;
-            bufferRequest.usage = vk::BufferUsageFlagBits::eVertexBuffer;
-            bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                       vk::MemoryPropertyFlagBits::eHostCoherent;
-            core::BufferUtilities::createBuffer(bufferRequest, instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
-        }
-
-        void resizeInstanceBuffer(uint32_t requiredCount)
-        {
-            if (instanceBuffer)
-            {
-                if (deletionQueue)
-                {
-                    deletionQueue->queueBuffer(instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
-                }
-                else
-                {
-                    auto& dev = device.getLogicalDevice();
-                    dev.waitIdle();
-                    dev.destroyBuffer(instanceBuffer);
-                    device.getMemoryManager().free(instanceBufferAllocation);
-                    instanceBufferAllocation = {};
-                }
-                instanceBuffer = nullptr;
-            }
-
-            maxInstances = requiredCount * 2;
-            createInstanceBuffer();
-        }
-
-        void uploadInstances(const InstanceT* data, uint32_t count)
-        {
-            if (count == 0)
-            {
-                currentInstanceCount = 0;
-                return;
-            }
-
-            if (count > maxInstances)
-            {
-                resizeInstanceBuffer(count);
-            }
-
-            currentInstanceCount = count;
-
-            vk::DeviceSize bufferSize = sizeof(InstanceT) * currentInstanceCount;
-            if (instanceBufferAllocation.mappedPtr)
-            {
-                std::memcpy(instanceBufferAllocation.mappedPtr, data, bufferSize);
-            }
-        }
-
         void cleanUpQuadAndInstanceBuffers()
         {
             auto& dev = device.getLogicalDevice();
@@ -142,15 +91,7 @@ namespace render::common
                 quadIndexBufferAllocation = {};
                 quadIndexBuffer = nullptr;
             }
-            if (instanceBuffer)
-            {
-                dev.destroyBuffer(instanceBuffer);
-                device.getMemoryManager().free(instanceBufferAllocation);
-                instanceBufferAllocation = {};
-                instanceBuffer = nullptr;
-            }
-
-            currentInstanceCount = 0;
+            instanceBuffers.cleanUp(device);
         }
     };
 }

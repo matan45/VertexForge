@@ -62,9 +62,13 @@ namespace render::billboard
         std::unordered_map<std::string, ExternalTextureEntry> externalTextureCache;
         static constexpr uint32_t MAX_CUSTOM_TEXTURES = 32;
         static constexpr uint32_t MAX_EXTERNAL_TEXTURES = 8;
+        // The pool outlives a swapchain recreation, which may bring more images: it has sets for at least this many.
+        static constexpr uint32_t MIN_POOL_IMAGES = 8;
+        uint32_t poolImageCount = 0;
 
         uint32_t atlasInstanceCount = 0;
         std::vector<CustomTextureBatch> customBatches;
+        std::vector<BillboardInstanceData> preparedInstances;
 
         bool distanceCullingEnabled_ = false;
         float maxBillboardDistSq_ = 0.0f;
@@ -88,6 +92,9 @@ namespace render::billboard
         void setExternalCameraBuffer(vk::Buffer buffer) { bufferManager.setExternalCameraBuffer(buffer); }
 
         void setBillboardList(const std::vector<BillboardRenderData>& billboards);
+        // VK-1895: copies the prepared list into the instance buffer of the image being rendered. Call it once
+        // per rendered frame, after the wait for that image's previous frame and before recording.
+        void uploadInstances(uint32_t imageIndex);
 
         void registerExternalTexture(const std::string& key, uint32_t imageIndex,
                                      vk::ImageView imageView, vk::Sampler externalSampler);

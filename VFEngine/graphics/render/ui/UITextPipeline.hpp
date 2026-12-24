@@ -66,6 +66,7 @@ namespace render::ui
         static constexpr uint32_t MAX_FONT_DESCRIPTORS = 32;
 
         std::vector<UITextScissorGroup> scissorGroups;
+        std::vector<UITextCharInstance> preparedInstances;
         uint32_t totalInstanceCount = 0;
 
     public:
@@ -80,6 +81,9 @@ namespace render::ui
         void setDeletionQueue(core::DeferredDeletionQueue* queue) { bufferManager.setDeletionQueue(queue); }
 
         void setUITextDrawList(const std::vector<UITextRenderData>& labels);
+        // VK-1895: copies the prepared list into the instance buffer of the image being rendered. Call it once
+        // per rendered frame, after the wait for that image's previous frame and before recording.
+        void uploadInstances(uint32_t imageIndex);
 
         void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         // overlayPass=false records main UI text; overlayPass=true records
