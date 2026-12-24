@@ -506,6 +506,17 @@ namespace render::vfx
         );
     }
 
+    vk::PipelineStageFlags GPUVFXComputePipeline::drawReadStages() const
+    {
+        // With a compute-only family the commands may be recorded for its queue, where a barrier must not name the
+        // vertex shader. The graphics submit then waits for the compute submit's semaphore.
+        if (device.getQueueFamilyIndices().hasDedicatedComputeFamily())
+        {
+            return vk::PipelineStageFlagBits::eAllCommands;
+        }
+        return vk::PipelineStageFlagBits::eDrawIndirect | vk::PipelineStageFlagBits::eVertexShader;
+    }
+
     void GPUVFXComputePipeline::insertBarriersAfterCompute(vk::CommandBuffer cmd,
                                                            const GPUVFXBufferSet& buffers)
     {
@@ -571,9 +582,7 @@ namespace render::vfx
 
         cmd.pipelineBarrier(
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eDrawIndirect |
-            vk::PipelineStageFlagBits::eVertexShader |
-            vk::PipelineStageFlagBits::eTransfer,
+            drawReadStages() | vk::PipelineStageFlagBits::eTransfer,
             {},
             {},
             barriers,
@@ -631,8 +640,11 @@ namespace render::vfx
             barriers.push_back(childSpawnBarrier);
         }
 
+        // On one queue the previous frame's draws may still read what this frame is about to write. Waiting for them is
+        // enough: they wrote nothing, so there is no access to add. The barrier before the dispatches carries the wait
+        // on to the simulation's own writes.
         cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eComputeShader,
+            vk::PipelineStageFlagBits::eComputeShader | drawReadStages(),
             vk::PipelineStageFlagBits::eTransfer,
             {},
             {},

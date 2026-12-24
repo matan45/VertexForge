@@ -459,6 +459,11 @@ namespace render::vfx
     static_assert(offsetof(GPUVFXCameraUBO, depthCollisionActive) == 152, "GPUVFXCameraUBO::depthCollisionActive offset mismatch"); // VK-1502
     static_assert(offsetof(GPUVFXCameraUBO, prevDepthSlot) == 156, "GPUVFXCameraUBO::prevDepthSlot offset mismatch"); // VK-1502
 
+    // Each pipeline's camera buffer holds one copy per frame in flight, this far apart: Vulkan asks for offsets that
+    // are multiples of 256 at most.
+    inline constexpr uint32_t CAMERA_COPY_SIZE = 256;
+    static_assert(sizeof(GPUVFXCameraUBO) <= CAMERA_COPY_SIZE);
+
     struct GPUVFXComputePushConstants
     {
         uint32_t emitterIndex;

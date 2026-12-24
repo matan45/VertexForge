@@ -102,12 +102,12 @@ namespace controllers
             }
 
             // VK-1453: temporal throttling — simulate downscaled effects only every Nth
-            // frame (the phase offset spreads throttled emitters across frames).
-            if (instance.updateInterval > 1 &&
-                (frameNumber + static_cast<uint32_t>(instance.updatePhase)) %
-                    static_cast<uint32_t>(instance.updateInterval) != 0)
+            // frame (the phase offset spreads throttled emitters across frames). An instance
+            // that no tick has updated yet waits too: its slot still holds the last owner's data.
+            if (!instance.simulatesThisTick)
             {
-                ++throttledEmittersThisFrame;
+                if (instance.updateInterval > 1)
+                    ++throttledEmittersThisFrame;
                 continue;
             }
 
@@ -147,8 +147,8 @@ namespace controllers
         if (activeGPUEmitters == 0)
             return;
 
-        // VK-1481 Phase 2: the frame-in-flight index selects the render-data SSBO's per-frame copy
-        // (dynamic offset) — mirrors the buffer manager's stateStagingBuffers double-buffering.
+        // VK-1481 Phase 2: the frame-in-flight index selects the pipelines' per-frame copies (camera,
+        // render data, mesh materials) — mirrors the buffer manager's stateStagingBuffers double-buffering.
         const uint32_t frameIndex = gpuBufferManager->getCurrentFrameIndex();
 
         gpuRenderPipeline->recordCommandsInline(
@@ -160,11 +160,11 @@ namespace controllers
 
         if (gpuMeshPipeline && gpuMeshPipeline->isInitialized())
         {
-            // Mesh uses per-emitter push constants (no render-data SSBO) — no frame index needed.
             gpuMeshPipeline->recordCommandsInline(
                 cmd,
                 gpuBufferManager->getDrawCommandBuffer(),
-                gpuBufferManager->getMaxEmitters()
+                gpuBufferManager->getMaxEmitters(),
+                frameIndex
             );
         }
 

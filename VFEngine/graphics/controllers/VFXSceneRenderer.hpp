@@ -126,6 +126,11 @@ namespace controllers
         float cullDistanceSqOverride = -1.0f; // <0 => use the global VFX cull distance
         int updateInterval = 1;               // >1 => simulate only every Nth frame
         int updatePhase = 0;                  // frame offset so throttled emitters spread out
+        float waitingTime = 0.0f;             // time and spawns of the ticks since the last simulated one
+        uint32_t waitingSpawns = 0;
+        // The last tick wrote this instance's config and state and wants them simulated. False until the first tick of
+        // a new instance: its slot still holds the last owner's.
+        bool simulatesThisTick = false;
 
         // VK-1503 (M4 slice-c) — significance-cap soft-stop flag. When true the cap has
         // suppressed this instance's emission this frame; existing particles still
@@ -215,6 +220,7 @@ namespace controllers
         std::unordered_set<uint32_t> liveDrawSlots;
         // VK-1898: slots whose mesh was reloaded. Their old draw command still counts the old mesh's indices, so the
         // next recordComputeCommands clears it even when the emitter is throttled and does not write a new one.
+        // Newly allocated slots too: theirs is the last owner's, or was never written.
         std::unordered_set<uint32_t> staleDrawSlots;
 
         // VK-1453 (Phase 4) — parsed-config cache (skip re-reading .vfVFX on repeat
@@ -507,6 +513,7 @@ namespace controllers
         void reviveDormantInstance(VFXRuntimeInstance& instance, const VFXRuntimeParams& params,
                                    const render::vfx::VFXEmitterConfig& baseConfig,
                                    const vfx::VFXScalabilityLevel& level);
+        void clearDrawCommandOfNewSlot(uint32_t emitterIndex);
         void retireInstanceToDormant(VFXInstanceId id);
 
         // VK-1501: resolve a GPU-driven parent's OnDeath/OnCollision fast-path children into

@@ -39,8 +39,6 @@ namespace render::vfx
         // scene depth as a per-frame-in-flight combined-image-sampler array (binding 13). When no valid
         // last-frame depth is available, all slots point at a 1x1 fallback (value 1.0 = far = "no hit").
         // The camera also has a copy per frame in flight, which dispatch() fills from cpuCamera.
-        static constexpr vk::DeviceSize CAMERA_COPY_SIZE = 256; // minStorageBufferOffsetAlignment is 256 at most
-        static_assert(sizeof(GPUVFXCameraUBO) <= CAMERA_COPY_SIZE);
         vk::Buffer cameraSSBO;
         core::VulkanAllocation cameraSSBOAllocation;
         void* cameraSSBOMapped = nullptr;
@@ -119,5 +117,6 @@ namespace render::vfx
         void allocateDescriptorSets();
         void createDepthCollisionResources(); // VK-1502: camera SSBO + depth sampler + 1x1 fallback depth image
         void writeDescriptors(uint32_t copy);
+        vk::PipelineStageFlags drawReadStages() const; // where the draws read what the simulation writes
     };
 }

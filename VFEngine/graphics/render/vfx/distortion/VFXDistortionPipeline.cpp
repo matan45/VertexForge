@@ -82,19 +82,14 @@ namespace render::vfx
     void VFXDistortionPipeline::updateCameraUBO(
         const glm::mat4& view, const glm::mat4& projection,
         const glm::vec3& cameraPos, float time,
-        float nearPlane, float farPlane) const
+        float nearPlane, float farPlane)
     {
-        if (!cameraUBOMapped) return;
-
-        GPUVFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-        ubo.nearPlane = nearPlane;
-        ubo.farPlane = farPlane;
-
-        std::memcpy(cameraUBOMapped, &ubo, sizeof(ubo));
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
+        camera.nearPlane = nearPlane;
+        camera.farPlane = farPlane;
     }
 
     void VFXDistortionPipeline::setSceneDepthImageView(vk::ImageView depthView)
@@ -140,7 +135,7 @@ namespace render::vfx
         auto vkDevice = device.getLogicalDevice();
 
         vk::DescriptorBufferInfo cameraInfo{};
-        cameraInfo.buffer = cameraUBO;
+        cameraInfo.buffer = cameraUBO; // dynamic: recordCommandsInline binds the frame's copy
         cameraInfo.offset = 0;
         cameraInfo.range = sizeof(GPUVFXCameraUBO);
 
@@ -174,7 +169,7 @@ namespace render::vfx
         writes[0].dstSet = dstSet;
         writes[0].dstBinding = 0;
         writes[0].descriptorCount = 1;
-        writes[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        writes[0].descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         writes[0].pBufferInfo = &cameraInfo;
 
         writes[1].dstSet = dstSet;
@@ -274,10 +269,18 @@ namespace render::vfx
 
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
 
+        // The previous frame may still read its own copy of the camera.
+        const uint32_t cameraOffset = frameIndex * CAMERA_COPY_SIZE;
+        if (cameraUBOMapped)
+        {
+            std::memcpy(static_cast<std::byte*>(cameraUBOMapped) + cameraOffset, &camera, sizeof(camera));
+        }
+
         // VK-1481: set 0 (camera/particle/config/depth) is constant across the pass — bind once. The
-        // config (binding 3) and render-data (binding 8) SSBOs are dynamic: bind this frame's copies via
-        // per-frame offsets, in binding order.
-        const std::array<uint32_t, 2> dynamicOffsets = {
+        // camera (binding 0), config (binding 3) and render-data (binding 8) buffers are dynamic: bind this
+        // frame's copies via per-frame offsets, in binding order.
+        const std::array<uint32_t, 3> dynamicOffsets = {
+            cameraOffset,
             cachedConfigBuffer.dynamicOffset(),
             frameIndex * GPUVFXConstants::MAX_EMITTERS * static_cast<uint32_t>(sizeof(VFXDistortionRenderData))
         };

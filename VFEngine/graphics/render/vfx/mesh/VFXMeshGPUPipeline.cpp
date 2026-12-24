@@ -227,9 +227,9 @@ namespace render::vfx
         // VK-1526: binding 5 added for the per-emitter mesh-material SSBO (fragment-only).
         std::array<vk::DescriptorSetLayoutBinding, 5> bindings{};
 
-        // Binding 0: Camera UBO
+        // Binding 0: Camera UBO (DYNAMIC: one copy per frame in flight)
         bindings[0].binding = 0;
-        bindings[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        bindings[0].descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         bindings[0].descriptorCount = 1;
         bindings[0].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 
@@ -251,9 +251,9 @@ namespace render::vfx
         bindings[3].descriptorCount = 1;
         bindings[3].stageFlags = vk::ShaderStageFlagBits::eFragment;
 
-        // VK-1526 Binding 5: per-emitter mesh-material SSBO (VFXMeshMaterialSlots[])
+        // VK-1526 Binding 5: per-emitter mesh-material SSBO (VFXMeshMaterialSlots[]). DYNAMIC, like binding 3.
         bindings[4].binding = 5;
-        bindings[4].descriptorType = vk::DescriptorType::eStorageBuffer;
+        bindings[4].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         bindings[4].descriptorCount = 1;
         bindings[4].stageFlags = vk::ShaderStageFlagBits::eFragment;
 
@@ -272,14 +272,14 @@ namespace render::vfx
     {
         // VK-1481: a single set-0 (no per-texture cloning). Depth is the only combined-image-sampler.
         std::array<vk::DescriptorPoolSize, 4> poolSizes{};
-        poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[0].descriptorCount = 1;                      // camera UBO
+        poolSizes[0].type = vk::DescriptorType::eUniformBufferDynamic;
+        poolSizes[0].descriptorCount = 1;                      // camera UBO (per-frame)
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         poolSizes[1].descriptorCount = 1;                      // scene depth
         poolSizes[2].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[2].descriptorCount = 2;                      // VK-1526: particle + material SSBO
+        poolSizes[2].descriptorCount = 1;                      // particle
         poolSizes[3].type = vk::DescriptorType::eStorageBufferDynamic;
-        poolSizes[3].descriptorCount = 1;                      // config SSBO (per-frame)
+        poolSizes[3].descriptorCount = 2;                      // config + VK-1526 material SSBO (per-frame)
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
@@ -376,23 +376,25 @@ namespace render::vfx
         uboRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
         uboRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
                                 vk::MemoryPropertyFlagBits::eHostCoherent;
-        uboRequest.size = sizeof(GPUVFXCameraUBO);
+        uboRequest.size = CAMERA_COPY_SIZE * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(uboRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
         cameraUBOMapped = cameraUBOAllocation.mappedPtr;
 
-        // VK-1526: per-emitter mesh-material SSBO (host-visible mapped). Zero-initialized so every slot's
-        // materialFlags starts at 0 (legacy single-.vfImage path) until an emitter assigns a material.
+        // VK-1526: per-emitter mesh-material SSBO (host-visible mapped, one copy per frame in flight).
+        // Zero-initialized so every slot's materialFlags starts at 0 (legacy single-.vfImage path) until an
+        // emitter assigns a material.
         core::BufferInfoRequest matRequest(vkDevice, device.getPhysicalDevice());
         matRequest.usage = vk::BufferUsageFlagBits::eStorageBuffer;
         matRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
                                 vk::MemoryPropertyFlagBits::eHostCoherent;
-        matRequest.size = static_cast<vk::DeviceSize>(GPUVFXConstants::MAX_EMITTERS) * sizeof(VFXMeshMaterialSlots);
+        matRequest.size = MATERIAL_COPY_SIZE * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(matRequest, materialSlotsBuffer, materialSlotsAllocation, device.getMemoryManager());
         materialSlotsMapped = materialSlotsAllocation.mappedPtr;
         if (materialSlotsMapped)
         {
             std::memset(materialSlotsMapped, 0, static_cast<size_t>(matRequest.size));
         }
+        materialContents.reset(MATERIAL_COPY_SIZE);
     }
 
     void VFXMeshGPUPipeline::createDefaultTexture()

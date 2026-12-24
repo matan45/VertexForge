@@ -49,6 +49,12 @@ namespace render::vfx
         uint32_t maxInstances = 4096;
         uint32_t currentInstanceCount = 0;
 
+        // instanceBuffer and cameraUBO hold one copy per frame in flight; the previous frame may still read the other.
+        static constexpr uint32_t CAMERA_STRIDE = 512; // a multiple of 256, the most Vulkan asks of an offset
+        static_assert(sizeof(VFXCameraUBO) <= CAMERA_STRIDE);
+        VFXCameraUBO camera{};
+        uint32_t currentCopy = 0;
+
         vk::Image defaultTextureImage;
         core::VulkanAllocation defaultTextureAllocation;
         vk::ImageView defaultTextureImageView;
@@ -68,8 +74,9 @@ namespace render::vfx
         void cleanUp();
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                             const glm::vec3& cameraPos, float time) const;
+                             const glm::vec3& cameraPos, float time);
 
+        // Once per recorded frame, right before recordCommandsInline: it moves on to the other copy.
         void setParticleInstances(const std::vector<VFXInstanceData>& instances);
 
         void setTexture(const std::string& texturePath);

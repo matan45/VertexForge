@@ -210,7 +210,8 @@ namespace render
 
         if (useAsyncCompute)
         {
-            // Graphics submit waits on async compute completion before fragment shading
+            // Everything that reads the async compute results waits for them. The VFX simulation also writes the draw
+            // commands and the particles, which the VFX draws read before fragment shading.
             std::vector<vk::Semaphore> waitSemaphores;
             std::vector<vk::PipelineStageFlags> waitStages;
             std::vector<uint64_t> waitValues;
@@ -219,7 +220,9 @@ namespace render
             waitValues.reserve(1 + pendingWaits.size());
 
             waitSemaphores.push_back(asyncComputeManager->getComputeTimelineSemaphore());
-            waitStages.push_back(vk::PipelineStageFlagBits::eFragmentShader |
+            waitStages.push_back(vk::PipelineStageFlagBits::eDrawIndirect |
+                                 vk::PipelineStageFlagBits::eVertexShader |
+                                 vk::PipelineStageFlagBits::eFragmentShader |
                                  vk::PipelineStageFlagBits::eComputeShader |
                                  vk::PipelineStageFlagBits::eTaskShaderEXT);
             waitValues.push_back(asyncComputeManager->getComputeWaitValue());

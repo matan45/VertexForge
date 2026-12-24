@@ -564,6 +564,7 @@ namespace controllers
 
         instances.emplace(id, std::move(instance));
         emitterIndexToInstanceId[allocation.emitterIndex] = id;
+        clearDrawCommandOfNewSlot(allocation.emitterIndex);
         registry[path] = id;
         channelOrder.push_back(id);
 
@@ -732,6 +733,7 @@ namespace controllers
         instance.gpuEmitterIndex = UINT32_MAX;
         instance.gpuParticleOffset = 0;
         instance.gpuParticleCount = 0;
+        instance.simulatesThisTick = false;
         instance.particleSystem.reset();
 
         if (gpuDrivenEnabled && gpuBufferManager)
@@ -795,6 +797,8 @@ namespace controllers
                         std::min(instance.gpuParticleCount, static_cast<uint32_t>(maxParticlesCap));
                 }
 
+                clearDrawCommandOfNewSlot(instance.gpuEmitterIndex);
+
                 vfLogDebug("Created GPU-driven VFX instance {} with {} particles at offset {}",
                            id, instance.gpuParticleCount, instance.gpuParticleOffset);
             }
@@ -811,6 +815,13 @@ namespace controllers
             instance.particleSystem->setSeed(instance.seed);
             instance.active = false;
         }
+    }
+
+    void VFXSceneRenderer::clearDrawCommandOfNewSlot(uint32_t emitterIndex)
+    {
+        // The next recordComputeCommands clears the slots that are in both sets.
+        liveDrawSlots.insert(emitterIndex);
+        staleDrawSlots.insert(emitterIndex);
     }
 
     void VFXSceneRenderer::reviveDormantInstance(VFXRuntimeInstance& instance,
@@ -1333,6 +1344,8 @@ namespace controllers
         auto& inst = it->second;
         inst.emissionTime = emissionTime;
         inst.spawnAccumulator = spawnAccumulator;
+        inst.waitingTime = 0.0f;
+        inst.waitingSpawns = 0;
         inst.firstFrame = false;
     }
 

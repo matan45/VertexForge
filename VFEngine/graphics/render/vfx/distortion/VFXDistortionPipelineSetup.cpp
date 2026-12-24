@@ -33,9 +33,9 @@ namespace render::vfx
         // shared bindless set (set 1). The numeric gap at binding 1 is legal.
         std::array<vk::DescriptorSetLayoutBinding, 5> bindings{};
 
-        // Binding 0: Camera UBO
+        // Binding 0: Camera UBO (DYNAMIC: one copy per frame in flight)
         bindings[0].binding = 0;
-        bindings[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        bindings[0].descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         bindings[0].descriptorCount = 1;
         bindings[0].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 
@@ -76,8 +76,8 @@ namespace render::vfx
         // VK-1481: a single set-0 (no per-texture cloning). Depth is the only combined-image-sampler.
         // Render-data is a DYNAMIC storage buffer (per-frame double-buffering via dynamic offset).
         std::array<vk::DescriptorPoolSize, 4> poolSizes{};
-        poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[0].descriptorCount = 1;                      // camera UBO
+        poolSizes[0].type = vk::DescriptorType::eUniformBufferDynamic;
+        poolSizes[0].descriptorCount = 1;                      // camera UBO (per-frame)
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         poolSizes[1].descriptorCount = 1;                      // scene depth
         poolSizes[2].type = vk::DescriptorType::eStorageBuffer;
@@ -152,7 +152,7 @@ namespace render::vfx
         uboRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
         uboRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
                                 vk::MemoryPropertyFlagBits::eHostCoherent;
-        uboRequest.size = sizeof(GPUVFXCameraUBO);
+        uboRequest.size = CAMERA_COPY_SIZE * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(uboRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
         cameraUBOMapped = cameraUBOAllocation.mappedPtr;
 

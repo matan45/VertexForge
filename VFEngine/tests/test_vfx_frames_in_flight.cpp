@@ -188,18 +188,37 @@ TEST_SUITE("VfxFramesInFlight")
         });
     }
 
-    TEST_CASE("VFX draws bind the config and LUT copies of the frame being recorded")
+    TEST_CASE("VFX draws bind the camera, config and LUT copies of the frame being recorded")
     {
         for (const GraphicsPipeline& pipeline : GRAPHICS_PIPELINES)
         {
             CAPTURE(pipeline.name);
             const std::string layout = compactSource(pipeline.layoutFile);
+            checkInOrder(layout, {
+                "bindings[0].binding=0;bindings[0].descriptorType=vk::DescriptorType::eUniformBufferDynamic;",
+                "poolSizes[0].type=vk::DescriptorType::eUniformBufferDynamic;",
+                "uboRequest.size=CAMERA_COPY_SIZE*core::MAX_FRAMES_IN_FLIGHT;",
+            });
             CHECK(layout.find("bindings[2].binding=3;bindings[2].descriptorType=vk::DescriptorType::eStorageBufferDynamic;")
                   != std::string::npos);
             const std::string render = compactSource(pipeline.renderFile);
             CHECK(render.find("writes[2].dstBinding=3;writes[2].descriptorCount=1;"
                               "writes[2].descriptorType=vk::DescriptorType::eStorageBufferDynamic;") != std::string::npos);
-            CHECK(render.find("cachedConfigBuffer.dynamicOffset()") != std::string::npos);
+            CHECK(render.find("writes[0].dstBinding=0;writes[0].descriptorCount=1;"
+                              "writes[0].descriptorType=vk::DescriptorType::eUniformBufferDynamic;") != std::string::npos);
+
+            // setCamera runs before the frame has moved on to its own copy, so it only remembers the camera.
+            const std::string camera = bodyOf(render, "::updateCameraUBO(", "::setSceneDepthImageView(");
+            CHECK(camera.find("camera.view=view;") != std::string::npos);
+            CHECK(camera.find("memcpy") == std::string::npos);
+            // Vulkan takes the dynamic offsets in binding order: 0, 3, then the others.
+            checkInOrder(render, {
+                "::recordCommandsInline(",
+                "cameraOffset=frameIndex*CAMERA_COPY_SIZE;",
+                "std::memcpy(static_cast<std::byte*>(cameraUBOMapped)+cameraOffset,&camera,sizeof(camera));",
+                "dynamicOffsets={cameraOffset,cachedConfigBuffer.dynamicOffset(),",
+                "0,defaultDescriptorSet,dynamicOffsets);",
+            });
         }
 
         const std::string ribbonLayout = compactSource("graphics/render/vfx/ribbon/VFXRibbonGPUPipeline.cpp");
@@ -208,9 +227,61 @@ TEST_SUITE("VfxFramesInFlight")
         const std::string ribbonRender = compactSource("graphics/render/vfx/ribbon/VFXRibbonGPUPipelineRender.cpp");
         CHECK(ribbonRender.find("writes[6].dstBinding=7;writes[6].descriptorCount=1;"
                                 "writes[6].descriptorType=vk::DescriptorType::eStorageBufferDynamic;") != std::string::npos);
-        // Vulkan takes the dynamic offsets in binding order: 3, 7, 8.
-        CHECK(ribbonRender.find("dynamicOffsets={cachedConfigBuffer.dynamicOffset(),cachedLutBuffer.dynamicOffset(),"
-                                "frameIndex*GPUVFXConstants::MAX_EMITTERS*") != std::string::npos);
+        // Bindings 0, 3, 7 and 8.
+        CHECK(ribbonRender.find("dynamicOffsets={cameraOffset,cachedConfigBuffer.dynamicOffset(),"
+                                "cachedLutBuffer.dynamicOffset(),frameIndex*GPUVFXConstants::MAX_EMITTERS*")
+              != std::string::npos);
+    }
+
+    TEST_CASE("VFX mesh materials: a new material reaches only the copy of the frame being recorded")
+    {
+        const std::string setup = compactSource("graphics/render/vfx/mesh/VFXMeshGPUPipeline.cpp");
+        checkInOrder(setup, {
+            "bindings[4].binding=5;bindings[4].descriptorType=vk::DescriptorType::eStorageBufferDynamic;",
+            "matRequest.size=MATERIAL_COPY_SIZE*core::MAX_FRAMES_IN_FLIGHT;",
+            "std::memset(materialSlotsMapped,0,static_cast<size_t>(matRequest.size));",
+            "materialContents.reset(MATERIAL_COPY_SIZE);",
+        });
+
+        const std::string render = compactSource("graphics/render/vfx/mesh/VFXMeshGPUPipelineRender.cpp");
+        CHECK(render.find("writes[4].dstBinding=5;writes[4].descriptorCount=1;"
+                          "writes[4].descriptorType=vk::DescriptorType::eStorageBufferDynamic;") != std::string::npos);
+        const std::string upload = bodyOf(render, "voidVFXMeshGPUPipeline::uploadMaterialSlot(",
+                                          "voidVFXMeshGPUPipeline::setEmitterMaterial(");
+        CHECK(upload.find("materialContents.markChanged(") != std::string::npos);
+        CHECK(upload.find("memcpy") == std::string::npos);
+        checkInOrder(render, {
+            "materialOffset=frameIndex*MATERIAL_COPY_SIZE;",
+            "materialContents.flush(frameIndex,static_cast<std::byte*>(materialSlotsMapped)+materialOffset);",
+            "dynamicOffsets={cameraOffset,cachedConfigBuffer.dynamicOffset(),materialOffset};",
+        });
+    }
+
+    TEST_CASE("VFX particles simulated on the CPU: each recorded frame fills and draws its own copy")
+    {
+        const std::string code = compactSource("graphics/render/vfx/scene/VFXScenePipeline.cpp");
+        checkInOrder(code, {
+            "bindings[0].descriptorType=vk::DescriptorType::eUniformBufferDynamic;",
+            "poolSizes[0].type=vk::DescriptorType::eUniformBufferDynamic;",
+            "uboWrite.descriptorType=vk::DescriptorType::eUniformBufferDynamic;",
+            "uboRequest.size=CAMERA_STRIDE*core::MAX_FRAMES_IN_FLIGHT;",
+            "instanceBufferSize=sizeof(VFXInstanceData)*maxInstances*core::MAX_FRAMES_IN_FLIGHT;",
+        });
+        const std::string camera = bodyOf(code, "voidVFXScenePipeline::updateCameraUBO(",
+                                          "voidVFXScenePipeline::setParticleInstances(");
+        CHECK(camera.find("memcpy") == std::string::npos);
+        checkInOrder(bodyOf(code, "voidVFXScenePipeline::setParticleInstances(", "voidVFXScenePipeline::setTexture("), {
+            "currentCopy=(currentCopy+1)%core::MAX_FRAMES_IN_FLIGHT;",
+            "static_cast<VFXInstanceData*>(instanceBufferAllocation.mappedPtr)+currentCopy*maxInstances,",
+        });
+        const size_t record = code.find("voidVFXScenePipeline::recordCommandsInline(");
+        REQUIRE(record != std::string::npos);
+        checkInOrder(code.substr(record), {
+            "cameraOffset=currentCopy*CAMERA_STRIDE;",
+            "std::memcpy(static_cast<std::byte*>(cameraUBOAllocation.mappedPtr)+cameraOffset,&camera,sizeof(camera));",
+            "0,descriptorSet,cameraOffset);",
+            "offsets[]={0,sizeof(VFXInstanceData)*maxInstances*currentCopy};",
+        });
     }
 
     TEST_CASE("VFX simulation: one descriptor set and one camera per frame in flight")
@@ -240,6 +311,79 @@ TEST_SUITE("VfxFramesInFlight")
             "copyOf(cachedBuffers.terrainBuffer)",
             "copyOf({cameraSSBO,CAMERA_COPY_SIZE})",
         });
+    }
+
+    TEST_CASE("VFX draws and simulation wait for each other at the stages that share their buffers")
+    {
+        // The draws read the draw commands and, in the vertex shader, the particles.
+        const std::string viewport = compactSource("graphics/render/OffScreenViewPort.cpp");
+        checkInOrder(viewport, {
+            "waitSemaphores.push_back(asyncComputeManager->getComputeTimelineSemaphore());",
+            "waitStages.push_back(vk::PipelineStageFlagBits::eDrawIndirect|vk::PipelineStageFlagBits::eVertexShader|",
+            "waitValues.push_back(asyncComputeManager->getComputeWaitValue());",
+        });
+
+        // A barrier recorded for a compute-only queue must not name the vertex shader (VUID-vkCmdPipelineBarrier-
+        // dstStageMask-06462), so only the helper names it.
+        const std::string code = compactSource("graphics/render/vfx/compute/GPUVFXComputePipeline.cpp");
+        checkInOrder(bodyOf(code, "GPUVFXComputePipeline::drawReadStages()const",
+                            "voidGPUVFXComputePipeline::insertBarriersAfterCompute("), {
+            "if(device.getQueueFamilyIndices().hasDedicatedComputeFamily()){returnvk::PipelineStageFlagBits::eAllCommands;}",
+            "returnvk::PipelineStageFlagBits::eDrawIndirect|vk::PipelineStageFlagBits::eVertexShader;",
+        });
+        CHECK(code.find("PipelineStageFlagBits::eVertexShader") == code.rfind("PipelineStageFlagBits::eVertexShader"));
+
+        checkInOrder(code, {
+            "voidGPUVFXComputePipeline::insertBarriersAfterCompute(",
+            "cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,"
+            "drawReadStages()|vk::PipelineStageFlagBits::eTransfer,",
+            // On one queue, the previous frame's draws come before this frame's writes.
+            "voidGPUVFXComputePipeline::insertBarriersBeforeTransfer(",
+            "cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader|drawReadStages(),"
+            "vk::PipelineStageFlagBits::eTransfer,",
+        });
+    }
+
+    TEST_CASE("VFX throttling: the tick that simulates takes over the time and the spawns of the skipped ones")
+    {
+        const std::string tick = bodyOf(compactSource("graphics/controllers/VFXSceneRendererGPU.cpp"),
+                                        "voidVFXSceneRenderer::updateGPU(", "voidVFXSceneRenderer::initDistortion(");
+        checkInOrder(tick, {
+            "instance.simulatesThisTick=false;if(!instance.gpuDriven||!instance.active)continue;",
+            "instance.waitingTime+=effectiveDt;",
+            "instance.emitterVelocity=(currentPos-prevPos)/instance.waitingTime;",
+            "instance.waitingSpawns+=spawnThisFrame;",
+            "toGPUConfig(instance.config,instance.waitingTime,",
+            "gpuState.spawnThisFrame=instance.waitingSpawns;",
+            "instance.simulatesThisTick=vfx::simulatesOnTick(instance.updateInterval,"
+            "frameNumber+static_cast<uint32_t>(instance.updatePhase),instance.waitingTime,deltaTime);",
+            // Only then: prevWorldTransform is where the last simulated step ended.
+            "if(instance.simulatesThisTick){instance.waitingTime=0.0f;instance.waitingSpawns=0;"
+            "instance.prevWorldTransform=instance.worldTransform;}",
+        });
+
+        const std::string record = bodyOf(compactSource("graphics/controllers/VFXSceneRendererRender.cpp"),
+                                          "voidVFXSceneRenderer::recordComputeCommands(",
+                                          "voidVFXSceneRenderer::recordGPUDrawCommands(");
+        checkInOrder(record, {"if(!instance.simulatesThisTick){", "continue;", "gpuComputePipeline->dispatch("});
+        CHECK(record.find("updatePhase") == std::string::npos); // the tick alone decides
+    }
+
+    TEST_CASE("VFX slots: a new owner neither simulates nor draws what the last one left")
+    {
+        // Until its first tick the slot's config and state are the last owner's, and its draw command until its first
+        // simulation. The next recorded frame clears the slots that are in both sets.
+        const std::string code = compactSource("graphics/controllers/VFXSceneRenderer.cpp");
+        CHECK(code.find("voidVFXSceneRenderer::clearDrawCommandOfNewSlot(uint32_temitterIndex)"
+                        "{liveDrawSlots.insert(emitterIndex);staleDrawSlots.insert(emitterIndex);}") != std::string::npos);
+        checkInOrder(bodyOf(code, "VFXInstanceIdVFXSceneRenderer::createChannel(", "voidVFXSceneRenderer::emitToChannel("),
+                     {"gpuBufferManager->allocateEmitter(", "clearDrawCommandOfNewSlot(allocation.emitterIndex);"});
+        checkInOrder(bodyOf(code, "voidVFXSceneRenderer::configureInstanceEmitter(",
+                            "voidVFXSceneRenderer::clearDrawCommandOfNewSlot("),
+                     {"instance.simulatesThisTick=false;", "emitterPool->acquire();", "gpuBufferManager->allocateEmitter(",
+                      "if(instance.gpuDriven){", "clearDrawCommandOfNewSlot(instance.gpuEmitterIndex);"});
+        const std::string header = compactSource("graphics/controllers/VFXSceneRenderer.hpp");
+        CHECK(header.find("boolsimulatesThisTick=false;") != std::string::npos);
     }
 
     TEST_CASE("VFX events are read only after the frame that wrote them has finished")

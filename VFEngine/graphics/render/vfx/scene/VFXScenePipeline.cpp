@@ -1,6 +1,7 @@
 #include "VFXScenePipeline.hpp"
 #include "../quad/VFXQuadData.hpp"
 #include "../../../core/Device.hpp"
+#include "../../../core/GraphicsConstants.hpp"
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/Shader.hpp"
 #include "../../../core/Texture.hpp"
@@ -109,7 +110,7 @@ namespace render::vfx
         std::vector<vk::DescriptorSetLayoutBinding> bindings(2);
 
         bindings[0].binding = 0;
-        bindings[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        bindings[0].descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         bindings[0].descriptorCount = 1;
         bindings[0].stageFlags = vk::ShaderStageFlagBits::eVertex;
         bindings[0].pImmutableSamplers = nullptr;
@@ -130,7 +131,7 @@ namespace render::vfx
     void VFXScenePipeline::createDescriptorPool()
     {
         std::vector<vk::DescriptorPoolSize> poolSizes(2);
-        poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
+        poolSizes[0].type = vk::DescriptorType::eUniformBufferDynamic;
         poolSizes[0].descriptorCount = 1;
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         poolSizes[1].descriptorCount = 1;
@@ -167,7 +168,7 @@ namespace render::vfx
         uboWrite.dstSet = descriptorSet;
         uboWrite.dstBinding = 0;
         uboWrite.dstArrayElement = 0;
-        uboWrite.descriptorType = vk::DescriptorType::eUniformBuffer;
+        uboWrite.descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         uboWrite.descriptorCount = 1;
         uboWrite.pBufferInfo = &uboBufferInfo;
 
@@ -246,7 +247,7 @@ namespace render::vfx
         uboRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
         uboRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
                                 vk::MemoryPropertyFlagBits::eHostCoherent;
-        uboRequest.size = sizeof(VFXCameraUBO);
+        uboRequest.size = CAMERA_STRIDE * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(uboRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
 
         constexpr vk::DeviceSize vertexBufferSize = sizeof(VFXQuadVertex) * QUAD_VERTICES.size();
@@ -283,7 +284,7 @@ namespace render::vfx
             indexBufferSize
         );
 
-        vk::DeviceSize instanceBufferSize = sizeof(VFXInstanceData) * maxInstances;
+        vk::DeviceSize instanceBufferSize = sizeof(VFXInstanceData) * maxInstances * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferInfoRequest instanceRequest(device.getLogicalDevice(), device.getPhysicalDevice());
         instanceRequest.size = instanceBufferSize;
         instanceRequest.usage = vk::BufferUsageFlagBits::eVertexBuffer;
@@ -369,18 +370,12 @@ namespace render::vfx
     }
 
     void VFXScenePipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                            const glm::vec3& cameraPos, float time) const
+                                            const glm::vec3& cameraPos, float time)
     {
-        VFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-
-        if (cameraUBOAllocation.mappedPtr)
-        {
-            std::memcpy(cameraUBOAllocation.mappedPtr, &ubo, sizeof(ubo));
-        }
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
     }
 
     void VFXScenePipeline::setParticleInstances(const std::vector<VFXInstanceData>& instances)
@@ -394,10 +389,11 @@ namespace render::vfx
         currentInstanceCount = static_cast<uint32_t>(std::min(instances.size(),
                                                               static_cast<size_t>(maxInstances)));
 
-        vk::DeviceSize bufferSize = sizeof(VFXInstanceData) * currentInstanceCount;
+        currentCopy = (currentCopy + 1) % core::MAX_FRAMES_IN_FLIGHT;
         if (instanceBufferAllocation.mappedPtr)
         {
-            std::memcpy(instanceBufferAllocation.mappedPtr, instances.data(), bufferSize);
+            std::memcpy(static_cast<VFXInstanceData*>(instanceBufferAllocation.mappedPtr) + currentCopy * maxInstances,
+                        instances.data(), sizeof(VFXInstanceData) * currentInstanceCount);
         }
     }
 
@@ -466,11 +462,16 @@ namespace render::vfx
         commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
                                    (flipbookPC.blendMode == 3u && multiplyPipeline) ? multiplyPipeline : graphicsPipeline);
 
+        const uint32_t cameraOffset = currentCopy * CAMERA_STRIDE;
+        if (cameraUBOAllocation.mappedPtr)
+        {
+            std::memcpy(static_cast<std::byte*>(cameraUBOAllocation.mappedPtr) + cameraOffset, &camera, sizeof(camera));
+        }
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                                          0, descriptorSet, nullptr);
+                                          0, descriptorSet, cameraOffset);
 
         vk::Buffer vertexBuffers[] = {quadVertexBuffer, instanceBuffer};
-        vk::DeviceSize offsets[] = {0, 0};
+        vk::DeviceSize offsets[] = {0, sizeof(VFXInstanceData) * maxInstances * currentCopy};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
 
         commandBuffer.bindIndexBuffer(quadIndexBuffer, 0, vk::IndexType::eUint16);

@@ -53,7 +53,8 @@ namespace render::vfx
         core::VulkanAllocation quadIndexBufferAllocation;
         vk::Buffer cameraUBO;
         core::VulkanAllocation cameraUBOAllocation;
-        void* cameraUBOMapped = nullptr;  // Persistently mapped for efficient per-frame updates
+        void* cameraUBOMapped = nullptr;
+        GPUVFXCameraUBO camera{}; // recordCommandsInline copies it into the frame's own part of cameraUBO
 
         // VK-1481 Phase 2 (draw-call merge): per-emitter render-data SSBO (host-visible + mapped),
         // holding the data a merged multi-draw can't push (textureIndex/alphaClip/blendMode/glow),
@@ -127,7 +128,7 @@ namespace render::vfx
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                              const glm::vec3& cameraPos, float time,
-                             float nearPlane = 0.1f, float farPlane = 1000.0f) const;
+                             float nearPlane = 0.1f, float farPlane = 1000.0f);
 
         void setSceneDepthImageView(vk::ImageView depthView);
 
