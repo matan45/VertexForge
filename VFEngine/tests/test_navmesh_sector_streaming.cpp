@@ -219,6 +219,20 @@ TEST_SUITE("NavmeshSectorStreaming")
         CHECK(f.manager.getStreamer().isTileLoaded({0, 0}));
     }
 
+    TEST_CASE("a sector announced twice needs its tiles once")
+    {
+        Fixture f;
+        f.manager.getStreamer().markTileLoaded({0, 0});
+
+        // Play and Stop reset every sector without announcing an unload, and then load it again.
+        const world::SectorCoord sector{0, 0};
+        f.manager.prioritizeTilesForBounds(sector, sectorMin(0.0f, 0.0f), sectorMax(32.0f, 32.0f));
+        f.manager.prioritizeTilesForBounds(sector, sectorMin(0.0f, 0.0f), sectorMax(32.0f, 32.0f));
+        f.manager.releaseTilesForSector(sector, sectorMin(0.0f, 0.0f), sectorMax(32.0f, 32.0f));
+
+        CHECK(f.provider.wasRemoved(0, 0));
+    }
+
     TEST_CASE("prioritize only requests tiles that are not already loaded")
     {
         Fixture f;

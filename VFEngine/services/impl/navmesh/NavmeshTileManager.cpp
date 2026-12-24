@@ -676,7 +676,7 @@ namespace services
         pendingGenerationTiles.clear();
         pendingTileBakes.clear();
         pendingSectorTileRequests.clear();
-        sectorRefCounts.clear();
+        tileSectors.clear();
         invokerSources.clear();
         initialLoadBurst = 0;
         tiledNavmeshInitialized = false;
@@ -712,7 +712,7 @@ namespace services
 
         for (const auto& coord : tiles)
         {
-            sectorRefCounts[coord]++;
+            tileSectors[coord].insert(sectorCoord);
 
             if (!streamer.isTileLoaded(coord))
                 request.tileCoords.push_back(coord);
@@ -787,14 +787,13 @@ namespace services
 
         for (const auto& coord : tiles)
         {
-            auto refIt = sectorRefCounts.find(coord);
-            if (refIt == sectorRefCounts.end())
+            auto sectorsIt = tileSectors.find(coord);
+            if (sectorsIt == tileSectors.end() || sectorsIt->second.erase(sectorCoord) == 0)
                 continue;
 
-            refIt->second--;
-            if (refIt->second <= 0)
+            if (sectorsIt->second.empty())
             {
-                sectorRefCounts.erase(refIt);
+                tileSectors.erase(sectorsIt);
 
                 // No sector needs this tile anymore — unload if also outside invoker ranges
                 if (streamer.isTileLoaded(coord))
