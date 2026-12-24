@@ -378,6 +378,9 @@ namespace services
         // The edited world's sectors at Play entry, one manager per grid. loadWorld puts them back after
         // Stop: the files on disk lack every edit that was not saved before Play.
         std::vector<world::WorldSectorManager> editedSectors;
+        // The edited world's session overrides when Stop cleared the scene, one per grid. loadWorld gives them
+        // back with editedSectors.
+        std::vector<std::optional<world::SectorStreamingConfig>> stoppedOverrides;
         // VK-1889: the edited world's unsavedSectorEntities during Play. The live set starts empty, so
         // whatever a script's scene load clears is not the user's work.
         std::unordered_set<uint64_t> savedUnsavedSectorEntities;

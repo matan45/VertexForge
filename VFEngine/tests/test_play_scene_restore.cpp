@@ -221,6 +221,51 @@ TEST_SUITE("PlaySceneRestore")
         CHECK(f.savedPositionX(manager.getSector(cleanSector)->filePath, untouched) == doctest::Approx(-160.0f));
     }
 
+    TEST_CASE("Stop keeps the streaming override of the edited world only")
+    {
+        PlaySceneFixture f("VertexForge_PlayOverride");
+        auto& dispatcher = events::EventDispatcher::instance();
+        REQUIRE(f.persistence.newScene());
+        f.createWorld();
+        const std::string otherWorld = f.writeOtherWorld();
+
+        const auto tune = [&](float loadRadius)
+        {
+            events::world::SetStreamingConfigOverrideCommand command;
+            command.config = dispatcher.query(events::world::GetPersistedStreamingConfigQuery{});
+            command.config.loadRadius = loadRadius;
+            dispatcher.execute(command);
+        };
+        const auto tuned = [&] { return dispatcher.query(events::world::GetStreamingConfigOverrideQuery{}); };
+        tune(2.0f);
+        f.mode.setMode(EditorMode::Play);
+        REQUIRE(tuned().has_value());
+
+        SUBCASE("the last one wins")
+        {
+            tune(3.0f); // tuned while playing
+            f.stop();
+            REQUIRE(tuned().has_value());
+            CHECK(tuned()->loadRadius == 3.0f);
+            CHECK(dispatcher.query(events::world::GetPersistedStreamingConfigQuery{}).loadRadius != 3.0f);
+        }
+        SUBCASE("cleared while playing")
+        {
+            dispatcher.execute(events::world::ClearStreamingConfigOverrideCommand{});
+            f.stop();
+            CHECK_FALSE(tuned().has_value());
+        }
+        SUBCASE("a world opened by a script keeps its own")
+        {
+            REQUIRE(f.worldService.loadWorld(otherWorld));
+            CHECK_FALSE(tuned().has_value());
+            tune(3.0f);
+            f.stop();
+            CHECK_FALSE(tuned().has_value());
+        }
+        CHECK(f.worldService.isWorldMode());
+    }
+
     TEST_CASE("A world opened with Load World is still open after Stop")
     {
         PlaySceneFixture f("VertexForge_PlayLoadedWorld");

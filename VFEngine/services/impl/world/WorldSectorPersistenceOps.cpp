@@ -366,6 +366,13 @@ namespace services
         // VK-1595: same reasoning as createWorld - the loaded world governs itself, so any session
         // override tuned against the previous one is dropped and the streamer is unpaused.
         resetStreamingSessionState();
+        // After Stop it is the same world: what was tuned before or during Play goes on.
+        const auto keptOverrides = std::exchange(stoppedOverrides, {});
+        if (!restoredSectors.empty())
+        {
+            for (size_t i = 0; i < std::min(grids.size(), keptOverrides.size()); ++i)
+                grids[i]->streamingConfigOverride = keptOverrides[i];
+        }
         applyEffectiveStreamingConfig();
         for (auto& grid : grids)
             grid->streamer.setEnabled(true);

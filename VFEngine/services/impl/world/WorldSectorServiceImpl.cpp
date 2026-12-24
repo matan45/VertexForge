@@ -1457,6 +1457,7 @@ namespace services
                     savedWorldDefinition = {};
                     savedWorldPath.clear();
                     editedSectors.clear();
+                    stoppedOverrides.clear();
                 }
                 else
                 {
@@ -1843,6 +1844,13 @@ namespace services
                     animationSnapshots.clear();
                     vfxSnapshots.clear();
                     audioSnapshots.clear();
+                    // Stop clears the scene too, but the edited world is loaded again right after it.
+                    if (playRestorePending && currentWorldPath == savedWorldPath)
+                    {
+                        stoppedOverrides.clear();
+                        for (const auto& grid : grids)
+                            stoppedOverrides.push_back(grid->streamingConfigOverride);
+                    }
                     worldDefinition = {};
                     // VK-1595: the world is going away, and with it the session override it was
                     // tuned against. A streamer left paused across the change would read as
