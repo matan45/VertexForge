@@ -51,9 +51,9 @@ namespace mcp::undo
     // collects the matching undo commands here and calls push() once at the end;
     // a tool that fails (throws or returns an error first) pushes nothing.
     //
-    // MCP never dispatches BeginBatch/EndBatch: AsyncFileOperations keeps a batch open
-    // across async file work, so a nested Begin would be ignored and our End would
-    // close that batch early. A local BatchUndoCommand gives the same grouping.
+    // MCP never dispatches BeginBatch/EndBatch: a tool that fails halfway must push nothing,
+    // but an open batch would record its commands. A local BatchUndoCommand groups them and
+    // is pushed only at the end.
     // PushUndoableCommand does not execute the command, so the edit is not repeated.
     class UndoRecorder
     {
