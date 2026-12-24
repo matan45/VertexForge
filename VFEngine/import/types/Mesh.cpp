@@ -5,11 +5,13 @@
 #include "MeshLODGenerator.hpp"
 #include "MeshSerializer.hpp"
 #include "MeshFileLayout.hpp"
+#include "MeshAuthoredData.hpp"
 #include "FractureProcessor.hpp"
 #include "destruction/VoronoiFracture.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "config/Config.hpp"
 #include "resource/EndianUtils.hpp"
+#include "resource/MeshStreamHandle.hpp"
 #include "resource/VertexQuantization.hpp"
 #include "string/FileNameSanitize.hpp"
 
@@ -688,6 +690,27 @@ namespace
         return id;
     }
 
+    // Call before the writer opens `meshPath`, which empties the file a reimport replaces. Everything is logged as
+    // an error: a Release editor prints no warnings, and authored data must not vanish without a word.
+    void keepAuthoredData(const std::filesystem::path& meshPath, types::ExtractedSkeleton& skeleton)
+    {
+        resource::SkeletonData old;
+        std::error_code ec;
+        if (std::filesystem::exists(meshPath, ec))
+        {
+            const auto stream = resource::MeshStreamResource::openStream(meshPath.string());
+            const bool wasRead = stream && (stream->hasSkeletonData() ? stream->readSkeleton(old)
+                                                                      : stream->readSockets(old));
+            if (!wasRead)
+            {
+                vfLogError("Reimport of '{}': the old file cannot be read, so any sockets and IK chains in it are lost",
+                           meshPath.filename().string());
+            }
+        }
+
+        for (const std::string& problem : types::carryOverAuthoredData(std::move(old), skeleton))
+            vfLogError("Reimport of '{}': {}", meshPath.filename().string(), problem);
+    }
 }
 
 namespace types
@@ -879,6 +902,7 @@ namespace types
             const std::filesystem::path newFileLocation =
                 std::filesystem::path(location) / (stem + "." + FileExtension::mesh);
 
+            keepAuthoredData(newFileLocation, skeleton);
             std::ofstream outFile(newFileLocation, std::ios::binary);
             if (!outFile)
             {
@@ -939,6 +963,9 @@ namespace types
 
         const std::filesystem::path outputPath =
             std::filesystem::path(location) / (std::string(fileName) + "." + FileExtension::mesh);
+
+        ExtractedSkeleton noBones;
+        keepAuthoredData(outputPath, noBones);
         std::ofstream outFile(outputPath, std::ios::binary);
         if (!outFile)
         {
@@ -950,7 +977,6 @@ namespace types
 
         MeshLODGenerator lodGen;
         MeshSerializer serializer;
-        ExtractedSkeleton emptySkeleton;
         std::unordered_set<std::string> usedLower;
         usedLower.reserve(plan.size());
 
@@ -966,7 +992,7 @@ namespace types
             for (size_t inst : plan[s].instanceIndices)
             {
                 const auto& instance = instances[inst];
-                LODMeshData part = convertAssimpMesh(instance.mesh, emptySkeleton);
+                LODMeshData part = convertAssimpMesh(instance.mesh, noBones);
                 applyStaticTransform(part, instance.transform);
                 appendTransformedInstance(group, std::move(part));
             }
@@ -985,7 +1011,7 @@ namespace types
             }
         }
 
-        serializer.writeSkeletonData(outFile, emptySkeleton);
+        serializer.writeSkeletonData(outFile, noBones);
         outFile.close();
         if (!outFile)
         {
@@ -1059,6 +1085,8 @@ namespace types
         std::filesystem::path fracturedPath = std::filesystem::path(location) /
             (std::string(fileName) + "_fractured." + FileExtension::mesh);
 
+        ExtractedSkeleton noBones;
+        keepAuthoredData(fracturedPath, noBones);
         std::ofstream outFile(fracturedPath, std::ios::binary);
         if (!outFile.is_open())
         {
@@ -1099,8 +1127,7 @@ namespace types
             serializer.writeConvexDecompositionData(outFile, convexData);
         }
 
-        ExtractedSkeleton emptySkeleton;
-        serializer.writeSkeletonData(outFile, emptySkeleton);
+        serializer.writeSkeletonData(outFile, noBones);
         outFile.close();
 
         // VK-1847: keep the GUID on a reimport, or every reference to this asset breaks. A sidecar

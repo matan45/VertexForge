@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "MeshSerializer.hpp"
+#include "MeshIKChainWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/VertexQuantization.hpp"
 
@@ -238,6 +239,10 @@ namespace types
 
         // Write socket data after skeleton
         writeSocketData(outFile, skeleton.sockets);
+
+        // Only a reimport has chains. Without the block the reader finds the end of the file: no chains.
+        if (!skeleton.ikChains.empty())
+            MeshIKChainWriter::writeChainBlock(outFile, skeleton.ikChains);
 
         vfLogDebug("Written full skeleton data: {} bones with hierarchy, {} sockets", boneCount, skeleton.sockets.size());
     }

@@ -88,7 +88,20 @@ namespace types
         }
 
         file.write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
+        writeChainBlock(file, chains);
 
+        if (file.fail())
+        {
+            vfLogError("MeshIKChainWriter: Failed to write IK chain data");
+            return false;
+        }
+
+        return true;
+    }
+
+    void MeshIKChainWriter::writeChainBlock(std::ofstream& file,
+                                             const std::vector<animator::ik::IKChainConfig>& chains)
+    {
         uint32_t chainCount = static_cast<uint32_t>(chains.size());
         resource::endian::writeLE<uint32_t>(file, chainCount);
 
@@ -137,13 +150,5 @@ namespace types
             resource::endian::writeLE<float>(file, chain.weight);
             resource::endian::writeLE<uint8_t>(file, chain.enabled ? 1 : 0);
         }
-
-        if (file.fail())
-        {
-            vfLogError("MeshIKChainWriter: Failed to write IK chain data");
-            return false;
-        }
-
-        return true;
     }
 }

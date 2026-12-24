@@ -36,7 +36,9 @@ namespace types
         std::vector<glm::mat4> inverseBindPoses;
         glm::mat4 globalInverseTransform{1.0f};
         std::unordered_map<std::string, uint32_t> boneNameToIndex;
+        // Authored in the editor, never in the source model: see MeshAuthoredData.hpp.
         std::vector<animator::SocketDefinition> sockets;
+        std::vector<animator::ik::IKChainConfig> ikChains;
     };
 
 

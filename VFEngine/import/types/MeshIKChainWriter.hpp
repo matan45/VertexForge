@@ -14,6 +14,9 @@ namespace types
         static bool saveIKChainsToMesh(const std::string& meshPath,
                                         const std::vector<animator::ik::IKChainConfig>& chains);
 
+        // The chain block alone, at the stream's position: it follows the sockets of a skinned mesh.
+        static void writeChainBlock(std::ofstream& file, const std::vector<animator::ik::IKChainConfig>& chains);
+
     private:
         static std::streampos findIKChainOffset(const std::string& meshPath);
         static bool readFilePrefix(const std::string& meshPath, std::streampos offset,
