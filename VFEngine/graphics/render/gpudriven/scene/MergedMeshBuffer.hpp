@@ -2,6 +2,7 @@
 
 #include "../GPUDrivenTypes.hpp"
 #include "../FreeListAllocator.hpp"
+#include "ObjectSlotTable.hpp"
 #include "../../material/MaterialPBRExtractor.hpp"
 #include "../../../core/RenderManager.hpp"
 #include "material/MaterialManager.hpp"
@@ -13,6 +14,7 @@
 #include <cassert>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -190,7 +192,8 @@ namespace render::gpudriven
 
         // Persistent slot mode (play mode streaming)
         FreeListAllocator objectAllocator;
-        std::unordered_map<uint64_t, uint32_t> entityToSlot;    // Entity UUID -> GPU slot
+        ObjectSlotTable entitySlots;    // Entity UUID -> its GPU slots, one per submesh
+        bool lodStatesChanged = false;  // VK-1896: a mesh LOD became ready or was freed since the last slot refresh
         std::vector<uint32_t> activeObjectIndices;
         uint32_t activeObjectCount = 0;
         std::vector<uint32_t> dirtySlots;
@@ -277,15 +280,17 @@ namespace render::gpudriven
         uint32_t getActiveObjectCount() const { return activeObjectCount; }
         const std::vector<uint32_t>& getActiveObjectIndices() const { return activeObjectIndices; }
         vk::Buffer getActiveIndexBuffer() const { return activeIndexBuffer; }
-        void mapEntityToSlot(uint64_t entityUUID, uint32_t slot) { entityToSlot[entityUUID] = slot; }
-        void unmapEntitySlot(uint64_t entityUUID) { entityToSlot.erase(entityUUID); }
-        uint32_t getEntitySlotCount() const { return static_cast<uint32_t>(entityToSlot.size()); }
 
-        uint32_t getSlotForEntityUUID(uint64_t uuid) const
-        {
-            auto it = entityToSlot.find(uuid);
-            return it != entityToSlot.end() ? it->second : UINT32_MAX;
-        }
+        // VK-1897: an entity owns one slot per submesh it draws. Both free the slots it had; freeEntitySlots
+        // returns how many.
+        void assignEntitySlots(uint64_t entityUUID, std::vector<StreamedSlot> slots);
+        uint32_t freeEntitySlots(uint64_t entityUUID);
+        std::span<const StreamedSlot> getEntitySlots(uint64_t entityUUID) const { return entitySlots.slotsOf(entityUUID); }
+        uint32_t getMappedSlotCount() const { return entitySlots.slotCount(); }
+
+        // VK-1896: rewrites the geometry of the mapped slots whose submesh gained or lost a LOD since the last call.
+        void refreshStreamedSlots();
+
         GPUObjectData& getMutableObjectData(uint32_t slot)
         {
             assert(slot < cpuObjectData.size() && "MergedMeshBuffer: slot out of bounds");

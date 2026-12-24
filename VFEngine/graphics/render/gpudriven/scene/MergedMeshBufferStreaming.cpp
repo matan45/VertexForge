@@ -202,6 +202,7 @@ namespace render::gpudriven
         if (loc)
         {
             loc->lodStates[lodLevel] = LODStreamState::Ready;
+            lodStatesChanged = true;
 
             vertexAllocator.markUsed(loc->lods[lodLevel].vertexCount);
             indexAllocator.markUsed(loc->lods[lodLevel].indexCount);
@@ -275,6 +276,7 @@ namespace render::gpudriven
         meshPathToIndex.erase(pathIt);
         meshInfo = MergedMeshInfo{};
         freeMeshSlots.push_back(meshIdx);
+        lodStatesChanged = true;
 
         vfLogDebug("MergedMeshBuffer::freeMesh: Freed mesh '{}'", meshPath);
     }
@@ -289,7 +291,7 @@ namespace render::gpudriven
         else
             objectAllocator.reset(0);
 
-        entityToSlot.clear();
+        entitySlots.clear();
         dirtySlots.clear();
         activeObjectCount = 0;
     }
@@ -320,11 +322,35 @@ namespace render::gpudriven
         }
     }
 
+    void MergedMeshBuffer::assignEntitySlots(uint64_t entityUUID, std::vector<StreamedSlot> slots)
+    {
+        freeEntitySlots(entityUUID);
+        entitySlots.assign(entityUUID, std::move(slots));
+    }
+
+    uint32_t MergedMeshBuffer::freeEntitySlots(uint64_t entityUUID)
+    {
+        const std::vector<StreamedSlot> slots = entitySlots.release(entityUUID);
+        for (const StreamedSlot& streamed : slots)
+            freeObjectSlot(streamed.slot);
+        return static_cast<uint32_t>(slots.size());
+    }
+
+    void MergedMeshBuffer::refreshStreamedSlots()
+    {
+        if (!lodStatesChanged) return;
+        lodStatesChanged = false;
+
+        entitySlots.forEach([this](const StreamedSlot& streamed)
+        {
+            if (refreshSubmeshGeometry(cpuObjectData[streamed.slot], allSubmeshLocations[streamed.submeshLocation]))
+                dirtySlots.push_back(streamed.slot);
+        });
+    }
+
     void MergedMeshBuffer::rebuildActiveIndexList()
     {
-        activeObjectCount = 0;
-        for (const auto& [uuid, slot] : entityToSlot)
-            activeObjectIndices[activeObjectCount++] = slot;
+        activeObjectCount = entitySlots.collect(activeObjectIndices);
     }
 
     void MergedMeshBuffer::uploadDirtyObjects(vk::CommandBuffer cmd)
@@ -334,7 +360,7 @@ namespace render::gpudriven
         std::sort(dirtySlots.begin(), dirtySlots.end());
         dirtySlots.erase(std::unique(dirtySlots.begin(), dirtySlots.end()), dirtySlots.end());
 
-        peakObjectCount = std::max(peakObjectCount, static_cast<uint32_t>(entityToSlot.size()));
+        peakObjectCount = std::max(peakObjectCount, entitySlots.slotCount());
 
         std::vector<vk::BufferCopy> copyRegions;
         uint32_t rangeStart = dirtySlots[0];

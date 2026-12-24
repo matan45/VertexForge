@@ -161,6 +161,8 @@ namespace render::gpudriven
         ObjectResolvers resolvers{textureResolver, shaderGroupResolver, boneOffsetResolver,
                                   shadingResolver, terrainBlendResolver, time, cameraPosition};
 
+        // Streaming never starts: this count is only written by update(), which runs only once streaming has started.
+        // Opening the gate needs other work first, see VK-1899.
         bool useStreaming = objectStreamingEnabled && objectStreamManager
                            && objectStreamManager->getStats().totalRegistered > 0;
 
@@ -987,13 +989,12 @@ namespace render::gpudriven
             if (!uuidComp)
                 continue;
 
-            uint32_t slot = mergedBuffer->getSlotForEntityUUID(uuidComp->id.getValue());
-            if (slot == UINT32_MAX)
-                continue;
-
-            auto& obj = mergedBuffer->getMutableObjectData(slot);
-            obj.meshletLod3.w = move.newOffset;
-            mergedBuffer->markSlotDirty(slot);
+            // VK-1897: every submesh of the mesh is skinned by the same bones.
+            for (const StreamedSlot& streamed : mergedBuffer->getEntitySlots(uuidComp->id.getValue()))
+            {
+                mergedBuffer->getMutableObjectData(streamed.slot).meshletLod3.w = move.newOffset;
+                mergedBuffer->markSlotDirty(streamed.slot);
+            }
         }
     }
 
@@ -1012,12 +1013,11 @@ namespace render::gpudriven
             if (mat.renderTextureSlotBindings.empty())
                 continue;
 
-            uint32_t slot = mergedBuffer->getSlotForEntityUUID(view.get<components::UUIDComponent>(e).id.getValue());
-            if (slot == UINT32_MAX)
+            const auto slots = mergedBuffer->getEntitySlots(view.get<components::UUIDComponent>(e).id.getValue());
+            if (slots.empty())
                 continue;
 
-            auto& obj = mergedBuffer->getMutableObjectData(slot);
-            bool dirty = false;
+            uint32_t albedoIndex = INVALID_TEXTURE_INDEX;
             for (const auto& [slotKey, binding] : mat.renderTextureSlotBindings)
             {
                 if (binding.source == entt::null || !registry.valid(binding.source))
@@ -1033,14 +1033,20 @@ namespace render::gpudriven
 
                 if (slotKey == "albedo")
                 {
-                    obj.textureIndices0.x = idx;
-                    dirty = true;
+                    albedoIndex = idx;
                 }
                 // Only the albedo slot is RTT-drivable. Any other stored key (e.g. a stale
                 // "emission" binding from an older scene) is intentionally ignored.
             }
-            if (dirty)
-                mergedBuffer->markSlotDirty(slot);
+            if (albedoIndex == INVALID_TEXTURE_INDEX)
+                continue;
+
+            // VK-1897: the binding names no submesh, so it drives all of them.
+            for (const StreamedSlot& streamed : slots)
+            {
+                mergedBuffer->getMutableObjectData(streamed.slot).textureIndices0.x = albedoIndex;
+                mergedBuffer->markSlotDirty(streamed.slot);
+            }
         }
     }
 

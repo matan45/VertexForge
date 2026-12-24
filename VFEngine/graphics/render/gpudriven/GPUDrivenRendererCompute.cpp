@@ -270,6 +270,7 @@ namespace render::gpudriven
             if (i >= objects.size()) return;
             const auto& obj = objects[i];
             if (obj.flags & kSkipMask) return;
+            if (obj.availableLODMask == 0) return; // VK-1897: a slot whose submesh is still streaming draws nothing
 
             const glm::vec3 localMin(obj.aabbMin);
             const glm::vec3 localMax(obj.aabbMax);

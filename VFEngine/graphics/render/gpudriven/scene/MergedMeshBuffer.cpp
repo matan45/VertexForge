@@ -94,7 +94,7 @@ namespace render::gpudriven
         cpuObjectData.clear();
         cpuInstanceTransforms.clear();
         activeObjectIndices.clear();
-        entityToSlot.clear();
+        entitySlots.clear();
         dirtySlots.clear();
 
         totalVertexCount = 0;

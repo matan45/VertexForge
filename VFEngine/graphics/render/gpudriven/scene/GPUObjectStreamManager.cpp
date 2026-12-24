@@ -7,6 +7,7 @@
 #include <material/TerrainBlendCurve.hpp> // VK-1620: packTerrainBlendParams
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace render::gpudriven
 {
@@ -32,12 +33,9 @@ namespace render::gpudriven
     void GPUObjectStreamManager::cleanup()
     {
         // Free all active GPU slots
-        for (auto& [uuid, entry] : entries)
+        for (const auto& [uuid, entry] : entries)
         {
-            if (entry.gpuSlot != FreeListAllocator::ALLOCATION_FAILED)
-            {
-                buffer.freeObjectSlot(entry.gpuSlot);
-            }
+            buffer.freeEntitySlots(uuid);
         }
         entries.clear();
         sectorObjects.clear();
@@ -100,13 +98,7 @@ namespace render::gpudriven
             auto entryIt = entries.find(uuid);
             if (entryIt == entries.end()) continue;
 
-            if (entryIt->second.gpuSlot != FreeListAllocator::ALLOCATION_FAILED)
-            {
-                buffer.freeObjectSlot(entryIt->second.gpuSlot);
-                buffer.unmapEntitySlot(uuid);
-                freedCount++;
-            }
-
+            freedCount += buffer.freeEntitySlots(uuid);
             entries.erase(entryIt);
         }
 
@@ -123,12 +115,7 @@ namespace render::gpudriven
 
     void GPUObjectStreamManager::requeue(uint64_t uuid, ObjectStreamEntry& entry)
     {
-        if (entry.gpuSlot != FreeListAllocator::ALLOCATION_FAILED)
-        {
-            buffer.freeObjectSlot(entry.gpuSlot);
-            buffer.unmapEntitySlot(uuid);
-            entry.gpuSlot = FreeListAllocator::ALLOCATION_FAILED;
-        }
+        buffer.freeEntitySlots(uuid);
         entry.state = ObjectStreamState::Queued;
     }
 
@@ -176,6 +163,8 @@ namespace render::gpudriven
 
         updatePriorities(cameraPosition);
         processEvictions();
+        // VK-1896: a mesh streams its coarsest LOD first, so an object uploaded early keeps gaining LODs.
+        buffer.refreshStreamedSlots();
         processUploads(resolvers, registry);
 
         buffer.rebuildActiveIndexList();
@@ -205,14 +194,14 @@ namespace render::gpudriven
     void GPUObjectStreamManager::processEvictions()
     {
         uint32_t maxSlots = buffer.getMaxObjectCount();
-        uint32_t activeCount = buffer.getEntitySlotCount();
-        float utilization = static_cast<float>(activeCount) / static_cast<float>(maxSlots);
+        uint32_t usedSlots = buffer.getMappedSlotCount();
+        float utilization = static_cast<float>(usedSlots) / static_cast<float>(maxSlots);
 
         if (utilization < config.evictionThreshold) return;
 
         // Gather active entries, sorted by priority (lowest first for eviction)
         std::vector<uint64_t> candidates;
-        candidates.reserve(activeCount);
+        candidates.reserve(entries.size());
         for (const auto& [uuid, entry] : entries)
         {
             if (entry.state == ObjectStreamState::Active)
@@ -228,19 +217,15 @@ namespace render::gpudriven
 
         uint32_t evicted = 0;
         float targetUtilization = config.evictionTarget;
-        uint32_t targetActive = static_cast<uint32_t>(targetUtilization * maxSlots);
+        uint32_t targetSlots = static_cast<uint32_t>(targetUtilization * maxSlots);
 
         for (uint64_t uuid : candidates)
         {
-            if (activeCount <= targetActive || evicted >= config.maxEvictionsPerFrame)
+            if (usedSlots <= targetSlots || evicted >= config.maxEvictionsPerFrame)
                 break;
 
-            auto& entry = entries[uuid];
-            buffer.freeObjectSlot(entry.gpuSlot);
-            buffer.unmapEntitySlot(uuid);
-            entry.gpuSlot = FreeListAllocator::ALLOCATION_FAILED;
-            entry.state = ObjectStreamState::Queued;
-            activeCount--;
+            usedSlots -= buffer.freeEntitySlots(uuid);
+            entries[uuid].state = ObjectStreamState::Queued;
             evicted++;
         }
 
@@ -285,22 +270,20 @@ namespace render::gpudriven
             std::string meshPath = meshComp->meshRef.resolve();
             if (meshPath.empty()) continue;
 
-            // Check if this mesh has any registered submeshes with renderable LODs
-            bool meshReady = false;
+            // The submeshes this entity draws. It waits until one of them has a renderable LOD.
+            std::vector<uint32_t> submeshes;
             for (const auto& meshInfo : buffer.getRegisteredMeshes())
             {
-                if (meshInfo.meshPath == meshPath && meshInfo.submeshCount > 0)
+                if (meshInfo.meshPath == meshPath)
                 {
-                    for (uint32_t si = 0; si < meshInfo.submeshCount; ++si)
-                    {
-                        const auto* loc = buffer.getSubmeshLocation(
-                            meshPath, meshInfo.submeshes[si].submeshName, si);
-                        if (loc && loc->hasRenderableLOD()) { meshReady = true; break; }
-                    }
+                    submeshes = streamedSubmeshes(meshInfo, meshComp->submeshIndex);
                     break;
                 }
             }
-            if (!meshReady) continue;
+            const auto& locations = buffer.getAllSubmeshLocations();
+            const bool renderable = std::any_of(submeshes.begin(), submeshes.end(),
+                [&locations](uint32_t submesh) { return locations[submesh].hasRenderableLOD(); });
+            if (!renderable) continue;
 
             // Build MeshRenderData for this entity
             mesh::MeshRenderData renderData;
@@ -324,218 +307,159 @@ namespace render::gpudriven
                 }
             }
 
-            // Allocate first GPU slot
-            uint32_t slot = buffer.allocateObjectSlot();
-            if (slot == FreeListAllocator::ALLOCATION_FAILED)
+            // VK-1897: a slot for every submesh up front, also for one that is still streaming: its LOD mask is 0,
+            // so the culls skip it until refreshStreamedSlots() finds its first LOD.
+            std::vector<StreamedSlot> slots;
+            slots.reserve(submeshes.size());
+            for (uint32_t submesh : submeshes)
             {
+                const uint32_t slot = buffer.allocateObjectSlot();
+                if (slot == FreeListAllocator::ALLOCATION_FAILED) break;
+                slots.push_back({slot, submesh});
+            }
+            if (slots.size() != submeshes.size())
+            {
+                for (const StreamedSlot& streamed : slots)
+                    buffer.freeObjectSlot(streamed.slot);
                 break;
             }
-
-            // Track all allocated slots so we can free them all on failure
-            std::vector<uint32_t> allocatedSlots;
-            allocatedSlots.push_back(slot);
 
             // Build GPUObjectData for each submesh
-            const auto& registeredMeshes = buffer.getRegisteredMeshes();
-            bool foundMesh = false;
-            bool allocationFailed = false;
-            for (const auto& meshInfo : registeredMeshes)
+            for (const StreamedSlot& streamed : slots)
             {
-                if (meshInfo.meshPath != meshPath) continue;
-                foundMesh = true;
+                const SubmeshLocation& location = locations[streamed.submeshLocation];
 
-                bool firstSubmesh = true;
-                for (uint32_t subIdx = 0; subIdx < meshInfo.submeshCount; ++subIdx)
+                GPUObjectData obj{};
+                obj.modelMatrix = renderData.modelMatrix;
+                float drawDistSq = renderData.maxDrawDistance > 0.0f
+                    ? renderData.maxDrawDistance * renderData.maxDrawDistance : 0.0f;
+                obj.aabbMin.w = drawDistSq;
+                writeSubmeshGeometry(obj, location);
+
+                obj.lodThresholds = glm::vec4(LOD_THRESHOLD_0, LOD_THRESHOLD_1, LOD_THRESHOLD_2, 0.0f);
+
+                // Material - resolve from submesh materials or default
+                const auto* subMat = renderData.getMaterialForSubmesh(location.submeshName);
+                std::string materialPath;
+                if (subMat)
                 {
-                    if (renderData.submeshIndex >= 0 &&
-                        subIdx != static_cast<uint32_t>(renderData.submeshIndex))
-                        continue;
+                    obj.albedo = subMat->albedo;
+                    obj.iblParams = glm::vec4(subMat->iblDiffuse, subMat->iblSpecular, subMat->alphaCutoff, 0.0f);
+                    obj.materialParams = glm::vec4(subMat->metallic, subMat->roughness, subMat->ao, subMat->emission);
+                    materialPath = subMat->materialPath;
+                }
+                else
+                {
+                    obj.albedo = glm::vec4(1.0f);
+                    obj.materialParams = glm::vec4(0.0f, 0.5f, 1.0f, 0.0f);
+                    obj.iblParams = glm::vec4(1.0f, 0.5f, 0.5f, 0.0f);
+                    materialPath = renderData.defaultMaterialPath;
+                }
 
-                    const auto* subLoc = buffer.getSubmeshLocation(
-                        meshPath, meshInfo.submeshes[subIdx].submeshName, subIdx);
-                    if (!subLoc || !subLoc->hasRenderableLOD()) continue;
+                // Texture indices
+                if (resolvers.textureResolver && !materialPath.empty())
+                {
+                    obj.textureIndices0 = glm::uvec4(
+                        resolvers.textureResolver(materialPath, TextureSlotType::Albedo),
+                        resolvers.textureResolver(materialPath, TextureSlotType::Normal),
+                        resolvers.textureResolver(materialPath, TextureSlotType::ORM),
+                        resolvers.textureResolver(materialPath, TextureSlotType::Metallic));
+                    obj.textureIndices1 = glm::uvec4(
+                        resolvers.textureResolver(materialPath, TextureSlotType::Roughness),
+                        resolvers.textureResolver(materialPath, TextureSlotType::AO),
+                        resolvers.textureResolver(materialPath, TextureSlotType::Emission),
+                        resolvers.textureResolver(materialPath, TextureSlotType::Height));
+                }
+                else
+                {
+                    obj.textureIndices0 = glm::uvec4(INVALID_TEXTURE_INDEX);
+                    obj.textureIndices1 = glm::uvec4(INVALID_TEXTURE_INDEX);
+                }
 
-                    if (!firstSubmesh)
-                    {
-                        // Need additional slots for extra submeshes
-                        uint32_t extraSlot = buffer.allocateObjectSlot();
-                        if (extraSlot == FreeListAllocator::ALLOCATION_FAILED)
-                        {
-                            allocationFailed = true;
-                            break;
-                        }
-                        slot = extraSlot;
-                        allocatedSlots.push_back(slot);
-                    }
-                    firstSubmesh = false;
+                // Shader group
+                obj.shaderGroupIndex = (resolvers.shaderGroupResolver && !materialPath.empty())
+                    ? resolvers.shaderGroupResolver(materialPath) : 0;
 
-                    GPUObjectData obj{};
-                    obj.modelMatrix = renderData.modelMatrix;
-                    float drawDistSq = renderData.maxDrawDistance > 0.0f
-                        ? renderData.maxDrawDistance * renderData.maxDrawDistance : 0.0f;
-                    obj.aabbMin = glm::vec4(subLoc->aabbMin, drawDistSq);
-                    obj.aabbMax = glm::vec4(subLoc->aabbMax, 0.0f);
+                obj.entityId = streamed.slot;
 
-                    // LOD data
-                    for (uint32_t i = 0; i < LOD_LEVEL_COUNT; ++i)
-                    {
-                        glm::uvec4& lodData = (i == 0) ? obj.lod0Data
-                            : (i == 1) ? obj.lod1Data
-                            : (i == 2) ? obj.lod2Data
-                            : obj.lod3Data;
-                        lodData = glm::uvec4(
-                            subLoc->lods[i].vertexOffset,
-                            subLoc->lods[i].indexOffset,
-                            subLoc->lods[i].indexCount,
-                            subLoc->lods[i].vertexCount);
-                    }
+                uint32_t one = 1;
+                std::memcpy(&obj.aabbMax.w, &one, sizeof(uint32_t));
+                obj.instanceData = glm::uvec4(INVALID_TEXTURE_INDEX, 0, 0, 0);
 
-                    // Meshlet data
-                    obj.meshletLod0 = glm::uvec4(subLoc->meshletLods[0].meshletOffset,
-                        subLoc->meshletLods[0].meshletCount, subLoc->meshletLods[0].baseVertexOffset, 0);
-                    obj.meshletLod1 = glm::uvec4(subLoc->meshletLods[1].meshletOffset,
-                        subLoc->meshletLods[1].meshletCount, subLoc->meshletLods[1].baseVertexOffset, 0);
-                    obj.meshletLod2 = glm::uvec4(subLoc->meshletLods[2].meshletOffset,
-                        subLoc->meshletLods[2].meshletCount, subLoc->meshletLods[2].baseVertexOffset, 0);
-                    obj.meshletLod3 = glm::uvec4(subLoc->meshletLods[3].meshletOffset,
-                        subLoc->meshletLods[3].meshletCount, subLoc->meshletLods[3].baseVertexOffset, 0);
+                if (entry.isStatic)
+                    obj.flags |= ObjectFlags::ShadowStatic;
 
-                    obj.lodThresholds = glm::vec4(LOD_THRESHOLD_0, LOD_THRESHOLD_1, LOD_THRESHOLD_2, 0.0f);
+                // Uniform scale flag
+                float scaleX = glm::length(glm::vec3(obj.modelMatrix[0]));
+                float scaleY = glm::length(glm::vec3(obj.modelMatrix[1]));
+                float scaleZ = glm::length(glm::vec3(obj.modelMatrix[2]));
+                if (std::abs(scaleX - scaleY) < 0.001f && std::abs(scaleY - scaleZ) < 0.001f)
+                {
+                    obj.flags |= ObjectFlags::UniformScale;
+                }
 
-                    // Material - resolve from submesh materials or default
-                    const auto* subMat = renderData.getMaterialForSubmesh(subLoc->submeshName);
-                    std::string materialPath;
+                // VK-1415: pack the render-layer index (0-31) into flags bits 18-22.
+                obj.flags |= (renderData.renderLayer & ObjectFlags::LayerMask) << ObjectFlags::LayerShift;
+
+                // VK-1493: pack toon shading model + profile index into flags bits 23-31.
+                // Mirror the edit-mode fallback (MergedMeshBuffer::populateObjectData):
+                // per-submesh material, else resolve from defaultMaterialPath so default-
+                // material toon meshes shade the same in edit and play mode.
+                {
+                    uint8_t shadingModel = 0;
+                    uint8_t toonProfileIndex = 0;
                     if (subMat)
                     {
-                        obj.albedo = subMat->albedo;
-                        obj.iblParams = glm::vec4(subMat->iblDiffuse, subMat->iblSpecular, subMat->alphaCutoff, 0.0f);
-                        obj.materialParams = glm::vec4(subMat->metallic, subMat->roughness, subMat->ao, subMat->emission);
-                        materialPath = subMat->materialPath;
+                        shadingModel = subMat->shadingModel;
+                        toonProfileIndex = subMat->toonProfileIndex;
                     }
-                    else
+                    else if (resolvers.shadingResolver && !materialPath.empty())
                     {
-                        obj.albedo = glm::vec4(1.0f);
-                        obj.materialParams = glm::vec4(0.0f, 0.5f, 1.0f, 0.0f);
-                        obj.iblParams = glm::vec4(1.0f, 0.5f, 0.5f, 0.0f);
-                        materialPath = renderData.defaultMaterialPath;
+                        auto shading = resolvers.shadingResolver(materialPath);
+                        shadingModel = shading.first;
+                        toonProfileIndex = shading.second;
                     }
-
-                    // Texture indices
-                    if (resolvers.textureResolver && !materialPath.empty())
-                    {
-                        obj.textureIndices0 = glm::uvec4(
-                            resolvers.textureResolver(materialPath, TextureSlotType::Albedo),
-                            resolvers.textureResolver(materialPath, TextureSlotType::Normal),
-                            resolvers.textureResolver(materialPath, TextureSlotType::ORM),
-                            resolvers.textureResolver(materialPath, TextureSlotType::Metallic));
-                        obj.textureIndices1 = glm::uvec4(
-                            resolvers.textureResolver(materialPath, TextureSlotType::Roughness),
-                            resolvers.textureResolver(materialPath, TextureSlotType::AO),
-                            resolvers.textureResolver(materialPath, TextureSlotType::Emission),
-                            resolvers.textureResolver(materialPath, TextureSlotType::Height));
-                    }
-                    else
-                    {
-                        obj.textureIndices0 = glm::uvec4(INVALID_TEXTURE_INDEX);
-                        obj.textureIndices1 = glm::uvec4(INVALID_TEXTURE_INDEX);
-                    }
-
-                    // Shader group
-                    obj.shaderGroupIndex = (resolvers.shaderGroupResolver && !materialPath.empty())
-                        ? resolvers.shaderGroupResolver(materialPath) : 0;
-
-                    obj.availableLODMask = subLoc->getAvailableLODMask();
-                    obj.entityId = slot;
-
-                    uint32_t one = 1;
-                    std::memcpy(&obj.aabbMax.w, &one, sizeof(uint32_t));
-                    obj.instanceData = glm::uvec4(INVALID_TEXTURE_INDEX, 0, 0, 0);
-
-                    if (entry.isStatic)
-                        obj.flags |= ObjectFlags::ShadowStatic;
-
-                    // Uniform scale flag
-                    float scaleX = glm::length(glm::vec3(obj.modelMatrix[0]));
-                    float scaleY = glm::length(glm::vec3(obj.modelMatrix[1]));
-                    float scaleZ = glm::length(glm::vec3(obj.modelMatrix[2]));
-                    if (std::abs(scaleX - scaleY) < 0.001f && std::abs(scaleY - scaleZ) < 0.001f)
-                    {
-                        obj.flags |= ObjectFlags::UniformScale;
-                    }
-
-                    // VK-1415: pack the render-layer index (0-31) into flags bits 18-22.
-                    obj.flags |= (renderData.renderLayer & ObjectFlags::LayerMask) << ObjectFlags::LayerShift;
-
-                    // VK-1493: pack toon shading model + profile index into flags bits 23-31.
-                    // Mirror the edit-mode fallback (MergedMeshBuffer::populateObjectData):
-                    // per-submesh material, else resolve from defaultMaterialPath so default-
-                    // material toon meshes shade the same in edit and play mode.
-                    {
-                        uint8_t shadingModel = 0;
-                        uint8_t toonProfileIndex = 0;
-                        if (subMat)
-                        {
-                            shadingModel = subMat->shadingModel;
-                            toonProfileIndex = subMat->toonProfileIndex;
-                        }
-                        else if (resolvers.shadingResolver && !materialPath.empty())
-                        {
-                            auto shading = resolvers.shadingResolver(materialPath);
-                            shadingModel = shading.first;
-                            toonProfileIndex = shading.second;
-                        }
-                        ObjectFlags::packShadingFlags(obj.flags, shadingModel, toonProfileIndex);
-                    }
-
-                    // VK-1620: mesh-into-terrain blending, packed HERE as well as in the edit-mode
-                    // path. That symmetry is the whole point — VK-1580's FoliageWind bit is set
-                    // only in MergedMeshBuffer::populateObjectData, so foliage wind silently does
-                    // nothing in play mode. Blending must not inherit that.
-                    //
-                    // VK-1648: which is why the defaultMaterialPath fallback is here too, exactly
-                    // as for toon above. Reading `subMat` alone made a blend authored on the mesh's
-                    // own material work in the viewport and silently stop the moment you pressed
-                    // Play — the prop's base popping out of the ground.
-                    {
-                        bool blendToTerrain = false;
-                        float band = material::DEFAULT_TERRAIN_BLEND_BAND;
-                        float contrast = material::DEFAULT_TERRAIN_BLEND_CONTRAST;
-                        if (subMat)
-                        {
-                            blendToTerrain = subMat->blendToTerrain;
-                            band = subMat->terrainBlendBand;
-                            contrast = subMat->terrainBlendContrast;
-                        }
-                        else if (resolvers.terrainBlendResolver && !materialPath.empty())
-                        {
-                            const auto blend = resolvers.terrainBlendResolver(materialPath);
-                            blendToTerrain = blend.blendToTerrain;
-                            band = blend.band;
-                            contrast = blend.contrast;
-                        }
-
-                        if (blendToTerrain)
-                        {
-                            obj.flags |= ObjectFlags::BlendToTerrain;
-                            obj.instanceData.z = material::packTerrainBlendParams(band, contrast);
-                        }
-                    }
-
-                    buffer.updateObjectAtSlot(slot, obj);
-                    buffer.mapEntityToSlot(uuid, slot);
+                    ObjectFlags::packShadingFlags(obj.flags, shadingModel, toonProfileIndex);
                 }
-                break;
-            }
 
-            if (!foundMesh || allocationFailed) {
-                for (uint32_t allocSlot : allocatedSlots)
+                // VK-1620: mesh-into-terrain blending, packed HERE as well as in the edit-mode
+                // path. That symmetry is the whole point — VK-1580's FoliageWind bit is set
+                // only in MergedMeshBuffer::populateObjectData, so foliage wind silently does
+                // nothing in play mode. Blending must not inherit that.
+                //
+                // VK-1648: which is why the defaultMaterialPath fallback is here too, exactly
+                // as for toon above. Reading `subMat` alone made a blend authored on the mesh's
+                // own material work in the viewport and silently stop the moment you pressed
+                // Play — the prop's base popping out of the ground.
                 {
-                    buffer.freeObjectSlot(allocSlot);
+                    bool blendToTerrain = false;
+                    float band = material::DEFAULT_TERRAIN_BLEND_BAND;
+                    float contrast = material::DEFAULT_TERRAIN_BLEND_CONTRAST;
+                    if (subMat)
+                    {
+                        blendToTerrain = subMat->blendToTerrain;
+                        band = subMat->terrainBlendBand;
+                        contrast = subMat->terrainBlendContrast;
+                    }
+                    else if (resolvers.terrainBlendResolver && !materialPath.empty())
+                    {
+                        const auto blend = resolvers.terrainBlendResolver(materialPath);
+                        blendToTerrain = blend.blendToTerrain;
+                        band = blend.band;
+                        contrast = blend.contrast;
+                    }
+
+                    if (blendToTerrain)
+                    {
+                        obj.flags |= ObjectFlags::BlendToTerrain;
+                        obj.instanceData.z = material::packTerrainBlendParams(band, contrast);
+                    }
                 }
-                continue;
+
+                buffer.updateObjectAtSlot(streamed.slot, obj);
             }
 
-            entry.gpuSlot = slot;
+            buffer.assignEntitySlots(uuid, std::move(slots));
             entry.state = ObjectStreamState::Active;
             entry.lastAccessFrame = currentFrame;
             uploaded++;
@@ -558,6 +482,6 @@ namespace render::gpudriven
         stats.activeOnGPU = active;
         stats.queuedForUpload = queued;
         stats.slotUtilization = buffer.getMaxObjectCount() > 0
-            ? static_cast<float>(active) / static_cast<float>(buffer.getMaxObjectCount()) : 0.0f;
+            ? static_cast<float>(buffer.getMappedSlotCount()) / static_cast<float>(buffer.getMaxObjectCount()) : 0.0f;
     }
 }

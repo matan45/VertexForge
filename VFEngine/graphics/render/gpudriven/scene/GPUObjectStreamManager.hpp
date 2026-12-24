@@ -2,7 +2,6 @@
 
 #include "GPUObjectStreamTypes.hpp"
 #include "../GPUDrivenTypes.hpp"
-#include "../FreeListAllocator.hpp"
 #include <glm/glm.hpp>
 #include <entt/entt.hpp>
 #include <cstdint>
@@ -21,7 +20,6 @@ namespace render::gpudriven
     {
         uint64_t entityUUID = 0;
         entt::entity entity = entt::null;
-        uint32_t gpuSlot = FreeListAllocator::ALLOCATION_FAILED;
         // VK-1599: world::sectorRegistrationId - the grid index in the high 32 bits over the packed
         // coord. Opaque here; the only requirement is that it is unique per (grid, sector).
         uint64_t sectorId = 0;
