@@ -237,6 +237,28 @@ TEST_SUITE("EulerRotationOrder")
         }
     }
 
+    TEST_CASE("VK-1890 a matrix is decomposed at any scale")
+    {
+        const glm::vec3 position(1.0f, -2.0f, 3.0f);
+        const glm::vec3 euler(30.0f, 45.0f, 60.0f);
+        for (const glm::vec3& scale : {glm::vec3(1.0f, 2.0f, 0.5f), glm::vec3(0.001f), glm::vec3(10.0f, 1e-5f, 0.01f)})
+        {
+            CAPTURE(scale.y);
+            const math::DecomposedTransform read = math::decomposeMatrix(math::composeMatrix(position, euler, scale));
+            CHECK(read.position == position);
+            CHECK(sameAngles(read.rotation, euler, 1e-2f));
+            for (int i = 0; i < 3; ++i)
+                CHECK(read.scale[i] == doctest::Approx(scale[i]).epsilon(1e-4));
+        }
+
+        // A flat entity has no rotation to read, but it still has a place and a size.
+        const math::DecomposedTransform flat =
+            math::decomposeMatrix(math::composeMatrix(position, euler, glm::vec3(2.0f, 0.0f, 3.0f)));
+        CHECK(flat.position == position);
+        CHECK(flat.rotation == glm::vec3(0.0f));
+        CHECK(glm::distance(flat.scale, glm::vec3(2.0f, 0.0f, 3.0f)) < 1e-4f);
+    }
+
     TEST_CASE("VK-1890 physics, destruction, root motion, the gizmo and the HLOD baker use the entity's order")
     {
         const std::string enter = compactSource("VFEngine/services/impl/physics/PhysicsPlayModeEnter.cpp");

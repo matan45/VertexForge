@@ -39,11 +39,30 @@ namespace math
     inline DecomposedTransform decomposeMatrix(const glm::mat4& matrix)
     {
         DecomposedTransform result;
+        result.position = glm::vec3(matrix[3]);
+
+        // glm::decompose refuses a determinant under epsilon, which a uniform scale of 0.004 already gives, so it gets
+        // axes of unit length.
+        glm::mat4 unitAxes = matrix;
+        glm::vec3 lengths;
+        for (int i = 0; i < 3; ++i)
+        {
+            lengths[i] = glm::length(glm::vec3(matrix[i]));
+            if (lengths[i] > 0.0f)
+                unitAxes[i] /= lengths[i];
+        }
+
         glm::quat rotationQuat;
+        glm::vec3 translation;
         glm::vec3 skew;
         glm::vec4 perspective;
-
-        glm::decompose(matrix, result.scale, rotationQuat, result.position, skew, perspective);
+        if (!glm::decompose(unitAxes, result.scale, rotationQuat, translation, skew, perspective))
+        {
+            // An axis has collapsed, so there is no rotation to read.
+            result.scale = lengths;
+            return result;
+        }
+        result.scale *= lengths;
 
         // Extract Euler angles in XYZ order (matching compose order)
         // Build rotation matrix from quaternion and extract XYZ angles
