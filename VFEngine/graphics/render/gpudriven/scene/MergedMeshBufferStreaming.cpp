@@ -1,4 +1,5 @@
 #include "MergedMeshBuffer.hpp"
+#include "SubmeshAllocation.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/TransferManager.hpp"
@@ -108,7 +109,7 @@ namespace render::gpudriven
         {
             const auto& submeshStreamInfo = header.submeshes[subIdx];
 
-            SubmeshLocation loc;
+            SubmeshLocation loc{};
             loc.meshPath = meshPath;
             loc.submeshName = submeshStreamInfo.name;
             loc.submeshIndex = subIdx;
@@ -120,7 +121,18 @@ namespace render::gpudriven
             {
                 const auto& lodFileInfo = submeshStreamInfo.lods[lodIdx];
                 if (!allocateLODSpace(loc, lodIdx, lodFileInfo.vertexCount, lodFileInfo.indexCount, meshPath))
+                {
+                    // MeshStreamManager tries again on every update, so a failed try must leave nothing behind.
+                    freeSubmeshGeometry(loc, vertexAllocator, indexAllocator);
+                    for (const SubmeshLocation& reserved : meshInfo.submeshes)
+                    {
+                        freeSubmeshGeometry(reserved, vertexAllocator, indexAllocator);
+                        submeshKeyToIndex.erase(makeSubmeshKey(meshPath, reserved.submeshName, reserved.submeshIndex));
+                    }
+                    allSubmeshLocations.erase(allSubmeshLocations.begin() + meshInfo.firstSubmeshIndex,
+                                              allSubmeshLocations.end());
                     return nullptr;
+                }
             }
 
             std::string key = makeSubmeshKey(meshPath, submeshStreamInfo.name, subIdx);
@@ -259,13 +271,8 @@ namespace render::gpudriven
                 onSubmeshRemoved(meshPath, meshInfo.submeshes[subIdx].submeshName, subIdx);
             }
 
-            for (uint32_t lod = 0; lod < LOD_LEVEL_COUNT; ++lod)
-            {
-                const auto& lodInfo = loc.lods[lod];
-                if (lodInfo.vertexCount > 0) vertexAllocator.free(lodInfo.vertexOffset, lodInfo.vertexCount);
-                if (lodInfo.indexCount > 0) indexAllocator.free(lodInfo.indexOffset, lodInfo.indexCount);
-                loc.lodStates[lod] = LODStreamState::NotRequested;
-            }
+            freeSubmeshGeometry(loc, vertexAllocator, indexAllocator);
+            loc.lodStates.fill(LODStreamState::NotRequested);
 
             submeshKeyToIndex.erase(keyIt);
         }
