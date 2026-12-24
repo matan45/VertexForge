@@ -12,7 +12,7 @@
 
 // VK-1894: PlayAnimation used to force its state on every tick, so with waitForCompletion it held the first frame and
 // never finished. The node now starts the state once per run and watches it, and a finished node runs again when Root,
-// RepeatUntilFail or Cooldown restarts it.
+// RepeatUntilFail or a Selector restarts it.
 
 namespace
 {
@@ -44,6 +44,7 @@ namespace
         std::vector<bool> moveFirstTicks;
         Status queryStatus = Status::Running;
         std::vector<bool> queryFirstTicks;
+        std::vector<uint32_t> aborts;
 
         void advance()
         {
@@ -93,6 +94,7 @@ namespace
             queryFirstTicks.push_back(isFirstTick);
             return queryStatus;
         }
+        void onAbort(services::EntityHandle, const bt::BTNode& node) override { aborts.push_back(node.id); }
         Status executeScriptTask(services::EntityHandle, const std::string&, const std::string&, bt::Blackboard&,
                                  float) override
         {
@@ -395,26 +397,50 @@ TEST_SUITE("BTPlayAnimation")
         CHECK(animator.starts.size() == 2);
     }
 
-    TEST_CASE("VK-1894 Cooldown plays its child again once the cooldown is over")
+    TEST_CASE("a Selector that goes back into a guarded branch starts a new run of it")
     {
-        // The Parallel never finishes, so only the Cooldown itself can restart its child.
+        // The guard holds all the time, so the branch pre-empts the MoveTo on every tick.
         Tree tree;
-        tree.add(2, Type::Parallel, 1).properties = {{"policy", std::string("RequireAll")}};
-        tree.add(3, Type::Succeeder, 2);
-        tree.add(4, Type::Cooldown, 3).properties = {{"cooldownTime", 2.0f * kFrame}};
-        tree.addPlay(5, 4, "Attack", true);
+        tree.add(2, Type::Selector, 1);
+        tree.add(3, Type::BlackboardCondition, 2).properties = {{"key", std::string("alert")},
+                                                                {"compareOp", std::string("==")},
+                                                                {"compareValue", true},
+                                                                {"abortMode", std::string("LowerPriority")}};
+        tree.add(4, Type::EnvironmentQuery, 3);
+        tree.add(5, Type::EnvironmentQuery, 2); // a failed branch between the guard and the running one
         tree.add(6, Type::MoveTo, 2);
         tree.start();
+        tree.runtime.getBlackboard().set("alert", true);
         FakeAnimator animator;
+        animator.queryStatus = F;
 
-        tree.frames(animator, 5);
-        CHECK(tree.runtime.getNodeStates().at(4).lastStatus == S);
+        const Statuses run = tree.frames(animator, 2);
+        CHECK((run == Statuses{R, R}));
+        CHECK((animator.queryFirstTicks == std::vector<bool>{true, true, true, true}));
+        CHECK((animator.aborts == std::vector<uint32_t>{6}));
+    }
+
+    TEST_CASE("VK-1894 Cooldown starts a new run of its child once the cooldown is over")
+    {
+        Tree tree;
+        tree.add(2, Type::Selector, 1);
+        tree.add(3, Type::BlackboardCondition, 2).properties = {{"key", std::string("alert")},
+                                                                {"compareOp", std::string("==")},
+                                                                {"compareValue", true},
+                                                                {"abortMode", std::string("LowerPriority")}};
+        tree.add(4, Type::Cooldown, 3).properties = {{"cooldownTime", 2.0f * kFrame}};
+        tree.add(5, Type::EnvironmentQuery, 4);
+        tree.add(6, Type::MoveTo, 2);
+        tree.start();
+        tree.runtime.getBlackboard().set("alert", true);
+        FakeAnimator animator;
+        animator.queryStatus = F;
+
+        const Statuses run = tree.frames(animator, 2); // the query fails, then the Cooldown cools down
+        CHECK((run == Statuses{R, R}));
+        CHECK((animator.queryFirstTicks == std::vector<bool>{true}));
         tree.frame(animator);
-        CHECK(tree.runtime.getNodeStates().at(4).lastStatus == F); // cooling down
-        CHECK(animator.starts.size() == 1);
-        tree.frame(animator);
-        CHECK(tree.runtime.getNodeStates().at(4).lastStatus == R);
-        CHECK(animator.starts.size() == 2);
+        CHECK((animator.queryFirstTicks == std::vector<bool>{true, true}));
     }
 
     TEST_CASE("VK-1894 Root restarts a finished query, and only then is it a first tick")
@@ -429,9 +455,9 @@ TEST_SUITE("BTPlayAnimation")
         CHECK((animator.queryFirstTicks == std::vector<bool>{true, false, false, true}));
     }
 
-    TEST_CASE("VK-1894 a restart leaves the siblings a finished Parallel left running alone")
+    TEST_CASE("a Parallel that finishes on every tick aborts its siblings and starts them anew every time")
     {
-        // LineOfSight succeeds on every tick, so the tree finishes on every tick.
+        // LineOfSight succeeds on every tick, so the tree finishes on every tick and the Wait never gets anywhere.
         Tree tree;
         tree.add(2, Type::Parallel, 1).properties = {{"policy", std::string("RequireOne")}};
         tree.add(3, Type::LineOfSight, 2);
@@ -443,13 +469,13 @@ TEST_SUITE("BTPlayAnimation")
         tree.start();
         FakeAnimator animator;
 
-        const Statuses run = tree.frames(animator, 3);
-        CHECK((run == Statuses(3, S)));
+        const Statuses run = tree.frames(animator, 2);
+        CHECK((run == Statuses(2, S)));
+        CHECK((animator.aborts == std::vector<uint32_t>{5, 7, 8, 5, 7, 8}));
+        CHECK((animator.moveFirstTicks == std::vector<bool>{true, true}));
+        CHECK((animator.queryFirstTicks == std::vector<bool>{true, true}));
+        tree.frames(animator, 3);
         CHECK(animator.starts.empty());
-        tree.frame(animator);
-        CHECK(animator.starts.size() == 1); // the Wait counted through the restarts
-        CHECK((animator.moveFirstTicks == std::vector<bool>{true, false, false, false}));
-        CHECK((animator.queryFirstTicks == std::vector<bool>{true, false, false, false}));
     }
 
     TEST_CASE("VK-1894 the engine's executor reads the playback without touching the animator")

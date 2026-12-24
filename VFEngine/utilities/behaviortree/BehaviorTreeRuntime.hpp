@@ -6,7 +6,6 @@
 #include <unordered_set>
 #include <memory>
 #include <functional>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,8 +15,7 @@ namespace behaviortree
     struct PlayAnimationRun
     {
         bool started = false;
-        float pendingTime = 0.0f;           // seconds spent waiting for the animator to be created
-        std::optional<BTNodeStatus> result; // set once the run is over
+        float pendingTime = 0.0f; // seconds spent waiting for the animator to be created
     };
 
     struct BTNodeRuntime
@@ -307,7 +305,7 @@ namespace behaviortree
         BTNodeRuntime& getNodeState(uint32_t nodeId);
         void resetSubtreeState(uint32_t nodeId, IBTTaskExecutor* executor);
         // VK-1894: the finished nodes below (and at) nodeId start a new run on their next tick (isFirstTick).
-        // Erases nothing, and leaves a node that still runs (a Parallel's sibling) alone.
+        // Erases nothing.
         void markRestart(uint32_t nodeId);
         void abortSubtree(uint32_t nodeId, IBTTaskExecutor* executor);
         bool evaluateCondition(const BTNode& node) const;

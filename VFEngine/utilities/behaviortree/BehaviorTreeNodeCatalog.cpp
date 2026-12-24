@@ -203,7 +203,9 @@ namespace behaviortree::catalog
                 "switches to the first one that has become true (observer abort)."));
 
             specs.push_back(makeSpec(BTNodeType::Parallel, NodeCategory::Composite, 1, kUnlimitedChildren,
-                "Ticks every child each tick and finishes according to policy.",
+                "Runs its children side by side and finishes according to policy. A child that finishes keeps its "
+                "result and does not run again until the Parallel finishes; the children that still run then are "
+                "aborted.",
                 {
                     enumParam("policy", {"RequireAll", "RequireOne"}, "RequireAll", false,
                         "RequireAll: fail on the first failure, succeed when all children succeed. "
@@ -235,7 +237,7 @@ namespace behaviortree::catalog
                 }));
 
             specs.push_back(makeSpec(BTNodeType::TimeLimit, NodeCategory::Decorator, 1, 1,
-                "Runs its child and fails once the child has been running for timeLimit seconds.",
+                "Runs its child; aborts it and fails once it has been running for timeLimit seconds.",
                 {
                     floatParam("timeLimit", 5.0f, 0.0f, 300.0f, "Seconds the child may run before this node fails.")
                 }));

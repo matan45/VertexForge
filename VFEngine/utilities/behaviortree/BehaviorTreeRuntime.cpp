@@ -122,11 +122,8 @@ namespace behaviortree
     void BehaviorTreeRuntime::resetSubtreeState(uint32_t nodeId, IBTTaskExecutor* executor)
     {
         nodeStates.erase(nodeId);
-        // VK-1457: a completing composite/repeater resets its children, but a still-Running DynamicSubTree
-        // can reach here when a Parallel left it Running (Parallel does not reset its children on
-        // completion). Tear its nested runtime down THROUGH the executor so in-flight nav/EQS/scripts get
-        // onAbort and nested services fire onServiceEnd — a bare erase leaked them. No-op when there is no
-        // nested runtime, so the common terminal-reset path is unchanged.
+        // VK-1457: a nested runtime goes THROUGH the executor, so its in-flight nav/EQS/scripts get onAbort and
+        // its services fire onServiceEnd. Normally a no-op: nothing below a finished node still runs.
         teardownNested(nodeId, executor);
         auto children = treeData->graph.getChildren(nodeId);
         for (const auto* child : children)
@@ -138,9 +135,7 @@ namespace behaviortree
     void BehaviorTreeRuntime::markRestart(uint32_t nodeId)
     {
         auto it = nodeStates.find(nodeId);
-        // A Parallel can finish while a sibling still runs. Restarting that one would reset its Wait, resubmit
-        // its EQS query and re-issue its destination on every pass, so it would never get anywhere.
-        if (it == nodeStates.end() || it->second.lastStatus == BTNodeStatus::Running) return;
+        if (it == nodeStates.end()) return;
 
         it->second.isFirstTick = true;
         for (const auto* child : treeData->graph.getChildren(nodeId))
@@ -361,6 +356,9 @@ namespace behaviortree
                     if (!observeCondition(*candidate)) continue;
 
                     abortSubtree(children[state.currentChildIndex]->id, executor);
+                    // The branches from here on have failed before: they start a new run, else an EnvironmentQuery
+                    // would answer with its old result.
+                    for (int j = i; j < state.currentChildIndex; ++j) resetSubtreeState(children[j]->id, executor);
                     state.currentChildIndex = i;
                     break;
                 }
@@ -401,7 +399,11 @@ namespace behaviortree
 
             for (const auto* child : children)
             {
-                BTNodeStatus childStatus = tickNode(child->id, dt, executor);
+                // A finished child keeps its result, else RequireAll would need every success on the same tick.
+                const BTNodeRuntime& childState = getNodeState(child->id);
+                const bool finished = !childState.isFirstTick && childState.lastStatus != BTNodeStatus::Running;
+                const BTNodeStatus childStatus =
+                    finished ? childState.lastStatus : tickNode(child->id, dt, executor);
                 switch (childStatus)
                 {
                 case BTNodeStatus::Success: ++successCount; break;
@@ -410,18 +412,24 @@ namespace behaviortree
                 }
             }
 
+            BTNodeStatus result = BTNodeStatus::Running;
             if (policy == ParallelPolicy::RequireAll)
             {
-                if (failureCount > 0) return BTNodeStatus::Failure;
-                if (anyRunning) return BTNodeStatus::Running;
-                return BTNodeStatus::Success;
+                if (failureCount > 0) result = BTNodeStatus::Failure;
+                else if (!anyRunning) result = BTNodeStatus::Success;
             }
             else // RequireOne
             {
-                if (successCount > 0) return BTNodeStatus::Success;
-                if (anyRunning) return BTNodeStatus::Running;
-                return BTNodeStatus::Failure;
+                if (successCount > 0) result = BTNodeStatus::Success;
+                else if (!anyRunning) result = BTNodeStatus::Failure;
             }
+
+            // Finished: stop the children that still run (a MoveTo's agent would walk on) and forget the results.
+            if (result != BTNodeStatus::Running)
+            {
+                for (const auto* child : children) abortSubtree(child->id, executor);
+            }
+            return result;
         }
 
         default:
@@ -521,7 +529,6 @@ namespace behaviortree
                     cooldowns->remaining[node.id] = cooldownTime;
                 }
                 state.elapsedTime = cooldownTime;
-                markRestart(children[0]->id); // VK-1894: after the cooldown the child runs again
             }
             return childStatus;
         }
@@ -576,6 +583,7 @@ namespace behaviortree
             if (state.elapsedTime >= timeLimit)
             {
                 state.elapsedTime = 0.0f;
+                abortSubtree(children[0]->id, executor); // else a MoveTo's agent walks on
                 return BTNodeStatus::Failure;
             }
 
@@ -860,21 +868,13 @@ namespace behaviortree
 
         PlayAnimationRun& run = state.playAnimation;
         if (state.isFirstTick) run = PlayAnimationRun{};
-        // A Parallel ticks its finished children again until it finishes itself: do not play the state twice.
-        if (run.result.has_value()) return *run.result;
-
-        const auto finish = [&run](BTNodeStatus status)
-        {
-            run.result = status;
-            return status;
-        };
 
         const AnimationPlayback playback = executor->getAnimationPlayback(ownerEntity);
         if (!playback.ready)
         {
             run.pendingTime += dt;
             const bool keepWaiting = playback.pending && !run.started && run.pendingTime < kMaxAnimatorWait;
-            return keepWaiting ? BTNodeStatus::Running : finish(BTNodeStatus::Failure);
+            return keepWaiting ? BTNodeStatus::Running : BTNodeStatus::Failure;
         }
 
         const bool inState = playback.stateName == stateName;
@@ -885,17 +885,17 @@ namespace behaviortree
             const bool keepsPlaying = !waitForCompletion && inState && playback.normalizedTime < 1.0f;
             if (!keepsPlaying && !executor->startAnimationState(ownerEntity, stateName))
             {
-                return finish(BTNodeStatus::Failure);
+                return BTNodeStatus::Failure;
             }
             run.started = true;
-            return waitForCompletion ? BTNodeStatus::Running : finish(BTNodeStatus::Success);
+            return waitForCompletion ? BTNodeStatus::Running : BTNodeStatus::Success;
         }
 
         // Over at a one-shot's end, after a loop's first cycle, or once the animator has moved on by itself. A state
         // without a clip has nothing to wait for.
         const bool playedOnce = playback.normalizedTime >= 1.0f || playback.loopCount > 0 ||
                                 playback.durationSeconds <= 0.0f;
-        return !inState || playedOnce ? finish(BTNodeStatus::Success) : BTNodeStatus::Running;
+        return !inState || playedOnce ? BTNodeStatus::Success : BTNodeStatus::Running;
     }
 
     BTNodeStatus BehaviorTreeRuntime::tickDynamicSubTree(const BTNode& node, float dt, IBTTaskExecutor* executor)
@@ -992,9 +992,7 @@ namespace behaviortree
         }
 
         // 4. On terminal, drop the nested so the next entry re-selects (and re-copies IN) fresh.
-        //    The nested tree may still hold a Running task (e.g. a RequireOne Parallel whose sibling
-        //    succeeded first), so abort it — not just endAllServices — to cancel that task's in-flight
-        //    nav/EQS before dropping it. teardownNested re-finds by node.id and erases.
+        //    teardownNested ends its services and re-finds by node.id to erase it.
         if (status != BTNodeStatus::Running)
         {
             teardownNested(node.id, executor);
@@ -1019,8 +1017,7 @@ namespace behaviortree
         {
             abortSubtree(treeData->graph.rootNodeId, executor); // fires onAbort + tears down reached nested
         }
-        // Orphan sweep: nested not reached from the root (e.g. a Parallel that never aborts a running
-        // sibling) still gets aborted + dropped so no in-flight work leaks.
+        // Orphan sweep: nested not reached from the root still gets aborted + dropped so no in-flight work leaks.
         for (auto& [id, nested] : nestedRuntimes)
         {
             if (nested.runtime)
