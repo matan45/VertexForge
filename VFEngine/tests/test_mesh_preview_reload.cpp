@@ -67,10 +67,11 @@ TEST_SUITE("MeshPreviewReload")
                      {"reloadRequested=false;", "LoadPreviewMeshAsyncCommand", "loadingProgress.state=services::LoadingState::Pending;"});
     }
 
-    TEST_CASE("VK-1898: the reload keeps the static sockets the import did not write")
+    TEST_CASE("VK-1898: the reload keeps the static socket edits that were not saved yet")
     {
         checkInOrder(bodyOf(previewSource(), "voidMeshPreviewWindow::onLoadingComplete()", "voidMeshPreviewWindow::loadSkeletonData()"),
-                     {"previousSockets=std::exchange(sockets,{});", "loadSkeletonData();",
-                      "if(wasStatic&&!hasSkeleton&&sockets.empty())sockets=std::move(previousSockets);"});
+                     {"unsavedSockets=sockets!=savedSockets;", "editedSockets=std::exchange(sockets,{});",
+                      "loadSkeletonData();", "savedSockets=sockets;",
+                      "if(unsavedSockets&&!hasSkeleton)sockets=std::move(editedSockets);"});
     }
 }
