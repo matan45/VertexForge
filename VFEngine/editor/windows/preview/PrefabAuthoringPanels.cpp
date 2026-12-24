@@ -730,6 +730,8 @@ namespace windows
                 socket.localPosition = glm::vec3(pos[0], pos[1], pos[2]);
                 pushEditSocketsForPart(ctx.selectedPart);
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Offset along the bone's own axes, in mesh units (the bone's scale is ignored)");
             ImGui::SameLine();
             if (ImGui::SmallButton("0##bonePos"))
             {
@@ -743,6 +745,8 @@ namespace windows
                 socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
                 pushEditSocketsForPart(ctx.selectedPart);
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Turns the socket relative to the bone; an attached object turns with the bone");
         }
 
         ImGui::Separator();

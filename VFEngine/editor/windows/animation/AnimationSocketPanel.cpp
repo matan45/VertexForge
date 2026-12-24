@@ -135,6 +135,8 @@ namespace windows::animation
                 socket.localPosition = glm::vec3(pos[0], pos[1], pos[2]);
                 changed = true;
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Offset along the bone's own axes, in mesh units (the bone's scale is ignored)");
 
             glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.localRotation));
             float rot[3] = {eulerDeg.x, eulerDeg.y, eulerDeg.z};
@@ -145,6 +147,8 @@ namespace windows::animation
                 socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
                 changed = true;
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Turns the socket relative to the bone; an attached object turns with the bone");
 
             ImGui::Unindent(10.0f);
         }
@@ -176,6 +180,8 @@ namespace windows::animation
             {
                 newSocketEulerDeg = glm::vec3(rot[0], rot[1], rot[2]);
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Turns the socket relative to the bone; an attached object turns with the bone");
 
             bool canCreate = std::strlen(newSocketName) > 0 &&
                              selectedChannel >= 0 &&

@@ -4,7 +4,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
-#include "animator/SocketTypes.hpp"
+#include "animator/SocketMath.hpp"
 #include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -347,19 +347,10 @@ namespace animation
         }
         else if (skeleton && socketIdx < static_cast<int32_t>(skeleton->sockets.size()))
         {
-            const auto& socket = skeleton->sockets[socketIdx];
-            glm::vec3 boneMeshPos(0.0f);
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(skeleton->bindPoses.size()))
-            {
-                boneMeshPos = glm::vec3(
-                    skeleton->globalInverseTransform
-                    * skeleton->bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            }
-            socketModelTransform =
-                glm::translate(glm::mat4(1.0f), boneMeshPos + socket.localPosition)
-                * glm::mat4_cast(socket.localRotation);
+            // VK-1893: no palette yet, so the mesh is drawn in its bind pose, which is already in mesh space (the
+            // global inverse was applied on top of it here).
+            socketModelTransform = animator::skinnedSocketModelTransform(
+                {}, skeleton->bindPoses, skeleton->sockets[socketIdx]);
         }
         else if (staticSockets && socketIdx < static_cast<int32_t>(staticSockets->size()))
         {

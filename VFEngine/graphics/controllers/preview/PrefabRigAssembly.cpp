@@ -1,6 +1,7 @@
 #include "PrefabRigAssembly.hpp"
 
 #include "../../animation/IKPostProcess.hpp"
+#include "animator/SocketMath.hpp"
 #include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include "asset/AssetRef.hpp"
@@ -27,27 +28,14 @@ namespace controllers
                                        const std::vector<glm::mat4>& bindPoses,
                                        const animator::SocketDefinition& socket)
         {
-            // Mirror AnimationLayerStackControls.cpp:211-227 exactly.
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(boneMatrices.size()) &&
-                socket.boneIndex < static_cast<int32_t>(bindPoses.size()))
-            {
-                const glm::vec3 boneMeshPos = glm::vec3(
-                    boneMatrices[socket.boneIndex]
-                    * bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-
-                return glm::translate(glm::mat4(1.0f), boneMeshPos + socket.localPosition)
-                       * glm::mat4_cast(socket.localRotation);
-            }
-            return glm::mat4(1.0f);
+            return animator::skinnedSocketModelTransform(boneMatrices, bindPoses, socket);
         }
 
         glm::mat4 composeChildWorld(const glm::mat4& socketWorld,
                                     const glm::vec3& childRotationDeg,
                                     const glm::vec3& childScale)
         {
-            // Mirror SocketAttachmentUpdater::applyModelOffset (SocketAttachmentUpdater.cpp:310-318):
+            // Mirror SocketAttachmentUpdater::applyModelOffset:
             // entityLocal carries rotation + scale only; the socket's translation is the sole
             // positional contribution (the child's own translation is dropped).
             const glm::mat4 rot = glm::mat4_cast(math::quatFromEulerDegrees(childRotationDeg)); // VK-1890
@@ -56,12 +44,9 @@ namespace controllers
         }
 
         glm::vec3 ikTargetFromSocket(const glm::mat4& targetPartWorld,
-                                     const animator::SocketDefinition& gripSocket)
+                                     const glm::mat4& gripModel)
         {
-            // gripWorld = targetPartWorld * grip.getLocalOffsetMatrix(); the solver target
-            // POSITION is that matrix's translation column.
-            const glm::mat4 gripWorld = targetPartWorld * gripSocket.getLocalOffsetMatrix();
-            return glm::vec3(gripWorld[3]);
+            return glm::vec3(targetPartWorld * gripModel[3]);
         }
     }
 
@@ -431,6 +416,15 @@ namespace controllers
         if (!built)
             return;
 
+        // A socket in its part's model space: on the live pose of an animated part, else its offset from the mesh
+        // origin. One rule for attachments and IK grips (VK-1893: a grip on a skinned part ignored its bone).
+        const auto socketModel = [](const Part& owner, const animator::SocketDefinition& socket)
+        {
+            return owner.stack
+                ? prefabrig::socketModelTransform(owner.stack->getBoneMatrices(), owner.skeleton.bindPoses, socket)
+                : socket.getLocalOffsetMatrix();
+        };
+
         // --- 2. resolve the attachment chain (topological, parent-before-child) ----------
         for (size_t idx : topoOrder)
         {
@@ -452,19 +446,7 @@ namespace controllers
             if (part.parentSocketIndex >= 0 &&
                 part.parentSocketIndex < static_cast<int>(parent.sockets.size()))
             {
-                const animator::SocketDefinition& socket = parent.sockets[part.parentSocketIndex];
-                if (parent.stack)
-                {
-                    // Skeletal parent: bone-socket model transform from the live pose.
-                    parentSocketModel = prefabrig::socketModelTransform(
-                        parent.stack->getBoneMatrices(), parent.skeleton.bindPoses, socket);
-                }
-                else
-                {
-                    // Static parent: the local offset matrix IS the model-space transform
-                    // (SocketAttachmentUpdater.cpp:285-287).
-                    parentSocketModel = socket.getLocalOffsetMatrix();
-                }
+                parentSocketModel = socketModel(parent, parent.sockets[part.parentSocketIndex]);
             }
 
             const glm::mat4 socketWorld = parent.partWorld * parentSocketModel;
@@ -495,7 +477,7 @@ namespace controllers
             const Part& targetPart = parts[static_cast<size_t>(c.targetPartIndex)];
             const animator::SocketDefinition& grip = targetPart.sockets[c.targetSocketIndex];
 
-            state.targetPosition = prefabrig::ikTargetFromSocket(targetPart.partWorld, grip);
+            state.targetPosition = prefabrig::ikTargetFromSocket(targetPart.partWorld, socketModel(targetPart, grip));
             state.targetRotation = std::nullopt; // grip orientation not driven (matches script feed)
             state.isActive = true;
             // Activation only, like the script feed (IKAdapter::setTarget): applyIK blends by

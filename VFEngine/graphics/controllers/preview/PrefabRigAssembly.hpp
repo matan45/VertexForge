@@ -88,19 +88,17 @@ namespace controllers
     // ----------------------------------------------------------------------
     namespace prefabrig
     {
-        // Bone-socket model transform. Mirrors AnimationLayerStack::computeSocketTransforms
-        // (AnimationLayerStackControls.cpp:208-228) for one socket:
-        //   boneMeshPos = (boneMatrices[boneIdx] * bindPoses[boneIdx] * vec4(0,0,0,1)).xyz
-        //   out = translate(boneMeshPos + socket.localPosition) * mat4_cast(socket.localRotation)
-        // Returns identity when boneIndex is out of range for either array (matches the
-        // else-branch at AnimationLayerStackControls.cpp:226).
+        // Bone-socket model transform for one socket, the same animator::skinnedSocketModelTransform the
+        // game uses (VK-1893): the offset is in the bone's own axes, without the bone's scale.
+        // Without a bone (-1) it is the plain offset; an index the skeleton does not have gives identity.
         glm::mat4 socketModelTransform(const std::vector<glm::mat4>& boneMatrices,
                                        const std::vector<glm::mat4>& bindPoses,
                                        const animator::SocketDefinition& socket);
 
         // Child world transform from a resolved socket world transform. Mirrors
-        // SocketAttachmentUpdater::applyModelOffset (SocketAttachmentUpdater.cpp:308-318):
-        //   entityLocal = mat4_cast(quat(radians(rotationDeg))) * scale(scaleVec)
+        // SocketAttachmentUpdater::applyModelOffset:
+        //   entityLocal = mat4_cast(math::quatFromEulerDegrees(rotationDeg)) * scale(scaleVec)
+        //                 (the order of TransformComponent::getMatrix, VK-1890)
         //   childWorld  = socketWorld * entityLocal       (the socket TRANSLATION is the
         //                                                   only positional contribution —
         //                                                   the child's own translation is
@@ -109,11 +107,10 @@ namespace controllers
                                     const glm::vec3& childRotationDeg,
                                     const glm::vec3& childScale);
 
-        // World-space IK target origin from a grip socket on the target part. Mirrors the
-        // Play feed: gripWorld = targetPartWorld * grip.getLocalOffsetMatrix(); the target
-        // POSITION fed to the solver is that matrix's translation column.
+        // World-space IK target origin of a grip on the target part. gripModel is the grip socket in
+        // that part's model space: on its bone when the part is skinned (VK-1893), else its offset.
         glm::vec3 ikTargetFromSocket(const glm::mat4& targetPartWorld,
-                                     const animator::SocketDefinition& gripSocket);
+                                     const glm::mat4& gripModel);
     }
 
     // ----------------------------------------------------------------------

@@ -219,10 +219,11 @@ namespace mcp::tools
             tool.description =
                 "List the sockets of an entity's mesh, read fresh from the .vfMesh: [{name, bone (skinned meshes; "
                 "null for a static mesh), boneResolved, position, rotationEuler (DEGREES)}] - offsets from the bone "
-                "(skinned) or from the mesh origin (static). Also returns attachedChildren, the entities attached to "
-                "these sockets [{entity, name, socket, active, socketFound}], and this entity's own attachment "
-                "{state none|empty|attached, parent (null while unresolved), parentName, parentResolved, socket, "
-                "active}. Sockets are authored in the Mesh / Animation preview window. Works in Play mode.";
+                "in its own axes, without its scale (skinned), or from the mesh origin (static). Also returns "
+                "attachedChildren, the entities attached to these sockets [{entity, name, socket, active, "
+                "socketFound}], and this entity's own attachment {state none|empty|attached, parent (null while "
+                "unresolved), parentName, parentResolved, socket, active}. Sockets are authored in the Mesh / Animation "
+                "preview window. Works in Play mode.";
             tool.inputSchema = closedObject({{"entity", schema::entity()}}, {"entity"});
             tool.readOnly = true;
             tool.handler = [](const nlohmann::json& args) -> ToolResult

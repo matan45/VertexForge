@@ -235,38 +235,4 @@ namespace animation
         rootMotionDelta = glm::vec3(0.0f);
         return delta;
     }
-
-    void AnimatorStateMachine::computeSocketTransforms(
-        const std::vector<animator::SocketDefinition>& sockets,
-        std::vector<glm::mat4>& outSocketModelTransforms) const
-    {
-        if (!skeletonData || currentBoneMatrices.empty() || sockets.empty())
-        {
-            outSocketModelTransforms.clear();
-            return;
-        }
-
-        outSocketModelTransforms.resize(sockets.size());
-
-        for (size_t i = 0; i < sockets.size(); ++i)
-        {
-            const auto& socket = sockets[i];
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(currentBoneMatrices.size()) &&
-                socket.boneIndex < static_cast<int32_t>(skeletonData->bindPoses.size()))
-            {
-                glm::vec3 boneMeshPos = glm::vec3(
-                    currentBoneMatrices[socket.boneIndex]
-                    * skeletonData->bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-
-                outSocketModelTransforms[i] = glm::translate(glm::mat4(1.0f),
-                    boneMeshPos + socket.localPosition);
-            }
-            else
-            {
-                outSocketModelTransforms[i] = glm::mat4(1.0f);
-            }
-        }
-    }
 }

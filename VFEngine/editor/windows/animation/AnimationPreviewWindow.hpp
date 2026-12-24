@@ -100,6 +100,7 @@ namespace windows
         std::string physicsConfigPath;
 
         std::vector<animator::SocketDefinition> socketDefinitions;
+        glm::mat4 globalInverseTransform{1.0f}; // of the previewed mesh; the socket drawing needs it
         std::vector<animator::AnimationEvent> animationEvents;
         std::string lastLoadedMeshPath;  // Track mesh changes to reload sockets
         void loadSocketsFromMesh();

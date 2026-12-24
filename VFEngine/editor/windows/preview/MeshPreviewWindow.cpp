@@ -883,6 +883,8 @@ namespace windows
                     ImGui::TextDisabled("Bone: %s", socket.targetBoneName.c_str());
                     ImGui::TextDisabled("Pos: %.2f, %.2f, %.2f",
                                         socket.localPosition.x, socket.localPosition.y, socket.localPosition.z);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Along the bone's own axes, in mesh units");
                     ImGui::TreePop();
                 }
             }

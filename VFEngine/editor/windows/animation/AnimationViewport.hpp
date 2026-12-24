@@ -36,6 +36,8 @@ namespace windows::animation
         const std::unordered_map<std::string, size_t>* boneNameToIndex = nullptr;
         bool showSocketVisualization = false;
         const std::vector<animator::SocketDefinition>* socketDefinitions = nullptr;
+        // The mesh's SkeletonData::globalInverseTransform: evaluated bone transforms lack it, the drawn mesh has it.
+        glm::mat4 globalInverseTransform{1.0f};
     };
 
     class AnimationViewport

@@ -3,7 +3,6 @@
 #include "AnimationExport.hpp"
 #include "animator/AnimatorTypes.hpp"
 #include "animator/AnimationEventTypes.hpp"
-#include "animator/SocketTypes.hpp"
 #include "AnimationBlender.hpp"
 #include "AnimationEvaluator.hpp"
 #include "BlendTree.hpp"
@@ -120,9 +119,6 @@ namespace animation
         // VK-1853: adds what this machine's pose depends on to the key: the state, and each contributing clip with its
         // weight and phase. False when the pose must not be shared: a blend, a paused machine, no clip, a full key.
         [[nodiscard]] bool appendPoseKey(AnimationPoseKey& key) const;
-
-        void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
-                                     std::vector<glm::mat4>& outSocketModelTransforms) const;
 
         void setFloat(const std::string& name, float value);
         void setInt(const std::string& name, int32_t value);

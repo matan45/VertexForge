@@ -10,9 +10,10 @@
 // same solver applyIK that the assembly calls in update() step 4).
 //
 // Pinned source references (the formulas these tests lock):
-//   * socketModelTransform  == AnimationLayerStackControls.cpp:211-227
-//   * composeChildWorld     == SocketAttachmentUpdater::applyModelOffset (cpp:308-318)
-//   * ikTargetFromSocket    == Play feed: targetPartWorld * grip.getLocalOffsetMatrix()
+//   * socketModelTransform  == animator::skinnedSocketModelTransform, the game's own (VK-1893; bones that turn or
+//                              scale are covered by test_socket_bone_rotation.cpp)
+//   * composeChildWorld     == SocketAttachmentUpdater::applyModelOffset
+//   * ikTargetFromSocket    == Play feed: targetPartWorld * the grip's model transform
 //   * applyIK behavior       == test_ik_postprocess.cpp (shared solver)
 
 #include "controllers/preview/PrefabRigAssembly.hpp"
@@ -20,6 +21,7 @@
 #include "animator/SocketTypes.hpp"
 #include "animator/IKTypes.hpp"
 #include "components/IKComponent.hpp"
+#include "math/TransformUtils.hpp"
 #include "resource/Types.hpp"
 
 #include <glm/glm.hpp>
@@ -65,9 +67,9 @@ TEST_SUITE("PrefabRigAssembly")
 {
 
 // ---------------------------------------------------------------------------
-// 1. Bone-socket model transform == the verified AnimationLayerStack formula.
+// 1. Bone-socket model transform, for bones that only translate.
 // ---------------------------------------------------------------------------
-TEST_CASE("socketModelTransform matches translate(bonePos+localPos)*rot")
+TEST_CASE("socketModelTransform on a bone that only translates is translate(bonePos+localPos)*rot")
 {
     // Bone 1 sits at world (0,1,0); identity bind => boneMeshPos = (0,1,0).
     std::vector<glm::mat4> boneMatrices = makeArmBoneMatrices();
@@ -142,8 +144,8 @@ TEST_CASE("socketModelTransform: a zero-offset, identity-rotation socket lands e
 }
 
 // VK-1433 Phase 1c (P1cTest gap) — the rotation-doesn't-move-the-origin proof. socketModelTransform
-// is translate(joint + localPosition) * mat4_cast(localRotation); rotation acts AFTER the translate
-// and a rotation fixes the origin (R*(0,0,0,1) == (0,0,0,1)), so ONLY localPosition can move the
+// is bone * translate(localPosition) * mat4_cast(localRotation); the socket's rotation acts first and
+// a rotation fixes the origin (R*(0,0,0,1) == (0,0,0,1)), so ONLY localPosition can move the
 // socket origin off its joint. A NON-identity localRotation must therefore leave a zero-offset socket
 // exactly on the joint. This is the formal form of the Bug #1 "the socket isn't misplaced" claim.
 TEST_CASE("socketModelTransform: a NON-identity localRotation does NOT move a zero-offset socket origin")
@@ -201,8 +203,8 @@ TEST_CASE("socketModelTransform: zero-offset socket coincides with its joint und
 }
 
 // The complement: a NON-zero localPosition offsets the socket origin from its joint by EXACTLY that
-// vector (in model space). This is the connector's intended length — the attach distance the overlay
-// draws. (The connector's world-space length under a rigid partWorld is locked in test_prefab_rig_overlay.)
+// vector in the bone's axes (these bones do not turn, so in model space too). This is the connector's
+// intended length — the attach distance the overlay draws. (The connector's world-space length under a rigid partWorld is locked in test_prefab_rig_overlay.)
 TEST_CASE("socketModelTransform: a non-zero localPosition offsets the origin from the joint by exactly that vector")
 {
     std::vector<glm::mat4> boneMatrices = makeArmBoneMatrices();
@@ -245,7 +247,7 @@ TEST_CASE("composeChildWorld drops the child translation, keeps socket origin")
 
     // Reference: socketWorld * (rot * scale) — verify full matrix equality.
     const glm::mat4 entityLocal =
-        glm::mat4_cast(glm::quat(glm::radians(glm::vec3(0.0f, 45.0f, 0.0f))))
+        glm::mat4_cast(math::quatFromEulerDegrees(glm::vec3(0.0f, 45.0f, 0.0f)))
         * glm::scale(glm::mat4(1.0f), glm::vec3(2.0f));
     const glm::mat4 expected = socketWorld * entityLocal;
     for (int c = 0; c < 4; ++c)
@@ -292,14 +294,14 @@ TEST_CASE("ikTargetFromSocket is the grip socket world origin")
     grip.name = "LeftHandGrip";
     grip.localPosition = glm::vec3(0.0f, 0.0f, 0.0f); // grip at the part origin
 
-    const glm::vec3 target = ikTargetFromSocket(targetPartWorld, grip);
+    const glm::vec3 target = ikTargetFromSocket(targetPartWorld, grip.getLocalOffsetMatrix());
     CHECK(target.x == doctest::Approx(1.0f));
     CHECK(target.y == doctest::Approx(1.0f));
     CHECK(target.z == doctest::Approx(0.0f));
 
     // With a non-zero grip offset the target shifts by the offset (transformed by the part).
     grip.localPosition = glm::vec3(0.0f, 0.5f, 0.0f);
-    const glm::vec3 target2 = ikTargetFromSocket(targetPartWorld, grip);
+    const glm::vec3 target2 = ikTargetFromSocket(targetPartWorld, grip.getLocalOffsetMatrix());
     CHECK(target2.y == doctest::Approx(1.5f));
 }
 
@@ -325,7 +327,7 @@ TEST_CASE("IK feed drives applyIK: tip moves toward the socket-derived target")
 
     // --- Step 3: feed the runtime state from the grip socket (as update() does). ---
     components::IKChainRuntimeState state;
-    state.targetPosition = ikTargetFromSocket(targetPartWorld, grip);
+    state.targetPosition = ikTargetFromSocket(targetPartWorld, grip.getLocalOffsetMatrix());
     state.targetRotation = std::nullopt;
     state.isActive = true;
     state.currentWeight = 1.0f; // activation only, matching update() step 3
@@ -357,12 +359,12 @@ TEST_CASE("editing a grip socket shifts the IK target by the same delta")
     const glm::mat4 targetPartWorld = glm::mat4(1.0f); // identity part world: model == world
 
     animator::SocketDefinition grip; grip.localPosition = glm::vec3(0.0f, 0.0f, 0.0f);
-    const glm::vec3 before = ikTargetFromSocket(targetPartWorld, grip);
+    const glm::vec3 before = ikTargetFromSocket(targetPartWorld, grip.getLocalOffsetMatrix());
 
     // Simulate a live authoring edit on the editable socket copy.
     const glm::vec3 delta(0.3f, -0.2f, 0.7f);
     grip.localPosition += delta;
-    const glm::vec3 after = ikTargetFromSocket(targetPartWorld, grip);
+    const glm::vec3 after = ikTargetFromSocket(targetPartWorld, grip.getLocalOffsetMatrix());
 
     CHECK((after - before).x == doctest::Approx(delta.x));
     CHECK((after - before).y == doctest::Approx(delta.y));

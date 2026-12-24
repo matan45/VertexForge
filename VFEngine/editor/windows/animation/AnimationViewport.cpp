@@ -4,6 +4,7 @@
 #include "../preview/PreviewToolbar.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/animation/AnimationPreviewEvents.hpp"
+#include "animator/SocketMath.hpp"
 #include "imgui.h"
 #include <glm/gtc/quaternion.hpp>
 #include <cmath>
@@ -211,6 +212,12 @@ namespace windows::animation
 
         ImU32 socketColor = IM_COL32(0, 200, 100, 255);
         ImU32 socketOutline = IM_COL32(255, 255, 255, 200);
+        constexpr ImU32 axisColors[3] = {IM_COL32(230, 60, 60, 255), IM_COL32(80, 210, 80, 255),
+                                         IM_COL32(80, 130, 255, 255)};
+        constexpr float axisPixels = 35.0f;
+
+        const glm::mat4& projection = ctx.camera->getProjectionMatrix();
+        const glm::mat4 viewProjection = projection * ctx.camera->getViewMatrix();
 
         for (const auto& socket : *ctx.socketDefinitions)
         {
@@ -218,8 +225,10 @@ namespace windows::animation
             if (boneIdx < 0 || boneIdx >= static_cast<int32_t>(ctx.evaluatedBones.size()))
                 continue;
 
-            glm::vec3 bonePos = ctx.evaluatedBones[boneIdx].skinnedPosition;
-            glm::vec3 socketPos = bonePos + socket.localPosition;
+            // VK-1893: where the game puts it, turned with the bone (this added the offset in the mesh's axes).
+            const glm::mat4 socketModel =
+                animator::socketOnBone(ctx.globalInverseTransform * ctx.evaluatedBones[boneIdx].worldTransform, socket);
+            const glm::vec3 socketPos(socketModel[3]);
 
             ImVec2 screenPos = worldToScreen(socketPos, viewportPos, viewportSize, ctx.camera);
 
@@ -227,6 +236,17 @@ namespace windows::animation
                 screenPos.y < viewportPos.y - 100 || screenPos.y > viewportPos.y + viewportSize.y + 100)
             {
                 continue;
+            }
+
+            // The socket's axes (red X, green Y, blue Z), which an attached object takes: the same length on
+            // screen at every zoom.
+            const float clipW = std::abs((viewProjection * glm::vec4(socketPos, 1.0f)).w);
+            const float axisLength = axisPixels * 2.0f * clipW / (std::abs(projection[1][1]) * viewportSize.y);
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const glm::vec3 tip = socketPos + glm::vec3(socketModel[axis]) * axisLength;
+                drawList->AddLine(screenPos, worldToScreen(tip, viewportPos, viewportSize, ctx.camera),
+                                  axisColors[axis], 2.0f);
             }
 
             // Draw diamond shape for sockets

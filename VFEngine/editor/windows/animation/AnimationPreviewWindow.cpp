@@ -134,7 +134,8 @@ namespace windows
                                    &physicsConfig,
                                    &boneNameToIndex,
                                    showSocketPanel && showSocketVisualization,
-                                   &socketDefinitions});
+                                   &socketDefinitions,
+                                   globalInverseTransform});
                     updateBoneTransformsFromService();
                     ImGui::EndChild();
 
@@ -431,6 +432,7 @@ namespace windows
     void AnimationPreviewWindow::loadSocketsFromMesh()
     {
         socketDefinitions.clear();
+        globalInverseTransform = glm::mat4(1.0f);
 
         auto stream = resource::MeshStreamResource::openStream(panelState.meshPath);
         if (!stream || !stream->hasSkeletonData())
@@ -442,6 +444,7 @@ namespace windows
         if (stream->readSkeleton(skeleton))
         {
             socketDefinitions = skeleton.sockets;
+            globalInverseTransform = skeleton.globalInverseTransform;
             if (!socketDefinitions.empty())
             {
                 vfLogInfo("Loaded {} sockets from mesh: {}", socketDefinitions.size(), panelState.meshPath);
