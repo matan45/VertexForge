@@ -23,15 +23,6 @@ namespace core
                     offScreen->dropUnrenderedCustomDraws();
                 }
 
-                // Forward the immediate debug draw data the previous frame collected. Before the frame's tasks:
-                // after them the render thread is already drawing the scene (VK-1673), and this writes what it
-                // reads. The lines still appear one frame later, as before.
-                if (debugDrawAdapter)
-                {
-                    auto drawList = debugDrawAdapter->consumeDrawList();
-                    offScreen->updateImmediateDebugDrawList(std::move(drawList));
-                }
-
                 if (audioAdapter)
                 {
                     audioAdapter->update();
@@ -67,6 +58,21 @@ namespace core
 
     std::function<void()> RuntimeBootstrap::getRenderFn() const
     {
-        return coreInterface ? coreInterface->getRenderFn() : nullptr;
+        auto renderFn = coreInterface ? coreInterface->getRenderFn() : nullptr;
+        if (!renderFn)
+        {
+            return nullptr;
+        }
+
+        // VK-1891: as in EditorBootstrap::getRenderFn. The debug lines go out just before the render thread is
+        // woken, so they appear in the frame that drew them.
+        return [this, renderFn = std::move(renderFn)]()
+        {
+            if (debugDrawAdapter && offScreen)
+            {
+                offScreen->updateImmediateDebugDrawList(debugDrawAdapter->consumeDrawList());
+            }
+            renderFn();
+        };
     }
 }

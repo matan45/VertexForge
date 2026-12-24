@@ -101,6 +101,7 @@ namespace render::mesh
         }
         currentSlot = 0;
         currentVertexCount = 0;
+        currentSlotDrawn = false;
     }
 
     // VK-1718: a slot outgrown at runtime. Nothing reads it any more (see VertexSlot), but the
@@ -129,8 +130,9 @@ namespace render::mesh
         const uint32_t vertexCount = static_cast<uint32_t>(drawList.vertexCount());
         const vk::DeviceSize bufferSize = static_cast<vk::DeviceSize>(vertexCount) * sizeof(DebugLineVertex);
 
-        // The oldest slot: the one render() used MAX_FRAMES_IN_FLIGHT + 1 frames ago.
-        const uint32_t slotIndex = (currentSlot + 1) % VERTEX_SLOT_COUNT;
+        // The oldest slot: the one render() used MAX_FRAMES_IN_FLIGHT + 1 drawn frames ago. A slot no
+        // frame drew is written again (VK-1891).
+        const uint32_t slotIndex = currentSlotDrawn ? (currentSlot + 1) % VERTEX_SLOT_COUNT : currentSlot;
         VertexSlot& slot = vertexSlots[slotIndex];
 
         if (bufferSize > slot.capacity || !slot.allocation.mappedPtr)
@@ -159,6 +161,7 @@ namespace render::mesh
         std::memcpy(slot.allocation.mappedPtr, drawList.lineVertices.data(), static_cast<size_t>(bufferSize));
         currentSlot = slotIndex;
         currentVertexCount = vertexCount;
+        currentSlotDrawn = false;
     }
 
     void ImmediateDebugRenderer::render(const vk::CommandBuffer& commandBuffer,
@@ -185,5 +188,6 @@ namespace render::mesh
             0, sizeof(ImmediateDebugPushConstants), &pushConstants);
 
         commandBuffer.draw(currentVertexCount, 1, 0, 0);
+        currentSlotDrawn = true;
     }
 }

@@ -176,13 +176,50 @@ TEST_SUITE("RuntimePresentIndex")
 
     TEST_CASE("VK-1673: nothing the render thread reads is written after the render handoff")
     {
-        const std::string frame = compactSource("core/bootstrap/runtime/RuntimeBootstrapFrame.cpp");
-        const std::string callback = bodyOf(frame, "voidRuntimeBootstrap::setFrameCallback(",
-                                            "voidRuntimeBootstrap::setPostUpdateCallback(");
-        checkInOrder(callback, {"offScreen->dropUnrenderedCustomDraws();", "offScreen->updateImmediateDebugDrawList(",
-                                "cb();"});
-        CHECK(countOccurrences(callback, "offScreen->updateImmediateDebugDrawList(") == 1);
-        CHECK(frame.find("coreInterface->setPreRenderCallback(std::move(callback));") != std::string::npos);
+        // VK-1891: both hosts hand the debug lines over inside the "Render" task, before the render thread wakes. The
+        // editor did it after the frame callback, while the render thread was already reading the same buffers.
+        struct Host
+        {
+            const char* frameFile;
+            const char* graphFile;
+            const char* className;
+        };
+        for (const Host& host : {Host{"core/bootstrap/editor/EditorBootstrapFrame.cpp",
+                                      "editor/handlers/EditorFrameTaskGraph.cpp", "EditorBootstrap"},
+                                 Host{"core/bootstrap/runtime/RuntimeBootstrapFrame.cpp",
+                                      "runtime/handlers/RuntimeHandler.cpp", "RuntimeBootstrap"}})
+        {
+            CAPTURE(host.frameFile);
+            const std::string frame = compactSource(host.frameFile);
+            const std::string name = host.className;
+
+            const std::string consume = "offScreen->updateImmediateDebugDrawList(debugDrawAdapter->consumeDrawList());";
+            CHECK(countOccurrences(frame, "updateImmediateDebugDrawList(") == 1);
+            CHECK(countOccurrences(frame, "consumeDrawList(") == 1);
+            const size_t renderFn = frame.find("std::function<void()>" + name + "::getRenderFn()const{");
+            REQUIRE(renderFn != std::string::npos);
+            checkInOrder(frame.substr(renderFn), {"coreInterface->getRenderFn()", "return[this,renderFn=",
+                                                  consume.c_str(), "renderFn();", "};}"});
+
+            // The host runs that function as the task that wakes the render thread, and nowhere else.
+            const std::string graph = compactSource(host.graphFile);
+            CHECK(countOccurrences(graph, "getRenderFn()") == 1);
+            CHECK(graph.find("autorenderFn=bootstrap->getRenderFn();frameTaskGraph->addRenderHandoff(\"Render\","
+                             "[renderFn](){if(renderFn)renderFn();});") != std::string::npos);
+
+            CHECK(frame.find("coreInterface->setPreRenderCallback(std::move(callback));") != std::string::npos);
+        }
+    }
+
+    TEST_CASE("VK-1891: a frame the render thread skipped does not use up a debug-line vertex slot")
+    {
+        const std::string code = compactSource("graphics/render/tools/ImmediateDebugRenderer.cpp");
+        const std::string update = bodyOf(code, "voidImmediateDebugRenderer::updateDrawList(",
+                                          "voidImmediateDebugRenderer::render(");
+        checkInOrder(update, {"slotIndex=currentSlotDrawn?(currentSlot+1)%VERTEX_SLOT_COUNT:currentSlot;",
+                              "currentSlot=slotIndex;", "currentSlotDrawn=false;"});
+        const std::string render = code.substr(code.find("voidImmediateDebugRenderer::render("));
+        checkInOrder(render, {"commandBuffer.draw(currentVertexCount,1,0,0);", "currentSlotDrawn=true;"});
     }
 
     TEST_CASE("VK-1673: RenderManager acquires, waits for the image, renders, then blits the image and extent it is given")

@@ -28,12 +28,12 @@ namespace render::mesh
         vk::PipelineLayout pipelineLayout;
 
         // VK-1718: a ring of host-visible, persistently mapped vertex buffers. updateDrawList runs
-        // once per frame on the main thread, after beginFrame waited for the frame slot's fence,
-        // and writes the OLDEST slot: with MAX_FRAMES_IN_FLIGHT + 1 slots, its last reader finished
-        // before that wait. One shared device-local buffer used to be rewritten (staging copy) and,
-        // on growth, destroyed while an in-flight frame still read it
-        // (VUID-vkDestroyBuffer-buffer-00922). An outgrown slot is retired through the deferred
-        // deletion queue rather than destroyed at once.
+        // once per frame in the "Render" task, just before it wakes the render thread (VK-1891; the
+        // task may run on a worker), and writes the OLDEST slot: with MAX_FRAMES_IN_FLIGHT + 1 slots,
+        // the previous frame's render already waited for its last reader's fence. One shared
+        // device-local buffer used to be rewritten (staging copy) and, on growth, destroyed while an
+        // in-flight frame still read it (VUID-vkDestroyBuffer-buffer-00922). An outgrown slot is
+        // retired through the deferred deletion queue rather than destroyed at once.
         struct VertexSlot
         {
             vk::Buffer buffer;
@@ -44,6 +44,9 @@ namespace render::mesh
         std::array<VertexSlot, VERTEX_SLOT_COUNT> vertexSlots{};
         uint32_t currentSlot = 0;          // the slot render() draws from
         uint32_t currentVertexCount = 0;
+        // VK-1891: a frame the render thread skipped (no swapchain image) waits for no new fence, so it
+        // must not use up a slot: updateDrawList moves on only when the current one was really drawn.
+        mutable bool currentSlotDrawn = false;
 
     public:
         explicit ImmediateDebugRenderer(core::Device& device, core::SwapChain& swapChain);
