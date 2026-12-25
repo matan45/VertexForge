@@ -3,6 +3,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/project/FileOperationsEvents.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
+#include "impl/project/AssetSidecars.hpp"
 #include "threading/JobSystem.hpp"
 #include <filesystem>
 
@@ -44,6 +45,8 @@ namespace windows
             vfLogWarning("File operation already in progress");
             return;
         }
+
+        services::dropSidecarsOfSelectedAssets(sourcePaths);
 
         auto& dispatcher = events::EventDispatcher::instance();
 

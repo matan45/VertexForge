@@ -858,22 +858,14 @@ namespace gameExport
 			// Tracked assets no scene reaches are reported, and skipped when
 			// stripping is enabled. Untracked files (no database GUID) and
 			// always-include matches ship unconditionally.
-			if (closure.valid)
+			if (AssetClosureResolver::isUnreferenced(closure, entry.path(), relativePath, config.alwaysIncludePatterns))
 			{
-				std::string relativeGeneric = relativePath.generic_string();
-				if (!AssetClosureResolver::isAlwaysIncluded(relativeGeneric, config.alwaysIncludePatterns))
-				{
-					auto guid = assetDb.getGUID(entry.path().string());
-					if (guid && closure.referencedGuids.count(*guid) == 0)
-					{
-						std::error_code sizeEc;
-						uint64_t sizeBytes = static_cast<uint64_t>(fs::file_size(entry.path(), sizeEc));
-						result.unreferencedAssets.push_back({relativeGeneric, sizeBytes});
-						unreferencedBytes += sizeBytes;
+				std::error_code sizeEc;
+				uint64_t sizeBytes = static_cast<uint64_t>(fs::file_size(entry.path(), sizeEc));
+				result.unreferencedAssets.push_back({relativePath.generic_string(), sizeBytes});
+				unreferencedBytes += sizeBytes;
 
-						if (config.stripUnreferencedAssets) continue;
-					}
-				}
+				if (config.stripUnreferencedAssets) continue;
 			}
 
 			addToArchiveWithManifest(archivePath, entry.path(), shouldCompress(ext), "asset", {assetSource});

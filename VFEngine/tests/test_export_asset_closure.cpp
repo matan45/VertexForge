@@ -2,10 +2,14 @@
 #include <export/AssetClosureResolver.hpp>
 #include <asset/AssetDatabase.hpp>
 #include <asset/AssetGUID.hpp>
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
+
+#include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
 
 // ============================================================
 // Export Pipeline v2: dependency-aware packing. The closure is
@@ -116,6 +120,67 @@ TEST_CASE("isAlwaysIncluded: user patterns extend the built-ins")
 	std::vector<std::string> patterns = {"assets/prefabs/**"};
 	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("assets/prefabs/units/tank.vfscene", patterns));
 	CHECK_FALSE(gameExport::AssetClosureResolver::isAlwaysIncluded("assets/textures/wood.vfimage", patterns));
+}
+
+// ---- isUnreferenced ----
+
+TEST_CASE("VK-1902: a mesh's convex hulls are stripped exactly when the mesh is")
+{
+	TempProject proj("vf_export_closure_hulls");
+	auto& db = asset::AssetDatabase::instance();
+
+	auto scenePath = proj.writeFile("scenes/Main.vfScene", "{}");
+	auto usedPath = proj.writeFile("assets/used.vfMesh", "binary");
+	auto orphanPath = proj.writeFile("assets/orphan.vfMesh", "binary");
+	proj.writeFile("assets/untracked.vfMesh", "binary"); // on disk but never registered
+
+	auto sceneGuid = db.registerAsset(scenePath.string(), resource::AssetType::Scene);
+	auto usedGuid = db.registerAsset(usedPath.string(), resource::AssetType::Mesh);
+	db.registerAsset(orphanPath.string(), resource::AssetType::Mesh);
+	db.setDependencies(sceneGuid, {usedGuid});
+
+	const auto closure = gameExport::AssetClosureResolver::resolve(proj.root, false);
+	REQUIRE(closure.valid);
+	const auto unreferenced = [&](const std::string& relative, const std::vector<std::string>& patterns = {})
+	{
+		return gameExport::AssetClosureResolver::isUnreferenced(closure, proj.root / relative, relative, patterns);
+	};
+
+	CHECK_FALSE(unreferenced("assets/used.vfMesh"));
+	CHECK_FALSE(unreferenced("assets/used.vfMesh.vfCollider"));
+	CHECK(unreferenced("assets/orphan.vfMesh"));
+	CHECK(unreferenced("assets/orphan.vfMesh.vfCollider"));
+	CHECK_FALSE(unreferenced("assets/orphan.vfMesh.vfmeta")); // always included
+
+	CHECK_FALSE(unreferenced("assets/untracked.vfMesh"));
+	CHECK_FALSE(unreferenced("assets/untracked.vfMesh.vfCollider"));
+
+	// A pattern that names the mesh keeps its hulls; one that names the hulls keeps only them.
+	CHECK_FALSE(unreferenced("assets/orphan.vfMesh", {"assets/orphan.vfMesh"}));
+	CHECK_FALSE(unreferenced("assets/orphan.vfMesh.vfCollider", {"assets/orphan.vfMesh"}));
+	CHECK(unreferenced("assets/orphan.vfMesh", {"*.vfCollider"}));
+	CHECK_FALSE(unreferenced("assets/orphan.vfMesh.vfCollider", {"*.vfCollider"}));
+
+	// Without a valid closure everything ships.
+	CHECK_FALSE(gameExport::AssetClosureResolver::isUnreferenced({}, orphanPath, "assets/orphan.vfMesh", {}));
+}
+
+// packAssets needs a whole export (Runtime.exe, shaders), so that it asks isUnreferenced is pinned as source.
+TEST_CASE("VK-1902: the exporter strips what isUnreferenced says")
+{
+	const auto root = repo_scan::findRepoRoot();
+	REQUIRE_MESSAGE(root.has_value(), "could not locate the repo root from Tests.exe");
+	std::string code = repo_scan::stripComments(
+		repo_scan::readFile(*root / "VFEngine" / "utilities" / "export" / "GameExporter.cpp"));
+	std::erase_if(code, [](unsigned char c) { return std::isspace(c) != 0; });
+
+	const size_t check = code.find("if(AssetClosureResolver::isUnreferenced(closure,entry.path(),relativePath,"
+		"config.alwaysIncludePatterns))");
+	const size_t strip = code.find("if(config.stripUnreferencedAssets)continue;");
+	REQUIRE(check != std::string::npos);
+	REQUIRE(strip != std::string::npos);
+	CHECK(check < strip);
+	CHECK(code.find("referencedGuids") == std::string::npos); // no second rule beside it
 }
 
 // ---- resolve ----
