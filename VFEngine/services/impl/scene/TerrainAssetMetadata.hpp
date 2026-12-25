@@ -14,6 +14,7 @@ namespace services
     //
     // Returns the existing sidecar's GUID when there is one, so calling this and then
     // refreshTerrainSidecar() with the result is idempotent for an already-registered asset.
+    // Invalid when the `.vfmeta` is there but cannot be read (VK-1903): it has a GUID of its own.
     asset::AssetGUID peekOrMintTerrainGuid(const std::string& terrainPath);
 
     // Creates or refreshes the .vfmeta sidecar for a saved .vfTerrain and registers the asset in
@@ -29,7 +30,8 @@ namespace services
     //
     // Call only after the terrain binary has been written successfully — on failure the sidecar
     // is left alone, which keeps data and metadata mutually consistent. Returns an invalid GUID
-    // if the sidecar could not be written; the terrain file itself is still valid in that case.
+    // if the sidecar could not be written, or could not be read and the database does not know the
+    // terrain; the terrain file itself is still valid in that case.
     asset::AssetGUID refreshTerrainSidecar(const std::string& terrainPath,
                                            asset::AssetGUID minted = {});
 }

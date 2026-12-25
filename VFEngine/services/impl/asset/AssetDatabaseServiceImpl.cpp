@@ -62,7 +62,22 @@ namespace services
         dispatcher.registerCommandHandler<events::assetdb::RegisterAssetCommand>(
             [this](const events::assetdb::RegisterAssetCommand& cmd)
             {
-                auto guid = asset::AssetDatabase::instance().registerAsset(cmd.path, cmd.type, cmd.importSource);
+                auto& db = asset::AssetDatabase::instance();
+                auto metaPath = asset::AssetMetadataSerializer::getMetaPath(cmd.path);
+                const auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+                if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+                    return db.getGUID(cmd.path).value_or(asset::AssetGUID::invalid());
+
+                asset::AssetGUID guid;
+                if (existingMeta)
+                {
+                    guid = existingMeta->guid;
+                    db.registerAssetWithGUID(guid, cmd.path, cmd.type, cmd.importSource);
+                }
+                else
+                {
+                    guid = db.registerAsset(cmd.path, cmd.type, cmd.importSource);
+                }
 
                 // Create .vfmeta sidecar
                 asset::AssetMetadata metadata;
@@ -70,7 +85,6 @@ namespace services
                 metadata.type = cmd.type;
                 metadata.importSourcePath = cmd.importSource;
                 stampImportTimestamp(metadata);
-                auto metaPath = asset::AssetMetadataSerializer::getMetaPath(cmd.path);
                 asset::AssetMetadataSerializer::save(metadata, metaPath);
 
                 // Publish notification
@@ -316,6 +330,10 @@ namespace services
         // importSource and importTimestamp. Load it to reuse the same GUID.
         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(outputPath);
         auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+        if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+        {
+            return;
+        }
 
         asset::AssetGUID guid;
         if (existingMeta.has_value())
@@ -357,6 +375,8 @@ namespace services
                 // Check if .vfmeta already exists to preserve GUID and importSource/importTimestamp
                 auto metaPath = asset::AssetMetadataSerializer::getMetaPath(filePath);
                 auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+                if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+                    return;
 
                 asset::AssetGUID guid;
                 if (existingMeta.has_value())

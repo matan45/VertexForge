@@ -51,8 +51,13 @@ namespace windows
             asset::AssetMetadata meta;
             if (auto existing = asset::AssetMetadataSerializer::load(metaPath))
                 meta.guid = existing->guid; // preserve GUID across re-saves
-            else
+            else if (asset::AssetMetadataSerializer::mayCreate(metaPath))
                 meta.guid = asset::AssetGUID::generate();
+            else
+            {
+                outGuidHex = asset::AssetRef::fromPath(assetPath).getGUID().toString(); // the known one, or invalid
+                return;
+            }
 
             meta.type = type;
             meta.importSourcePath = "editor://retargeting";
@@ -221,6 +226,14 @@ namespace windows
 
         mapData.sourceRigAssetGuid = saveRig(source);
         mapData.targetRigAssetGuid = saveRig(target);
+        for (const Side* side : {&source, &target})
+        {
+            if (!asset::AssetGUID::fromString(side->rigGuid).isValid()) // the map finds its rigs by GUID
+            {
+                statusMessage = "Retarget map not saved: cannot read " + side->rigPath + ".vfmeta";
+                return;
+            }
+        }
         if (mapData.name.empty())
             mapData.name = source.meshName + " -> " + target.meshName;
 

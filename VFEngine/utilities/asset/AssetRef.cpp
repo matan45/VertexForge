@@ -39,6 +39,8 @@ namespace asset
                 vfLogInfo("Auto-registered untracked asset from existing meta: {}", resolvedPath);
                 return AssetRef(existingMeta->guid);
             }
+            if (!AssetMetadataSerializer::mayCreate(metaPath))
+                return invalid(); // not registered either, so the next call tries again
 
             auto guid = AssetDatabase::instance().registerAsset(resolvedPath, type);
 

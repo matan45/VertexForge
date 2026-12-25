@@ -340,7 +340,7 @@ namespace serialization
             file << serializeSceneSettings(sceneGraph).dump(2);
             file.close();
 
-            return saveSceneSettingsMetadata(settingsPath).isValid();
+            return saveSceneSettingsMetadata(settingsPath).has_value();
         }
         catch (const std::exception& e)
         {
@@ -349,10 +349,15 @@ namespace serialization
         }
     }
 
-    asset::AssetGUID SceneSerialization::saveSceneSettingsMetadata(const std::filesystem::path& settingsPath)
+    std::optional<asset::AssetGUID> SceneSerialization::saveSceneSettingsMetadata(
+        const std::filesystem::path& settingsPath)
     {
         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(settingsPath);
         auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+        if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+        {
+            return asset::AssetDatabase::instance().getGUID(settingsPath.string()).value_or(asset::AssetGUID::invalid());
+        }
 
         asset::AssetMetadata metadata;
         metadata.guid = existingMeta.has_value() ? existingMeta->guid : asset::AssetGUID::generate();
@@ -371,7 +376,7 @@ namespace serialization
 
         if (!asset::AssetMetadataSerializer::save(metadata, metaPath))
         {
-            return asset::AssetGUID::invalid();
+            return std::nullopt;
         }
 
         auto& db = asset::AssetDatabase::instance();
@@ -387,14 +392,14 @@ namespace serialization
     bool SceneSerialization::writeSceneSettingsRef(json& sceneJson, std::string_view sceneFilename,
                                                    const std::filesystem::path& settingsPath)
     {
-        asset::AssetGUID guid = saveSceneSettingsMetadata(settingsPath);
-        if (!guid.isValid())
+        const std::optional<asset::AssetGUID> guid = saveSceneSettingsMetadata(settingsPath);
+        if (!guid)
         {
             vfLogError("Failed to write scene settings metadata: {}", settingsPath.string());
             return false;
         }
 
-        sceneJson["settingsRef"] = guid.toString();
+        sceneJson["settingsRef"] = guid->toString();
         sceneJson["settingsRefPath"] = makeSettingsRefPath(sceneFilename, settingsPath);
         return true;
     }

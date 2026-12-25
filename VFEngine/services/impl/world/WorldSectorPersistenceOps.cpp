@@ -246,6 +246,8 @@ namespace services
             // Create or update .vfmeta sidecar for the .vfworld file
             auto metaPath = asset::AssetMetadataSerializer::getMetaPath(std::filesystem::path(path));
             auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+            if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+                return result; // the world itself is saved
 
             asset::AssetMetadata metadata;
             metadata.guid = existingMeta.has_value() ? existingMeta->guid : asset::AssetGUID::generate();
