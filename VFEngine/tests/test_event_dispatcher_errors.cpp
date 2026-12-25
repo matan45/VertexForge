@@ -22,6 +22,11 @@ namespace
         std::string_view getName() const override { return "DispatcherErrorTest"; }
     };
 
+    struct OptionalTestCommand : events::ICommand<void>
+    {
+        std::string_view getName() const override { return "DispatcherOptionalTest"; }
+    };
+
     ScopedSubscription listen(int& calls)
     {
         return ScopedSubscription(EventDispatcher::instance().subscribe<ErrorTestNotification>(
@@ -96,5 +101,19 @@ TEST_SUITE("EventDispatcherErrors")
         EventDispatcher::instance().publish(ErrorTestNotification{});
         CHECK(log.count("something else") == 1);
         CHECK(log.count("every frame") == 7);
+    }
+
+    TEST_CASE("VK-1899: a missing command handler can be told from a handler that throws")
+    {
+        auto& dispatcher = EventDispatcher::instance();
+        CHECK_FALSE(dispatcher.hasCommandHandler<OptionalTestCommand>());
+        CHECK_THROWS(dispatcher.execute(OptionalTestCommand{}));
+
+        dispatcher.registerCommandHandler<OptionalTestCommand>(
+            [](const OptionalTestCommand&) { throw std::runtime_error("broken"); });
+        CHECK(dispatcher.hasCommandHandler<OptionalTestCommand>());
+
+        dispatcher.unregisterCommandHandler<OptionalTestCommand>();
+        CHECK_FALSE(dispatcher.hasCommandHandler<OptionalTestCommand>());
     }
 }

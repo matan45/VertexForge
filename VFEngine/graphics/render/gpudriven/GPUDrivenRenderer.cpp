@@ -70,9 +70,6 @@ namespace render::gpudriven
         selectionMaskPipeline->init({.maxObjectCount = mergedBuffer->getMaxObjectCount()});
         selectionMaskPipeline->ensureMaskTarget(swapChain.getSwapchainExtent());
 
-        objectStreamManager = std::make_unique<GPUObjectStreamManager>(*mergedBuffer);
-        objectStreamManager->init();
-
         if (meshStreamingEnabled)
         {
             meshStreamManager = std::make_unique<mesh::MeshStreamManager>(device, *mergedBuffer);
@@ -366,7 +363,6 @@ namespace render::gpudriven
         if (rtSpotShadowPipeline) { rtSpotShadowPipeline->cleanup(); rtSpotShadowPipeline.reset(); }
         if (accelStructManager) { accelStructManager->cleanup(); accelStructManager.reset(); }
         if (textureStreamManager) textureStreamManager->cleanup();
-        if (objectStreamManager) objectStreamManager->cleanup();
         if (lightStreamManager) lightStreamManager->cleanup();
         if (volumetricPipeline) volumetricPipeline->cleanup();
         if (fogVolumeBufferManager) fogVolumeBufferManager->cleanup();
@@ -450,6 +446,7 @@ namespace render::gpudriven
         meshletBuffer.reset();
         cameraBuffer.reset();
         cullPipeline.reset();
+        renderTextureSlots.clear();
         bindlessTextures.reset();
         batchManager.reset();
         mergedBuffer.reset();

@@ -4,7 +4,6 @@
 #include "events/world/HLODEvents.hpp"
 #include "events/editor/EditorModeEvents.hpp"
 #include "events/terrain/TerrainEvents.hpp"
-#include "events/render/ObjectStreamingEvents.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
 #include "imgui.h"
 #include <algorithm>
@@ -883,20 +882,6 @@ namespace windows
                 ImGui::TextDisabled("Camera-jump burst: idle");
         }
 
-        ImGui::Separator();
-        ImGui::Text("GPU Object Streaming: %s",
-                    editableStreaming.enableGPUObjectStreaming ? "Enabled" : "Disabled");
-
-        if (editableStreaming.enableGPUObjectStreaming)
-        {
-            auto stats = dispatcher.query(events::render::objectstreaming::GetObjectStreamingStatsQuery{});
-            ImGui::Text("Registered: %u | Active on GPU: %u | Queued: %u",
-                         stats.totalRegistered, stats.activeOnGPU, stats.queuedForUpload);
-            ImGui::Text("Uploads/Frame: %u | Evictions/Frame: %u",
-                         stats.uploadsThisFrame, stats.evictionsThisFrame);
-            ImGui::Text("Slot Utilization: %.1f%%", stats.slotUtilization * 100.0f);
-        }
-
         // VK-1595: last, so the persisted config and its read-outs stay together at the top and the
         // session-only controls read as the separate thing they are.
         drawStreamingDebugSection();
@@ -1052,10 +1037,6 @@ namespace windows
                                   "into memory but spawn no entities, so entering the load ring\n"
                                   "costs no file read. 0 disables the prefetch ring entirely.");
             ImGui::InputFloat("Unload Radius (sectors)", &unloadRadius, 1.0f, 2.0f);
-            ImGui::Checkbox("GPU Object Streaming", &gpuObjectStreaming);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Stream GPU objects in/out based on camera distance.\nReduces GPU memory for large worlds with >65K objects.");
-
             ImGui::Spacing();
 
             // VK-1588: validate before dispatching CreateWorldCommand. sectorSize becomes
@@ -1121,7 +1102,6 @@ namespace windows
                     cmd.streamingConfig.loadRadius = loadRadius;
                     cmd.streamingConfig.prefetchRadius = prefetchRadius;
                     cmd.streamingConfig.unloadRadius = unloadRadius;
-                    cmd.streamingConfig.enableGPUObjectStreaming = gpuObjectStreaming;
                     // VK-1593: new worlds opt in to predictive streaming. The struct defaults stay
                     // "off" so every .vfworld written before VK-1593 - which omits these keys -
                     // keeps streaming exactly as it did. Tune them in the Streaming tab.

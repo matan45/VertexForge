@@ -201,37 +201,6 @@ namespace controllers {
 		offScreenController->unregisterSectorLights(sectorId);
 	}
 
-	void OffScreen::setObjectStreamingEnabled(bool enabled)
-	{
-		offScreenController->setObjectStreamingEnabled(enabled);
-	}
-
-	void OffScreen::setObjectStreamingConfig(const render::gpudriven::ObjectStreamConfig& config)
-	{
-		offScreenController->setObjectStreamingConfig(config);
-	}
-
-	render::gpudriven::ObjectStreamConfig OffScreen::getObjectStreamingConfig() const
-	{
-		return offScreenController->getObjectStreamingConfig();
-	}
-
-	render::gpudriven::ObjectStreamingStats OffScreen::getObjectStreamingStats() const
-	{
-		return offScreenController->getObjectStreamingStats();
-	}
-
-	void OffScreen::registerSectorObjects(uint64_t sectorId,
-	                                       const std::vector<std::pair<uint64_t, entt::entity>>& entities)
-	{
-		offScreenController->registerSectorObjects(sectorId, entities);
-	}
-
-	void OffScreen::unregisterSectorObjects(uint64_t sectorId)
-	{
-		offScreenController->unregisterSectorObjects(sectorId);
-	}
-
 	bool OffScreen::registerHLODMesh(const render::mesh::InMemoryMeshData& mesh)
 	{
 		return offScreenController->registerHLODMesh(mesh);

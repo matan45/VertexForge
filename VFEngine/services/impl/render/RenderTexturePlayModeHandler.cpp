@@ -135,6 +135,17 @@ namespace services
 
         activeTextures.clear();
         rttActive = false;
+
+        // VK-1899: a script makes render textures too (_native_rtt_create). Only their entities know them.
+        for (auto entity : registry.view<components::RenderTextureComponent>())
+        {
+            auto& rtComp = registry.get<components::RenderTextureComponent>(entity);
+            if (rtComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
+                continue;
+
+            provider->destroyRenderTexture(rtComp.textureId);
+            rtComp.textureId = rendertexture::INVALID_RENDER_TEXTURE_ID;
+        }
     }
 
     void RenderTexturePlayModeHandler::update(float deltaTime)
@@ -204,5 +215,11 @@ namespace services
         }
 
         provider->renderAll(deltaTime);
+    }
+
+    void RenderTexturePlayModeHandler::showLatestImages()
+    {
+        if (provider)
+            provider->showLatestImages();
     }
 }

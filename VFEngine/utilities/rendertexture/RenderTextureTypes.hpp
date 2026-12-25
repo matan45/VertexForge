@@ -1,11 +1,18 @@
 #pragma once
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <string>
 
 namespace rendertexture
 {
     using RenderTextureId = uint32_t;
     constexpr RenderTextureId INVALID_RENDER_TEXTURE_ID = 0;
+
+    // The name UI images and billboards draw a render texture under.
+    inline std::string textureKey(RenderTextureId id)
+    {
+        return "__rtt_" + std::to_string(id) + "__";
+    }
 
     enum class UpdateMode : uint8_t
     {

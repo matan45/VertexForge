@@ -70,12 +70,10 @@ namespace controllers
         );
 
         lastRenderedHandle = static_cast<void*>(result);
+        rendered = rendered || viewport->didSubmitLastRender();
 
-        // External-texture registration is owned exclusively by RenderTextureAdapter::renderAll's
-        // per-frame repoint loop. It runs unconditionally for every enabled controller after this
-        // function returns, so doing the registration here would be (a) redundant and (b) unsafe
-        // on early-return paths in viewport->render where lastRenderedImageIndex was never
-        // updated to the current swapchain slot.
+        // What shows this texture gets the new image from RenderTextureAdapter::showLatestImages. That runs every
+        // frame, because a frame that did not render the texture needs its latest image too.
         return lastRenderedHandle;
     }
 
@@ -137,6 +135,7 @@ namespace controllers
     {
         desc.width = w;
         desc.height = h;
+        rendered = false; // the new images are empty
 
         if (viewport)
         {

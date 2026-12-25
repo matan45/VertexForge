@@ -291,25 +291,9 @@ namespace render::gpudriven
             dst.push_back({localMin, localMax, obj.modelMatrix});
         };
 
-        // Persistent (streaming) mode leaves stale data in freed slots, so iterate only active
-        // slots; editor/non-streaming mode is dense [0, objectCount).
-        if (mergedBuffer->isPersistentMode())
-        {
-            // getActiveObjectIndices() is sized to full buffer capacity
-            // (maxObjectCount); only [0, activeObjectCount) holds live slots —
-            // the tail is stale. Bound the scan the same way uploadActiveIndices
-            // does, or it degenerates to O(maxObjectCount) per frame.
-            const auto& activeIndices = mergedBuffer->getActiveObjectIndices();
-            const uint32_t activeCount = mergedBuffer->getActiveObjectCount();
-            for (uint32_t i = 0; i < activeCount; ++i)
-                consider(activeIndices[i]);
-        }
-        else
-        {
-            const uint32_t count = mergedBuffer->getObjectCount();
-            for (uint32_t i = 0; i < count; ++i)
-                consider(i);
-        }
+        const uint32_t count = mergedBuffer->getObjectCount();
+        for (uint32_t i = 0; i < count; ++i)
+            consider(i);
     }
 
     bool GPUDrivenRenderer::shadowBinCullReady() const
@@ -436,15 +420,6 @@ namespace render::gpudriven
         lightStreamManager->init(config);
     }
 
-    void GPUDrivenRenderer::initObjectStreaming(const gpudriven::ObjectStreamConfig& config)
-    {
-        if (mergedBuffer)
-        {
-            objectStreamManager = std::make_unique<gpudriven::GPUObjectStreamManager>(*mergedBuffer);
-            objectStreamManager->init(config);
-        }
-    }
-
     void GPUDrivenRenderer::dispatchCompute(vk::CommandBuffer cmd, uint32_t imageIndex)
     {
         // VK-1398: record the image index of this submission for per-image RT-mask ring binding.
@@ -503,18 +478,7 @@ namespace render::gpudriven
 
         if (hasMeshObjects)
         {
-            if (mergedBuffer->isPersistentMode())
-            {
-                // VK-1418: repoint RTT-bound material slots to this image's bindless slot before
-                // the dirty upload so the change rides the existing transfer→shader barrier.
-                patchRenderTextureMaterialSlots(imageIndex);
-                mergedBuffer->uploadDirtyObjects(cmd);
-                mergedBuffer->uploadActiveIndices(cmd);
-            }
-            else
-            {
-                mergedBuffer->uploadObjects(cmd);
-            }
+            mergedBuffer->uploadObjects(cmd);
             if (mergedBuffer->getInstanceCount() > 0)
                 mergedBuffer->uploadInstances(cmd);
         }

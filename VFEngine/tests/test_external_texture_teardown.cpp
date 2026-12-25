@@ -58,13 +58,15 @@ TEST_SUITE("ExternalTextureTeardown")
     {
         const std::string adapter = compactSource("core/adapters/render/RenderTextureAdapter.cpp");
         checkInOrder(bodyOf(adapter, "voidRenderTextureAdapter::destroyRenderTexture(", "voidRenderTextureAdapter::updateCamera("),
-                     {"it->second->cleanUp();", "passHandler->unregisterExternalTexture(key);",
-                      "releaseMaterialBindlessSlots(passHandler,id,key);", "controllers.erase(it);"});
+                     {"it->second->cleanUp();", "releaseDescriptors(id);", "controllers.erase(it);"});
         // An unchanged size waits for nothing, and nothing is dropped then.
         checkInOrder(bodyOf(adapter, "voidRenderTextureAdapter::resize(", "voidRenderTextureAdapter::setEnabled("),
                      {"if(!controller||(w==controller->getWidth()&&h==controller->getHeight()))return;",
-                      "controller->resize(w,h);", "passHandler->unregisterExternalTexture(key);",
-                      "releaseMaterialBindlessSlots(passHandler,id,key);"});
+                      "controller->resize(w,h);", "releaseDescriptors(id);"});
+        // UI images and billboards by name, mesh materials by id. Nothing else drops them.
+        checkInOrder(bodyOf(adapter, "voidRenderTextureAdapter::releaseDescriptors(", "RenderTextureAdapter::createRenderTexture("),
+                     {"passHandler->unregisterExternalTexture(rendertexture::textureKey(id));", "gpu->releaseRenderTexture(id);"});
+        CHECK(adapter.find("unregisterExternalTexture(") == adapter.rfind("unregisterExternalTexture("));
 
         const std::string viewport = compactSource("graphics/render/RenderTextureViewPort.cpp");
         checkInOrder(bodyOf(viewport, "voidRenderTextureViewPort::resize(", "RenderTextureViewPort::render("),

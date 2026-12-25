@@ -33,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -633,7 +634,14 @@ namespace services
                                 std::vector<nlohmann::json>& entityData,
                                 world::SectorDataLayers& dataLayers);
         void publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector);
-        // The end of every sector load: state Loaded, GPU registration, SectorLoadedNotification.
+        // Tells the light streaming which lights the sector brought in.
+        void registerSectorLights(uint8_t gridIndex, const world::WorldSector& sector);
+        // Only the Editor handles the light commands. An error there is logged once per command and never stops the
+        // sector: its lights are drawn, only not registered.
+        template<typename TCommand>
+        void sendLightCommand(const TCommand& command);
+        std::unordered_set<std::string_view> failedLightCommands;
+        // The end of every sector load: state Loaded, light registration, SectorLoadedNotification.
         void finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector);
         // Makes a sector resident without reading its file: its entities are alive already, and it lists them.
         void activateResidentSector(uint8_t gridIndex, const world::SectorCoord& coord);

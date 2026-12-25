@@ -1,7 +1,7 @@
 // CPU-side contract tests for VK-1415 per-object render layers + per-camera culling masks.
 //
 // The render layer (index 0-31) is packed into GPUObjectData.flags bits 18-22 on the CPU
-// (MergedMeshBufferScene.cpp / GPUObjectStreamManager.cpp) and the GPU cull shader
+// (MergedMeshBufferScene.cpp) and the GPU cull shader
 // (resources/shaders/gpudriven/gpu_cull_lod.glsl) expands it to a bit and ANDs it with the
 // camera's cullingMask (GPUCameraData.cullExtra.x):
 //

@@ -64,7 +64,6 @@ namespace world
             out["maxEntitiesPerFrame"] = config.maxEntitiesPerFrame;
             out["maxTerrainLoadsPerFrame"] = config.maxTerrainLoadsPerFrame;
             out["maxTerrainUnloadsPerFrame"] = config.maxTerrainUnloadsPerFrame;
-            out["enableGPUObjectStreaming"] = config.enableGPUObjectStreaming;
             out["editModeStreaming"] = config.editModeStreaming;
             out["hlodTier0Radius"] = config.hlodTier0Radius;
             out["hlodTier1Radius"] = config.hlodTier1Radius;
@@ -102,7 +101,6 @@ namespace world
             out.maxEntitiesPerFrame = in.value("maxEntitiesPerFrame", defaults.maxEntitiesPerFrame);
             out.maxTerrainLoadsPerFrame = in.value("maxTerrainLoadsPerFrame", defaults.maxTerrainLoadsPerFrame);
             out.maxTerrainUnloadsPerFrame = in.value("maxTerrainUnloadsPerFrame", defaults.maxTerrainUnloadsPerFrame);
-            out.enableGPUObjectStreaming = in.value("enableGPUObjectStreaming", defaults.enableGPUObjectStreaming);
             out.editModeStreaming = in.value("editModeStreaming", defaults.editModeStreaming);
             out.hlodTier0Radius = in.value("hlodTier0Radius", defaults.hlodTier0Radius);
             out.hlodTier1Radius = in.value("hlodTier1Radius", defaults.hlodTier1Radius);

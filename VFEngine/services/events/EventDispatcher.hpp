@@ -40,6 +40,10 @@ namespace events {
         template<typename TCommand>
         void unregisterCommandHandler();
 
+        // For a command only some hosts handle: execute() throws without a handler, as the handler's own errors do.
+        template<typename TCommand>
+        bool hasCommandHandler() const;
+
         template<typename TQuery>
         void unregisterQueryHandler();
 
@@ -166,6 +170,12 @@ namespace events {
     void EventDispatcher::unregisterCommandHandler() {
         std::unique_lock lock(mutex);
         commandHandlers.erase(std::type_index(typeid(TCommand)));
+    }
+
+    template<typename TCommand>
+    bool EventDispatcher::hasCommandHandler() const {
+        std::shared_lock lock(mutex);
+        return commandHandlers.contains(std::type_index(typeid(TCommand)));
     }
 
     template<typename TQuery>

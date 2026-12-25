@@ -90,7 +90,6 @@ TEST_SUITE("HLODStatusQuery")
 
         world::WorldDefinition definition;
         definition.name = "Baked";
-        definition.primaryGrid().streamingConfig.enableGPUObjectStreaming = false;
         definition.hlodConfig = world::HLODConfig::defaultConfig();
         definition.hlodConfig.enabled = true;
         definition.hlodCells[cell] = bakePath;

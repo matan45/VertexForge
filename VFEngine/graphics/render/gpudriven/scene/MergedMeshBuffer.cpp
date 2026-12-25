@@ -88,21 +88,18 @@ namespace render::gpudriven
         destroyBuffers();
 
         registeredMeshes.clear();
+        freeMeshSlots.clear();
         meshPathToIndex.clear();
         allSubmeshLocations.clear();
+        submeshRuns.clear();
         submeshKeyToIndex.clear();
         cpuObjectData.clear();
         cpuInstanceTransforms.clear();
-        activeObjectIndices.clear();
-        entitySlots.clear();
-        dirtySlots.clear();
 
         totalVertexCount = 0;
         totalIndexCount = 0;
         currentObjectCount = 0;
         currentInstanceCount = 0;
-        activeObjectCount = 0;
-        persistentMode = false;
         initialized = false;
     }
 
@@ -218,8 +215,6 @@ namespace render::gpudriven
             core::BufferUtilities::createBuffer(request, sf.activeIndexStagingBuffer, sf.activeIndexStagingAllocation, memManager);
             sf.activeIndexStagingMapped = sf.activeIndexStagingAllocation.mappedPtr;
         }
-
-        activeObjectIndices.resize(maxObjectCount);
     }
 
     void MergedMeshBuffer::destroyBuffers()
@@ -281,7 +276,7 @@ namespace render::gpudriven
         cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
                             {}, {}, barrier, {});
 
-        // Upload identity active-index mapping for legacy (edit) mode
+        // The cull shaders read the objects through this index list. Every object is drawn, so it is 0, 1, 2, ...
         {
             auto* indices = static_cast<uint32_t*>(sf.activeIndexStagingMapped);
             for (uint32_t i = 0; i < currentObjectCount; ++i)

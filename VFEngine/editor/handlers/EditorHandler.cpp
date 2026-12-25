@@ -200,12 +200,16 @@ namespace handlers
             {
                 editorRenderServiceImpl->renderViewportDeferred([this]()
                 {
-                    if (editorModeService && editorModeService->isPlayMode() &&
-                        !editorModeService->isPaused() && renderTexturePlayModeHandler)
+                    if (!renderTexturePlayModeHandler)
+                        return;
+
+                    if (editorModeService && editorModeService->isPlayMode() && !editorModeService->isPaused())
                     {
                         float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                         renderTexturePlayModeHandler->update(dt);
                     }
+                    // VK-1899: in paused Play too, or a screen cycles through its last images.
+                    renderTexturePlayModeHandler->showLatestImages();
                 });
             }
         });

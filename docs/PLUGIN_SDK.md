@@ -74,7 +74,7 @@ Create `HelloPlugin.vfplugin` alongside your DLL:
 {
     "name": "HelloPlugin",
     "version": "1.0.0",
-    "apiVersion": 28,
+    "apiVersion": 29,
     "author": "YourName",
     "description": "My first plugin",
     "capabilities": [],
@@ -407,7 +407,7 @@ if (ctx->hasCapability(std::string(plugin::capability::editor))) {
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique plugin name |
 | `version` | string | Yes | Semantic version `"major.minor.patch"` |
-| `apiVersion` | int | Yes | Must match engine API version (currently 28) |
+| `apiVersion` | int | Yes | Must match engine API version (currently 29) |
 | `author` | string | No | Author name |
 | `description` | string | No | Plugin description |
 | `capabilities` | string[] | No | Required engine capabilities |

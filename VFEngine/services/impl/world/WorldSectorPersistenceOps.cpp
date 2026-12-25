@@ -7,8 +7,7 @@
 #include "world/SectorAssignment.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
-#include "../../events/render/ObjectStreamingEvents.hpp"
-#include "../../events/render/LightStreamingEvents.hpp"
+#include "../../events/render/HLODMeshEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/AssetDatabase.hpp"
@@ -74,14 +73,6 @@ namespace services
         worldMode = true;
         currentWorldPath = worldPath;
 
-        // Enable GPU object streaming if configured
-        if (streamingConfig.enableGPUObjectStreaming)
-        {
-            events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-            cmd.enabled = true;
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
-
         // Tag root entity so the world auto-loads with the scene
         auto& root = sceneGraph->GetRoot();
         root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
@@ -104,52 +95,14 @@ namespace services
                 .manager.assignEntityToSector(child.getUUID().getValue(), assignment.coord);
         }
 
-        // Mark all sectors as Loaded since entities are already live in the scene,
-        // and register their entities for GPU object/light streaming
-        auto& registry = scene::EntityRegistry::getRegistry();
+        // The entities are already live in the scene, so every sector is Loaded.
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
-        gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
-        {
-            sector.state = world::SectorState::Loaded;
-
-            if (streamingConfig.enableGPUObjectStreaming)
+            gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
             {
-                std::vector<std::pair<uint64_t, entt::entity>> meshEntities;
-                std::vector<uint32_t> lightEntityIds;
-
-                for (uint64_t uuid : sector.entityUUIDs)
-                {
-                    auto ent = scene::EntityRegistry::findByUUID(uuid);
-                    if (ent != entt::null)
-                    {
-                        // VK-1579: foliage is entity-free packed FoliageInstance data on
-                        // TerrainTile and renders via the instanced collector — it is never
-                        // an entity, so it never registers for per-entity GPU object streaming
-                        // here (which would blow MAX_GPU_OBJECTS). Only real mesh entities do.
-                        if (registry.any_of<components::MeshComponent>(ent))
-                            meshEntities.emplace_back(uuid, ent);
-                        if (registry.any_of<components::PointLightComponent, components::SpotLightComponent>(ent))
-                            lightEntityIds.push_back(static_cast<uint32_t>(ent));
-                    }
-                }
-
-                if (!meshEntities.empty())
-                {
-                    events::render::objectstreaming::RegisterSectorObjectsCommand cmd;
-                    cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                    cmd.entities = std::move(meshEntities);
-                    ::events::EventDispatcher::instance().execute(cmd);
-                }
-                if (!lightEntityIds.empty())
-                {
-                    events::render::lightstreaming::RegisterSectorLightsCommand cmd;
-                    cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                    cmd.lightEntityIds = std::move(lightEntityIds);
-                    ::events::EventDispatcher::instance().execute(cmd);
-                }
-            }
-        });
+                sector.state = world::SectorState::Loaded;
+                registerSectorLights(gridIndex, sector);
+            });
         }
 
         // VK-1590: the scene being converted is already fully populated, so its cross-entity
@@ -379,19 +332,6 @@ namespace services
 
         worldMode = true;
         currentWorldPath = filePath;
-
-        // Enable GPU object streaming if ANY grid asks for it: the renderer-side toggle is global,
-        // so the honest reading of N per-grid flags is their OR.
-        bool wantsGPUObjectStreaming = false;
-        for (const auto& grid : worldDefinition.grids)
-            wantsGPUObjectStreaming = wantsGPUObjectStreaming || grid.streamingConfig.enableGPUObjectStreaming;
-
-        if (wantsGPUObjectStreaming)
-        {
-            events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-            cmd.enabled = true;
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
 
         std::vector<std::pair<uint8_t, world::SectorCoord>> residentSectors;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
@@ -643,13 +583,6 @@ namespace services
         if (!worldMode)
             return;
 
-        // Disable GPU object streaming so entities render through the normal path again
-        {
-            events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-            cmd.enabled = false;
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
-
         // Drain all pending async sector and HLOD loads before clearing
         drainSectorLoads(); // VK-1592: cancels undispatched scheduler requests first
         drainHlodLoads();
@@ -685,7 +618,7 @@ namespace services
 
             for (const auto& meshKey : hlodMeshKeys)
             {
-                events::render::objectstreaming::ReleaseHLODMeshCommand relCmd;
+                events::render::hlodmesh::ReleaseHLODMeshCommand relCmd;
                 relCmd.meshKey = meshKey;
                 try
                 {
@@ -694,7 +627,7 @@ namespace services
                 catch (const std::exception&)
                 {
                     // execute() throws with no handler registered, which is the normal state
-                    // outside the Editor (ObjectStreamingServiceImpl is Editor-only). Nothing was
+                    // outside the Editor (HLODMeshServiceImpl is Editor-only). Nothing was
                     // registered there in the first place.
                 }
             }

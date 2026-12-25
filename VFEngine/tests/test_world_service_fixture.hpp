@@ -8,8 +8,6 @@
 #include "events/editor/EditorModeEvents.hpp"
 #include "events/physics/PhysicsEvents.hpp"
 #include "events/project/ProjectEvents.hpp"
-#include "events/render/LightStreamingEvents.hpp"
-#include "events/render/ObjectStreamingEvents.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
 #include "events/scene/ScenePersistenceEvents.hpp"
 #include "events/world/WorldSectorEvents.hpp"
@@ -52,7 +50,11 @@ namespace world_test
         // Declared first, so it runs before any service registers a handler.
         struct ClearDispatcher
         {
-            ClearDispatcher() { events::EventDispatcher::instance().clear(); }
+            ClearDispatcher()
+            {
+                events::EventDispatcher::instance().clear();
+                scene::EntityRegistry::init(); // UUID lookups (idempotent): a filtered run has nobody else to do it
+            }
         } clearDispatcher;
 
         fs::path project;
@@ -82,16 +84,7 @@ namespace world_test
             persistence.registerEventHandlers(d);
             worldService.registerEventHandlers();
 
-            namespace os = events::render::objectstreaming;
-            namespace ls = events::render::lightstreaming;
-            d.registerCommandHandler<os::SetObjectStreamingEnabledCommand>(
-                [](const os::SetObjectStreamingEnabledCommand&) {});
-            d.registerCommandHandler<os::RegisterSectorObjectsCommand>([](const os::RegisterSectorObjectsCommand&) {});
-            d.registerCommandHandler<os::UnregisterSectorObjectsCommand>(
-                [](const os::UnregisterSectorObjectsCommand&) {});
-            d.registerCommandHandler<ls::RegisterSectorLightsCommand>([](const ls::RegisterSectorLightsCommand&) {});
-            d.registerCommandHandler<ls::UnregisterSectorLightsCommand>(
-                [](const ls::UnregisterSectorLightsCommand&) {});
+            // No render service has a handler here, as in the Runtime (VK-1899).
             d.registerQueryHandler<events::physics::HasRigidBodyQuery>(
                 [](const events::physics::HasRigidBodyQuery&) { return false; });
             // VK-1865: Play streams around the primary camera; without one, around the last published
@@ -139,9 +132,7 @@ namespace world_test
         {
             world::SectorConfig sectors;
             sectors.sectorWorldSize = 100.0f;
-            world::SectorStreamingConfig streaming;
-            streaming.enableGPUObjectStreaming = false;
-            REQUIRE(worldService.createWorld("Test", worldPath(), sectors, streaming));
+            REQUIRE(worldService.createWorld("Test", worldPath(), sectors, world::SectorStreamingConfig{}));
         }
 
         // The file of a second, empty world.
@@ -149,7 +140,6 @@ namespace world_test
         {
             world::WorldDefinition other;
             other.name = "Other";
-            other.primaryGrid().streamingConfig.enableGPUObjectStreaming = false;
             const std::string path = (project / "Other.vfworld").string();
             REQUIRE(world::WorldDefinitionSerialization::save(other, path));
             return path;

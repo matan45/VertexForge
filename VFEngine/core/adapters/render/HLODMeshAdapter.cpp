@@ -1,64 +1,11 @@
-#include "ObjectStreamingAdapter.hpp"
+#include "HLODMeshAdapter.hpp"
 #include "../../controllers/OffScreen.hpp"
 #include "../../../graphics/render/mesh/MeshStreamManager.hpp"
 #include "world/HLODSerialization.hpp"
 
 namespace core::adapters
 {
-    void ObjectStreamingAdapter::setObjectStreamingEnabled(bool enabled)
-    {
-        if (offScreen)
-        {
-            offScreen->setObjectStreamingEnabled(enabled);
-        }
-    }
-
-    void ObjectStreamingAdapter::setObjectStreamingConfig(const render::gpudriven::ObjectStreamConfig& config)
-    {
-        if (offScreen)
-        {
-            offScreen->setObjectStreamingConfig(config);
-        }
-    }
-
-    render::gpudriven::ObjectStreamConfig ObjectStreamingAdapter::getObjectStreamingConfig() const
-    {
-        if (offScreen)
-        {
-            return offScreen->getObjectStreamingConfig();
-        }
-        return {};
-    }
-
-    render::gpudriven::ObjectStreamingStats ObjectStreamingAdapter::getObjectStreamingStats() const
-    {
-        if (offScreen)
-        {
-            return offScreen->getObjectStreamingStats();
-        }
-        return {};
-    }
-
-    void ObjectStreamingAdapter::registerSectorObjects(
-        uint64_t sectorId,
-        const std::vector<std::pair<uint64_t, entt::entity>>& entities)
-    {
-        if (offScreen)
-        {
-            offScreen->registerSectorObjects(sectorId, entities);
-        }
-    }
-
-    void ObjectStreamingAdapter::unregisterSectorObjects(uint64_t sectorId)
-    {
-        if (offScreen)
-        {
-            offScreen->unregisterSectorObjects(sectorId);
-        }
-    }
-
-    bool ObjectStreamingAdapter::registerHLODMesh(const std::string& meshKey,
-                                                  const ::world::HLODFileData& data)
+    bool HLODMeshAdapter::registerHLODMesh(const std::string& meshKey, const ::world::HLODFileData& data)
     {
         if (!offScreen)
             return false;
@@ -111,7 +58,7 @@ namespace core::adapters
         return offScreen->registerHLODMesh(mesh);
     }
 
-    void ObjectStreamingAdapter::releaseHLODMesh(const std::string& meshKey)
+    void HLODMeshAdapter::releaseHLODMesh(const std::string& meshKey)
     {
         if (offScreen)
         {

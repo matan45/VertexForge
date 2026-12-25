@@ -526,6 +526,7 @@ namespace {
                 {
                     float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                     renderTexturePlayModeHandler->update(dt);
+                    renderTexturePlayModeHandler->showLatestImages();
                 }
             });
 

@@ -7,7 +7,6 @@
 #include "NativeHelpers.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
 #include "../../../services/events/scene/ScenePersistenceEvents.hpp"
-#include "../../../services/events/render/ObjectStreamingEvents.hpp"
 #include "../../../services/events/render/PipelineWarmupEvents.hpp"
 #include "../../../services/events/terrain/TerrainEvents.hpp"
 
@@ -39,12 +38,12 @@ namespace core::api
         {
             bool active = false;
             uint32_t pendingTiles = 0;
-            uint32_t streamingPending = 0; // gpu queued-for-upload + resource in-flight
+            uint32_t streamingPending = 0; // resource loads in flight
             loading::LoadingPhaseInputs inputs;
         };
 
         // Query a service, tolerating the handler being unbound (e.g. no world /
-        // object-streaming service in the current process) by returning a fallback.
+        // pipeline warm-up service in the current process) by returning a fallback.
         template <typename Q>
         typename Q::ResultType queryOr(const Q& q, typename Q::ResultType fallback)
         {
@@ -65,21 +64,17 @@ namespace core::api
                 queryOr(events::terrain::GetPendingSectorTileActionCountQuery{}, 0u);
             s.pendingTiles = pendingTiles;
 
-            // GPU object streaming + CPU resource loads -> the "streaming" band.
-            const render::gpudriven::ObjectStreamingStats objStats =
-                queryOr(events::render::objectstreaming::GetObjectStreamingStatsQuery{},
-                        render::gpudriven::ObjectStreamingStats{});
+            // CPU resource loads -> the "streaming" band.
             const uint32_t activeResourceLoads = static_cast<uint32_t>(
                 resource::ResourceLoadScheduler::instance().getActiveLoads().size());
-            s.streamingPending = objStats.queuedForUpload + activeResourceLoads;
+            s.streamingPending = activeResourceLoads;
 
             // GPU pipeline warm-up (VK-1532) -> the "init" band (90-100%). Keeps the loading
             // screen up until material pipelines have been pre-created off the render thread.
             const services::PipelineWarmupStats warm =
                 queryOr(events::render::GetPipelineWarmupStatsQuery{}, services::PipelineWarmupStats{});
 
-            s.active = sceneActive || pendingTiles > 0 || objStats.queuedForUpload > 0 ||
-                       activeResourceLoads > 0 || warm.active;
+            s.active = sceneActive || pendingTiles > 0 || activeResourceLoads > 0 || warm.active;
 
             // Reset high-water marks between load sessions so a later, smaller
             // load doesn't inherit an inflated denominator.
@@ -98,23 +93,11 @@ namespace core::api
             // --- sectors band (40-70%): scene entity deserialization ---
             const float sectorsFrac = sceneActive ? sceneFrac : 1.0f;
 
-            // --- gpu band (70-90%): prefer GPU object streaming ratio, else CPU loads ---
-            float gpuFrac = 1.0f;
-            if (objStats.totalRegistered > 0)
-            {
-                gpuFrac = std::clamp(static_cast<float>(objStats.activeOnGPU) /
-                                         static_cast<float>(objStats.totalRegistered),
-                                     0.0f, 1.0f);
-            }
-            else
-            {
-                g_maxResourceLoads =
-                    std::max(g_maxResourceLoads, static_cast<float>(activeResourceLoads));
-                gpuFrac = g_maxResourceLoads > 0.0f
-                    ? std::clamp(1.0f - static_cast<float>(activeResourceLoads) / g_maxResourceLoads,
-                                 0.0f, 1.0f)
-                    : 1.0f;
-            }
+            // --- gpu band (70-90%): CPU resource loads ---
+            g_maxResourceLoads = std::max(g_maxResourceLoads, static_cast<float>(activeResourceLoads));
+            const float gpuFrac = g_maxResourceLoads > 0.0f
+                ? std::clamp(1.0f - static_cast<float>(activeResourceLoads) / g_maxResourceLoads, 0.0f, 1.0f)
+                : 1.0f;
 
             s.inputs.terrain = terrainFrac;
             s.inputs.sectors = sectorsFrac;

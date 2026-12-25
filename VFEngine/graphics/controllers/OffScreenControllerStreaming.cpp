@@ -6,7 +6,6 @@
 #include "../render/gi/RadianceCascadeManager.hpp"
 #include "../render/gi/SSGIPipeline.hpp"
 #include "../render/gi/GIDebugRenderer.hpp"
-#include "scene/EntityRegistry.hpp"
 
 namespace controllers
 {
@@ -174,73 +173,6 @@ namespace controllers
         auto* gpu = renderHandler->getGPUDrivenRenderer();
         if (gpu && gpu->getLightStreamManager())
             gpu->getLightStreamManager()->unregisterSectorLights(sectorId);
-    }
-
-    void OffScreenController::setObjectStreamingEnabled(bool enabled)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu)
-            gpu->setObjectStreamingEnabled(enabled);
-    }
-
-    void OffScreenController::setObjectStreamingConfig(const render::gpudriven::ObjectStreamConfig& config)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getObjectStreamManager())
-            gpu->getObjectStreamManager()->setConfig(config);
-    }
-
-    render::gpudriven::ObjectStreamConfig OffScreenController::getObjectStreamingConfig() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return {};
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getObjectStreamManager())
-            return gpu->getObjectStreamManager()->getConfig();
-        return {};
-    }
-
-    render::gpudriven::ObjectStreamingStats OffScreenController::getObjectStreamingStats() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return {};
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getObjectStreamManager())
-            return gpu->getObjectStreamManager()->getStats();
-        return {};
-    }
-
-    void OffScreenController::registerSectorObjects(
-        uint64_t sectorId,
-        const std::vector<std::pair<uint64_t, entt::entity>>& entities)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getObjectStreamManager())
-        {
-            auto& registry = scene::EntityRegistry::getRegistry();
-            gpu->getObjectStreamManager()->registerSectorObjects(sectorId, entities, registry);
-        }
-    }
-
-    void OffScreenController::unregisterSectorObjects(uint64_t sectorId)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getObjectStreamManager())
-            gpu->getObjectStreamManager()->unregisterSectorObjects(sectorId);
     }
 
     bool OffScreenController::registerHLODMesh(const render::mesh::InMemoryMeshData& meshData)

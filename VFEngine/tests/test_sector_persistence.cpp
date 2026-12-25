@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -626,7 +627,6 @@ TEST_SUITE("SectorPersistence")
             CHECK(loaded.primaryGrid().streamingConfig.maxEntitiesPerFrame == d.maxEntitiesPerFrame);
             CHECK(loaded.primaryGrid().streamingConfig.maxTerrainLoadsPerFrame == d.maxTerrainLoadsPerFrame);
             CHECK(loaded.primaryGrid().streamingConfig.maxTerrainUnloadsPerFrame == d.maxTerrainUnloadsPerFrame);
-            CHECK(loaded.primaryGrid().streamingConfig.enableGPUObjectStreaming == d.enableGPUObjectStreaming);
             CHECK(loaded.primaryGrid().streamingConfig.editModeStreaming == d.editModeStreaming);
             CHECK(loaded.primaryGrid().streamingConfig.hlodTier0Radius == doctest::Approx(d.hlodTier0Radius));
             CHECK(loaded.primaryGrid().streamingConfig.hlodTier1Radius == doctest::Approx(d.hlodTier1Radius));
@@ -667,7 +667,33 @@ TEST_SUITE("SectorPersistence")
         CHECK(loaded.primaryGrid().streamingConfig.loadRadius == doctest::Approx(7.0f));
         CHECK(loaded.primaryGrid().streamingConfig.unloadRadius == doctest::Approx(d.unloadRadius));
         CHECK(loaded.primaryGrid().streamingConfig.maxEntitiesPerFrame == d.maxEntitiesPerFrame);
-        CHECK(loaded.primaryGrid().streamingConfig.enableGPUObjectStreaming == d.enableGPUObjectStreaming);
+    }
+
+    TEST_CASE("VK-1899: a .vfworld that still holds enableGPUObjectStreaming loads, and a save drops the key")
+    {
+        resetTestRoot();
+
+        nlohmann::json old;
+        old["name"] = "OldWorld";
+        old["streamingConfig"]["loadRadius"] = 7.0f;
+        old["streamingConfig"]["enableGPUObjectStreaming"] = true;
+        const std::string path = (testRoot() / "object_streaming.vfworld").string();
+        {
+            std::ofstream out{path};
+            REQUIRE(out.is_open());
+            out << old.dump(2);
+        }
+
+        world::WorldDefinition loaded;
+        REQUIRE(world::WorldDefinitionSerialization::load(path, loaded));
+        CHECK(loaded.primaryGrid().streamingConfig.loadRadius == doctest::Approx(7.0f));
+
+        REQUIRE(world::WorldDefinitionSerialization::save(loaded, path));
+        std::ifstream in{path};
+        std::stringstream saved;
+        saved << in.rdbuf();
+        CHECK(saved.str().find("loadRadius") != std::string::npos);
+        CHECK(saved.str().find("enableGPUObjectStreaming") == std::string::npos);
     }
 
     // ── VK-1587: buffer parsing + archive-mode routing ──────────────────

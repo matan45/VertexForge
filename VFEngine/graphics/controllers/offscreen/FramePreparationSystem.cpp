@@ -8,6 +8,7 @@
 #include "../../render/mesh/StaticMeshPipeline.hpp"
 #include "../../render/mesh/MeshTypes.hpp"
 #include "../../render/mesh/MeshStreamManager.hpp"
+#include "../../render/mesh/RenderTextureMaterialBinding.hpp"
 #include "../../render/gpudriven/GPUDrivenRenderer.hpp"
 #include "../../animation/RuntimeAnimatorSystem.hpp"
 #include "../AnimatorSystemController.hpp"
@@ -277,6 +278,7 @@ namespace controllers::offscreen
                 const auto* runtimeOverrides = materialComp.parameterOverrides.empty()
                     ? nullptr : &materialComp.parameterOverrides;
                 rd.defaultMaterialPath = materialComp.defaultMaterialRef.resolve();
+                rd.albedoRenderTexture = render::mesh::boundAlbedoRenderTexture(registry, materialComp);
                 const auto* pbrValues = getCachedPBRValues(rd.defaultMaterialPath, runtimeOverrides);
                 if (pbrValues)
                 {
@@ -311,12 +313,14 @@ namespace controllers::offscreen
             float maxDrawDistance;
             int32_t submeshIndex;
             uint32_t renderLayer; // VK-1415: distinct layers must not merge into one instanced draw
+            // VK-1418: a screen must not merge with a plain entity of the same mesh and material
+            rendertexture::RenderTextureId albedoRenderTexture;
 
             bool operator==(const BatchKey& o) const
             {
                 return meshPath == o.meshPath && materialPath == o.materialPath && submeshMaterialHash == o.
                     submeshMaterialHash && maxDrawDistance == o.maxDrawDistance && submeshIndex == o.submeshIndex &&
-                    renderLayer == o.renderLayer;
+                    renderLayer == o.renderLayer && albedoRenderTexture == o.albedoRenderTexture;
             }
         };
         struct BatchKeyHash
@@ -329,6 +333,7 @@ namespace controllers::offscreen
                 h ^= std::hash<float>{}(k.maxDrawDistance) + 0x9e3779b9 + (h << 6) + (h >> 2);
                 h ^= std::hash<int32_t>{}(k.submeshIndex) + 0x9e3779b9 + (h << 6) + (h >> 2);
                 h ^= std::hash<uint32_t>{}(k.renderLayer) + 0x9e3779b9 + (h << 6) + (h >> 2);
+                h ^= std::hash<uint32_t>{}(k.albedoRenderTexture) + 0x9e3779b9 + (h << 6) + (h >> 2);
                 return h;
             }
         };
@@ -412,7 +417,8 @@ namespace controllers::offscreen
 
                 BatchKey key{
                     renderData.meshPath, batchMaterialPath, hashSubmeshMaterials(renderData.submeshMaterials),
-                    renderData.maxDrawDistance, renderData.submeshIndex, renderData.renderLayer
+                    renderData.maxDrawDistance, renderData.submeshIndex, renderData.renderLayer,
+                    renderData.albedoRenderTexture
                 };
                 auto it = batchMap.find(key);
                 if (it != batchMap.end())

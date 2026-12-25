@@ -101,6 +101,12 @@ namespace plugin {
     //      startAnimationState.
     // VK-1855 (no bump): PluginContext::managedSubscribe keeps its signature; it now ignores subscribeEvent
     //      tokens, whose ids have the top bit set.
-    constexpr uint32_t VF_PLUGIN_API_VERSION = 28;
+    // v29: one bump for the VK-1899..1906 batch. VK-1899 world::SectorStreamingConfig loses
+    //      `enableGPUObjectStreaming` (SDK-exported, and CreateWorldCommand carries it by value). The object
+    //      streaming that never ran is gone: events::render::objectstreaming is now events::render::hlodmesh with
+    //      only the two HLOD mesh commands, and IObjectStreamingProvider / IObjectStreamingService are now
+    //      IHLODMeshProvider / IHLODMeshService. IRenderTextureProvider gains showLatestImages, which shifts its
+    //      later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
+    constexpr uint32_t VF_PLUGIN_API_VERSION = 29;
 
 }

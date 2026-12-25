@@ -45,7 +45,7 @@ namespace world
         // still happens in update(), on the caller's thread, through the unchanged pending-load
         // path.
         // VK-1594: meshKey is the .vfHLOD path. The caller has already registered the geometry
-        // under it (exe-side, through the ObjectStreaming provider), so the proxy entity can carry
+        // under it (exe-side, through the HLODMesh provider), so the proxy entity can carry
         // a normal MeshComponent resolving to that key and draw through the GPU-driven path.
         void loadProxyFromData(const HLODCellCoord& cellCoord, std::string meshKey, HLODFileData data);
         void unloadProxy(const HLODCellCoord& cellCoord, scene::SceneGraphSystem& sceneGraph);

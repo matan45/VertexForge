@@ -37,7 +37,6 @@ namespace
         config.burstFrames = 42;
         config.maxLoadsPerFrameBurst = 17;
         config.maxEntitiesPerFrameBurst = 96;
-        config.enableGPUObjectStreaming = false;
         config.editModeStreaming = true;
         config.hlodTier0Radius = 12.0f;
         config.hlodTier1Radius = 24.0f;
@@ -65,7 +64,6 @@ namespace
             && a.burstFrames == b.burstFrames
             && a.maxLoadsPerFrameBurst == b.maxLoadsPerFrameBurst
             && a.maxEntitiesPerFrameBurst == b.maxEntitiesPerFrameBurst
-            && a.enableGPUObjectStreaming == b.enableGPUObjectStreaming
             && a.editModeStreaming == b.editModeStreaming
             && a.hlodTier0Radius == b.hlodTier0Radius
             && a.hlodTier1Radius == b.hlodTier1Radius

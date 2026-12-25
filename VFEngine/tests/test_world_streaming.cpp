@@ -196,7 +196,6 @@ TEST_CASE("SectorStreamingConfig: default-constructed values") {
         CHECK(config.maxTerrainUnloadsPerFrame == 4);
     }
     SUBCASE("flags") {
-        CHECK(config.enableGPUObjectStreaming == true);
         CHECK(config.editModeStreaming == false);
     }
 }

@@ -532,18 +532,7 @@ namespace render::gpudriven
 
         if (hasMeshObjects)
         {
-            if (mergedBuffer->isPersistentMode())
-            {
-                // VK-1418: repoint RTT-bound material slots to this image's bindless slot before
-                // the dirty upload so the change rides the existing transfer→shader barrier.
-                patchRenderTextureMaterialSlots(imageIndex);
-                mergedBuffer->uploadDirtyObjects(cmd);
-                mergedBuffer->uploadActiveIndices(cmd);
-            }
-            else
-            {
-                mergedBuffer->uploadObjects(cmd);
-            }
+            mergedBuffer->uploadObjects(cmd);
             if (mergedBuffer->getInstanceCount() > 0)
                 mergedBuffer->uploadInstances(cmd);
         }

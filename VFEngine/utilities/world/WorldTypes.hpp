@@ -67,7 +67,7 @@ namespace world
     // VK-1588 re-biased this from 0x4000, whose window was the lopsided [-16384, +49151]. Safe
     // because the id is runtime-only: .vfworld/.vfsector key sectors on {x,z}, .vfsector filenames
     // and .vfHLOD paths are coord-derived, and .vfpak is path-keyed. The only consumers are the
-    // transient in-memory maps in LightStreamManager and GPUObjectStreamManager.
+    // transient in-memory maps of the streaming code.
     //
     // The int32 -> uint32 cast happens BEFORE the bias so an out-of-range coord wraps under
     // defined unsigned arithmetic instead of overflowing a signed int (UB).
@@ -292,7 +292,6 @@ namespace world
         int maxLoadsPerFrameBurst = 0;
         int maxEntitiesPerFrameBurst = 0;
 
-        bool enableGPUObjectStreaming = true; // Use persistent GPU slots with priority-based streaming
         bool editModeStreaming = false;     // Run the streaming ring off the editor camera in edit mode
 
         // HLOD distance tiers (in sector counts, beyond unloadRadius)

@@ -35,7 +35,7 @@ namespace services
     class IBillboardRenderProvider;
     class IDecalRenderProvider;
     class ILightStreamingProvider;
-    class IObjectStreamingProvider;
+    class IHLODMeshProvider;
     class IGIProvider;
     class IBehaviorTreeProvider;
     class IEQSProvider;
@@ -104,7 +104,7 @@ namespace core
         class BillboardRenderAdapter;
         class DecalRenderAdapter;
         class LightStreamingAdapter;
-        class ObjectStreamingAdapter;
+        class HLODMeshAdapter;
         class GIAdapter;
     }
     class BehaviorTreeAdapter;
@@ -152,7 +152,7 @@ namespace core
         std::unique_ptr<adapters::BillboardRenderAdapter> billboardRenderAdapter;
         std::unique_ptr<adapters::DecalRenderAdapter> decalRenderAdapter;
         std::unique_ptr<adapters::LightStreamingAdapter> lightStreamingAdapter;
-        std::unique_ptr<adapters::ObjectStreamingAdapter> objectStreamingAdapter;
+        std::unique_ptr<adapters::HLODMeshAdapter> hlodMeshAdapter;
         std::unique_ptr<adapters::GIAdapter> giAdapter;
         std::unique_ptr<BehaviorTreeAdapter> behaviorTreeAdapter;
         std::unique_ptr<EQSAdapter> eqsAdapter;                   // VK-1660: was never constructed
@@ -237,7 +237,7 @@ namespace core
         services::IDecalRenderProvider* getDecalRenderProvider();
 
         services::ILightStreamingProvider* getLightStreamingProvider();
-        services::IObjectStreamingProvider* getObjectStreamingProvider();
+        services::IHLODMeshProvider* getHLODMeshProvider();
 
         services::IGIProvider* getGIProvider();
 

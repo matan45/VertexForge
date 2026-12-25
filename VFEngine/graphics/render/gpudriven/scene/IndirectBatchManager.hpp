@@ -40,10 +40,8 @@ namespace render::gpudriven {
             return batch * shaderGroupCount + shaderGroup;
         }
 
-        // Marks the section for each object as occupied. count = number of cpuObjectData
-        // entries to scan (object indices map 1:1 to GPU objectIndex: identity in edit mode,
-        // slot index in play mode — over-marking inactive play-mode slots is a safe superset,
-        // never under-marks, so no geometry can be skipped).
+        // Marks the section of each object as occupied. count = number of cpuObjectData entries
+        // to scan; the index of an entry is its GPU objectIndex.
         void recompute(const std::vector<GPUObjectData>& objects, uint32_t count) {
             occupied.fill(uint8_t{0});
             if (batchCount == 0 || shaderGroupCount == 0) return;

@@ -7,9 +7,9 @@
 // and GPU-type headers those structs use by value, so the main class still sees them.
 #include "GPUDrivenState.hpp"
 #include "scene/MergedMeshBuffer.hpp"
-#include "scene/GPUObjectStreamManager.hpp"
 #include "scene/IndirectBatchManager.hpp"
 #include "scene/BindlessTextureManager.hpp"
+#include "scene/RenderTextureSlots.hpp"
 #include "scene/GPUCullLODPipeline.hpp"
 #include "GPUDrivenCameraBuffer.hpp"
 #include "scene/MeshShaderPipeline.hpp"
@@ -156,6 +156,7 @@ namespace render::gpudriven
         // VK-1813: the culling counters, read back per frame slot instead of by waiting for the device.
         std::unique_ptr<CullingStatsReadback> cullingStatsReadback;
         std::unique_ptr<BindlessTextureManager> bindlessTextures;
+        RenderTextureSlots renderTextureSlots; // in bindlessTextures
         std::unique_ptr<GPUCullLODPipeline> cullPipeline;
         std::unique_ptr<GPUDrivenCameraBuffer> cameraBuffer;
         // VK-1398: swapchain image index of the submission currently being recorded. Set at the top of
@@ -191,10 +192,6 @@ namespace render::gpudriven
 
         // Light streaming
         std::unique_ptr<lighting::LightStreamManager> lightStreamManager;
-
-        // Object streaming
-        std::unique_ptr<gpudriven::GPUObjectStreamManager> objectStreamManager;
-        bool objectStreamingEnabled = false;
 
         // Global Illumination
         std::unique_ptr<gi::RadianceCascadeManager> giCascadeManager;
@@ -482,8 +479,6 @@ namespace render::gpudriven
         // VK-1490: editor selection outline — entt ids of the selected entities.
         // MergedMeshBuffer resolves them to GPU object slots while rebuilding
         // the object list; the regular scene shader records their visibility.
-        // Edit-mode only by construction: the
-        // play-mode persistent-slot path never records selection slots.
         void setSelectedEntities(std::unordered_set<uint32_t> entityIds)
         {
             if (mergedBuffer) mergedBuffer->setSelectedEntities(std::move(entityIds));
@@ -645,12 +640,6 @@ namespace render::gpudriven
         lighting::LightStreamManager* getLightStreamManager() const { return lightStreamManager.get(); }
         void initLightStreaming(const lighting::LightStreamingConfig& config = {});
 
-        // Object streaming
-        gpudriven::GPUObjectStreamManager* getObjectStreamManager() const { return objectStreamManager.get(); }
-        void initObjectStreaming(const gpudriven::ObjectStreamConfig& config = {});
-        void setObjectStreamingEnabled(bool enabled) { objectStreamingEnabled = enabled; }
-        bool isObjectStreamingEnabled() const { return objectStreamingEnabled; }
-
         // Global Illumination
         void initGI(const gi::GISettings& settings);
         void cleanupGI();
@@ -663,9 +652,10 @@ namespace render::gpudriven
         TextureStreamManager* getTextureStreamManager() const { return textureStreamManager.get(); }
         const TextureStreamStats* getTextureStreamStats() const;
 
-        // VK-1418: scene-wide bindless table, used by the RTT adapter to reserve/repoint per-image
-        // RTT material slots and by the per-frame RTT material inject pass.
-        gpudriven::BindlessTextureManager* getBindlessTextureManager() const { return bindlessTextures.get(); }
+        // VK-1418: the image that materials bound to a render texture show from the next updateScene on.
+        void showRenderTexture(rendertexture::RenderTextureId id, vk::ImageView view, vk::Sampler sampler);
+        // Only after a wait for the GPU: a frame in flight may still sample its images.
+        void releaseRenderTexture(rendertexture::RenderTextureId id);
 
         void setVisibleLightsFromBVH(const std::vector<uint32_t>& visibleLights);
         void clearVisibleLights();
@@ -901,10 +891,6 @@ namespace render::gpudriven
         void registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects);
         TextureIndexResolver createTextureResolver();
         BoneOffsetResolver updateAnimationBones();
-        void patchBoneOffsetsInGPUData(const std::vector<BoneDefragResult>& moves);
-        // VK-1418: per-frame inject of live RTT bindless slots into bound entities' material
-        // texture indices (albedo/emission). Runs before uploadDirtyObjects each frame.
-        void patchRenderTextureMaterialSlots(uint32_t imageIndex);
         void updateClusterGrid(const glm::mat4& projection, float nearPlane, float farPlane);
         void updatePipelineDescriptors();
         void updateAllPipelinesHiZ();

@@ -13,7 +13,7 @@
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/render/DebugDrawEvents.hpp"
 #include "../../events/render/LightStreamingEvents.hpp"
-#include "../../events/render/ObjectStreamingEvents.hpp"
+#include "../../events/render/HLODMeshEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../data/EntityConversion.hpp"
@@ -511,87 +511,48 @@ namespace services
         drainPendingSectorAssignments();
     }
 
+    template<typename TCommand>
+    void WorldSectorServiceImpl::sendLightCommand(const TCommand& command)
+    {
+        auto& dispatcher = ::events::EventDispatcher::instance();
+        if (!dispatcher.hasCommandHandler<TCommand>())
+            return;
+
+        try
+        {
+            dispatcher.execute(command);
+        }
+        catch (const std::exception& e)
+        {
+            if (failedLightCommands.insert(command.getName()).second)
+                vfLogError("[WorldSector] {} failed: {}", command.getName(), e.what());
+        }
+    }
+
+    void WorldSectorServiceImpl::registerSectorLights(uint8_t gridIndex, const world::WorldSector& sector)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        events::render::lightstreaming::RegisterSectorLightsCommand cmd;
+        for (uint64_t uuid : sector.entityUUIDs)
+        {
+            const auto ent = scene::EntityRegistry::findByUUID(uuid);
+            if (ent != entt::null &&
+                registry.any_of<components::PointLightComponent, components::SpotLightComponent>(ent))
+            {
+                cmd.lightEntityIds.push_back(static_cast<uint32_t>(ent));
+            }
+        }
+        if (cmd.lightEntityIds.empty())
+            return;
+
+        cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
+        sendLightCommand(cmd);
+    }
+
     void WorldSectorServiceImpl::finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector)
     {
         sector.state = world::SectorState::Loaded;
-
-        // Register sector lights for streaming
-        {
-            auto& registry = scene::EntityRegistry::getRegistry();
-            std::vector<uint32_t> lightEntityIds;
-            for (uint64_t uuid : sector.entityUUIDs)
-            {
-                auto ent = scene::EntityRegistry::findByUUID(uuid);
-                if (ent != entt::null)
-                {
-                    if (registry.any_of<components::PointLightComponent,
-                                        components::SpotLightComponent>(ent))
-                    {
-                        lightEntityIds.push_back(static_cast<uint32_t>(ent));
-                    }
-                }
-            }
-            if (!lightEntityIds.empty())
-            {
-                events::render::lightstreaming::RegisterSectorLightsCommand cmd;
-                cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                cmd.lightEntityIds = std::move(lightEntityIds);
-                ::events::EventDispatcher::instance().execute(cmd);
-            }
-        }
-
-        // Register sector mesh objects for GPU streaming (including sub-entities)
-        {
-            auto& registry = scene::EntityRegistry::getRegistry();
-            std::vector<std::pair<uint64_t, entt::entity>> meshEntities;
-
-            auto collectMeshEntities = [&](auto&& self, entt::entity ent) -> void
-            {
-                if (ent == entt::null || !registry.valid(ent)) return;
-
-                // VK-1579: only entity-backed meshes register for per-entity GPU object
-                // streaming (one non-instanced GPUObjectData per submesh). Foliage is
-                // packed FoliageInstance data on TerrainTile — entity-free by design — and
-                // renders via the instanced collector (FramePreparationSystem::collectFoliage),
-                // riding terrain-tile streaming. It must NEVER be materialized as entities
-                // here, or it would emit one non-instanced object per plant and exhaust
-                // MAX_GPU_OBJECTS (the exact catastrophe the packed store avoids).
-                if (registry.any_of<components::MeshComponent>(ent))
-                {
-                    auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
-                    if (uuidComp)
-                    {
-                        meshEntities.emplace_back(uuidComp->id.getValue(), ent);
-                    }
-                }
-
-                auto* childrenComp = registry.try_get<components::ChildrenComponent>(ent);
-                if (childrenComp)
-                {
-                    for (auto child : childrenComp->children)
-                    {
-                        self(self, child);
-                    }
-                }
-            };
-
-            for (uint64_t uuid : sector.entityUUIDs)
-            {
-                auto ent = scene::EntityRegistry::findByUUID(uuid);
-                if (ent != entt::null)
-                {
-                    collectMeshEntities(collectMeshEntities, ent);
-                }
-            }
-
-            if (!meshEntities.empty())
-            {
-                events::render::objectstreaming::RegisterSectorObjectsCommand cmd;
-                cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                cmd.entities = std::move(meshEntities);
-                ::events::EventDispatcher::instance().execute(cmd);
-            }
-        }
+        registerSectorLights(gridIndex, sector);
 
         // Clear any unconsumed snapshots for this sector's entities
         for (uint64_t uuid : sector.entityUUIDs)
@@ -1488,7 +1449,7 @@ namespace services
 
         if (!meshKey.empty())
         {
-            ::events::render::objectstreaming::ReleaseHLODMeshCommand relCmd;
+            ::events::render::hlodmesh::ReleaseHLODMeshCommand relCmd;
             relCmd.meshKey = meshKey;
             try
             {
@@ -1554,7 +1515,7 @@ namespace services
             bool registered = false;
             if (!meshKey.empty())
             {
-                ::events::render::objectstreaming::RegisterHLODMeshCommand regCmd;
+                ::events::render::hlodmesh::RegisterHLODMeshCommand regCmd;
                 regCmd.meshKey = meshKey;
                 regCmd.data = &result.data;
                 try
@@ -1564,7 +1525,7 @@ namespace services
                 catch (const std::exception&)
                 {
                     // EventDispatcher::execute THROWS when nothing registered the command, and
-                    // ObjectStreamingServiceImpl is wired by EditorServiceBootstrap only - so this
+                    // HLODMeshServiceImpl is wired by EditorServiceBootstrap only - so this
                     // is the normal state in Runtime and in Tests.exe. Degrade to "no HLOD
                     // geometry" rather than taking down the streaming update.
                     registered = false;
@@ -1879,17 +1840,10 @@ namespace services
             ::events::EventDispatcher::instance().publish(notif);
         }
 
-        // Unregister sector objects and lights before entities are destroyed
-        {
-            events::render::objectstreaming::UnregisterSectorObjectsCommand objCmd;
-            objCmd.sectorId = world::sectorRegistrationId(gridIndex, coord);
-            ::events::EventDispatcher::instance().execute(objCmd);
-        }
-        {
-            events::render::lightstreaming::UnregisterSectorLightsCommand cmd;
-            cmd.sectorId = world::sectorRegistrationId(gridIndex, coord);
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
+        // Unregister the sector's lights before its entities are destroyed
+        events::render::lightstreaming::UnregisterSectorLightsCommand lightsCmd;
+        lightsCmd.sectorId = world::sectorRegistrationId(gridIndex, coord);
+        sendLightCommand(lightsCmd);
 
         // Cancel any pending entity loads for this sector (prevents recreating entities after unload)
         entityLoader.cancelPendingLoads(gridIndex, coord);

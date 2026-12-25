@@ -29,6 +29,8 @@ namespace services
         void subscribeToEvents();
         void unsubscribeFromEvents();
         void update(float deltaTime);
+        // Every frame, after update() when that runs. A paused game keeps its screens this way (VK-1899).
+        void showLatestImages();
 
     private:
         void onEditorModeChanged(EditorMode previousMode, EditorMode currentMode);

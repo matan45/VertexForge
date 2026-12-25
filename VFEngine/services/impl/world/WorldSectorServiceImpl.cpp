@@ -13,7 +13,6 @@
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
-#include "../../events/render/ObjectStreamingEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
 #include "../../data/EditorMode.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
@@ -1835,11 +1834,6 @@ namespace services
 
                 if (worldMode)
                 {
-                    // Disable GPU object streaming
-                    events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-                    cmd.enabled = false;
-                    ::events::EventDispatcher::instance().execute(cmd);
-
                     // VK-1591: this is the only teardown path a shipped Runtime takes. Without the
                     // drain, an in-flight read outlives the sector map it was keyed against.
                     // VK-1592: drainSectorLoads cancels requests the scheduler has not dispatched
