@@ -4,7 +4,6 @@
 #include "../../core/Shader.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/BufferUtilities.hpp"
-#include <cstring>
 #include <glm/gtc/matrix_inverse.hpp>
 
 namespace render::atmosphere
@@ -75,7 +74,6 @@ namespace render::atmosphere
         destroyDS(skyRendererDSPool, skyRendererDSLayout);
         destroyDS(compositeDSPool, compositeDSLayout);
 
-        paramsBufferMapped = nullptr;
         if (paramsBuffer) { core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager()); }
 
         compositeParamsMapped = nullptr;
@@ -145,10 +143,9 @@ namespace render::atmosphere
         auto& dev = device.getLogicalDevice();
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(AtmosphereGPUParams);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
 
         core::BufferInfoRequest compositeReq(dev, device.getPhysicalDevice());
         compositeReq.size = sizeof(AtmosphereCompositeParams);
@@ -158,10 +155,8 @@ namespace render::atmosphere
         compositeParamsMapped = compositeParamsAllocation.mappedPtr;
     }
 
-    void AtmospherePipeline::updateParamsBuffer()
+    AtmosphereGPUParams AtmospherePipeline::buildGPUParams() const
     {
-        if (!paramsBufferMapped) return;
-
         // setSunDirection stops refreshing the override while day-night runs, so the cycle's angles win.
         glm::vec3 sunDir = hasSunOverride && !settings.dayNightEnabled
             ? glm::normalize(-sunDirectionOverride)
@@ -196,7 +191,7 @@ namespace render::atmosphere
         // Stars (wrap time to avoid float precision loss after long sessions)
         gpu.starParams = glm::vec4(settings.starDensity, settings.starBrightness, settings.starTwinkleSpeed, std::fmod(cachedTime, 10000.0f));
 
-        std::memcpy(paramsBufferMapped, &gpu, sizeof(gpu));
+        return gpu;
     }
 
     void AtmospherePipeline::destroyImage(vk::Image& image, core::VulkanAllocation& allocation, vk::ImageView& view)

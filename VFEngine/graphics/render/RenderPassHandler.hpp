@@ -283,6 +283,9 @@ namespace render
         // VK-1502: frames elapsed since prevFrameDepth was (re)created; the sim binds the real depth (vs the
         // fallback) only once both flight slots have been populated by the DepthCopy pass.
         uint32_t prevFrameDepthReadyCounter = 0;
+        // The copy this frame's DepthCopy writes. It alternates per rendered frame; the image index would repeat a
+        // slot when the swapchain has an odd number of images.
+        uint32_t prevFrameDepthWriteSlot = 0;
         services::ITerrainRenderProvider* terrainRenderProvider = nullptr;
         // VK-1582: global foliage density scale [0,1] (UE foliage.DensityScale parity). Stored here
         // because the foliage collector (FramePreparationSystem) reads it back via this handler.
@@ -418,10 +421,11 @@ namespace render
         void reinitMeshPipelineWithHdrCapture();              // VK-1574: bind the HDR capture's live maps
 
         // VK-1577 — reflection probes.
-        // Called at the render-texture point (before the frame graph): renders at most one probe
-        // cube face this frame. Lazily creates the probe manager the first time a scene actually
+        // Called at the render-texture point (before the async compute work and the frame graph): renders at
+        // most one probe cube face this frame. Lazily creates the probe manager the first time a scene actually
         // contains a probe, so probe-free projects pay nothing — not even the ~8 MiB of cubes.
-        void tickReflectionProbes();
+        // Returns whether a face was submitted.
+        bool tickReflectionProbes();
         [[nodiscard]] probe::ReflectionProbeManager* getReflectionProbeManager() const
         {
             return reflectionProbes.get();
@@ -711,7 +715,10 @@ namespace render
 
         void cleanUp();
 
-        void draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex);
+        // Returns the command buffer that still records: another one when the scene-end callback switched it.
+        vk::CommandBuffer draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex);
+        // VK-1905: see graph::RenderGraph::setSceneEndCallback.
+        void setSceneEndCallback(std::function<vk::CommandBuffer(vk::CommandBuffer)> callback);
 
         // VK-1502: true when a VFX emitter has depth-buffer collision enabled, so the OffScreenViewPort
         // knows to create the last-frame depth copies (prevFrameDepth). VFX is their only consumer (VK-1662).
@@ -719,7 +726,7 @@ namespace render
 
         // VK-1502: feed the VFX sim the last-frame depth views + which slot to sample this frame. Called
         // once per frame (from OffScreenViewPort::render) before both the sync and async compute dispatch.
-        void updateVFXPrevFrameDepth(uint32_t imageIndex);
+        void updateVFXPrevFrameDepth();
 
     private:
         void initGPUDrivenRenderer();

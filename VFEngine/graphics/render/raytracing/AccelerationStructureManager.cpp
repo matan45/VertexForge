@@ -47,8 +47,6 @@ namespace render::raytracing
         }
 
         createDescriptorLayout();
-        createDescriptorPool();
-        allocateDescriptorSet();
 
         initialized = true;
         vfLogInfo("AccelerationStructureManager: Initialized (per-submesh BLAS)");
@@ -99,6 +97,12 @@ namespace render::raytracing
             tlas = nullptr;
         }
         core::BufferUtilities::destroyBuffer(vkDevice, tlasBuffer, tlasAllocation, device.getMemoryManager());
+        if (tlasDescriptorPool)
+        {
+            vkDevice.destroyDescriptorPool(tlasDescriptorPool);
+            tlasDescriptorPool = nullptr;
+            tlasDescriptorSet = nullptr;
+        }
         core::BufferUtilities::destroyBuffer(vkDevice, tlasScratchBuffer, tlasScratchAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(vkDevice, instanceBuffer, instanceAllocation, device.getMemoryManager());
 
@@ -112,12 +116,6 @@ namespace render::raytracing
         // Destroy scratch pool
         blasScratchPool.cleanup(device);
 
-        // Destroy descriptor resources
-        if (descriptorPool)
-        {
-            vkDevice.destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
-        }
         if (tlasDescriptorLayout)
         {
             vkDevice.destroyDescriptorSetLayout(tlasDescriptorLayout);
@@ -190,13 +188,15 @@ namespace render::raytracing
     }
 
     void AccelerationStructureManager::deferTLASDestruction(vk::AccelerationStructureKHR oldTlas,
-                                                             vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc)
+                                                             vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc,
+                                                             vk::DescriptorPool oldDescriptorPool)
     {
         auto* dq = deletionQueue ? deletionQueue : core::RenderManager::getGlobalDeletionQueue();
         if (dq)
         {
             core::VulkanMemoryManager* memMgr = &device.getMemoryManager();
-            dq->queueCustom([oldTlas, oldBuffer, oldAlloc, memMgr](vk::Device dev) mutable {
+            dq->queueCustom([oldTlas, oldBuffer, oldAlloc, oldDescriptorPool, memMgr](vk::Device dev) mutable {
+                if (oldDescriptorPool) dev.destroyDescriptorPool(oldDescriptorPool);
                 if (oldTlas) dev.destroyAccelerationStructureKHR(oldTlas);
                 if (oldBuffer) core::BufferUtilities::destroyBuffer(dev, oldBuffer, oldAlloc, *memMgr);
             });
@@ -204,6 +204,7 @@ namespace render::raytracing
         else
         {
             vk::Device vkDevice = device.getLogicalDevice();
+            if (oldDescriptorPool) vkDevice.destroyDescriptorPool(oldDescriptorPool);
             if (oldTlas) vkDevice.destroyAccelerationStructureKHR(oldTlas);
             if (oldBuffer) core::BufferUtilities::destroyBuffer(vkDevice, oldBuffer, oldAlloc, device.getMemoryManager());
         }
@@ -1313,10 +1314,12 @@ namespace render::raytracing
         if (!canUpdate)
         {
             if (tlas)
-                deferTLASDestruction(tlas, tlasBuffer, tlasAllocation);
+                deferTLASDestruction(tlas, tlasBuffer, tlasAllocation, tlasDescriptorPool);
             tlas = nullptr;
             tlasBuffer = nullptr;
             tlasAllocation = {};
+            tlasDescriptorPool = nullptr;
+            tlasDescriptorSet = nullptr;
 
             {
                 core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
@@ -1332,6 +1335,7 @@ namespace render::raytracing
             tlasCreateInfo.size = sizeInfo.accelerationStructureSize;
             tlasCreateInfo.type = vk::AccelerationStructureTypeKHR::eTopLevel;
             tlas = vkDevice.createAccelerationStructureKHR(tlasCreateInfo);
+            createTLASDescriptorSet();
 
             buildInfo.mode = vk::BuildAccelerationStructureModeKHR::eBuild;
             memoryBudget.tlasTotalBytes = sizeInfo.accelerationStructureSize;
@@ -1373,8 +1377,6 @@ namespace render::raytracing
         forceNextTlasRebuild = false;
 
         currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT;
-
-        updateDescriptor();
     }
 
     void AccelerationStructureManager::createDescriptorLayout()
@@ -1387,21 +1389,15 @@ namespace render::raytracing
         tlasBinding.descriptorCount = 1;
         tlasBinding.stageFlags = vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eFragment;
 
-        vk::DescriptorBindingFlags bindingFlags = vk::DescriptorBindingFlagBits::eUpdateAfterBind;
-        vk::DescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{};
-        flagsInfo.bindingCount = 1;
-        flagsInfo.pBindingFlags = &bindingFlags;
-
+        // No update-after-bind: the set is never written again, and the validation layer would report it.
         vk::DescriptorSetLayoutCreateInfo layoutInfo{};
-        layoutInfo.pNext = &flagsInfo;
-        layoutInfo.flags = vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool;
         layoutInfo.bindingCount = 1;
         layoutInfo.pBindings = &tlasBinding;
 
         tlasDescriptorLayout = vkDevice.createDescriptorSetLayout(layoutInfo);
     }
 
-    void AccelerationStructureManager::createDescriptorPool()
+    void AccelerationStructureManager::createTLASDescriptorSet()
     {
         vk::Device vkDevice = device.getLogicalDevice();
 
@@ -1410,31 +1406,16 @@ namespace render::raytracing
         poolSize.descriptorCount = 1;
 
         vk::DescriptorPoolCreateInfo poolInfo{};
-        poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind;
         poolInfo.maxSets = 1;
         poolInfo.poolSizeCount = 1;
         poolInfo.pPoolSizes = &poolSize;
-
-        descriptorPool = vkDevice.createDescriptorPool(poolInfo);
-    }
-
-    void AccelerationStructureManager::allocateDescriptorSet()
-    {
-        vk::Device vkDevice = device.getLogicalDevice();
+        tlasDescriptorPool = vkDevice.createDescriptorPool(poolInfo);
 
         vk::DescriptorSetAllocateInfo allocInfo{};
-        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorPool = tlasDescriptorPool;
         allocInfo.descriptorSetCount = 1;
         allocInfo.pSetLayouts = &tlasDescriptorLayout;
-
         tlasDescriptorSet = vkDevice.allocateDescriptorSets(allocInfo)[0];
-    }
-
-    void AccelerationStructureManager::updateDescriptor()
-    {
-        if (!tlas) return;
-
-        vk::Device vkDevice = device.getLogicalDevice();
 
         vk::WriteDescriptorSetAccelerationStructureKHR asWrite{};
         asWrite.accelerationStructureCount = 1;

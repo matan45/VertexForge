@@ -42,6 +42,7 @@ namespace render
         core::Device& device;
         core::SwapChain& swapChain;
         std::unique_ptr<core::CommandPool> commandPool;
+        std::unique_ptr<core::CommandPool> tailCommandPool; // VK-1905: the passes after the scene part
 
         std::unique_ptr<render::RenderPassHandler> renderPassHandler;
 
@@ -112,7 +113,8 @@ namespace render
         static void addPendingRenderWait(PendingRenderWait wait);
 
     private:
-        void draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
+        // Returns the command buffer that still records (the tail when the frame was split).
+        vk::CommandBuffer draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         // The display-resolution composite is presented (upscaler active), not the scene color.
         bool presentsDisplayImage() const;
         void tickDynamicResolution();

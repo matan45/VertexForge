@@ -346,26 +346,22 @@ namespace render::gpudriven
         return result;
     }
 
-    void GPUDrivenRenderer::ensureInstanceStagingCapacity(vk::DeviceSize requiredSize)
+    void GPUDrivenRenderer::ensureInstanceStagingCapacity(detail::VegetationState::InstanceStaging& staging,
+                                                          vk::DeviceSize requiredSize)
     {
-        if (requiredSize <= vegetation.instanceStagingCapacity) return;
+        if (requiredSize <= staging.capacity) return;
 
+        // The frame that used this slot last is finished: nothing reads the old buffer.
         vk::Device vkDevice = device.getLogicalDevice();
-        vkDevice.waitIdle();
-
-        vegetation.instanceStagingMapped = nullptr;
-        core::BufferUtilities::destroyBuffer(vkDevice,
-            vegetation.instanceStagingBuffer, vegetation.instanceStagingAllocation, device.getMemoryManager());
+        core::BufferUtilities::destroyBuffer(vkDevice, staging.buffer, staging.allocation, device.getMemoryManager());
 
         vk::DeviceSize allocSize = requiredSize * 2;
         core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
         request.size = allocSize;
         request.usage = vk::BufferUsageFlagBits::eTransferSrc;
         request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-        core::BufferUtilities::createBuffer(request,
-            vegetation.instanceStagingBuffer, vegetation.instanceStagingAllocation, device.getMemoryManager());
-        vegetation.instanceStagingMapped = vegetation.instanceStagingAllocation.mappedPtr;
-        vegetation.instanceStagingCapacity = static_cast<uint32_t>(allocSize);
+        core::BufferUtilities::createBuffer(request, staging.buffer, staging.allocation, device.getMemoryManager());
+        staging.capacity = allocSize;
     }
 
     void GPUDrivenRenderer::dispatchGrassCompute(vk::CommandBuffer cmd,
@@ -373,6 +369,10 @@ namespace render::gpudriven
     {
         if (!initialized || !vegetation.grassInitialized) return;
         if (!vegetation.grassRenderingEnabled) return;
+
+        // VK-1905: the instances are shared, and only the main view uploads them. A render texture or a probe face comes
+        // earlier in the frame, any number of times, and draws what the last frame uploaded.
+        if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
 
         autoLoadBillboardPaletteFromECS();
 
@@ -393,10 +393,17 @@ namespace render::gpudriven
             dataSize = instanceCount * sizeof(vegetation::GrassInstanceGPU);
         }
 
-        ensureInstanceStagingCapacity(dataSize);
+        // One upload per frame at most, so the frame that used this slot last is finished.
+        auto& staging = vegetation.instanceStaging[vegetation.instanceStagingSlot];
+        vegetation.instanceStagingSlot = (vegetation.instanceStagingSlot + 1) % core::MAX_FRAMES_IN_FLIGHT;
+        ensureInstanceStagingCapacity(staging, dataSize);
 
-        std::memcpy(vegetation.instanceStagingMapped, allInstances.data(), dataSize);
-        cmd.copyBuffer(vegetation.instanceStagingBuffer, vegetation.grassInstanceBuffer, vk::BufferCopy(0, 0, dataSize));
+        std::memcpy(staging.allocation.mappedPtr, allInstances.data(), dataSize);
+
+        // The previous frame's draws may still read the instances.
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT,
+                            vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, {});
+        cmd.copyBuffer(staging.buffer, vegetation.grassInstanceBuffer, vk::BufferCopy(0, 0, dataSize));
         cmd.updateBuffer(vegetation.grassCounterBuffer, 0, sizeof(uint32_t), &instanceCount);
 
         vk::MemoryBarrier barrier(vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead);
@@ -488,10 +495,11 @@ namespace render::gpudriven
                                              vegetation.grassCounterBuffer,
                                              vegetation.grassCounterBufferAllocation, device.getMemoryManager());
 
-        vegetation.instanceStagingMapped = nullptr;
-        core::BufferUtilities::destroyBuffer(vkDevice,
-            vegetation.instanceStagingBuffer, vegetation.instanceStagingAllocation, device.getMemoryManager());
-        vegetation.instanceStagingCapacity = 0;
+        for (auto& staging : vegetation.instanceStaging)
+        {
+            core::BufferUtilities::destroyBuffer(vkDevice, staging.buffer, staging.allocation, device.getMemoryManager());
+            staging.capacity = 0;
+        }
 
         vegetation.registeredTileKeys.clear();
         vegetation.grassInitialized = false;

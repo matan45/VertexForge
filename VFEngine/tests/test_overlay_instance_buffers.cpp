@@ -113,7 +113,7 @@ TEST_SUITE("OverlayInstanceBuffers")
     TEST_CASE("VK-1895: the lists are uploaded once per rendered frame, before the frame graph records them")
     {
         const std::string draw = bodyOf(compactSource("graphics/render/RenderPassHandlerDraw.cpp"),
-                                        "voidRenderPassHandler::draw(", "voidRenderPassHandler::beginPipelineWarmup(");
+                                        "RenderPassHandler::draw(", "voidRenderPassHandler::beginPipelineWarmup(");
         const size_t execute = draw.find("frameGraph->execute(commandBuffer,imageIndex);");
         REQUIRE(execute != std::string::npos);
         for (const char* upload : {"if(billboardPipelineInitialized)billboardPipeline->uploadInstances(imageIndex);",

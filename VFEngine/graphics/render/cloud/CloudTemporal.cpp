@@ -5,8 +5,8 @@
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/PipelineUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
-#include <cstring>
 
 // Windows defines MemoryBarrier as a macro - undefine it to use vk::MemoryBarrier
 #ifdef MemoryBarrier
@@ -62,16 +62,15 @@ namespace render::cloud
         );
         core::ImageUtilities::createImageView(viewReq, historyView);
 
-        // Create UBO buffer (host-visible, persistently mapped)
+        // Create UBO buffer (device-local, updated on the GPU)
         core::BufferInfoRequest bufReq(
             device.getLogicalDevice(),
             device.getPhysicalDevice(),
             sizeof(CloudTemporalUBO),
-            vk::BufferUsageFlagBits::eUniformBuffer,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
+            vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal
         );
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
 
         // Create descriptor set layout
         // Binding 0: currentResult (storage image, read-write)
@@ -225,8 +224,6 @@ namespace render::cloud
             dsLayout = nullptr;
         }
 
-        paramsBufferMapped = nullptr;
-
         if (paramsBuffer)
         {
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
@@ -257,14 +254,6 @@ namespace render::cloud
     {
         cleanup();
         init(currentResultView, currentResultImage);
-    }
-
-    void CloudTemporal::updateParams(const CloudTemporalUBO& params)
-    {
-        if (!paramsBufferMapped)
-            return;
-
-        std::memcpy(paramsBufferMapped, &params, sizeof(CloudTemporalUBO));
     }
 
     void CloudTemporal::dispatch(const vk::CommandBuffer& cmd)
@@ -298,13 +287,7 @@ namespace render::cloud
             needsInitialTransition = false;
         }
 
-        // UBO host-write barrier
-        vk::MemoryBarrier uboBarrier{vk::AccessFlagBits::eHostWrite, vk::AccessFlagBits::eShaderRead};
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eHost,
-            vk::PipelineStageFlagBits::eComputeShader,
-            {}, uboBarrier, {}, {}
-        );
+        common::recordUniformUpdate(cmd, paramsBuffer, params, vk::PipelineStageFlagBits::eComputeShader);
 
         // Bind and dispatch
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);

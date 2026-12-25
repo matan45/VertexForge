@@ -111,6 +111,7 @@ namespace render::raytracing
         bool hasPendingBLASBuilds() const { std::lock_guard<std::mutex> lock(pendingMutex); return !pendingBLASBuilds.empty(); }
 
         vk::DescriptorSetLayout getTLASDescriptorLayout() const { return tlasDescriptorLayout; }
+        // Another set after every rebuild: fetch it for each dispatch, never keep it.
         vk::DescriptorSet getTLASDescriptorSet() const { return tlasDescriptorSet; }
 
         const ASMemoryBudget& getMemoryBudget() const { return memoryBudget; }
@@ -147,6 +148,10 @@ namespace render::raytracing
         vk::AccelerationStructureKHR tlas;
         vk::Buffer tlasBuffer;
         core::VulkanAllocation tlasAllocation;
+        // VK-1905: the set that names this TLAS, in a pool of its own. It is written once and retired with the TLAS:
+        // this frame's async compute work, already submitted, still has the old one bound during a rebuild.
+        vk::DescriptorPool tlasDescriptorPool;
+        vk::DescriptorSet tlasDescriptorSet;
 
         // Instance buffer (device-local)
         vk::Buffer instanceBuffer;
@@ -169,10 +174,7 @@ namespace render::raytracing
         core::VulkanAllocation tlasScratchAllocation;
         vk::DeviceSize tlasScratchSize = 0;
 
-        // Descriptor resources
         vk::DescriptorSetLayout tlasDescriptorLayout;
-        vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet tlasDescriptorSet;
 
         uint32_t currentInstanceCount = 0;
         bool tlasBuilt = false;
@@ -216,11 +218,10 @@ namespace render::raytracing
         void destroyBLASEntry(BLASEntry& entry);
         void destroyBLASEntryImmediate(BLASEntry& entry);
         void deferTLASDestruction(vk::AccelerationStructureKHR oldTlas,
-                                  vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc);
+                                  vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc,
+                                  vk::DescriptorPool oldDescriptorPool);
         void createDescriptorLayout();
-        void createDescriptorPool();
-        void allocateDescriptorSet();
-        void updateDescriptor();
+        void createTLASDescriptorSet();
         void ensureInstanceBuffer(vk::DeviceSize requiredSize);
         void ensureStagingBuffer(StagingBuffer& staging, vk::DeviceSize requiredSize);
         void ensureTlasScratch(vk::DeviceSize requiredSize);

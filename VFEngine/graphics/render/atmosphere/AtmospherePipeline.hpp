@@ -38,10 +38,10 @@ namespace render::atmosphere
         bool paramsDirty = true;
         bool needsInitialTransition = true;
 
-        // GPU params UBO
+        // GPU params UBO: read by the LUT shaders, the sky pass and SkyEnvironmentCapture. dispatchCompute() records
+        // the new values (VK-1905).
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
 
         // Sampler (shared)
         vk::Sampler lutSampler;
@@ -185,7 +185,7 @@ namespace render::atmosphere
     private:
         void createSampler();
         void createParamsBuffer();
-        void updateParamsBuffer();
+        AtmosphereGPUParams buildGPUParams() const;
 
         // LUT image creation
         void create2DImage(uint32_t width, uint32_t height,

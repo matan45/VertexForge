@@ -13,6 +13,7 @@
 #include "types/RenderSettings.hpp"
 #include "stats/GpuPassStats.hpp"
 #include "print/Log.hpp"
+#include <array>
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 
@@ -38,6 +39,7 @@ namespace render
     OffScreenViewPort::OffScreenViewPort(core::Device& device, core::SwapChain& swapChain) : device{device}
         , swapChain{swapChain}
         , commandPool{std::make_unique<core::CommandPool>(device, swapChain)}
+        , tailCommandPool{std::make_unique<core::CommandPool>(device, swapChain)}
         , viewportReadback{device}
     {
     }
@@ -47,6 +49,10 @@ namespace render
         if (commandPool)
         {
             commandPool->cleanUp();
+        }
+        if (tailCommandPool)
+        {
+            tailCommandPool->cleanUp();
         }
     }
 
@@ -121,7 +127,7 @@ namespace render
         // VK-1502: feed the VFX sim the last-frame depth views + active slot BEFORE both the async-compute
         // record (below) and the sync draw (which both dispatch the sim this frame).
         if (renderPassHandler)
-            renderPassHandler->updateVFXPrevFrameDepth(imageIndex);
+            renderPassHandler->updateVFXPrevFrameDepth();
 
         // Read back previous frame's results and update brush overlay BEFORE rendering
         // so the overlay position matches the current raycast hit in this frame's render
@@ -136,13 +142,17 @@ namespace render
 
         auto pendingWaits = consumePendingRenderWaits();
 
+        // VK-1905: a probe face is submitted before the async compute work, whose light buffers it uses too.
+        const bool probeSubmitted = renderPassHandler->tickReflectionProbes();
+
         if (skipAsyncComputeFrames > 0)
         {
             skipAsyncComputeFrames--;
         }
 
-        bool useAsyncCompute = asyncComputeManager && asyncComputeManager->isEnabled()
-                               && renderPassHandler && skipAsyncComputeFrames == 0;
+        // The scene part signals in a frame without async compute too: the next async work waits for it.
+        const bool sceneSignals = asyncComputeManager && asyncComputeManager->isEnabled();
+        bool useAsyncCompute = sceneSignals && renderPassHandler && skipAsyncComputeFrames == 0;
 
         // Set async compute state on render pass handler
         if (renderPassHandler)
@@ -152,17 +162,39 @@ namespace render
 
         if (useAsyncCompute)
         {
+            // The render textures and the probe face read what the async compute work overwrites.
+            if (probeSubmitted || !pendingWaits.empty())
+                asyncComputeManager->signalAfterEarlierViews();
+
             vk::CommandBuffer asyncCmd = asyncComputeManager->beginFrame(currentFrame);
             renderPassHandler->recordAsyncCompute(asyncCmd);
             asyncComputeManager->submitComputeWork(currentFrame);
         }
 
-        vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
+        const vk::CommandBuffer sceneBuffer = commandPool->getCommandBuffer(imageIndex);
+        vk::CommandBuffer commandBuffer = sceneBuffer;
         commandBuffer.reset();
 
         commandBuffer.begin(vk::CommandBufferBeginInfo{});
 
-        draw(commandBuffer, imageIndex);
+        // VK-1905: the passes after the scene part go into a second command buffer, so that the next frame's async
+        // compute work waits for the scene part only.
+        if (sceneSignals)
+        {
+            renderPassHandler->setSceneEndCallback([this, imageIndex](vk::CommandBuffer scene) {
+                scene.end();
+                const vk::CommandBuffer tail = tailCommandPool->getCommandBuffer(imageIndex);
+                tail.reset();
+                tail.begin(vk::CommandBufferBeginInfo{});
+                return tail;
+            });
+        }
+        else
+        {
+            renderPassHandler->setSceneEndCallback({});
+        }
+
+        commandBuffer = draw(commandBuffer, imageIndex);
 
         // The image presented this frame (editor viewport, runtime blit): the display-resolution
         // composite when the upscaler is active, else the render-resolution scene color.
@@ -208,17 +240,17 @@ namespace render
 
         commandBuffer.end();
 
+        std::vector<vk::Semaphore> waitSemaphores;
+        std::vector<vk::PipelineStageFlags> waitStages;
+        std::vector<uint64_t> waitValues;
+        waitSemaphores.reserve(1 + pendingWaits.size());
+        waitStages.reserve(1 + pendingWaits.size());
+        waitValues.reserve(1 + pendingWaits.size());
+
         if (useAsyncCompute)
         {
             // Everything that reads the async compute results waits for them. The VFX simulation also writes the draw
             // commands and the particles, which the VFX draws read before fragment shading.
-            std::vector<vk::Semaphore> waitSemaphores;
-            std::vector<vk::PipelineStageFlags> waitStages;
-            std::vector<uint64_t> waitValues;
-            waitSemaphores.reserve(1 + pendingWaits.size());
-            waitStages.reserve(1 + pendingWaits.size());
-            waitValues.reserve(1 + pendingWaits.size());
-
             waitSemaphores.push_back(asyncComputeManager->getComputeTimelineSemaphore());
             waitStages.push_back(vk::PipelineStageFlagBits::eDrawIndirect |
                                  vk::PipelineStageFlagBits::eVertexShader |
@@ -226,56 +258,50 @@ namespace render
                                  vk::PipelineStageFlagBits::eComputeShader |
                                  vk::PipelineStageFlagBits::eTaskShaderEXT);
             waitValues.push_back(asyncComputeManager->getComputeWaitValue());
+        }
 
-            for (const auto& wait : pendingWaits)
-            {
-                waitSemaphores.push_back(wait.semaphore);
-                waitStages.push_back(wait.stageMask);
-                waitValues.push_back(wait.timelineValue);
-            }
+        for (const auto& wait : pendingWaits)
+        {
+            waitSemaphores.push_back(wait.semaphore);
+            waitStages.push_back(wait.stageMask);
+            waitValues.push_back(wait.timelineValue);
+        }
 
-            vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+        // Batch 0 holds the scene part, or the whole frame when nothing split it. Its waits also hold back batch 1,
+        // which comes later in submission order.
+        std::array<vk::SubmitInfo, 2> batches{};
+        batches[0].waitSemaphoreCount = static_cast<uint32_t>(waitSemaphores.size());
+        batches[0].pWaitSemaphores = waitSemaphores.data();
+        batches[0].pWaitDstStageMask = waitStages.data();
+        batches[0].commandBufferCount = 1;
+        batches[0].pCommandBuffers = &sceneBuffer;
+
+        vk::Semaphore sceneTimeline;
+        uint64_t sceneValue = 0;
+        vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+        if (sceneSignals)
+        {
+            sceneTimeline = asyncComputeManager->getGraphicsTimelineSemaphore();
+            sceneValue = asyncComputeManager->getNextGraphicsValue();
+
             timelineInfo.waitSemaphoreValueCount = static_cast<uint32_t>(waitValues.size());
             timelineInfo.pWaitSemaphoreValues = waitValues.data();
-            timelineInfo.signalSemaphoreValueCount = 0;
-            timelineInfo.pSignalSemaphoreValues = nullptr;
+            timelineInfo.signalSemaphoreValueCount = 1;
+            timelineInfo.pSignalSemaphoreValues = &sceneValue;
 
-            vk::SubmitInfo submitInfo{};
-            submitInfo.pNext = &timelineInfo;
-            submitInfo.waitSemaphoreCount = static_cast<uint32_t>(waitSemaphores.size());
-            submitInfo.pWaitSemaphores = waitSemaphores.data();
-            submitInfo.pWaitDstStageMask = waitStages.data();
-            submitInfo.commandBufferCount = 1;
-            submitInfo.pCommandBuffers = &commandBuffer;
-            submitInfo.signalSemaphoreCount = 0;
-            submitInfo.pSignalSemaphores = nullptr;
-
-            device.submitGraphics(submitInfo, inFlightFences[currentFrame]);
+            batches[0].pNext = &timelineInfo;
+            batches[0].signalSemaphoreCount = 1;
+            batches[0].pSignalSemaphores = &sceneTimeline;
         }
-        else
-        {
-            std::vector<vk::Semaphore> waitSemaphores;
-            std::vector<vk::PipelineStageFlags> waitStages;
-            waitSemaphores.reserve(pendingWaits.size());
-            waitStages.reserve(pendingWaits.size());
 
-            for (const auto& wait : pendingWaits)
-            {
-                waitSemaphores.push_back(wait.semaphore);
-                waitStages.push_back(wait.stageMask);
-            }
+        batches[1].commandBufferCount = 1;
+        batches[1].pCommandBuffers = &commandBuffer;
 
-            vk::SubmitInfo submitInfo{};
-            submitInfo.waitSemaphoreCount = static_cast<uint32_t>(waitSemaphores.size());
-            submitInfo.pWaitSemaphores = waitSemaphores.empty() ? nullptr : waitSemaphores.data();
-            submitInfo.pWaitDstStageMask = waitStages.empty() ? nullptr : waitStages.data();
-            submitInfo.commandBufferCount = 1;
-            submitInfo.pCommandBuffers = &commandBuffer;
-            submitInfo.signalSemaphoreCount = 0;
-            submitInfo.pSignalSemaphores = nullptr;
-
-            device.submitGraphics(submitInfo, inFlightFences[currentFrame]);
-        }
+        const uint32_t batchCount = commandBuffer != sceneBuffer ? 2u : 1u;
+        device.submitGraphics(vk::ArrayProxy<const vk::SubmitInfo>(batchCount, batches.data()),
+                              inFlightFences[currentFrame]);
+        if (sceneSignals)
+            asyncComputeManager->onGraphicsSubmitted(sceneValue);
 
         // Fence-based sync: inFlightFences[currentFrame] is waited on at the top of render()
         // when this frame-in-flight slot comes around again. No need to stall the entire queue.
@@ -298,6 +324,7 @@ namespace render
 
         renderPassHandler->cleanUp();
         commandPool->cleanUp();
+        tailCommandPool->cleanUp();
 
         for (auto& fence : inFlightFences)
         {
@@ -420,6 +447,10 @@ namespace render
         }
 
         device.getLogicalDevice().waitIdle();
+
+        // VK-1905: they hold one command buffer per swapchain image, and the new swapchain may have more images.
+        commandPool->recreate();
+        tailCommandPool->recreate();
 
         // VK-1651: the device is idle, so a recorded readback has landed — finish it before the
         // images are reallocated. A request not yet recorded stays pending for the new targets.
@@ -581,9 +612,9 @@ namespace render
         core::RenderManager::requestSkipImguiNextFrame();
     }
 
-    void OffScreenViewPort::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
+    vk::CommandBuffer OffScreenViewPort::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        renderPassHandler->draw(commandBuffer, imageIndex);
+        return renderPassHandler->draw(commandBuffer, imageIndex);
     }
 
     void OffScreenViewPort::createOffscreenResources()

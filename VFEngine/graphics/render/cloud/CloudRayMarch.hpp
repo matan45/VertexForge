@@ -21,10 +21,10 @@ namespace render::cloud
         core::VulkanAllocation resultAllocation;
         vk::ImageView resultView;
 
-        // UBO
+        // UBO. dispatch() records the new values (VK-1905).
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
+        GPUCloudParams params{};
 
         // Compute pipeline
         vk::DescriptorSetLayout dsLayout;
@@ -54,7 +54,7 @@ namespace render::cloud
                       vk::ImageView transmittanceView, vk::Sampler lutSampler,
                       vk::ImageView blueNoiseView);
 
-        void updateParams(const GPUCloudParams& params);
+        void updateParams(const GPUCloudParams& newParams) { params = newParams; }
         void dispatch(const vk::CommandBuffer& cmd);
 
         [[nodiscard]] bool isInitialized() const { return initialized; }

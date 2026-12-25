@@ -834,7 +834,7 @@ namespace render::gpudriven
         void autoLoadBillboardPaletteFromECS();
         bool needsVegetationUpload(const std::vector<terrain::TerrainTile*>& tiles) const;
         std::vector<vegetation::GrassInstanceGPU> collectBillboardInstances(const std::vector<terrain::TerrainTile*>& tiles);
-        void ensureInstanceStagingCapacity(vk::DeviceSize requiredSize);
+        void ensureInstanceStagingCapacity(detail::VegetationState::InstanceStaging& staging, vk::DeviceSize requiredSize);
         void cleanupVegetation();
 
         // Billboard rendering

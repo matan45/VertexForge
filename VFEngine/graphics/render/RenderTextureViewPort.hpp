@@ -42,6 +42,7 @@ namespace render
         glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
         bool renderShadows = false; // false = skip shadow sampling (flat-lit, e.g. minimap)
         bool tonemap = true; // VK-1419: true = tonemap/gamma to match main viewport; false = raw HDR
+        bool signalsRenderComplete = true;
         uint32_t lastRenderedImageIndex = 0;
         vk::Semaphore lastRenderCompleteSemaphore{};
         bool lastRenderSubmitted = false;
@@ -98,6 +99,9 @@ namespace render
         void setClearColor(const glm::vec4& color) { clearColor = color; }
         void setRenderShadows(bool value) { renderShadows = value; }
         void setTonemap(bool value) { tonemap = value; }
+        // VK-1905: false for a view whose semaphore nobody waits for: a binary semaphore must not be signalled again
+        // before a wait.
+        void setSignalsRenderComplete(bool value) { signalsRenderComplete = value; }
 
         // Render scene from RTT camera perspective using the shared main renderer.
         // time: the main camera's for a render texture. A reflection probe keeps 0, so that its bake is repeatable.
@@ -141,5 +145,8 @@ namespace render
         void ensurePerRTTDescriptorResources(RenderPassHandler* mainPassHandler);
         void cleanupPerRTTDescriptorResources();
         void cleanupPerRTTResources();
+
+        // False for the images that a recreated swapchain has on top of the count this view was built for.
+        bool hasResourcesFor(uint32_t imageIndex) const;
     };
 }

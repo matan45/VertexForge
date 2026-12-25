@@ -77,7 +77,8 @@ namespace render::probe
         // (a) Called at the render-texture point, BEFORE the frame graph. Renders at most one cube
         //     face of the probe currently baking; each face is its own submit, so a full 8-probe
         //     scene converges in ~48 frames without ever hitching.
-        void tickSceneCapture(RenderPassHandler* passHandler);
+        //     Returns whether a face was submitted.
+        bool tickSceneCapture(RenderPassHandler* passHandler);
         // (b) Recorded onto the frame-graph command buffer. Runs the GGX prefilter work items for
         //     the probe whose env faces are complete, and publishes staging -> that probe's live cube.
         void recordGraphWork(const vk::CommandBuffer& cmd, uint32_t budget);

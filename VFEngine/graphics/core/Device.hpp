@@ -172,6 +172,13 @@ namespace core
             graphicsAndComputeQueue.submit(submitInfo, fence);
         }
 
+        // Several batches in one submit; the fence covers all of them.
+        void submitGraphics(vk::ArrayProxy<const vk::SubmitInfo> submits, vk::Fence fence) const
+        {
+            std::lock_guard lock(graphicsQueueMutex);
+            graphicsAndComputeQueue.submit(submits, fence);
+        }
+
         void waitGraphicsIdle() const
         {
             std::lock_guard lock(graphicsQueueMutex);

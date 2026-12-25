@@ -202,7 +202,7 @@ TEST_SUITE("UIExternalImageIndex")
     TEST_CASE("VK-1895: the slots are filled, then the instances uploaded, then the UI recorded")
     {
         const std::string draw = bodyOf(compactSource("graphics/render/RenderPassHandlerDraw.cpp"),
-                                        "voidRenderPassHandler::draw(", "voidRenderPassHandler::beginPipelineWarmup(");
+                                        "RenderPassHandler::draw(", "voidRenderPassHandler::beginPipelineWarmup(");
         checkInOrder(draw, {"registerExternalTexture(key,imageIndex,view,sampler);",
                             "uiPipeline->uploadInstances(imageIndex);", "frameGraph->execute(commandBuffer,imageIndex);"});
         CHECK(countOccurrences(draw, "uiPipeline->uploadInstances(") == 1);

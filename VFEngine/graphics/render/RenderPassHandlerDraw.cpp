@@ -45,7 +45,12 @@
 
 namespace render
 {
-    void RenderPassHandler::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex)
+    void RenderPassHandler::setSceneEndCallback(std::function<vk::CommandBuffer(vk::CommandBuffer)> callback)
+    {
+        frameGraph->setSceneEndCallback(std::move(callback));
+    }
+
+    vk::CommandBuffer RenderPassHandler::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex)
     {
         // VK-1529 tier 1: open the whole-frame GPU span before this frame records
         // anything, and publish the span this slot already holds. Always on — the
@@ -111,7 +116,7 @@ namespace render
         // records the SceneMeshes pass inline and joins parallel-recording jobs before it
         // returns, so this single flag covers the render thread and those worker threads.
         if (meshPipeline) meshPipeline->setFrameRecording(true);
-        frameGraph->execute(commandBuffer, imageIndex);
+        const vk::CommandBuffer lastBuffer = frameGraph->execute(commandBuffer, imageIndex);
         if (meshPipeline) meshPipeline->setFrameRecording(false);
 
         // Plugin custom draws are enqueued per frame — drop them whether or not
@@ -119,7 +124,8 @@ namespace render
         if (customPipelineManager) customPipelineManager->endFrame();
 
         // VK-1529 tier 1: close the span once every command this frame records is in.
-        endFrameTiming(commandBuffer, imageIndex);
+        endFrameTiming(lastBuffer, imageIndex);
+        return lastBuffer;
     }
 
     void RenderPassHandler::beginPipelineWarmup(std::vector<std::string> extraPaths)
@@ -631,8 +637,10 @@ namespace render
         return vfxRuntimeProvider && vfxRuntimeProvider->needsPrevFrameDepth();
     }
 
-    void RenderPassHandler::updateVFXPrevFrameDepth(uint32_t imageIndex)
+    void RenderPassHandler::updateVFXPrevFrameDepth()
     {
+        prevFrameDepthWriteSlot = (prevFrameDepthWriteSlot + 1u) % core::MAX_FRAMES_IN_FLIGHT;
+
         if (!vfxRuntimeProvider)
             return;
 
@@ -661,10 +669,9 @@ namespace render
                 slots.push_back(offscreenResources.prevFrameDepth[i].imageView);
         }
 
-        // Read the slot NOT written by this frame's DepthCopy (which writes imageIndex % N) to avoid a
-        // same-frame write-after-read; for MAX_FRAMES_IN_FLIGHT this is always a different, already-written
-        // slot holding the previous frame's depth (fence-safe by graphics-queue submission order).
-        const uint32_t readSlot = (imageIndex + 1u) % core::MAX_FRAMES_IN_FLIGHT;
+        // The slot that the previous frame's DepthCopy wrote. This frame's DepthCopy writes another one.
+        const uint32_t readSlot =
+            (prevFrameDepthWriteSlot + core::MAX_FRAMES_IN_FLIGHT - 1u) % core::MAX_FRAMES_IN_FLIGHT;
 
         vfxRuntimeProvider->setPrevFrameDepth(slots, readSlot, depthReady);
     }
