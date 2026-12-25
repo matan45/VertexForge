@@ -119,7 +119,7 @@ namespace render::volumetric
         const glm::mat4& viewProj, const glm::mat4& invViewProj,
         const glm::vec3& cameraPos, float nearPlane, float farPlane,
         const ::postprocess::VolumetricFogSettings& settings,
-        bool sunShadowsValid)
+        bool sunShadowsValid, float time)
     {
         if (!initialized || !gridManager)
             return;
@@ -155,11 +155,10 @@ namespace render::volumetric
             settings.giInjectionIntensity);
         params.cameraPosition = glm::vec4(cameraPos, settings.earlyTerminationThreshold);
 
-        elapsedTime = std::fmod(elapsedTime + 1.0f / 60.0f, 1000.0f);
         params.noiseParams = glm::vec4(
             settings.noiseScale,
             settings.noiseEnabled ? settings.noiseIntensity : 0.0f,
-            elapsedTime * settings.noiseSpeed,
+            std::fmod(time, 1000.0f) * settings.noiseSpeed,
             static_cast<float>(settings.noiseOctaves));
 
         gridManager->updateParams(params);

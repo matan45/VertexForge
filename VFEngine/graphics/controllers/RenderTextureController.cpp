@@ -66,7 +66,8 @@ namespace controllers
             cameraPosition,
             nearPlane,
             farPlane,
-            cullingMask
+            cullingMask,
+            mainPassHandler ? mainPassHandler->getCurrentTime() : 0.0f
         );
 
         lastRenderedHandle = static_cast<void*>(result);

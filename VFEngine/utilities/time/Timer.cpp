@@ -1,4 +1,7 @@
 #include "Timer.hpp"
+
+#include <cmath>
+
 namespace engineTime {
 	void Timer::initialize()
 	{
@@ -18,8 +21,13 @@ namespace engineTime {
 		// Derive the gameplay delta from the raw frame delta (Phase 2).
 		gameDeltaTime = computeGameDelta(deltaTime, timeScale, gamePaused, gameFrozen, stepRequested);
 
-		// Advance the scaled gameplay clock by this frame's gameplay delta (VK-992).
-		scaledElapsedTime += gameDeltaTime;
+		// Advance the gameplay clock (VK-992) and the shader clock (VK-1904) by this frame's gameplay delta.
+		// Only by a finite one: a NaN or infinite time scale would spoil both sums for good.
+		if (std::isfinite(gameDeltaTime))
+		{
+			scaledElapsedTime += gameDeltaTime;
+			shaderElapsedTime += gameDeltaTime;
+		}
 	}
 
 	double Timer::computeGameDelta(double rawDelta, double scale, bool paused, bool frozen, bool& step)
@@ -100,6 +108,7 @@ namespace engineTime {
 		gameDeltaTime = 0.0;
 		gameFrozen = false;
 		scaledElapsedTime = 0.0;
+		// Not shaderElapsedTime: see its declaration.
 	}
 
 	double Timer::getTimeScale()
@@ -110,6 +119,16 @@ namespace engineTime {
 	double Timer::getScaledElapsedTime()
 	{
 		return scaledElapsedTime;
+	}
+
+	double Timer::getShaderTime()
+	{
+		return shaderElapsedTime;
+	}
+
+	void Timer::restoreShaderTime(double time)
+	{
+		shaderElapsedTime = time;
 	}
 
 	void Timer::freeze()

@@ -2,6 +2,7 @@
 #include "../../interfaces/editor/IEditorModeService.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,6 @@ namespace services
     private:
         EditorMode currentMode = EditorMode::Edit;
         bool paused = false;
-        float timeScale = 1.0f;
         std::shared_ptr<scene::SceneGraphSystem> sceneGraph;
 
         // Play-mode scene restore: remember which scene file was open when Play was pressed
@@ -26,6 +26,11 @@ namespace services
         // Phase 3: true when an in-memory snapshot was captured on Play, so Stop
         // restores from it (preserving unsaved edits) instead of reloading from disk.
         bool snapshotCaptured = false;
+        // VK-1904: Timer::getShaderTime() when Play was pressed. Stop queues it, and the clear that starts
+        // the scene restore gives it back in the same frame: a script's time scale must not outlive Play,
+        // and the restored billboards' start times belong to that value.
+        double shaderTimeBeforePlay = 0.0;
+        std::optional<double> pendingShaderTime;
         ::events::SubscriptionToken sceneLoadedToken;
         ::events::SubscriptionToken sceneSavedToken;
         ::events::SubscriptionToken sceneClearedToken;

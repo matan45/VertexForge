@@ -54,7 +54,7 @@ namespace render::billboard
         glm::vec4 colorTint;
         glm::vec4 animParams0;    // x=cols y=rows z=frameRate w=spinSpeed
         glm::vec4 animParams1;    // x=scrollU y=scrollV z=pulseAmp w=pulseFreq
-        float animStartTime;      // animation time origin (engine seconds)
+        float animStartTime;      // animation time origin (seconds on Timer::getShaderTime())
         float loopAnim;           // 1.0 = loop flipbook, 0.0 = play once then hold last frame
 
         static vk::VertexInputBindingDescription getBindingDescription()

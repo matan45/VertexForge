@@ -128,11 +128,11 @@ namespace render::gpudriven
         vfLogInfo("GPUDrivenRenderer: Vegetation subsystems initialized");
     }
 
-    void GPUDrivenRenderer::updateWind(float deltaTime, const ::vegetation::WindConfig& config)
+    void GPUDrivenRenderer::updateWind(float time, const ::vegetation::WindConfig& config)
     {
         if (vegetation.windSystem)
         {
-            vegetation.windSystem->update(deltaTime, config);
+            vegetation.windSystem->update(time, config);
         }
     }
 

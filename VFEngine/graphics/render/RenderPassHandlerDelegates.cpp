@@ -1,6 +1,7 @@
 #include "RenderPassHandler.hpp"
 #include "DebugRenderer.hpp"
 #include "mesh/MeshTypes.hpp"
+#include "mesh/StaticMeshPipeline.hpp"
 #include "occlusion/CameraOcclusionManager.hpp"
 #include "gpudriven/GPUDrivenRenderer.hpp"
 #include "gpudriven/terrain/TerrainRaycastPipeline.hpp"
@@ -21,6 +22,8 @@ namespace render
         currentNearPlane = nearPlane;
         currentFarPlane = farPlane;
         currentTime = time;
+        // The CPU-evaluated material animation of the classic mesh path; nothing else gives it a time.
+        meshPipeline->setMaterialTime(time);
 
         // VK-1566: tint the sun (index-0 directional light) by the atmospheric transmittance.
         // Runs once per frame, upstream of both the sync and async-compute paths. The day-night

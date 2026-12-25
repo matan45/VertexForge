@@ -125,11 +125,11 @@ namespace render
                 windConfig.speed = grassConfig.windSpeed * grassConfig.windStrength;
                 windConfig.gustStrength = grassConfig.gustStrength;
                 windConfig.gustFrequency = grassConfig.gustFrequency;
-                gpuDrivenRenderer->updateWind(0.016f, windConfig);
+                gpuDrivenRenderer->updateWind(currentTime, windConfig);
             }
             else
             {
-                gpuDrivenRenderer->updateWind(0.016f, ::vegetation::WindConfig{});
+                gpuDrivenRenderer->updateWind(currentTime, ::vegetation::WindConfig{});
             }
         }
 

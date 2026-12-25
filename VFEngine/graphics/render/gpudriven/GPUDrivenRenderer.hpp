@@ -809,7 +809,7 @@ namespace render::gpudriven
                                      const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
         void renderGrassDraw(vk::CommandBuffer cmd,
                              uint32_t screenWidth = 0, uint32_t screenHeight = 0);
-        void updateWind(float deltaTime, const ::vegetation::WindConfig& config);
+        void updateWind(float time, const ::vegetation::WindConfig& config);
         void updateVegetationStreaming(const std::vector<terrain::TerrainTile*>& visibleTiles,
                                        const std::vector<terrain::TerrainTile*>& allLoadedTiles,
                                        const glm::vec3& cameraPosition);

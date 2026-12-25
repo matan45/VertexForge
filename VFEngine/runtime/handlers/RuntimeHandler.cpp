@@ -959,10 +959,10 @@ namespace {
                 meshCameraCmd.viewMatrix = camComp.viewMatrix;
                 meshCameraCmd.projectionMatrix = camComp.projectionMatrix;
                 meshCameraCmd.cameraPosition = cameraPos;
-                // VK-992: scaled elapsed so gameplay shader time (VFX uv-scroll via
-                // cameraUBO.time, ocean wave-evolution via the shared currentTime) slows
-                // with timeScale. Equals raw elapsed at scale 1 (behavior-identical).
-                meshCameraCmd.time = static_cast<float>(engineTime::Timer::getScaledElapsedTime());
+                // VK-992: gameplay shader time (VFX uv-scroll via cameraUBO.time, ocean
+                // wave-evolution via the shared currentTime) slows with timeScale. The
+                // same clock as the editor's camera and the billboard natives (VK-1904).
+                meshCameraCmd.time = static_cast<float>(engineTime::Timer::getShaderTime());
                 events::EventDispatcher::instance().execute(meshCameraCmd);
 
                 events::render::CameraPositionUpdatedNotification camPosNotif;

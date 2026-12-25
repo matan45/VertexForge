@@ -13,7 +13,7 @@ layout(location = 4) in uint inSizeMode;          // 0 = ScreenSpace, 1 = WorldS
 layout(location = 5) in vec4 inColorTint;         // RGBA color tint
 layout(location = 6) in vec4 inAnimParams0;       // x=cols y=rows z=frameRate w=spinSpeed
 layout(location = 7) in vec4 inAnimParams1;       // x=scrollU y=scrollV z=pulseAmp w=pulseFreq
-layout(location = 8) in float inAnimStartTime;    // animation time origin (engine seconds)
+layout(location = 8) in float inAnimStartTime;    // animation time origin (seconds, on camera.time's clock)
 layout(location = 9) in float inLoopAnim;         // 1.0 = loop flipbook, 0.0 = play once then hold
 
 layout(location = 0) out vec2 fragTexCoord;

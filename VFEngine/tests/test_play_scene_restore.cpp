@@ -7,7 +7,11 @@
 #include "events/scripting/ScriptingEvents.hpp"
 #include "impl/editor/EditorModeServiceImpl.hpp"
 #include "protocol/ToolRegistry.hpp"
+#include "time/Timer.hpp"
 #include "tools/CoreTools.hpp"
+
+#include <chrono>
+#include <thread>
 
 // VK-1889: Play, a script that loads another scene, Stop: with the real EditorModeServiceImpl,
 // ScenePersistenceService and WorldSectorServiceImpl. Stop must bring back the edited scene under its own
@@ -392,5 +396,93 @@ TEST_SUITE("PlaySceneRestore")
         CHECK_FALSE(failed("play_start"));
         f.stop();
         CHECK(f.alive(edited));
+    }
+
+    TEST_CASE("VK-1904: Stop leaves the time running at 1x, whatever a script's onDestroy did to it")
+    {
+        PlaySceneFixture f("VertexForge_PlayStopTime");
+        auto& dispatcher = events::EventDispatcher::instance();
+        REQUIRE(f.persistence.newScene());
+        f.mode.setMode(EditorMode::Play);
+
+        // Stands for the scripting service, which runs every onDestroy in this notification.
+        int calls = 0;
+        const auto token = dispatcher.subscribe<events::editor::EditorModeChangedNotification>(
+            [&calls](const events::editor::EditorModeChangedNotification&)
+            {
+                ++calls;
+                engineTime::Timer::freeze();
+                engineTime::Timer::setTimeScale(0.1);
+            });
+        f.stop();
+        dispatcher.unsubscribe(token);
+
+        CHECK(calls == 1);
+        CHECK_FALSE(engineTime::Timer::isFrozen());
+        CHECK(engineTime::Timer::getTimeScale() == 1.0);
+        engineTime::Timer::resetGameTime();
+    }
+
+    TEST_CASE("VK-1904: Stop's scene restore gives the shader clock back the value it had when Play started")
+    {
+        using engineTime::Timer;
+        PlaySceneFixture f("VertexForge_PlayShaderClock");
+        const std::string other = f.saveFlatScene("Other.vfScene");
+        REQUIRE(f.persistence.newScene());
+        const auto tick = []
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            Timer::update();
+        };
+        Timer::initialize(); // nothing ticks the Timer in Tests
+        Timer::resetGameTime();
+        tick();
+        const double edited = Timer::getShaderTime();
+
+        f.mode.setMode(EditorMode::Play);
+        CHECK(Timer::getShaderTime() == edited);
+        Timer::setTimeScale(100000.0); // a script's Time::setScale has no upper limit
+        tick();
+        const double played = Timer::getShaderTime();
+        REQUIRE(played > edited + 100.0);
+
+        f.open(other); // clears the scene too, but the game goes on
+        CHECK(Timer::getShaderTime() == played);
+
+        f.mode.setMode(EditorMode::Edit);
+        CHECK(Timer::getShaderTime() == played); // the game's scene is still the open one
+        f.persistence.update();
+        CHECK(Timer::getShaderTime() == edited);
+
+        // Only that restore: another new scene in edit mode leaves the clock alone.
+        tick();
+        const double later = Timer::getShaderTime();
+        REQUIRE(later > edited);
+        REQUIRE(f.persistence.newScene());
+        CHECK(Timer::getShaderTime() == later);
+        Timer::resetGameTime();
+    }
+
+    TEST_CASE("The editor reports the time scale a script set, and clamps the one it sets itself")
+    {
+        PlaySceneFixture f("VertexForge_PlayTimeScale");
+        auto& dispatcher = events::EventDispatcher::instance();
+        const auto shown = [&dispatcher] { return dispatcher.query(events::editor::GetTimeScaleQuery{}); };
+        REQUIRE(f.persistence.newScene());
+        f.mode.setMode(EditorMode::Play);
+        CHECK(shown() == 1.0f);
+
+        engineTime::Timer::setTimeScale(0.25); // what the script's Time::setScale does
+        CHECK(shown() == 0.25f);
+
+        events::editor::SetTimeScaleCommand command;
+        command.scale = 20.0f;
+        dispatcher.execute(command);
+        CHECK(shown() == 8.0f);
+        CHECK(engineTime::Timer::getTimeScale() == 8.0);
+
+        f.stop();
+        CHECK(shown() == 1.0f);
+        engineTime::Timer::resetGameTime();
     }
 }

@@ -99,7 +99,8 @@ namespace render
         void setRenderShadows(bool value) { renderShadows = value; }
         void setTonemap(bool value) { tonemap = value; }
 
-        // Render scene from RTT camera perspective using the shared main renderer
+        // Render scene from RTT camera perspective using the shared main renderer.
+        // time: the main camera's for a render texture. A reflection probe keeps 0, so that its bake is repeatable.
         vk::DescriptorSet render(
             RenderPassHandler* mainPassHandler,
             const glm::mat4& view,
@@ -107,7 +108,8 @@ namespace render
             const glm::vec3& cameraPosition,
             float nearPlane,
             float farPlane,
-            uint32_t cullingMask = 0xFFFFFFFFu
+            uint32_t cullingMask = 0xFFFFFFFFu,
+            float time = 0.0f
         );
 
         uint32_t getWidth() const { return width; }

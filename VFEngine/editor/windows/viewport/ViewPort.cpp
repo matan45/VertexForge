@@ -249,7 +249,9 @@ namespace windows
         meshCameraCmd.viewMatrix = camera.viewMatrix;
         meshCameraCmd.projectionMatrix = camera.projectionMatrix;
         meshCameraCmd.cameraPosition = camera.position;
-        meshCameraCmd.time = static_cast<float>(engineTime::Timer::getElapsedTime());
+        // VK-1904: runs in edit mode, goes on from there in Play, where it follows pause and time scale, and
+        // Stop's scene restore gives it back the value it had when Play started.
+        meshCameraCmd.time = static_cast<float>(engineTime::Timer::getShaderTime());
         dispatcher.execute(meshCameraCmd);
 
         events::render::CameraPositionUpdatedNotification camPosNotif;

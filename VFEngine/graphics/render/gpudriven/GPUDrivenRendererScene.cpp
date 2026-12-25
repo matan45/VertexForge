@@ -255,7 +255,7 @@ namespace render::gpudriven
             .cameraPosition = params.cameraPosition,
             .nearPlane = params.nearPlane,
             .farPlane = params.farPlane,
-            .time = 0.0f,
+            .time = params.time,
             .objectCount = mergedBuffer ? mergedBuffer->getObjectCount() : 0,
             .hiZMipLevels = hiZMipLevels,
             .frustumCullingEnabled = culling.frustumCullingEnabled,

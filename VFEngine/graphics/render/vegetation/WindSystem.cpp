@@ -83,13 +83,8 @@ namespace render::vegetation
         std::memcpy(mapped, &data, sizeof(GPUWindData));
     }
 
-    void WindSystem::update(float deltaTime, const ::vegetation::WindConfig& config)
+    void WindSystem::update(float time, const ::vegetation::WindConfig& config)
     {
-        elapsedTime += deltaTime;
-        // Wrap to prevent float precision loss over long sessions
-        // 10000 seconds period preserves sub-millisecond precision
-        elapsedTime = std::fmod(elapsedTime, 10000.0f);
-
         glm::vec3 normalizedDir = glm::length(config.direction) > 0.0f
             ? glm::normalize(config.direction)
             : glm::vec3(1.0f, 0.0f, 0.0f);
@@ -99,7 +94,9 @@ namespace render::vegetation
             config.gustStrength,
             config.gustFrequency,
             config.turbulenceScale,
-            elapsedTime
+            // Wrapped to keep the shader's products of the time small. It does not make the time finer: it is
+            // the camera's float, which moves in 2 ms steps after 4.5 hours and in 16 ms steps after 36.
+            std::fmod(time, 10000.0f)
         );
 
         if (mapped)

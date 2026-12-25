@@ -443,6 +443,7 @@ namespace render::gpudriven
         uint32_t screenWidth = 0;
         uint32_t screenHeight = 0;
         uint32_t cullingMask = 0xFFFFFFFFu; // VK-1415: per-camera render-layer mask for this RTT view
+        float time = 0.0f;
     };
 
     struct GPUDrivenStats

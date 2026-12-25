@@ -45,8 +45,8 @@ namespace services
         {
             paused = false;
             // Each play session starts at 1x, unpaused (Phase 2).
-            timeScale = 1.0f;
             engineTime::Timer::resetGameTime();
+            shaderTimeBeforePlay = engineTime::Timer::getShaderTime();
             savedScenePath = currentScenePath;
 
             // Phase 3: capture the pristine, possibly-unsaved scene into an
@@ -63,7 +63,6 @@ namespace services
         {
             paused = false;
             // Leave gameplay time in a clean default state on Stop (Phase 2).
-            timeScale = 1.0f;
             engineTime::Timer::resetGameTime();
 
             // Phase 4b: remember the current selection by NAME before tearing the
@@ -81,7 +80,12 @@ namespace services
             notification.currentMode = mode;
             events::EventDispatcher::instance().publish(notification);
 
+            // Not given back here: the game's scene stays open, and may be drawn once more, until the restore.
+            pendingShaderTime = shaderTimeBeforePlay;
             restoreScene();
+            // VK-1904: the scripts' onDestroy ran in the notification above and may have frozen or
+            // scaled the time again, which would hold or slow the water and clouds of edit mode.
+            engineTime::Timer::resetGameTime();
             currentMode = mode;
             return;
         }
@@ -255,17 +259,18 @@ namespace services
 
     void EditorModeServiceImpl::setTimeScale(float scale)
     {
-        timeScale = std::clamp(scale, 0.0f, 8.0f);
-        engineTime::Timer::setTimeScale(static_cast<double>(timeScale));
+        const float clamped = std::clamp(scale, 0.0f, 8.0f);
+        engineTime::Timer::setTimeScale(static_cast<double>(clamped));
 
         events::editor::TimeScaleChangedNotification notification;
-        notification.scale = timeScale;
+        notification.scale = clamped;
         events::EventDispatcher::instance().publish(notification);
     }
 
     float EditorModeServiceImpl::getTimeScale() const
     {
-        return timeScale;
+        // The Timer's own scale: a script's Time::setScale writes it without this service.
+        return static_cast<float>(engineTime::Timer::getTimeScale());
     }
 
     void EditorModeServiceImpl::registerEventHandlers()
@@ -396,6 +401,11 @@ namespace services
             [this](const events::scene::SceneClearedNotification&)
             {
                 currentScenePath.clear();
+                if (pendingShaderTime)
+                {
+                    engineTime::Timer::restoreShaderTime(*pendingShaderTime);
+                    pendingShaderTime.reset();
+                }
             });
 
         dispatcher.registerQueryHandler<events::scene::GetCurrentScenePathQuery>(

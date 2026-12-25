@@ -64,7 +64,7 @@ namespace components
         float pulseAmplitude = 0.0f;    // scale-throb amplitude (0 = no pulse)
         float pulseFrequency = 0.0f;    // scale-throb frequency (rad/sec)
         float spinSpeed = 0.0f;         // spin speed about view normal (rad/sec)
-        float animStartTime = 0.0f;     // animation time origin (engine seconds)
+        float animStartTime = 0.0f;     // animation time origin (seconds on Timer::getShaderTime())
         bool loopAnimation = true;      // flipbook: true=loop (mod), false=play once then hold last frame
         bool worldMarker = false;       // Phase 2: route through GPU billboard path
 

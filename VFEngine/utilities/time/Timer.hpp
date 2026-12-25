@@ -23,10 +23,16 @@ namespace engineTime {
 		// Hard freeze (VK-992): halts gameplay time independently of gamePaused /
 		// timeScale. When set, computeGameDelta() returns 0 regardless of scale.
 		inline static bool gameFrozen = false;
-		// Accumulated gameplay clock (sum of gameDeltaTime). Feeds scaled shader time
-		// (water/VFX) so slow-mo/freeze are visible without retroactively rescaling
-		// past time the way rawElapsed * currentScale would.
+		// Accumulated gameplay clock (sum of gameDeltaTime): in the editor the gameplay
+		// time since Play, because resetGameTime() clears it.
 		inline static double scaledElapsedTime = 0.0;
+
+		// The clock of everything a shader animates (VK-1904): the camera time and the
+		// billboard natives. Also a sum of gameDeltaTime, so pause, step, time scale and
+		// freeze show, but resetGameTime() leaves it alone: a jump would teleport waves,
+		// clouds and UV scrolls when Play starts. Only the editor's Stop sets it back,
+		// together with the scene (restoreShaderTime()).
+		inline static double shaderElapsedTime = 0.0;
 
 	public:
 		// Pure arithmetic for the gameplay delta, factored out of update() so it can
@@ -52,6 +58,10 @@ namespace engineTime {
 		// Scaled-time accessors (VK-992).
 		static double getTimeScale();
 		static double getScaledElapsedTime();
+		// VK-1904. Only the EXE's Timer ticks, so never read it in a DLL.
+		static double getShaderTime();
+		// Only for the scene restore of the editor's Stop: the value the clock had when Play started.
+		static void restoreShaderTime(double time);
 		static void freeze();
 		static void unfreeze();
 		static bool isFrozen();

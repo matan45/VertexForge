@@ -369,7 +369,7 @@ namespace render::gpudriven
                                    glm::vec3(camData.cameraPosition),
                                    cachedCamera.nearPlane, cachedCamera.farPlane,
                                    cachedVolumetricSettings,
-                                   sunShadowsValid);
+                                   sunShadowsValid, cachedCamera.time);
         // Update fog volumes from scene before dispatch
         if (fogVolumeBufferManager && fogVolumeBufferManager->isInitialized())
         {

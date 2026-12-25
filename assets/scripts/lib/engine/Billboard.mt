@@ -92,9 +92,10 @@ public class Billboard {
         _native_billboard_setLoop(entityId, loop);
     }
 
-    // Re-anchor the animation origin to the current engine time so the flipbook
-    // (and the scroll/pulse/spin phase) restart from now. Needed for play-once
-    // animations and pooled/reused markers.
+    // Re-anchor the animation origin to now, so the flipbook (and the
+    // scroll/pulse/spin phase) restart. The animation runs on gameplay time: it
+    // follows Time::setScale and stops while the game is paused or frozen. Needed
+    // for play-once animations and pooled/reused markers.
     public static function restart(int entityId): void {
         _native_billboard_restart(entityId);
     }
