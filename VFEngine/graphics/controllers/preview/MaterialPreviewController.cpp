@@ -348,6 +348,12 @@ namespace controllers
         auto* renderHandler = offScreen->getRenderHandler();
         renderHandler->initMeshPipeline();
 
+        // The sphere stands on nothing, and this preview never gave the grid its camera: it was drawn with
+        // identity matrices, also into the material thumbnails.
+        services::PreviewEnvironmentParams environment;
+        environment.showGrid = false;
+        renderHandler->setEnvironmentParams(environment);
+
         auto* meshPipeline = renderHandler->getMeshPipeline();
         if (meshPipeline)
         {

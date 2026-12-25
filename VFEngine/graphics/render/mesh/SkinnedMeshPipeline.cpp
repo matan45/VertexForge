@@ -5,7 +5,6 @@
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/OffScreen.hpp"
-#include "../../core/BufferUtilities.hpp"
 #include "print/Log.hpp"
 #include <stdexcept>
 
@@ -79,25 +78,8 @@ namespace render::mesh
             pipelineLayout = nullptr;
         }
 
-        if (cameraUBO && !externalCameraBuffer)
-        {
-            logicalDevice.destroyBuffer(cameraUBO);
-            cameraUBO = nullptr;
-        }
-        if (!externalCameraBuffer)
-        {
-            device.getMemoryManager().free(cameraUBOAllocation);
-            cameraUBOAllocation = {};
-        }
-
-        boneSSBOMapped = nullptr;
-        if (boneSSBO)
-        {
-            logicalDevice.destroyBuffer(boneSSBO);
-            boneSSBO = nullptr;
-        }
-        device.getMemoryManager().free(boneSSBOAllocation);
-        boneSSBOAllocation = {};
+        cameraBuffers.destroy(device);
+        boneBuffers.destroy(device);
 
         if (cameraIBLDescriptorPool)
         {
@@ -131,9 +113,9 @@ namespace render::mesh
             boneDescriptorSetLayout = nullptr;
         }
 
-        cameraIBLDescriptorSet = nullptr;
+        cameraIBLDescriptorSets.clear();
         textureDescriptorSet = nullptr;
-        boneDescriptorSet = nullptr;
+        boneDescriptorSets.clear();
 
         defaultIBLFactory.reset();
 

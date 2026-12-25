@@ -239,7 +239,6 @@ namespace controllers
         static vfx::VFXBundleSignature signatureFor(const VFXPreviewParams& params); // VK-1483
         void stepSequence(float dt);                       // advance timeline + sim all bundles by dt
         void clearBundles();                               // full teardown of live + parked bundles
-        void* renderSequence(uint32_t imageIndex, vk::CommandBuffer commandBuffer);
-        void recordBundle(const StepBundle& bundle, vk::CommandBuffer commandBuffer) const;
+        void recordBundle(const StepBundle& bundle, vk::CommandBuffer commandBuffer, uint32_t imageIndex) const;
     };
 }

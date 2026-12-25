@@ -1,4 +1,5 @@
 #include "PreviewSkeletonOverlayRenderer.hpp"
+#include "PreviewDepthBarrier.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
@@ -200,6 +201,7 @@ namespace render::preview
             vk::ImageLayout::eShaderReadOnlyOptimal,
             vk::ImageLayout::eColorAttachmentOptimal,
             vk::ImageAspectFlagBits::eColor);
+        orderDepthStencilPasses(commandBuffer);
 
         core::DynamicRenderingInfo renderingInfo{};
         renderingInfo.extent = swapChain.getSwapchainExtent();

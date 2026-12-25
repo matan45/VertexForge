@@ -11,36 +11,19 @@
 namespace render::vfx
 {
     void VFXBillboardPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                                const glm::vec3& cameraPos, float time) const
+                                                const glm::vec3& cameraPos, float time)
     {
-        VFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-
-        if (cameraUBOAllocation.mappedPtr)
-        {
-            std::memcpy(cameraUBOAllocation.mappedPtr, &ubo, sizeof(ubo));
-        }
+        camera = VFXCameraUBO{};
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
     }
 
-    void VFXBillboardPipeline::setParticleInstances(const std::vector<VFXInstanceData>& instances)
+    void VFXBillboardPipeline::setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances)
     {
-        if (instances.empty())
-        {
-            currentInstanceCount = 0;
-            return;
-        }
-
-        currentInstanceCount = static_cast<uint32_t>(std::min(instances.size(),
-                                                              static_cast<size_t>(maxInstances)));
-
-        vk::DeviceSize bufferSize = sizeof(VFXInstanceData) * currentInstanceCount;
-        if (instanceBufferAllocation.mappedPtr)
-        {
-            std::memcpy(instanceBufferAllocation.mappedPtr, instances.data(), bufferSize);
-        }
+        instanceBuffers.upload(device, core::RenderManager::getGlobalDeletionQueue(), imageIndex, instances);
+        currentInstanceCount = static_cast<uint32_t>(instances.size());
     }
 
     void VFXBillboardPipeline::setTexture(const std::string& texturePath)
@@ -61,7 +44,7 @@ namespace render::vfx
             {
                 vfLogWarning("VFX texture not found: {}", texturePath);
             }
-            updateDescriptorSet();
+            updateDescriptorSets();
             return;
         }
 
@@ -119,23 +102,26 @@ namespace render::vfx
         dynInfo.depthAttachment = depthAttach;
 
         core::beginDynamicRendering(commandBuffer, dynInfo);
-        recordDraws(commandBuffer);
+        recordDraws(commandBuffer, imageIndex);
         core::endDynamicRendering(commandBuffer);
     }
 
-    void VFXBillboardPipeline::recordDraws(const vk::CommandBuffer& commandBuffer) const
+    void VFXBillboardPipeline::recordDraws(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        if (!initialized || currentInstanceCount == 0)
+        const vk::Buffer instanceBuffer = instanceBuffers.get(imageIndex);
+        if (!initialized || currentInstanceCount == 0 || !instanceBuffer)
         {
             return;
         }
+
+        cameraBuffers.write(imageIndex, &camera, sizeof(camera));
 
         // VK-1472: Multiply emitters bind the dedicated Multiply blend pipeline (shares the layout).
         commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
                                    (flipbookPC.blendMode == 3u && multiplyPipeline) ? multiplyPipeline : graphicsPipeline);
 
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                                          0, descriptorSet, nullptr);
+                                          0, descriptorSets[imageIndex % descriptorSets.size()], nullptr);
 
         vk::Buffer vertexBuffers[] = {quadVertexBuffer, instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};

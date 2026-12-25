@@ -1,4 +1,5 @@
 #include "PreviewGridRenderer.hpp"
+#include "PreviewDepthBarrier.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
@@ -51,6 +52,7 @@ namespace render::preview
             vk::ImageLayout::eShaderReadOnlyOptimal,
             vk::ImageLayout::eColorAttachmentOptimal,
             vk::ImageAspectFlagBits::eColor);
+        orderDepthStencilPasses(commandBuffer); // the grid tests against the depth the meshes wrote
 
         core::DynamicRenderingInfo renderingInfo{};
         renderingInfo.extent = swapChain.getSwapchainExtent();

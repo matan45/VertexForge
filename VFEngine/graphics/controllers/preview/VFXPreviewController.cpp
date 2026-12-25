@@ -6,6 +6,8 @@
 #include "../../core/Utilities.hpp"
 #include "../../core/RenderManager.hpp"
 #include "../../core/VulkanContext.hpp"
+#include "../../render/preview/PreviewDepthBarrier.hpp"
+#include "../../render/preview/PreviewFrameSlot.hpp"
 #include "../../render/vfx/billboard/VFXBillboardPipeline.hpp"
 #include "../../render/vfx/mesh/VFXMeshPreviewPipeline.hpp"
 #include "../../render/material/MaterialPBRExtractor.hpp" // VK-1526
@@ -502,11 +504,11 @@ namespace controllers
             recreateOffscreenResources();
         }
 
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
+        const uint32_t imageIndex = render::preview::frameSlot(core::RenderManager::getImageIndex(),
+                                                               inFlightFences.size(), offscreenResources.colorImages.size());
 
         vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
-        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
         (void)result;
 
         vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
@@ -518,6 +520,7 @@ namespace controllers
             vk::ImageLayout::eShaderReadOnlyOptimal,
             vk::ImageLayout::eColorAttachmentOptimal,
             vk::ImageAspectFlagBits::eColor);
+        render::preview::orderDepthStencilPasses(commandBuffer); // after the previous preview frame
 
         if (sequenceMode)
         {
@@ -535,7 +538,7 @@ namespace controllers
             core::beginDynamicRendering(commandBuffer, dynInfo);
             for (auto& bundle : bundles)
             {
-                recordBundle(bundle, commandBuffer);
+                recordBundle(bundle, commandBuffer, imageIndex);
             }
             core::endDynamicRendering(commandBuffer);
         }
@@ -554,15 +557,15 @@ namespace controllers
                 if (useRibbonPipeline)
                 {
                     const auto& segments = particleSystem->getRibbonSegments();
-                    ribbonPipeline->setRibbonSegments(segments);
+                    ribbonPipeline->setRibbonSegments(imageIndex, segments);
                 }
                 else
                 {
                     auto instances = particleSystem->getInstanceData();
                     if (useMeshPipeline)
-                        meshPipeline->setParticleInstances(instances);
+                        meshPipeline->setParticleInstances(imageIndex, instances);
                     else
-                        pipeline->setParticleInstances(instances);
+                        pipeline->setParticleInstances(imageIndex, instances);
                 }
             }
 
@@ -588,6 +591,9 @@ namespace controllers
             0, nullptr
         );
 
+        // Only now: a throw while recording must not leave a fence nobody will ever signal.
+        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
+        (void)result;
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
 
         return static_cast<void*>(offscreenResources.colorImages[imageIndex].descriptorSet);
@@ -889,7 +895,8 @@ namespace controllers
         }
     }
 
-    void VFXPreviewController::recordBundle(const StepBundle& bundle, vk::CommandBuffer commandBuffer) const
+    void VFXPreviewController::recordBundle(const StepBundle& bundle, vk::CommandBuffer commandBuffer,
+                                            uint32_t imageIndex) const
     {
         if (!bundle.system)
             return;
@@ -904,8 +911,8 @@ namespace controllers
                 s.posA = glm::vec3(bundle.localTransform * glm::vec4(s.posA, 1.0f));
                 s.posB = glm::vec3(bundle.localTransform * glm::vec4(s.posB, 1.0f));
             }
-            bundle.ribbon->setRibbonSegments(segments);
-            bundle.ribbon->recordDraws(commandBuffer);
+            bundle.ribbon->setRibbonSegments(imageIndex, segments);
+            bundle.ribbon->recordDraws(commandBuffer, imageIndex);
         }
         else if (mode == render::vfx::VFXRenderMode::MeshParticle && bundle.mesh &&
                  bundle.mesh->isInitialized() && bundle.mesh->hasMesh())
@@ -913,16 +920,16 @@ namespace controllers
             auto instances = bundle.system->getInstanceData();
             for (auto& inst : instances)
                 inst.worldPosition = glm::vec3(bundle.localTransform * glm::vec4(inst.worldPosition, 1.0f));
-            bundle.mesh->setParticleInstances(instances);
-            bundle.mesh->recordDraws(commandBuffer);
+            bundle.mesh->setParticleInstances(imageIndex, instances);
+            bundle.mesh->recordDraws(commandBuffer, imageIndex);
         }
         else if (bundle.billboard && bundle.billboard->isInitialized())
         {
             auto instances = bundle.system->getInstanceData();
             for (auto& inst : instances)
                 inst.worldPosition = glm::vec3(bundle.localTransform * glm::vec4(inst.worldPosition, 1.0f));
-            bundle.billboard->setParticleInstances(instances);
-            bundle.billboard->recordDraws(commandBuffer);
+            bundle.billboard->setParticleInstances(imageIndex, instances);
+            bundle.billboard->recordDraws(commandBuffer, imageIndex);
         }
     }
 

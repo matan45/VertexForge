@@ -3,6 +3,8 @@
 #include "../billboard/VFXBillboardTypes.hpp"
 #include "VFXMeshMaterialResolver.hpp"
 #include "vfx/VFXBlendMode.hpp"
+#include "../../common/PerImageBuffer.hpp"
+#include "../../common/PerImageInstanceBuffers.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
 #include <memory>
 #include <vector>
@@ -70,16 +72,13 @@ namespace render::vfx
         vk::PipelineLayout pipelineLayout;
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet descriptorSet;
 
-        vk::Buffer instanceBuffer;
-        core::VulkanAllocation instanceBufferAllocation;
-        void* instanceBufferMapped = nullptr;
-        vk::Buffer cameraUBO;
-        core::VulkanAllocation cameraUBOAllocation;
-        void* cameraUBOMapped = nullptr;
-
-        uint32_t maxInstances = 1024;
+        // VK-1906: one set, camera buffer and instance buffer per swapchain image. updateCameraUBO only remembers the
+        // camera; recording an image copies it, because the frame of another image may still be running on the GPU.
+        std::vector<vk::DescriptorSet> descriptorSets;
+        common::PerImageBuffer cameraBuffers;
+        common::PerImageInstanceBuffers<VFXInstanceData> instanceBuffers{1024};
+        VFXCameraUBO camera{};
         uint32_t currentInstanceCount = 0;
 
         std::string currentMeshPath;
@@ -116,9 +115,10 @@ namespace render::vfx
         void cleanUp();
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                             const glm::vec3& cameraPos, float time) const;
+                             const glm::vec3& cameraPos, float time);
 
-        void setParticleInstances(const std::vector<VFXInstanceData>& instances);
+        // For the image that is recorded next, after the wait for its previous frame.
+        void setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances);
 
         void setTexture(const std::string& texturePath);
         // VK-1526: assign (or clear) a PBR material for the preview. `resolved.hasMaterial == false` clears it,
@@ -138,7 +138,7 @@ namespace render::vfx
         void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
         // Bind+draw only (no render-pass begin/end) for VK-1451 composited preview.
-        void recordDraws(const vk::CommandBuffer& commandBuffer) const;
+        void recordDraws(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
         bool isInitialized() const { return initialized; }
         bool hasMesh() const { return meshIndexCount > 0; }
@@ -147,12 +147,15 @@ namespace render::vfx
         void loadShader();
         void createDescriptorSetLayout();
         void createDescriptorPool();
-        void createDescriptorSet();
+        void createDescriptorSets();
         void createPipeline();
         void createBuffers();
         void createDefaultTexture();
         void createSampler();
 
-        void updateDescriptorSet();
+        // Rewrites the set of every image: only while the GPU is idle.
+        void updateDescriptorSets();
+        // The flags of a material with the maps that are loaded.
+        uint32_t loadedMaterialFlags() const;
     };
 }

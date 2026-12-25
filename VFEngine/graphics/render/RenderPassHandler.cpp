@@ -341,6 +341,8 @@ namespace render
         // descriptor rewrite even if the driver reused the destroyed views' handle values.
         prevFrameDepthReadyCounter = 0;
 
+        iblRenderer->recreate();
+
         if (meshPipelineInitialized)
         {
             meshPipeline->recreate();

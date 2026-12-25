@@ -3,6 +3,8 @@
 #include "VFXBillboardTypes.hpp"
 #include "vfx/VFXBlendMode.hpp"
 #include "../compute/GPUVFXTypes.hpp"
+#include "../../common/PerImageBuffer.hpp"
+#include "../../common/PerImageInstanceBuffers.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
 #include <memory>
 #include <vector>
@@ -35,18 +37,18 @@ namespace render::vfx
         vk::PipelineLayout pipelineLayout;
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet descriptorSet;
 
         vk::Buffer quadVertexBuffer;
         core::VulkanAllocation quadVertexBufferAllocation;
         vk::Buffer quadIndexBuffer;
         core::VulkanAllocation quadIndexBufferAllocation;
-        vk::Buffer instanceBuffer;
-        core::VulkanAllocation instanceBufferAllocation;
-        vk::Buffer cameraUBO;
-        core::VulkanAllocation cameraUBOAllocation;
 
-        uint32_t maxInstances = 1024;
+        // VK-1906: one set, camera buffer and instance buffer per swapchain image. updateCameraUBO only remembers the
+        // camera; recording an image copies it, because the frame of another image may still be running on the GPU.
+        std::vector<vk::DescriptorSet> descriptorSets;
+        common::PerImageBuffer cameraBuffers;
+        common::PerImageInstanceBuffers<VFXInstanceData> instanceBuffers{1024};
+        VFXCameraUBO camera{};
         uint32_t currentInstanceCount = 0;
 
         vk::Image defaultTextureImage;
@@ -69,9 +71,10 @@ namespace render::vfx
         void cleanUp();
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                             const glm::vec3& cameraPos, float time) const;
+                             const glm::vec3& cameraPos, float time);
 
-        void setParticleInstances(const std::vector<VFXInstanceData>& instances);
+        // For the image that is recorded next, after the wait for its previous frame.
+        void setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances);
 
         void setTexture(const std::string& texturePath);
 
@@ -82,7 +85,7 @@ namespace render::vfx
         // Record only the bind+draw commands (no render-pass begin/end). Lets a caller
         // composite several emitters into one already-open dynamic-rendering pass
         // (VK-1451 sequence preview). recordCommandBuffer = begin + recordDraws + end.
-        void recordDraws(const vk::CommandBuffer& commandBuffer) const;
+        void recordDraws(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
         bool isInitialized() const { return initialized; }
 
@@ -90,12 +93,13 @@ namespace render::vfx
         void loadShader();
         void createDescriptorSetLayout();
         void createDescriptorPool();
-        void createDescriptorSet();
+        void createDescriptorSets();
         void createPipeline();
         void createBuffers();
         void createDefaultTexture();
         void createSampler();
 
-        void updateDescriptorSet();
+        // Rewrites the set of every image: only while the GPU is idle.
+        void updateDescriptorSets();
     };
 }

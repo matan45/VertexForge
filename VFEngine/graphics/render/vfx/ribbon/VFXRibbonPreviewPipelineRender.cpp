@@ -10,35 +10,19 @@
 namespace render::vfx
 {
     void VFXRibbonPreviewPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                                     const glm::vec3& cameraPos, float time) const
+                                                     const glm::vec3& cameraPos, float time)
     {
-        if (!cameraUBOMapped)
-        {
-            return;
-        }
-
-        VFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-
-        std::memcpy(cameraUBOMapped, &ubo, sizeof(ubo));
+        camera = VFXCameraUBO{};
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
     }
 
-    void VFXRibbonPreviewPipeline::setRibbonSegments(const std::vector<VFXRibbonSegmentData>& segments)
+    void VFXRibbonPreviewPipeline::setRibbonSegments(uint32_t imageIndex, const std::vector<VFXRibbonSegmentData>& segments)
     {
-        if (segments.empty())
-        {
-            currentInstanceCount = 0;
-            return;
-        }
-
-        currentInstanceCount = static_cast<uint32_t>(std::min(segments.size(),
-                                                               static_cast<size_t>(maxInstances)));
-
-        vk::DeviceSize bufferSize = sizeof(VFXRibbonSegmentData) * currentInstanceCount;
-        std::memcpy(instanceBufferMapped, segments.data(), bufferSize);
+        instanceBuffers.upload(device, core::RenderManager::getGlobalDeletionQueue(), imageIndex, segments);
+        currentInstanceCount = static_cast<uint32_t>(segments.size());
     }
 
     void VFXRibbonPreviewPipeline::setTexture(const std::string& texturePath)
@@ -59,7 +43,7 @@ namespace render::vfx
             {
                 vfLogWarning("VFX ribbon preview texture not found: {}", texturePath);
             }
-            updateDescriptorSet();
+            updateDescriptorSets();
             return;
         }
 
@@ -96,21 +80,8 @@ namespace render::vfx
         pushConstants.uvScrollSpeedV = uvScrollSpeedV;
     }
 
-    void VFXRibbonPreviewPipeline::updateDescriptorSet()
+    void VFXRibbonPreviewPipeline::updateDescriptorSets()
     {
-        vk::DescriptorBufferInfo uboBufferInfo{};
-        uboBufferInfo.buffer = cameraUBO;
-        uboBufferInfo.offset = 0;
-        uboBufferInfo.range = sizeof(VFXCameraUBO);
-
-        vk::WriteDescriptorSet uboWrite{};
-        uboWrite.dstSet = descriptorSet;
-        uboWrite.dstBinding = 0;
-        uboWrite.dstArrayElement = 0;
-        uboWrite.descriptorType = vk::DescriptorType::eUniformBuffer;
-        uboWrite.descriptorCount = 1;
-        uboWrite.pBufferInfo = &uboBufferInfo;
-
         vk::DescriptorImageInfo textureImageInfo{};
         textureImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
         if (customTexture)
@@ -124,16 +95,28 @@ namespace render::vfx
             textureImageInfo.sampler = textureSampler;
         }
 
-        vk::WriteDescriptorSet textureWrite{};
-        textureWrite.dstSet = descriptorSet;
-        textureWrite.dstBinding = 1;
-        textureWrite.dstArrayElement = 0;
-        textureWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        textureWrite.descriptorCount = 1;
-        textureWrite.pImageInfo = &textureImageInfo;
+        for (uint32_t image = 0; image < descriptorSets.size(); ++image)
+        {
+            vk::DescriptorBufferInfo cameraInfo{};
+            cameraInfo.buffer = cameraBuffers.get(image);
+            cameraInfo.offset = 0;
+            cameraInfo.range = sizeof(VFXCameraUBO);
 
-        std::array<vk::WriteDescriptorSet, 2> descriptorWrites = {uboWrite, textureWrite};
-        device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+            std::array<vk::WriteDescriptorSet, 2> descriptorWrites{};
+            descriptorWrites[0].dstSet = descriptorSets[image];
+            descriptorWrites[0].dstBinding = 0;
+            descriptorWrites[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+            descriptorWrites[0].descriptorCount = 1;
+            descriptorWrites[0].pBufferInfo = &cameraInfo;
+
+            descriptorWrites[1].dstSet = descriptorSets[image];
+            descriptorWrites[1].dstBinding = 1;
+            descriptorWrites[1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            descriptorWrites[1].descriptorCount = 1;
+            descriptorWrites[1].pImageInfo = &textureImageInfo;
+
+            device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+        }
     }
 
     void VFXRibbonPreviewPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer,
@@ -156,23 +139,26 @@ namespace render::vfx
         dynInfo.depthAttachment = depthAttach;
 
         core::beginDynamicRendering(commandBuffer, dynInfo);
-        recordDraws(commandBuffer);
+        recordDraws(commandBuffer, imageIndex);
         core::endDynamicRendering(commandBuffer);
     }
 
-    void VFXRibbonPreviewPipeline::recordDraws(const vk::CommandBuffer& commandBuffer) const
+    void VFXRibbonPreviewPipeline::recordDraws(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        if (!initialized || currentInstanceCount == 0)
+        const vk::Buffer instanceBuffer = instanceBuffers.get(imageIndex);
+        if (!initialized || currentInstanceCount == 0 || !instanceBuffer)
         {
             return;
         }
+
+        cameraBuffers.write(imageIndex, &camera, sizeof(camera));
 
         // VK-1472: Multiply blend selects the dedicated variant; the others share the premultiplied pipeline.
         commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
                                    (pushConstants.blendMode == 3u && multiplyPipeline) ? multiplyPipeline : graphicsPipeline);
 
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                                          0, descriptorSet, nullptr);
+                                          0, descriptorSets[imageIndex % descriptorSets.size()], nullptr);
 
         vk::Buffer vertexBuffers[] = {quadVertexBuffer, instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};

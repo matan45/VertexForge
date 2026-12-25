@@ -12,35 +12,19 @@
 namespace render::vfx
 {
     void VFXMeshPreviewPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                                   const glm::vec3& cameraPos, float time) const
+                                                   const glm::vec3& cameraPos, float time)
     {
-        if (!cameraUBOMapped)
-        {
-            return;
-        }
-
-        VFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-
-        std::memcpy(cameraUBOMapped, &ubo, sizeof(ubo));
+        camera = VFXCameraUBO{};
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
     }
 
-    void VFXMeshPreviewPipeline::setParticleInstances(const std::vector<VFXInstanceData>& instances)
+    void VFXMeshPreviewPipeline::setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances)
     {
-        if (instances.empty())
-        {
-            currentInstanceCount = 0;
-            return;
-        }
-
-        currentInstanceCount = static_cast<uint32_t>(std::min(instances.size(),
-                                                              static_cast<size_t>(maxInstances)));
-
-        vk::DeviceSize bufferSize = sizeof(VFXInstanceData) * currentInstanceCount;
-        std::memcpy(instanceBufferMapped, instances.data(), bufferSize);
+        instanceBuffers.upload(device, core::RenderManager::getGlobalDeletionQueue(), imageIndex, instances);
+        currentInstanceCount = static_cast<uint32_t>(instances.size());
     }
 
     void VFXMeshPreviewPipeline::setTexture(const std::string& texturePath)
@@ -61,7 +45,7 @@ namespace render::vfx
             {
                 vfLogWarning("VFX mesh preview texture not found: {}", texturePath);
             }
-            updateDescriptorSet();
+            updateDescriptorSets();
             return;
         }
 
@@ -78,7 +62,7 @@ namespace render::vfx
             currentTexturePath.clear();
         }
 
-        updateDescriptorSet();
+        updateDescriptorSets();
     }
 
     void VFXMeshPreviewPipeline::setMaterial(const ResolvedVFXMeshMaterial& resolved)
@@ -112,8 +96,7 @@ namespace render::vfx
                 matNormalTexture.reset();
                 matOrmTexture.reset();
                 matEmissiveTexture.reset();
-                currentMaterialKey.clear();
-                updateDescriptorSet();
+                updateDescriptorSets();
             }
             return;
         }
@@ -256,17 +239,20 @@ namespace render::vfx
         dynInfo.depthAttachment = depthAttach;
 
         core::beginDynamicRendering(commandBuffer, dynInfo);
-        recordDraws(commandBuffer);
+        recordDraws(commandBuffer, imageIndex);
         core::endDynamicRendering(commandBuffer);
     }
 
-    void VFXMeshPreviewPipeline::recordDraws(const vk::CommandBuffer& commandBuffer) const
+    void VFXMeshPreviewPipeline::recordDraws(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        if (!initialized || currentInstanceCount == 0 || meshIndexCount == 0 ||
+        const vk::Buffer instanceBuffer = instanceBuffers.get(imageIndex);
+        if (!initialized || currentInstanceCount == 0 || !instanceBuffer || meshIndexCount == 0 ||
             !meshVertexBuffer || !meshIndexBuffer)
         {
             return;
         }
+
+        cameraBuffers.write(imageIndex, &camera, sizeof(camera));
 
         // VK-1472: Multiply blend selects the dedicated Multiply pipeline (shares the layout,
         // so the descriptor set + vertex/index bindings below stay valid); the other modes
@@ -275,7 +261,7 @@ namespace render::vfx
             (pushConstants.blendMode == 3u && multiplyPipeline) ? multiplyPipeline : graphicsPipeline);
 
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                                          0, descriptorSet, nullptr);
+                                          0, descriptorSets[imageIndex % descriptorSets.size()], nullptr);
 
         vk::Buffer vertexBuffers[] = {meshVertexBuffer, instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};

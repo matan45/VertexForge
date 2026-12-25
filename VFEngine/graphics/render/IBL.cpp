@@ -28,11 +28,6 @@ namespace render
 
     IBL::~IBL() = default;
 
-    void IBL::recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
-    {
-        skyboxRenderer->recordCommandBuffer(commandBuffer, imageIndex);
-    }
-
     void IBL::recordCommandBufferGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
         skyboxRenderer->renderSkyGraphManaged(commandBuffer, imageIndex);
@@ -44,20 +39,11 @@ namespace render
     }
 
     void IBL::renderSkyboxToTarget(const vk::CommandBuffer& commandBuffer,
-                                    const ibl::SkyboxTargetParams& target) const
-    {
-        // Guard on the skybox renderer directly (not iblInitialized) so RTT works with the VK-1574
-        // live env cube too (initSkybox path, where iblInitialized stays false).
-        if (skyboxRenderer && skyboxRenderer->isInitialized())
-        {
-            skyboxRenderer->renderToTarget(commandBuffer, target);
-        }
-    }
-
-    void IBL::renderSkyboxToTarget(const vk::CommandBuffer& commandBuffer,
                                     const ibl::SkyboxTargetParams& target,
                                     vk::DescriptorSet targetDescriptorSet) const
     {
+        // Guard on the skybox renderer directly (not iblInitialized) so RTT works with the VK-1574
+        // live env cube too (initSkybox path, where iblInitialized stays false).
         if (skyboxRenderer && skyboxRenderer->isInitialized())
         {
             skyboxRenderer->renderToTarget(commandBuffer, target, targetDescriptorSet);
@@ -107,14 +93,21 @@ namespace render
             skyboxRenderer->init(envCube);
     }
 
+    void IBL::recreate()
+    {
+        skyboxRenderer->recreate();
+    }
+
     void IBL::remove()
     {
+        // First and on every path: the camera also switches on a skybox that was never initialized, and nothing
+        // else switches it off.
+        skyboxRenderer->disable();
+
         if (iblInitialized)
         {
             device.getLogicalDevice().waitIdle();
 
-            // Disable rendering first to prevent access during cleanup
-            skyboxRenderer->disable();
             iblInitialized = false;
 
             hdrTexture.reset();
@@ -131,7 +124,6 @@ namespace render
             // tear down the skybox that was bound to the externally-owned live env cube. Callers
             // destroy that cube (HdrEnvironmentCapture) only after this returns.
             device.getLogicalDevice().waitIdle();
-            skyboxRenderer->disable();
             skyboxRenderer->cleanUp();
         }
     }

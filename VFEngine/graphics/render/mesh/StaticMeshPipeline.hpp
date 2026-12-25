@@ -3,6 +3,7 @@
 #include "MeshTypes.hpp"
 #include "../ibl/IBLTypes.hpp"
 #include "../probe/ReflectionProbeTypes.hpp"
+#include "../common/PerImageBuffer.hpp"
 #include "material/MaterialTypes.hpp"
 #include "material/MaterialManager.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
@@ -69,7 +70,8 @@ namespace render::mesh
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet descriptorSet;
+        // One set per swapchain image with the internal camera, exactly one with an external camera.
+        std::vector<vk::DescriptorSet> descriptorSets;
 
         vk::DescriptorSetLayout textureDescriptorSetLayout;
         vk::DescriptorPool textureDescriptorPool;
@@ -81,8 +83,10 @@ namespace render::mesh
         std::unique_ptr<MaterialShaderCache> materialShaderCache;
         std::unique_ptr<MaterialParameterBufferCache> parameterBufferCache;
 
-        vk::Buffer cameraUBO;
-        core::VulkanAllocation cameraUBOAllocation;
+        // VK-1906: updateCameraUBO only remembers the camera; recording an image copies it into that image's buffer.
+        common::PerImageBuffer cameraBuffers;
+        CameraUBO camera{};
+        vk::Buffer externalCameraUBO;
         bool externalCameraBuffer = false;
 
         ibl::ImageData cachedIrradianceMap;
@@ -105,7 +109,7 @@ namespace render::mesh
         vk::Buffer cachedProbeBuffer;  // null => emptyProbeBuffer
         std::array<ibl::ImageData, probe::MAX_REFLECTION_PROBES> cachedProbeCubes{};
 
-        mutable float currentTime{0.0f};
+        float currentTime{0.0f};
 
         std::unique_ptr<MaterialCacheManager> materialCacheManager;
         material::CallbackId materialChangeCallbackId{};
@@ -138,7 +142,10 @@ namespace render::mesh
         void cleanUpForReinit();
 
         vk::DescriptorSetLayout getIBLDescriptorSetLayout() const { return descriptorSetLayout; }
-        vk::DescriptorSet getIBLDescriptorSet(uint32_t /*imageIndex*/) const { return descriptorSet; }
+        vk::DescriptorSet getIBLDescriptorSet(uint32_t imageIndex) const
+        {
+            return descriptorSets.empty() ? vk::DescriptorSet{} : descriptorSets[imageIndex % descriptorSets.size()];
+        }
         MaterialTextureCache& getMaterialTextureCache() { return *textureCache; }
 
         void beginRenderPass(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
@@ -186,11 +193,15 @@ namespace render::mesh
             const std::array<vk::Sampler, material::MAX_MATERIAL_TEXTURES>& samplers);
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                             const glm::vec3& cameraPos, float time = 0.0f) const;
+                             const glm::vec3& cameraPos, float time = 0.0f);
 
+        // The time animated materials are evaluated at. updateCameraUBO sets it too.
+        void setMaterialTime(float time) { currentTime = time; }
+
+        // Before init(): the owner keeps the camera buffer, and this pipeline never writes it.
         void setExternalCameraBuffer(vk::Buffer buffer)
         {
-            cameraUBO = buffer;
+            externalCameraUBO = buffer;
             externalCameraBuffer = true;
         }
 
@@ -201,13 +212,13 @@ namespace render::mesh
         // VK-1577: these sets always get the EMPTY probe buffer at binding 5. Off-screen passes must
         // not sample reflection probes — most importantly the probe capture itself, which renders the
         // scene into the very cubes bound at binding 4.
-        vk::DescriptorSet createExternalIBLDescriptorSet(vk::Buffer externalCameraUBO,
+        vk::DescriptorSet createExternalIBLDescriptorSet(vk::Buffer cameraBuffer,
                                                          vk::DescriptorPool externalPool) const;
         uint64_t getIBLDescriptorVersion() const { return iblDescriptorVersion; }
 
         // VK-1577: point set 0 bindings 4/5 at the probe manager's live cubes + SSBO. Pass a null
         // buffer to revert to the empty (count = 0) buffer. Cube slots left with a null imageView
-        // fall back to the global prefilter map. Rewrites the main descriptor set in place; the
+        // fall back to the global prefilter map. Rewrites the main descriptor sets in place; the
         // image VIEWS are stable for the manager's lifetime, so this is called on
         // allocation/teardown, never per frame.
         void setReflectionProbeResources(
@@ -257,6 +268,11 @@ namespace render::mesh
                                  const ibl::ImageData& prefilterMap,
                                  const ibl::ImageData& brdfLUT);
         void createCameraUBO();
+        uint32_t cameraSetCount() const;
+        // Bindings 0-3 of a set-0 descriptor set: the given camera buffer and the cached IBL images.
+        void writeCameraAndIBLBindings(vk::DescriptorSet target, vk::Buffer cameraBuffer) const;
+        // Binds set 0 of the image; with the internal camera it first copies the camera into that image's buffer.
+        void bindCameraSet(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         // VK-1577: the always-valid zero-filled probe buffer. Must run before any descriptor set is
         // written, since every set binds it (directly, or as the fallback for binding 5).
         void createEmptyProbeBuffer();

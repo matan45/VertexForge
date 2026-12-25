@@ -25,7 +25,7 @@ namespace render::vfx
         createBuffers();
         createDefaultTexture();
         createSampler();
-        createDescriptorSet();
+        createDescriptorSets();
         createPipeline();
 
         initialized = true;
@@ -56,20 +56,20 @@ namespace render::vfx
 
         if (descriptorPool)
         {
-            if (descriptorSet)
+            if (!descriptorSets.empty())
             {
-                dev.freeDescriptorSets(descriptorPool, descriptorSet);
-                descriptorSet = nullptr;
+                dev.freeDescriptorSets(descriptorPool, descriptorSets);
+                descriptorSets.clear();
             }
             dev.destroyDescriptorPool(descriptorPool);
             descriptorPool = nullptr;
         }
         if (descriptorSetLayout) { dev.destroyDescriptorSetLayout(descriptorSetLayout); descriptorSetLayout = nullptr; }
 
-        core::BufferUtilities::destroyBuffer(dev, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
+        cameraBuffers.destroy(device);
+        instanceBuffers.cleanUp(device);
         core::BufferUtilities::destroyBuffer(dev, quadVertexBuffer, quadVertexBufferAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(dev, quadIndexBuffer, quadIndexBufferAllocation, device.getMemoryManager());
-        core::BufferUtilities::destroyBuffer(dev, instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
 
         customTexture.reset();
         currentTexturePath.clear();

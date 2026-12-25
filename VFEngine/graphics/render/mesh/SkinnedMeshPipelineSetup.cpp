@@ -4,7 +4,6 @@
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/OffScreen.hpp"
-#include "../../core/BufferUtilities.hpp"
 #include "print/Log.hpp"
 
 namespace render::mesh
@@ -72,17 +71,19 @@ namespace render::mesh
 
     void SkinnedMeshPipeline::createDescriptorPools()
     {
+        const uint32_t imageCount = swapChain.getImageCount();
+
         {
             std::array<vk::DescriptorPoolSize, 2> poolSizes{};
             poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
-            poolSizes[0].descriptorCount = 1;
+            poolSizes[0].descriptorCount = imageCount;
             poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
-            poolSizes[1].descriptorCount = 3; // irradiance, prefilter, brdfLUT
+            poolSizes[1].descriptorCount = imageCount * 3; // irradiance, prefilter, brdfLUT
 
             vk::DescriptorPoolCreateInfo poolInfo{};
             poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
             poolInfo.pPoolSizes = poolSizes.data();
-            poolInfo.maxSets = 1;
+            poolInfo.maxSets = imageCount;
 
             cameraIBLDescriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
         }
@@ -103,12 +104,12 @@ namespace render::mesh
         {
             vk::DescriptorPoolSize poolSize{};
             poolSize.type = vk::DescriptorType::eStorageBuffer;
-            poolSize.descriptorCount = 1;
+            poolSize.descriptorCount = imageCount;
 
             vk::DescriptorPoolCreateInfo poolInfo{};
             poolInfo.poolSizeCount = 1;
             poolInfo.pPoolSizes = &poolSize;
-            poolInfo.maxSets = 1;
+            poolInfo.maxSets = imageCount;
 
             boneDescriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
         }
@@ -116,135 +117,96 @@ namespace render::mesh
 
     void SkinnedMeshPipeline::createCameraUBO()
     {
-        if (externalCameraBuffer) return;
-
-        vk::DeviceSize bufferSize = sizeof(CameraUBO);
-
-        core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
-        bufferRequest.size = bufferSize;
-        bufferRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-        core::BufferUtilities::createBuffer(bufferRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
+        cameraBuffers.create(device, swapChain.getImageCount(), sizeof(CameraUBO),
+                             vk::BufferUsageFlagBits::eUniformBuffer);
     }
 
     void SkinnedMeshPipeline::createBoneSSBO()
     {
-        vk::DeviceSize bufferSize = sizeof(BoneMatricesSSBO);
+        boneBuffers.create(device, swapChain.getImageCount(), sizeof(BoneMatricesSSBO),
+                           vk::BufferUsageFlagBits::eStorageBuffer);
 
-        core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
-        bufferRequest.size = bufferSize;
-        bufferRequest.usage = vk::BufferUsageFlagBits::eStorageBuffer;
-        bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-        core::BufferUtilities::createBuffer(bufferRequest, boneSSBO, boneSSBOAllocation, device.getMemoryManager());
-
-        boneSSBOMapped = boneSSBOAllocation.mappedPtr;
-        vk::Result result = boneSSBOMapped ? vk::Result::eSuccess : vk::Result::eErrorMemoryMapFailed;
-        if (result != vk::Result::eSuccess)
+        for (glm::mat4& boneMatrix : bones.boneMatrices)
         {
-            vfLogError("Failed to map bone SSBO memory");
-            boneSSBOMapped = nullptr;
+            boneMatrix = glm::mat4(1.0f);
         }
-        else
-        {
-            BoneMatricesSSBO initData{};
-            for (int i = 0; i < MAX_BONES; ++i)
-            {
-                initData.boneMatrices[i] = glm::mat4(1.0f);
-            }
-            initData.activeBoneCount = 0;
-            memcpy(boneSSBOMapped, &initData, sizeof(BoneMatricesSSBO));
-        }
+        bones.activeBoneCount = 0;
     }
 
     void SkinnedMeshPipeline::createDescriptorSets()
     {
         {
+            const std::vector<vk::DescriptorSetLayout> layouts(swapChain.getImageCount(), cameraIBLDescriptorSetLayout);
             vk::DescriptorSetAllocateInfo allocInfo{};
             allocInfo.descriptorPool = cameraIBLDescriptorPool;
-            allocInfo.descriptorSetCount = 1;
-            allocInfo.pSetLayouts = &cameraIBLDescriptorSetLayout;
+            allocInfo.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+            allocInfo.pSetLayouts = layouts.data();
 
-            cameraIBLDescriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+            cameraIBLDescriptorSets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
 
-            vk::DescriptorBufferInfo uboBufferInfo{};
-            uboBufferInfo.buffer = cameraUBO;
-            uboBufferInfo.offset = 0;
-            uboBufferInfo.range = sizeof(CameraUBO);
-
-            vk::WriteDescriptorSet uboWrite{};
-            uboWrite.dstSet = cameraIBLDescriptorSet;
-            uboWrite.dstBinding = 0;
-            uboWrite.descriptorType = vk::DescriptorType::eUniformBuffer;
-            uboWrite.descriptorCount = 1;
-            uboWrite.pBufferInfo = &uboBufferInfo;
-
-            const auto& irradiance = defaultIBLFactory->getIrradiance();
-            const auto& prefilter = defaultIBLFactory->getPrefilter();
-            const auto& brdfLUT = defaultIBLFactory->getBrdfLUT();
-
-            vk::DescriptorImageInfo irradianceInfo{};
-            irradianceInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            irradianceInfo.imageView = irradiance.imageView;
-            irradianceInfo.sampler = irradiance.sampler;
-
-            vk::WriteDescriptorSet irradianceWrite{};
-            irradianceWrite.dstSet = cameraIBLDescriptorSet;
-            irradianceWrite.dstBinding = 1;
-            irradianceWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-            irradianceWrite.descriptorCount = 1;
-            irradianceWrite.pImageInfo = &irradianceInfo;
-
-            vk::DescriptorImageInfo prefilterInfo{};
-            prefilterInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            prefilterInfo.imageView = prefilter.imageView;
-            prefilterInfo.sampler = prefilter.sampler;
-
-            vk::WriteDescriptorSet prefilterWrite{};
-            prefilterWrite.dstSet = cameraIBLDescriptorSet;
-            prefilterWrite.dstBinding = 2;
-            prefilterWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-            prefilterWrite.descriptorCount = 1;
-            prefilterWrite.pImageInfo = &prefilterInfo;
-
-            vk::DescriptorImageInfo brdfInfo{};
-            brdfInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            brdfInfo.imageView = brdfLUT.imageView;
-            brdfInfo.sampler = brdfLUT.sampler;
-
-            vk::WriteDescriptorSet brdfWrite{};
-            brdfWrite.dstSet = cameraIBLDescriptorSet;
-            brdfWrite.dstBinding = 3;
-            brdfWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-            brdfWrite.descriptorCount = 1;
-            brdfWrite.pImageInfo = &brdfInfo;
-
-            std::array<vk::WriteDescriptorSet, 4> descriptorWrites = {
-                uboWrite, irradianceWrite, prefilterWrite, brdfWrite
+            // Bindings 1-3, in the order of the layout: irradiance, prefilter, BRDF LUT.
+            const std::array<const ibl::ImageData*, 3> images = {
+                &defaultIBLFactory->getIrradiance(), &defaultIBLFactory->getPrefilter(), &defaultIBLFactory->getBrdfLUT()
             };
-            device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+            std::array<vk::DescriptorImageInfo, 3> imageInfos{};
+            for (size_t i = 0; i < images.size(); ++i)
+            {
+                imageInfos[i].imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+                imageInfos[i].imageView = images[i]->imageView;
+                imageInfos[i].sampler = images[i]->sampler;
+            }
+
+            for (uint32_t image = 0; image < cameraIBLDescriptorSets.size(); ++image)
+            {
+                vk::DescriptorBufferInfo cameraInfo{};
+                cameraInfo.buffer = cameraBuffers.get(image);
+                cameraInfo.offset = 0;
+                cameraInfo.range = sizeof(CameraUBO);
+
+                std::array<vk::WriteDescriptorSet, 4> descriptorWrites{};
+                descriptorWrites[0].dstSet = cameraIBLDescriptorSets[image];
+                descriptorWrites[0].dstBinding = 0;
+                descriptorWrites[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+                descriptorWrites[0].descriptorCount = 1;
+                descriptorWrites[0].pBufferInfo = &cameraInfo;
+                for (uint32_t i = 0; i < imageInfos.size(); ++i)
+                {
+                    vk::WriteDescriptorSet& imageWrite = descriptorWrites[i + 1];
+                    imageWrite.dstSet = cameraIBLDescriptorSets[image];
+                    imageWrite.dstBinding = i + 1;
+                    imageWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+                    imageWrite.descriptorCount = 1;
+                    imageWrite.pImageInfo = &imageInfos[i];
+                }
+                device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+            }
         }
 
         {
+            const std::vector<vk::DescriptorSetLayout> layouts(swapChain.getImageCount(), boneDescriptorSetLayout);
             vk::DescriptorSetAllocateInfo allocInfo{};
             allocInfo.descriptorPool = boneDescriptorPool;
-            allocInfo.descriptorSetCount = 1;
-            allocInfo.pSetLayouts = &boneDescriptorSetLayout;
+            allocInfo.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+            allocInfo.pSetLayouts = layouts.data();
 
-            boneDescriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+            boneDescriptorSets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
 
-            vk::DescriptorBufferInfo boneBufferInfo{};
-            boneBufferInfo.buffer = boneSSBO;
-            boneBufferInfo.offset = 0;
-            boneBufferInfo.range = sizeof(BoneMatricesSSBO);
+            for (uint32_t image = 0; image < boneDescriptorSets.size(); ++image)
+            {
+                vk::DescriptorBufferInfo boneBufferInfo{};
+                boneBufferInfo.buffer = boneBuffers.get(image);
+                boneBufferInfo.offset = 0;
+                boneBufferInfo.range = sizeof(BoneMatricesSSBO);
 
-            vk::WriteDescriptorSet boneWrite{};
-            boneWrite.dstSet = boneDescriptorSet;
-            boneWrite.dstBinding = 0;
-            boneWrite.descriptorType = vk::DescriptorType::eStorageBuffer;
-            boneWrite.descriptorCount = 1;
-            boneWrite.pBufferInfo = &boneBufferInfo;
+                vk::WriteDescriptorSet boneWrite{};
+                boneWrite.dstSet = boneDescriptorSets[image];
+                boneWrite.dstBinding = 0;
+                boneWrite.descriptorType = vk::DescriptorType::eStorageBuffer;
+                boneWrite.descriptorCount = 1;
+                boneWrite.pBufferInfo = &boneBufferInfo;
 
-            device.getLogicalDevice().updateDescriptorSets(boneWrite, nullptr);
+                device.getLogicalDevice().updateDescriptorSets(boneWrite, nullptr);
+            }
         }
 
         {

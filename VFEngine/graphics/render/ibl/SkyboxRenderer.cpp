@@ -4,7 +4,6 @@
 #include "../../core/Shader.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/BufferUtilities.hpp"
-#include "../../core/ImageUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "print/Log.hpp"
 
@@ -60,21 +59,6 @@ namespace render::ibl
             memcpy(data, skyboxVertices.data(), vertexCubeVerticesBufferRequest.size);
         }
 
-        // UniformBuffer
-        std::vector<vk::DescriptorPoolSize> poolSizes(2);
-        poolSizes[0].type = vk::DescriptorType::eCombinedImageSampler;
-        poolSizes[0].descriptorCount = 1;
-        poolSizes[1].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[1].descriptorCount = 1;
-
-        vk::DescriptorPoolCreateInfo poolInfo{};
-        poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-        poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
-        poolInfo.pPoolSizes = poolSizes.data();
-        poolInfo.maxSets = 1;
-
-        descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
-
         std::vector<vk::DescriptorSetLayoutBinding> bindings(2);
 
         bindings[0].binding = 0;
@@ -95,50 +79,7 @@ namespace render::ibl
 
         descriptorSetLayout = device.getLogicalDevice().createDescriptorSetLayout(layoutInfo);
 
-        // DEFINE THE UNIFORM BUFFER AND SAMPLER
-        core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
-        bufferRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-            vk::MemoryPropertyFlagBits::eHostCoherent;
-        bufferRequest.size = sizeof(UniformBufferObject);
-        core::BufferUtilities::createBuffer(bufferRequest, uniformBuffer, uniformBufferAllocation, device.getMemoryManager());
-
-        vk::DescriptorSetAllocateInfo allocInfo;
-        allocInfo.descriptorPool = descriptorPool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
-
-        descriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
-
-        vk::DescriptorImageInfo imageInfo;
-        imageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        imageInfo.imageView = irradianceCube.imageView;
-        imageInfo.sampler = irradianceCube.sampler;
-
-        vk::WriteDescriptorSet descriptorWriteImageSampler;
-        descriptorWriteImageSampler.dstSet = descriptorSet;
-        descriptorWriteImageSampler.dstBinding = 1;
-        descriptorWriteImageSampler.dstArrayElement = 0;
-        descriptorWriteImageSampler.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        descriptorWriteImageSampler.descriptorCount = 1;
-        descriptorWriteImageSampler.pImageInfo = &imageInfo;
-
-        device.getLogicalDevice().updateDescriptorSets(descriptorWriteImageSampler, nullptr);
-
-        vk::DescriptorBufferInfo uboBufferInfo;
-        uboBufferInfo.buffer = uniformBuffer;
-        uboBufferInfo.offset = 0;
-        uboBufferInfo.range = sizeof(UniformBufferObject);
-
-        vk::WriteDescriptorSet descriptorWriteUbo;
-        descriptorWriteUbo.dstSet = descriptorSet;
-        descriptorWriteUbo.dstBinding = 0;
-        descriptorWriteUbo.dstArrayElement = 0;
-        descriptorWriteUbo.descriptorType = vk::DescriptorType::eUniformBuffer;
-        descriptorWriteUbo.descriptorCount = 1;
-        descriptorWriteUbo.pBufferInfo = &uboBufferInfo;
-
-        device.getLogicalDevice().updateDescriptorSets(descriptorWriteUbo, nullptr);
+        createFrameResources();
 
         // GraphicsPipeline
         vk::PipelineInputAssemblyStateCreateInfo inputAssembly;
@@ -222,71 +163,90 @@ namespace render::ibl
         initialized = true;
     }
 
-    void SkyboxRenderer::recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
+    void SkyboxRenderer::createFrameResources()
     {
-        if (isDisplay)
+        // Descriptor pool: one set per swapchain image
+        const uint32_t imageCount = swapChain.getImageCount();
+        std::vector<vk::DescriptorPoolSize> poolSizes(2);
+        poolSizes[0].type = vk::DescriptorType::eCombinedImageSampler;
+        poolSizes[0].descriptorCount = imageCount;
+        poolSizes[1].type = vk::DescriptorType::eUniformBuffer;
+        poolSizes[1].descriptorCount = imageCount;
+
+        vk::DescriptorPoolCreateInfo poolInfo{};
+        poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+        poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
+        poolInfo.pPoolSizes = poolSizes.data();
+        poolInfo.maxSets = imageCount;
+
+        descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
+
+        uniformBuffers.create(device, imageCount, sizeof(UniformBufferObject), vk::BufferUsageFlagBits::eUniformBuffer);
+
+        const std::vector<vk::DescriptorSetLayout> layouts(imageCount, descriptorSetLayout);
+        vk::DescriptorSetAllocateInfo allocInfo;
+        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorSetCount = imageCount;
+        allocInfo.pSetLayouts = layouts.data();
+
+        descriptorSets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
+
+        vk::DescriptorImageInfo imageInfo;
+        imageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        imageInfo.imageView = skyboxImage.imageView;
+        imageInfo.sampler = skyboxImage.sampler;
+
+        for (uint32_t i = 0; i < imageCount; ++i)
         {
-            updateUniformBuffer(viewMatrix, projectionMatrix);
+            vk::DescriptorBufferInfo uboBufferInfo;
+            uboBufferInfo.buffer = uniformBuffers.get(i);
+            uboBufferInfo.offset = 0;
+            uboBufferInfo.range = sizeof(UniformBufferObject);
 
-            vk::Image colorImage = offscreenResources.colorImages[imageIndex].colorImage;
-            vk::ImageView colorView = offscreenResources.colorImages[imageIndex].colorImageView;
+            std::array<vk::WriteDescriptorSet, 2> writes;
+            writes[0].dstSet = descriptorSets[i];
+            writes[0].dstBinding = 0;
+            writes[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+            writes[0].descriptorCount = 1;
+            writes[0].pBufferInfo = &uboBufferInfo;
 
-            core::ImageUtilities::transitionImageLayout(commandBuffer, colorImage,
-                vk::ImageLayout::eShaderReadOnlyOptimal,
-                vk::ImageLayout::eColorAttachmentOptimal,
-                vk::ImageAspectFlagBits::eColor);
+            writes[1].dstSet = descriptorSets[i];
+            writes[1].dstBinding = 1;
+            writes[1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            writes[1].descriptorCount = 1;
+            writes[1].pImageInfo = &imageInfo;
 
-            core::DynamicRenderingInfo renderingInfo{};
-            renderingInfo.extent = swapChain.getSwapchainExtent();
-            renderingInfo.colorAttachments = {
-                core::colorLoad(colorView)
-            };
-
-            core::beginDynamicRendering(commandBuffer, renderingInfo);
-            commandBuffer.setRasterizationSamplesEXT(vk::SampleCountFlagBits::e1);
-
-            // Bind the graphics pipeline
-            commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-
-            // Set dynamic viewport and scissor to current swapchain extent
-            vk::Viewport viewport;
-            viewport.x = 0.0f;
-            viewport.y = 0.0f;
-            viewport.width = static_cast<float>(swapChain.getSwapchainExtent().width);
-            viewport.height = static_cast<float>(swapChain.getSwapchainExtent().height);
-            viewport.minDepth = 0.0f;
-            viewport.maxDepth = 1.0f;
-            commandBuffer.setViewport(0, 1, &viewport);
-
-            vk::Rect2D scissor;
-            scissor.offset = vk::Offset2D(0, 0);
-            scissor.extent = swapChain.getSwapchainExtent();
-            commandBuffer.setScissor(0, 1, &scissor);
-
-            commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0,
-                descriptorSet,
-                {});
-
-            // Bind vertex buffer
-            vk::DeviceSize offsets[] = {0};
-            commandBuffer.bindVertexBuffers(0, vertexBuffer, offsets);
-            commandBuffer.draw(static_cast<uint32_t>(skyboxVertices.size()), 1, 0, 0);
-            render::FrameDrawStats::count(render::DrawCategory::Sky);
-
-            core::endDynamicRendering(commandBuffer);
-
-            core::ImageUtilities::transitionImageLayout(commandBuffer, colorImage,
-                vk::ImageLayout::eColorAttachmentOptimal,
-                vk::ImageLayout::eShaderReadOnlyOptimal,
-                vk::ImageAspectFlagBits::eColor);
+            device.getLogicalDevice().updateDescriptorSets(writes, nullptr);
         }
+    }
+
+    void SkyboxRenderer::destroyFrameResources()
+    {
+        uniformBuffers.destroy(device);
+
+        device.getLogicalDevice().freeDescriptorSets(descriptorPool, descriptorSets);
+        descriptorSets.clear();
+
+        device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
+        descriptorPool = nullptr;
+    }
+
+    void SkyboxRenderer::recreate()
+    {
+        // Only the image count matters: the viewport is dynamic and the scene colour format never changes.
+        if (!initialized || uniformBuffers.count() == swapChain.getImageCount()) return;
+
+        destroyFrameResources();
+        createFrameResources();
     }
 
     void SkyboxRenderer::renderSkyGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        if (isDisplay)
+        // The camera switches the display on also before init() (the dynamic sky owns the ambient, so the HDR's
+        // skybox waits): there are no descriptor sets then.
+        if (isDisplay && initialized)
         {
-            updateUniformBuffer(viewMatrix, projectionMatrix);
+            updateUniformBuffer(imageIndex, viewMatrix, projectionMatrix);
 
             // Pre-resolve pass: render into the multisampled scene color when MSAA is on.
             vk::ImageView colorView = offscreenResources.msaaEnabled()
@@ -321,7 +281,7 @@ namespace render::ibl
             commandBuffer.setScissor(0, 1, &scissor);
 
             commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0,
-                descriptorSet,
+                descriptorSets[imageIndex % descriptorSets.size()],
                 {});
 
             // Bind vertex buffer
@@ -332,44 +292,6 @@ namespace render::ibl
 
             core::endDynamicRendering(commandBuffer);
         }
-    }
-
-    void SkyboxRenderer::renderToTarget(const vk::CommandBuffer& commandBuffer,
-                                         const SkyboxTargetParams& target) const
-    {
-        if (!initialized)
-            return;
-
-        updateUniformBuffer(target.view, target.projection);
-
-        core::DynamicRenderingInfo renderingInfo{};
-        renderingInfo.extent = vk::Extent2D{target.width, target.height};
-        renderingInfo.colorAttachments = {
-            core::colorClear(target.colorImageView, vk::ClearColorValue{std::array{target.clearColor.r, target.clearColor.g, target.clearColor.b, target.clearColor.a}})
-        };
-
-        core::beginDynamicRendering(commandBuffer, renderingInfo);
-        // RenderTexture targets are single-sample.
-        commandBuffer.setRasterizationSamplesEXT(vk::SampleCountFlagBits::e1);
-
-        commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-
-        vk::Viewport viewport{0.0f, 0.0f,
-                               static_cast<float>(target.width), static_cast<float>(target.height),
-                               0.0f, 1.0f};
-        commandBuffer.setViewport(0, 1, &viewport);
-
-        vk::Rect2D scissor{{0, 0}, {target.width, target.height}};
-        commandBuffer.setScissor(0, 1, &scissor);
-
-        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0,
-            descriptorSet, {});
-
-        vk::DeviceSize offsets[] = {0};
-        commandBuffer.bindVertexBuffers(0, vertexBuffer, offsets);
-        commandBuffer.draw(static_cast<uint32_t>(skyboxVertices.size()), 1, 0, 0);
-
-        core::endDynamicRendering(commandBuffer);
     }
 
     void SkyboxRenderer::renderToTarget(const vk::CommandBuffer& commandBuffer,
@@ -454,17 +376,14 @@ namespace render::ibl
         return outSet;
     }
 
-    void SkyboxRenderer::updateUniformBuffer(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix) const
+    void SkyboxRenderer::updateUniformBuffer(uint32_t imageIndex, const glm::mat4& viewMatrix,
+                                             const glm::mat4& projectionMatrix) const
     {
         UniformBufferObject ubo;
         ubo.view = viewMatrix;
         ubo.projection = projectionMatrix;
 
-        void* data = uniformBufferAllocation.mappedPtr;
-        if (data)
-        {
-            memcpy(data, &ubo, sizeof(ubo));
-        }
+        uniformBuffers.write(imageIndex, &ubo, sizeof(ubo));
     }
 
     void SkyboxRenderer::cleanUp()
@@ -478,21 +397,13 @@ namespace render::ibl
         device.getMemoryManager().free(vertexBufferAllocation); vertexBufferAllocation = {};
         vertexBuffer = nullptr;
 
-        device.getLogicalDevice().destroyBuffer(uniformBuffer);
-        device.getMemoryManager().free(uniformBufferAllocation); uniformBufferAllocation = {};
-        uniformBuffer = nullptr;
+        destroyFrameResources();
 
         device.getLogicalDevice().destroyPipeline(graphicsPipeline);
         graphicsPipeline = nullptr;
 
         device.getLogicalDevice().destroyPipelineLayout(pipelineLayout);
         pipelineLayout = nullptr;
-
-        device.getLogicalDevice().freeDescriptorSets(descriptorPool, descriptorSet);
-        descriptorSet = nullptr;
-
-        device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
-        descriptorPool = nullptr;
 
         device.getLogicalDevice().destroyDescriptorSetLayout(descriptorSetLayout);
         descriptorSetLayout = nullptr;

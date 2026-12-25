@@ -15,7 +15,6 @@ namespace core
 namespace render
 {
     class ClearColor;
-    class IBL;
 
     namespace mesh
     {
@@ -36,7 +35,6 @@ namespace render::preview
         core::SwapChain& swapChain;
 
         std::unique_ptr<ClearColor> clearColor;
-        std::unique_ptr<IBL> iblRenderer;
         std::unique_ptr<mesh::StaticMeshPipeline> meshPipeline;
         std::unique_ptr<PreviewBackgroundRenderer> backgroundRenderer;
         std::unique_ptr<PreviewGridRenderer> previewGrid;
@@ -63,13 +61,10 @@ namespace render::preview
         void recreate();
         void cleanUp() const;
 
-        IBL* getIBL() const { return iblRenderer.get(); }
         mesh::StaticMeshPipeline* getMeshPipeline() const { return meshPipeline.get(); }
         bool isMeshPipelineInitialized() const { return meshPipelineInitialized; }
 
         void initMeshPipeline();
-        void reinitMeshPipelineWithDefaults();
-        void reinitMeshPipelineWithIBL();
 
         void setMeshDrawList(std::vector<mesh::MeshRenderData>&& meshes);
         void setCurrentFrustum(const math::Frustum* frustum) { currentFrustum = frustum; }

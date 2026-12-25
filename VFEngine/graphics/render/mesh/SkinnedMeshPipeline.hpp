@@ -3,6 +3,7 @@
 #include "MeshTypes.hpp"
 #include "SkinnedMeshTypes.hpp"
 #include "../ibl/IBLTypes.hpp"
+#include "../common/PerImageBuffer.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <array>
 #include <memory>
@@ -61,26 +62,24 @@ namespace render::mesh
 
         vk::DescriptorSetLayout cameraIBLDescriptorSetLayout;
         vk::DescriptorPool cameraIBLDescriptorPool;
-        vk::DescriptorSet cameraIBLDescriptorSet;
+        std::vector<vk::DescriptorSet> cameraIBLDescriptorSets; // one per swapchain image
 
         vk::DescriptorSetLayout textureDescriptorSetLayout;
         vk::DescriptorPool textureDescriptorPool;
-        vk::DescriptorSet textureDescriptorSet;
+        vk::DescriptorSet textureDescriptorSet; // single: rewritten only while the GPU is idle
 
         vk::DescriptorSetLayout boneDescriptorSetLayout;
         vk::DescriptorPool boneDescriptorPool;
-        vk::DescriptorSet boneDescriptorSet;
-
+        std::vector<vk::DescriptorSet> boneDescriptorSets; // one per swapchain image
 
         glm::vec4 clearColorValue{0.06f, 0.06f, 0.06f, 1.0f};
 
-        vk::Buffer cameraUBO;
-        core::VulkanAllocation cameraUBOAllocation;
-        bool externalCameraBuffer = false;
-
-        vk::Buffer boneSSBO;
-        core::VulkanAllocation boneSSBOAllocation;
-        void* boneSSBOMapped = nullptr;
+        // VK-1906: updateCameraUBO and updateBoneMatrices only remember the data; recording an image copies it into
+        // that image's buffers, because the frame of another image may still be running on the GPU.
+        common::PerImageBuffer cameraBuffers;
+        common::PerImageBuffer boneBuffers;
+        CameraUBO camera{};
+        BoneMatricesSSBO bones{};
 
         std::unique_ptr<SkinnedMeshGPUData> loadedMesh;
 
@@ -121,13 +120,7 @@ namespace render::mesh
         const std::array<uint32_t, 4>& getMaterialTextureIndices() const { return materialTextureIndices; }
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                             const glm::vec3& cameraPos, float time = 0.0f) const;
-
-        void setExternalCameraBuffer(vk::Buffer buffer)
-        {
-            cameraUBO = buffer;
-            externalCameraBuffer = true;
-        }
+                             const glm::vec3& cameraPos, float time = 0.0f);
 
         void updateBoneMatrices(const std::vector<glm::mat4>& boneMatrices);
 
