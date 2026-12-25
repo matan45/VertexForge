@@ -4,6 +4,7 @@
 #include <functional>
 #include <shared_mutex>
 #include <filesystem>
+#include <optional>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "../scene/Entity.hpp"
@@ -186,7 +187,9 @@ namespace serialization
         static json serializeSceneSettings(scene::SceneGraphSystem& sceneGraph);
         static bool saveSceneSettings(scene::SceneGraphSystem& sceneGraph,
                                       const std::filesystem::path& settingsPath);
-        static asset::AssetGUID saveSceneSettingsMetadata(const std::filesystem::path& settingsPath);
+        // Nothing: the .vfmeta could not be written. An invalid GUID: an unreadable .vfmeta was left alone and the
+        // asset database does not know its GUID either, so the scene finds its settings by path.
+        static std::optional<asset::AssetGUID> saveSceneSettingsMetadata(const std::filesystem::path& settingsPath);
         static bool writeSceneSettingsRef(json& sceneJson, std::string_view sceneFilename,
                                           const std::filesystem::path& settingsPath);
         static bool readLinkedSceneSettings(const json& sceneJson, std::string_view sceneFilename,

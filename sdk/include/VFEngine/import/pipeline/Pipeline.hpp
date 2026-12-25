@@ -4,8 +4,11 @@
 #include <future>
 #include <optional>
 #include <functional>
+#include <string>
+#include <thread>
 #include "config/Config.hpp"
 #include "resource/AssetTypes.hpp"
+#include "threading/CancellationToken.hpp"
 
 namespace controllers {
     // Forward declare the callback type
@@ -60,12 +63,29 @@ namespace pipeline
         ImportContext() = delete;
     };
 
+    // What became of one source file.
+    struct ImportFileOutcome
+    {
+        // Set when the importer succeeded; its outputFiles are the files that were really written.
+        std::optional<ImportContext> context;
+        bool cancelled = false;
+        // Why the file failed or, beside a context, which outputs could not be replaced.
+        std::vector<std::string> errors;
+    };
+
     class PipelineStage
     {
     public:
         virtual ~PipelineStage() = default;
         virtual std::optional<ImportContext> process(ImportContext context) = 0;
         virtual std::string getName() const = 0;
+    };
+
+    // The files being imported, in the order given. Its destructor waits for all of them.
+    struct ImportRun
+    {
+        std::vector<std::future<ImportFileOutcome>> files;
+        std::vector<std::jthread> threads;
     };
 
     class ImportPipeline
@@ -75,16 +95,18 @@ namespace pipeline
 
     public:
         void addStage(std::unique_ptr<PipelineStage> stage);
-        std::vector<std::future<std::optional<ImportContext>>> processFiles(
+        ImportRun processFiles(
             const std::vector<importConfig::ImportFiles>& files,
             std::string_view location,
-            controllers::ImportProgressCallback progressCallback = nullptr);
+            controllers::ImportProgressCallback progressCallback = nullptr,
+            threading::CancellationToken::Ptr cancelToken = nullptr);
 
     private:
-        std::optional<ImportContext> processFile(importConfig::ImportFiles file,
-                                                  std::string_view location,
-                                                  uint32_t fileIndex,
-                                                  uint32_t totalFiles,
-                                                  controllers::ImportProgressCallback progressCallback);
+        ImportFileOutcome processFile(const importConfig::ImportFiles& file,
+                                      std::string_view location,
+                                      uint32_t fileIndex,
+                                      uint32_t totalFiles,
+                                      const controllers::ImportProgressCallback& progressCallback,
+                                      const threading::CancellationToken::Ptr& cancelToken) const;
     };
 }

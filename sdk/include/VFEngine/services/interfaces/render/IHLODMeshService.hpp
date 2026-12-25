@@ -2,10 +2,10 @@
 
 namespace services
 {
-    class IObjectStreamingService
+    class IHLODMeshService
     {
     public:
-        virtual ~IObjectStreamingService() = default;
+        virtual ~IHLODMeshService() = default;
         virtual void registerEventHandlers() = 0;
     };
 }

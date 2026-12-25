@@ -21,7 +21,6 @@
 #include "../../graphics/render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "../../graphics/render/lighting/LightStreamManager.hpp"
-#include "../../graphics/render/gpudriven/scene/GPUObjectStreamTypes.hpp"
 #include "data/RenderHookTypes.hpp"
 #include "../../graphics/render/tools/ImmediateDebugTypes.hpp"
 #include "providers/render/IDecalRenderProvider.hpp"
@@ -90,6 +89,8 @@ namespace controllers
         void meshRelease(const std::string& meshPath);
         void meshReload(const std::string& meshPath);
         void textureRelease(const std::string& texturePath);
+        void textureReload(const std::string& texturePath);
+        void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
         void meshUpdateCamera(CameraId cameraId, const glm::mat4& view, const glm::mat4& projection,
                               const glm::vec3& cameraPos, float time = 0.0f);
@@ -224,15 +225,6 @@ namespace controllers
         render::lighting::LightStreamingStats getLightStreamingStats() const;
         void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
         void unregisterSectorLights(uint64_t sectorId);
-
-        // Object streaming settings
-        void setObjectStreamingEnabled(bool enabled);
-        void setObjectStreamingConfig(const render::gpudriven::ObjectStreamConfig& config);
-        render::gpudriven::ObjectStreamConfig getObjectStreamingConfig() const;
-        render::gpudriven::ObjectStreamingStats getObjectStreamingStats() const;
-        void registerSectorObjects(uint64_t sectorId,
-                                   const std::vector<std::pair<uint64_t, entt::entity>>& entities);
-        void unregisterSectorObjects(uint64_t sectorId);
 
         // VK-1594: baked HLOD proxy geometry, uploaded from memory under a synthetic mesh key
         bool registerHLODMesh(const render::mesh::InMemoryMeshData& mesh);

@@ -452,7 +452,7 @@ namespace services
         uint8_t updateMode = 0; // 0=EveryFrame, 1=OnDemand, 2=FixedInterval
         uint32_t priority = 0;
         bool enabled = false;
-        bool hasRendered = false;       // has produced at least one frame (lastRenderedHandle != null)
+        bool hasRendered = false;       // has produced at least one frame at its current size
         bool submittedLastFrame = false; // rendered this frame (didSubmitLastRender)
     };
 

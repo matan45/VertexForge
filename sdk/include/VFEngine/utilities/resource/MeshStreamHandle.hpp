@@ -134,6 +134,9 @@ namespace resource
         bool hasIKChainData() const { return hasIKChains; }
 
     private:
+        // Clears what an earlier read left in the stream first. Call it with fileMutex held.
+        bool seekTo(std::streamoff offset);
+
         bool parseHeader();
 
         bool parseMeshletHeaders(uint32_t meshIdx);
@@ -158,10 +161,5 @@ namespace resource
         static std::unique_ptr<MeshStreamHandle> openStream(std::string_view path);
 
         static MeshesData loadAll(std::string_view path);
-
-        static bool readLODFromFile(std::string_view path,
-                                    const LODFileInfo& lodInfo,
-                                    std::vector<Vertex>& outVertices,
-                                    std::vector<uint32_t>& outIndices);
     };
 }

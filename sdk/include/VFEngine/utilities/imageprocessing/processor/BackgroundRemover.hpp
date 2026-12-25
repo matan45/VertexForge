@@ -15,8 +15,9 @@ namespace imageprocessing
         static RemovalResult process(const uint8_t* rgbaData, uint32_t width, uint32_t height,
                                      const RemovalParams& params);
 
-        // Write result as uncompressed .vfImage
-        static bool saveAsVFImage(const RemovalResult& result, const std::string& outputPath);
+        // Write result as uncompressed .vfImage. On failure, `error` gets why.
+        static bool saveAsVFImage(const RemovalResult& result, const std::string& outputPath,
+                                  std::string* error = nullptr);
 
     private:
         static void autoDetectBackground(const uint8_t* rgbaData, uint32_t width, uint32_t height,
