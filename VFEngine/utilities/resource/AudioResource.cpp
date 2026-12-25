@@ -1,4 +1,5 @@
 #include "AudioResource.hpp"
+#include "SharedReadStream.hpp"
 #include "VorbisDecoder.hpp"
 #include "../print/Log.hpp"
 #include "EndianUtils.hpp"
@@ -194,7 +195,8 @@ namespace resource
 
         auto handle = std::make_unique<AudioStreamHandle>();
 
-        handle->file.open(path.data(), std::ios::binary);
+        // Open for as long as the sound plays: a reimport must still be able to replace the file (VK-1903).
+        handle->file = openSharedForRead(std::string(path));
         if (!handle->file)
         {
             vfLogError("Failed to open audio file for streaming: {}", path);

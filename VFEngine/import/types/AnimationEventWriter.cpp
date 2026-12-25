@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "AnimationEventWriter.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/AnimationResource.hpp"
 
@@ -43,23 +44,13 @@ namespace types
             }
         }
 
+        resource::AtomicFileWriter writer(animPath);
+        writer.stream().write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
+        writeEventBlock(writer.stream(), events);
+        if (!writer.commit())
         {
-            std::ofstream file(animPath, std::ios::binary | std::ios::trunc);
-            if (!file.is_open())
-            {
-                vfLogError("AnimationEventWriter: Cannot open file for writing: {}", animPath);
-                return false;
-            }
-
-            file.write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
-
-            writeEventBlock(file, events);
-
-            if (file.fail())
-            {
-                vfLogError("AnimationEventWriter: Failed to write event data");
-                return false;
-            }
+            vfLogError("AnimationEventWriter: {}", writer.error());
+            return false;
         }
 
         vfLogDebug("AnimationEventWriter: Saved {} events to {}", events.size(), animPath);

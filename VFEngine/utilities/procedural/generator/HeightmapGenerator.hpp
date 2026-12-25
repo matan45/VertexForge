@@ -31,8 +31,9 @@ namespace procedural
         // Generate low-res 256x256 preview (fast, can be called on UI thread)
         static HeightmapResult generatePreview(const HeightmapParams& params);
 
-        // Write result as uncompressed .vfImage
+        // Write result as uncompressed .vfImage. On failure, `error` gets why.
         static bool saveAsVFImage(const HeightmapResult& result,
-                                  const std::string& outputPath);
+                                  const std::string& outputPath,
+                                  std::string* error = nullptr);
     };
 }

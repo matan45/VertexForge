@@ -220,10 +220,15 @@ namespace imageprocessing
         return result;
     }
 
-    bool BackgroundRemover::saveAsVFImage(const RemovalResult& result, const std::string& outputPath)
+    bool BackgroundRemover::saveAsVFImage(const RemovalResult& result, const std::string& outputPath,
+                                          std::string* error)
     {
         if (!result.valid())
+        {
+            if (error)
+                *error = "there is no image to write";
             return false;
-        return ImageWriter::write(outputPath, result.width, result.height, result.rgbaData);
+        }
+        return ImageWriter::write(outputPath, result.width, result.height, result.rgbaData, error);
     }
 }

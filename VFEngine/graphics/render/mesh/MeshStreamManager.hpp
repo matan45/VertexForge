@@ -60,7 +60,7 @@ namespace render::mesh
 
     struct MeshStreamingState
     {
-        std::unique_ptr<resource::MeshStreamHandle> handle;
+        std::shared_ptr<resource::MeshStreamHandle> handle; // shared with the LOD reads that are running
         uint32_t referenceCount = 0;
         bool headerParsed = false;
 

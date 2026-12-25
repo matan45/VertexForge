@@ -1013,6 +1013,8 @@ project "ProceduralGen"
 
    defines { "_CRT_SECURE_NO_WARNINGS", "VF_PROCEDURAL_BUILD_DLL" }
 
+   links { "Utilities" } -- AtomicFileWriter (VK-1903)
+
    postbuildcommands {
       "{MKDIR} ../../bin/Editor/%{cfg.buildcfg}/x64",
       "{COPY} ../../bin/ProceduralGen/%{cfg.buildcfg}/x64/ProceduralGen.dll ../../bin/Editor/%{cfg.buildcfg}/x64/"
@@ -1038,6 +1040,8 @@ project "ImageProcessing"
    }
 
    defines { "_CRT_SECURE_NO_WARNINGS", "VF_IMAGEPROCESSING_BUILD_DLL" }
+
+   links { "Utilities" } -- AtomicFileWriter (VK-1903)
 
    postbuildcommands {
       "{MKDIR} ../../bin/Editor/%{cfg.buildcfg}/x64",

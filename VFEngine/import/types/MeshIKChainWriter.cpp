@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "MeshIKChainWriter.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 
@@ -80,19 +81,15 @@ namespace types
     bool MeshIKChainWriter::writeIKChainFile(const std::string& meshPath, const std::vector<char>& prefixData,
                                               const std::vector<animator::ik::IKChainConfig>& chains)
     {
-        std::ofstream file(meshPath, std::ios::binary | std::ios::trunc);
-        if (!file.is_open())
-        {
-            vfLogError("MeshIKChainWriter: Cannot open file for writing: {}", meshPath);
-            return false;
-        }
+        resource::AtomicFileWriter writer(meshPath);
+        std::ofstream& file = writer.stream();
 
         file.write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
         writeChainBlock(file, chains);
 
-        if (file.fail())
+        if (!writer.commit())
         {
-            vfLogError("MeshIKChainWriter: Failed to write IK chain data");
+            vfLogError("MeshIKChainWriter: {}", writer.error());
             return false;
         }
 

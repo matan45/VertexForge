@@ -35,8 +35,7 @@ namespace resource
             return false;
         }
 
-        file.seekg(baseOffset + submeshInfo.meshletDataOffset);
-        if (file.fail())
+        if (!seekTo(submeshInfo.meshletDataOffset))
         {
             vfLogError("MeshStreamHandle: Failed to seek to meshlet data for submesh {}", submeshIdx);
             return false;
@@ -150,8 +149,7 @@ namespace resource
             return true;
         }
 
-        file.seekg(baseOffset + submeshInfo.convexDataOffset);
-        if (file.fail())
+        if (!seekTo(submeshInfo.convexDataOffset))
         {
             vfLogError("MeshStreamHandle: Failed to seek to convex data for submesh {}", submeshIdx);
             return false;
@@ -247,8 +245,7 @@ namespace resource
             return true;
         }
 
-        file.seekg(baseOffset + header.skeletonDataOffset);
-        if (file.fail())
+        if (!seekTo(header.skeletonDataOffset))
         {
             vfLogError("MeshStreamHandle: Failed to seek to skeleton data");
             return false;
@@ -296,8 +293,7 @@ namespace resource
             return true;
         }
 
-        file.seekg(baseOffset + socketDataOffset);
-        if (file.fail())
+        if (!seekTo(socketDataOffset))
         {
             vfLogError("MeshStreamHandle: Failed to seek to socket data");
             return false;

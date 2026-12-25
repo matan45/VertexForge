@@ -515,7 +515,7 @@ namespace render::mesh
         uint32_t submeshIndex,
         uint32_t lodLevel)
     {
-        resource::LODFileInfo lodInfo;
+        std::shared_ptr<resource::MeshStreamHandle> handle;
         uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(meshStatesMutex);
@@ -551,10 +551,12 @@ namespace render::mesh
                 return promise.get_future();
             }
 
-            lodInfo = header.submeshes[submeshIndex].lods[lodLevel];
+            handle = it->second.handle;
         }
 
-        return std::async(std::launch::async, [meshPath, submeshName, submeshIndex, lodLevel, lodInfo, generation]()
+        // VK-1903: through the handle, never by path. A reimport may replace the file at any moment, and the
+        // offsets of the old header mean nothing in the new file; the handle keeps reading the old one.
+        return std::async(std::launch::async, [meshPath, submeshName, submeshIndex, lodLevel, handle, generation]()
         {
             StreamingResult result;
             result.generation = generation;
@@ -563,8 +565,7 @@ namespace render::mesh
             result.submeshIndex = submeshIndex;
             result.lodLevel = lodLevel;
 
-            result.success = resource::MeshStreamResource::readLODFromFile(
-                meshPath, lodInfo, result.vertices, result.indices);
+            result.success = handle->readLODLevel(submeshIndex, lodLevel, result.vertices, result.indices);
 
             return result;
         });
