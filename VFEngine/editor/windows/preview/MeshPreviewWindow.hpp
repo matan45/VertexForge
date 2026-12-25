@@ -9,12 +9,14 @@
 #include "config/Config.hpp"
 #include "events/EventTypes.hpp"
 #include "ConvexDecompositionRegenerator.hpp"
+#include "resource/ConvexHullSource.hpp"
 #include <math/Frustum.hpp>
 #include <glm/glm.hpp>
 #include "ImGuizmo.h"
 #include <atomic>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -84,6 +86,7 @@ namespace windows
         std::string convexRegenStatus;
         int32_t activeConvexRegenSubmesh = -1;
         uint32_t convexRebuiltEntityCount = 0;
+        std::optional<std::vector<resource::ConvexSidecarSubmesh>> colliderSidecar; // empty = read it again
 
         // Preview-only mesh orientation (turntable buttons in the panel). Applied as
         // the render model matrix and composed into the socket gizmo; socket offsets

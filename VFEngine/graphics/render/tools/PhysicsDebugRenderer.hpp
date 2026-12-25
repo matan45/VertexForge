@@ -111,6 +111,7 @@ namespace render::mesh
         void createSphereBuffers();
         void createCapsuleBuffers();
 
+        void retireBuffers(MeshDebugData& buffers) const;
         const MeshDebugData* getOrCreateMeshBuffers(const PhysicsColliderRenderData& data) const;
         void cleanupMeshCache();
 

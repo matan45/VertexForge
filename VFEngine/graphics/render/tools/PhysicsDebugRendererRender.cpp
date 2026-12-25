@@ -1,11 +1,14 @@
 #include "PhysicsDebugRenderer.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
-#include "resource/ConvexDecompositionSidecar.hpp"
+#include "../../core/DeferredDeletionQueue.hpp"
+#include "../../core/RenderManager.hpp"
+#include "resource/ConvexHullSource.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "resource/ConvexHullTypes.hpp"
 
 #include <filesystem>
+#include <utility>
 
 namespace render::mesh
 {
@@ -72,20 +75,13 @@ namespace render::mesh
             }
         }
 
-        bool appendConvexForSubmesh(resource::MeshStreamHandle& stream,
-                                    const std::string& meshPath,
+        bool appendConvexForSubmesh(resource::ConvexHullSource& hullSource,
                                     uint32_t submeshIndex,
                                     std::vector<glm::vec3>& positions,
                                     std::vector<uint32_t>& lineIndices)
         {
             resource::ConvexDecompositionData convexData;
-            if (!resource::ConvexDecompositionSidecar::loadForSubmesh(meshPath, submeshIndex, convexData))
-            {
-                if (!stream.readConvexDecomposition(submeshIndex, convexData))
-                    return false;
-            }
-
-            if (!convexData.isValid())
+            if (!hullSource.read(submeshIndex, convexData))
                 return false;
 
             appendConvexWireframe(convexData, positions, lineIndices);
@@ -131,7 +127,7 @@ namespace render::mesh
         }
 
         bool appendAllConvex(resource::MeshStreamHandle& stream,
-                             const std::string& meshPath,
+                             resource::ConvexHullSource& hullSource,
                              std::vector<glm::vec3>& positions,
                              std::vector<uint32_t>& lineIndices)
         {
@@ -139,7 +135,10 @@ namespace render::mesh
             const auto& header = stream.getHeader();
             for (uint32_t i = 0; i < header.numSubmeshes; ++i)
             {
-                appended |= appendConvexForSubmesh(stream, meshPath, i, positions, lineIndices);
+                // An outdated submesh collides as one hull around its LOD2 (ConvexHullSource::readAll).
+                appended |= appendConvexForSubmesh(hullSource, i, positions, lineIndices)
+                    || (hullSource.sidecarState(i) == resource::ConvexSidecarState::Outdated
+                        && appendLODWireframe(stream, i, positions, lineIndices));
             }
             return appended;
         }
@@ -158,6 +157,22 @@ namespace render::mesh
         }
     }
 
+    // A frame in flight may still draw them, so the deletion queue frees them once it has retired.
+    void PhysicsDebugRenderer::retireBuffers(MeshDebugData& buffers) const
+    {
+        const auto retire = [this](vk::Buffer& buffer, core::VulkanAllocation& allocation)
+        {
+            if (auto* deletionQueue = core::RenderManager::getGlobalDeletionQueue())
+                deletionQueue->queueBuffer(buffer, allocation, device.getMemoryManager());
+            else
+                core::BufferUtilities::destroyBuffer(device.getLogicalDevice(), buffer, allocation,
+                                                     device.getMemoryManager());
+        };
+        retire(buffers.vertexBuffer, buffers.vertexAllocation);
+        retire(buffers.indexBuffer, buffers.indexAllocation);
+        buffers = MeshDebugData{};
+    }
+
     const MeshDebugData* PhysicsDebugRenderer::getOrCreateHeightFieldBuffers(
         const PhysicsColliderRenderData& data) const
     {
@@ -174,21 +189,7 @@ namespace render::mesh
         }
 
         if (it != heightfieldCache.end())
-        {
-            auto& dev = device.getLogicalDevice();
-            if (it->second.buffers.vertexBuffer)
-            {
-                dev.destroyBuffer(it->second.buffers.vertexBuffer);
-                device.getMemoryManager().free(it->second.buffers.vertexAllocation);
-                it->second.buffers.vertexAllocation = {};
-            }
-            if (it->second.buffers.indexBuffer)
-            {
-                dev.destroyBuffer(it->second.buffers.indexBuffer);
-                device.getMemoryManager().free(it->second.buffers.indexAllocation);
-                it->second.buffers.indexAllocation = {};
-            }
-        }
+            retireBuffers(it->second.buffers);
 
         HeightFieldCacheEntry entry;
         entry.version = data.heightfieldVersion;
@@ -271,19 +272,7 @@ namespace render::mesh
                 continue;
             }
 
-            auto& dev = device.getLogicalDevice();
-            if (stale->second.vertexBuffer)
-            {
-                dev.destroyBuffer(stale->second.vertexBuffer);
-                device.getMemoryManager().free(stale->second.vertexAllocation);
-                stale->second.vertexAllocation = {};
-            }
-            if (stale->second.indexBuffer)
-            {
-                dev.destroyBuffer(stale->second.indexBuffer);
-                device.getMemoryManager().free(stale->second.indexAllocation);
-                stale->second.indexAllocation = {};
-            }
+            retireBuffers(stale->second);
             stale = meshCache.erase(stale);
         }
 
@@ -300,13 +289,13 @@ namespace render::mesh
         bool appended = false;
         if (data.shape == types::ColliderShape::ConvexMesh)
         {
+            resource::ConvexHullSource hullSource(*streamHandle, data.meshPath);
             appended = data.submeshIndex >= 0
-                ? appendConvexForSubmesh(*streamHandle,
-                                          data.meshPath,
+                ? appendConvexForSubmesh(hullSource,
                                           static_cast<uint32_t>(data.submeshIndex),
                                           positions,
                                           lineIndices)
-                : appendAllConvex(*streamHandle, data.meshPath, positions, lineIndices);
+                : appendAllConvex(*streamHandle, hullSource, positions, lineIndices);
         }
 
         if (!appended)

@@ -1,8 +1,12 @@
 #include <doctest.h>
 #include <resource/ConvexDecompositionSidecar.hpp>
+#include <resource/EndianUtils.hpp>
+#include <resource/Types.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,11 +63,16 @@ TEST_SUITE("ConvexDecompositionSidecar")
         resource::ConvexDecompositionSidecarEntry entry;
         entry.submeshIndex = 2;
         entry.data = makeConvexData(3.0f, false);
+        entry.geometryHash = 0x0123456789ABCDEFull;
 
         REQUIRE(resource::ConvexDecompositionSidecar::save(meshPath.string(), {entry}));
 
-        resource::ConvexDecompositionData loaded;
-        REQUIRE(resource::ConvexDecompositionSidecar::loadForSubmesh(meshPath.string(), 2, loaded));
+        std::vector<resource::ConvexDecompositionSidecarEntry> entries;
+        REQUIRE(resource::ConvexDecompositionSidecar::load(meshPath.string(), entries));
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].submeshIndex == 2);
+        CHECK(entries[0].geometryHash == 0x0123456789ABCDEFull);
+        const resource::ConvexDecompositionData& loaded = entries[0].data;
         CHECK(loaded.isValid());
         CHECK(loaded.params.resolution == 12345);
         CHECK(loaded.params.shrinkWrap == false);
@@ -89,15 +98,136 @@ TEST_SUITE("ConvexDecompositionSidecar")
         std::vector<resource::ConvexDecompositionSidecarEntry> loaded;
         REQUIRE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
         REQUIRE(loaded.size() == 2);
-
-        resource::ConvexDecompositionData loaded0;
-        resource::ConvexDecompositionData loaded1;
-        REQUIRE(resource::ConvexDecompositionSidecar::loadForSubmesh(meshPath.string(), 0, loaded0));
-        REQUIRE(resource::ConvexDecompositionSidecar::loadForSubmesh(meshPath.string(), 1, loaded1));
-        CHECK(loaded0.hulls[0].vertices[0].x == doctest::Approx(0.0f));
-        CHECK(loaded1.hulls[0].vertices[0].x == doctest::Approx(20.0f));
-        CHECK(loaded1.params.shrinkWrap == false);
+        CHECK(loaded[0].submeshIndex == 0);
+        CHECK(loaded[1].submeshIndex == 1);
+        CHECK(loaded[0].data.hulls[0].vertices[0].x == doctest::Approx(0.0f));
+        CHECK(loaded[1].data.hulls[0].vertices[0].x == doctest::Approx(20.0f));
+        CHECK(loaded[1].data.params.shrinkWrap == false);
 
         cleanupSidecar(meshPath);
+    }
+
+    TEST_CASE("VK-1902: upsert drops the entries of submeshes the mesh no longer has")
+    {
+        const auto meshPath = uniqueMeshPath();
+        cleanupSidecar(meshPath);
+        REQUIRE(resource::ConvexDecompositionSidecar::save(
+            meshPath.string(), {{0, makeConvexData(0.0f, true)}, {3, makeConvexData(3.0f, true)}}));
+
+        REQUIRE(resource::ConvexDecompositionSidecar::upsert(meshPath.string(), {{1, makeConvexData(1.0f, true)}}, 2));
+
+        std::vector<resource::ConvexDecompositionSidecarEntry> loaded;
+        REQUIRE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
+        REQUIRE(loaded.size() == 2);
+        CHECK(loaded[0].submeshIndex == 0);
+        CHECK(loaded[1].submeshIndex == 1);
+
+        cleanupSidecar(meshPath);
+    }
+
+    TEST_CASE("VK-1902: a sidecar saved before the hash existed still loads")
+    {
+        const auto meshPath = uniqueMeshPath();
+        cleanupSidecar(meshPath);
+        {
+            using resource::endian::writeLE;
+            std::ofstream file(resource::ConvexDecompositionSidecar::sidecarPathForMesh(meshPath.string()),
+                               std::ios::binary);
+            writeLE<uint32_t>(file, 0x58434656u); // 'VFCX'
+            writeLE<uint32_t>(file, 1u);          // version 1
+            writeLE<uint32_t>(file, 1u);          // one entry
+            writeLE<uint32_t>(file, 5u);          // submesh, followed by its hulls at once
+            writeLE<uint8_t>(file, 1);
+            writeLE<uint32_t>(file, 4u);     // maxConvexHulls
+            writeLE<uint32_t>(file, 12345u); // resolution
+            writeLE<uint32_t>(file, 32u);    // maxVerticesPerHull
+            writeLE<float>(file, 2.5f);      // minVolumePercentError
+            writeLE<uint32_t>(file, 7u);     // maxRecursionDepth
+            writeLE<uint8_t>(file, 1);       // shrinkWrap
+            writeLE<uint32_t>(file, 1u);     // one hull
+            writeLE<uint32_t>(file, 1u);     // one vertex
+            for (const float value : {6.0f, 7.0f, 8.0f})
+                writeLE<float>(file, value);
+            writeLE<uint32_t>(file, 0u); // no indices
+            for (const float value : {6.0f, 7.0f, 8.0f, 0.5f})
+                writeLE<float>(file, value); // centre, volume
+        }
+
+        std::vector<resource::ConvexDecompositionSidecarEntry> loaded;
+        REQUIRE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
+        REQUIRE(loaded.size() == 1);
+        CHECK(loaded[0].submeshIndex == 5);
+        CHECK(loaded[0].geometryHash == 0);
+        CHECK(loaded[0].data.params.resolution == 12345);
+        REQUIRE(loaded[0].data.hulls.size() == 1);
+        REQUIRE(loaded[0].data.hulls[0].vertices.size() == 1);
+        CHECK(loaded[0].data.hulls[0].vertices[0].z == doctest::Approx(8.0f));
+
+        cleanupSidecar(meshPath);
+    }
+
+    TEST_CASE("a truncated sidecar gives nothing, and upsert does not save its remains")
+    {
+        const auto meshPath = uniqueMeshPath();
+        cleanupSidecar(meshPath);
+        REQUIRE(resource::ConvexDecompositionSidecar::save(
+            meshPath.string(), {{0, makeConvexData(0.0f, true)}, {1, makeConvexData(1.0f, true)}}));
+        const auto sidecar = resource::ConvexDecompositionSidecar::sidecarPathForMesh(meshPath.string());
+        std::filesystem::resize_file(sidecar, std::filesystem::file_size(sidecar) - 40);
+
+        std::vector<resource::ConvexDecompositionSidecarEntry> loaded;
+        CHECK_FALSE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
+        CHECK(loaded.empty());
+
+        REQUIRE(resource::ConvexDecompositionSidecar::upsert(meshPath.string(), {{2, makeConvexData(2.0f, true)}}));
+        REQUIRE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
+        REQUIRE(loaded.size() == 1);
+        CHECK(loaded[0].submeshIndex == 2);
+
+        cleanupSidecar(meshPath);
+    }
+
+    TEST_CASE("VK-1902: the geometry hash follows what hulls are made from, and nothing else")
+    {
+        using Sidecar = resource::ConvexDecompositionSidecar;
+        std::vector<resource::Vertex> vertices(4);
+        for (size_t i = 0; i < vertices.size(); ++i)
+        {
+            vertices[i].position = glm::vec3(static_cast<float>(i), static_cast<float>(i * i), 1.0f);
+            vertices[i].normal = glm::vec3(0.0f, 1.0f, 0.0f);
+            vertices[i].texCoords = glm::vec2(0.0f);
+        }
+        const std::vector<uint32_t> indices{0, 1, 2, 0, 2, 3};
+        const uint64_t hash = Sidecar::geometryHash(vertices, indices);
+        CHECK(hash != 0);
+        CHECK(Sidecar::geometryHash(vertices, indices) == hash);
+        CHECK(Sidecar::geometryHash({}, {}) != 0);
+
+        SUBCASE("a moved vertex")
+        {
+            vertices[2].position.y += 0.001f;
+            CHECK(Sidecar::geometryHash(vertices, indices) != hash);
+        }
+        SUBCASE("another triangle")
+        {
+            CHECK(Sidecar::geometryHash(vertices, {0, 1, 2, 1, 2, 3}) != hash);
+        }
+        SUBCASE("one triangle less")
+        {
+            CHECK(Sidecar::geometryHash(vertices, {0, 1, 2}) != hash);
+        }
+        SUBCASE("one vertex more")
+        {
+            vertices.push_back(vertices.back());
+            CHECK(Sidecar::geometryHash(vertices, indices) != hash);
+        }
+        SUBCASE("normals, UVs and skinning")
+        {
+            vertices[1].normal = glm::vec3(1.0f, 0.0f, 0.0f);
+            vertices[1].texCoords = glm::vec2(0.5f);
+            vertices[1].boneIndices = glm::ivec4(3, -1, -1, -1);
+            vertices[1].boneWeights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+            CHECK(Sidecar::geometryHash(vertices, indices) == hash);
+        }
     }
 }

@@ -1,10 +1,9 @@
 #include "PhysicsMeshLoader.hpp"
-#include "resource/ConvexDecompositionSidecar.hpp"
+#include "resource/ConvexHullSource.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "print/Log.hpp"
 
 #include <algorithm>
-#include <iterator>
 
 namespace core::physics
 {
@@ -142,24 +141,10 @@ namespace core::physics
             return std::nullopt;
         }
 
-        resource::ConvexDecompositionData sidecarData;
-        if (resource::ConvexDecompositionSidecar::loadForSubmesh(meshPath, submeshIndex, sidecarData))
-        {
-            vfLogDebug("PhysicsMeshLoader: Loaded sidecar convex decomposition with {} hulls from {}",
-                       sidecarData.hulls.size(), meshPath);
-            return sidecarData;
-        }
-
         auto streamHandle = resource::MeshStreamResource::openStream(meshPath);
         if (!streamHandle)
         {
             vfLogWarning("PhysicsMeshLoader: Failed to open mesh file: {}", meshPath);
-            return std::nullopt;
-        }
-
-        if (!streamHandle->hasConvexData())
-        {
-            // File doesn't have convex data - not an error
             return std::nullopt;
         }
 
@@ -172,13 +157,8 @@ namespace core::physics
         }
 
         resource::ConvexDecompositionData result;
-        if (!streamHandle->readConvexDecomposition(submeshIndex, result))
-        {
-            vfLogWarning("PhysicsMeshLoader: Failed to read convex decomposition from: {}", meshPath);
-            return std::nullopt;
-        }
-
-        if (!result.isValid())
+        resource::ConvexHullSource hullSource(*streamHandle, std::string(meshPath));
+        if (!hullSource.read(submeshIndex, result))
         {
             // No convex data for this submesh - not an error
             return std::nullopt;
@@ -214,55 +194,8 @@ namespace core::physics
         }
 
         resource::ConvexDecompositionData result;
-        std::vector<resource::ConvexDecompositionSidecarEntry> sidecarEntries;
-        const bool hasSidecar = resource::ConvexDecompositionSidecar::load(meshPath, sidecarEntries);
-        for (uint32_t i = 0; i < header.numSubmeshes; ++i)
-        {
-            resource::ConvexDecompositionData data;
-            bool loaded = false;
-            if (hasSidecar)
-            {
-                auto sidecarIt = std::find_if(
-                    sidecarEntries.begin(), sidecarEntries.end(),
-                    [i](const resource::ConvexDecompositionSidecarEntry& entry)
-                    {
-                        return entry.submeshIndex == i;
-                    });
-                if (sidecarIt != sidecarEntries.end())
-                {
-                    data = sidecarIt->data;
-                    loaded = true;
-                }
-            }
-
-            if (!loaded)
-            {
-                if (!streamHandle->hasConvexData())
-                    continue;
-
-                if (!streamHandle->readConvexDecomposition(i, data))
-                {
-                    vfLogWarning("PhysicsMeshLoader: Failed to read convex decomposition for submesh {} from: {}",
-                                 i, meshPath);
-                    continue;
-                }
-            }
-
-            if (!data.isValid())
-                continue;
-
-            if (!result.hasDecomposition)
-            {
-                result.hasDecomposition = true;
-                result.params = data.params;
-            }
-
-            result.hulls.insert(result.hulls.end(),
-                                std::make_move_iterator(data.hulls.begin()),
-                                std::make_move_iterator(data.hulls.end()));
-        }
-
-        if (!result.isValid())
+        resource::ConvexHullSource hullSource(*streamHandle, std::string(meshPath));
+        if (!hullSource.readAll(result))
             return std::nullopt;
 
         vfLogDebug("PhysicsMeshLoader: Loaded {} convex hulls from all submeshes in {}",

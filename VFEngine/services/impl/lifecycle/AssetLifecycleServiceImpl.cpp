@@ -1,6 +1,7 @@
 #include "AssetLifecycleServiceImpl.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/AssetLifecycleHelpers.hpp"
+#include "resource/ConvexHullSource.hpp"
 #include "resource/ResourceManager.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/lifecycle/AssetLifecycleEvents.hpp"
@@ -199,6 +200,16 @@ namespace services {
 			dispatcher.publish(notification);
 
 			if (!isMesh) continue;
+
+			// Logs a .vfCollider whose hulls no longer fit the mesh, also when no body uses the mesh.
+			try
+			{
+				resource::inspectConvexSidecar(path);
+			}
+			catch (const std::exception& e)
+			{
+				vfLogWarning("The convex hulls of the reimported mesh '{}' were not checked: {}", path, e.what());
+			}
 
 			// After the notification: its physics subscriber drops the cached shapes the rebuild would reuse.
 			try

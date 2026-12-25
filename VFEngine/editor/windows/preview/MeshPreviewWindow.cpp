@@ -8,10 +8,10 @@
 #include "math/TransformUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "MeshSocketWriter.hpp"
-#include "resource/ConvexDecompositionSidecar.hpp"
 #include "imgui.h"
 #include <imgui_internal.h>
 #include "ImGuizmo.h"
+#include "asset/AssetDatabase.hpp"
 #include "asset/AssetPathMatch.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/lifecycle/AssetLifecycleEvents.hpp"
@@ -172,6 +172,7 @@ namespace windows
     void MeshPreviewWindow::startMeshLoad()
     {
         reloadRequested = false;
+        colliderSidecar.reset(); // compared with the mesh, which may be another one now
 
         services::events::preview::LoadPreviewMeshAsyncCommand loadCmd;
         loadCmd.instanceId = services::PreviewInstanceId(this);
@@ -766,35 +767,65 @@ namespace windows
 
     void MeshPreviewWindow::drawColliderSidecarSummary()
     {
-        std::vector<resource::ConvexDecompositionSidecarEntry> entries;
-        if (!resource::ConvexDecompositionSidecar::load(meshPath, entries))
+        // Read once: it decodes and hashes the geometry of every submesh that has hulls.
+        if (!colliderSidecar)
+            colliderSidecar = resource::inspectConvexSidecar(meshPath);
+
+        if (colliderSidecar->empty())
         {
             ImGui::TextDisabled("No generated collider sidecar");
             return;
         }
 
+        uint32_t usableCount = 0;
         uint32_t hullCount = 0;
-        for (const auto& entry : entries)
-            hullCount += static_cast<uint32_t>(entry.data.hulls.size());
+        uint32_t outdatedCount = 0;
+        bool unverified = false;
+        for (const auto& submesh : *colliderSidecar)
+        {
+            if (submesh.state == resource::ConvexSidecarState::Outdated)
+            {
+                ++outdatedCount;
+                continue;
+            }
+            ++usableCount;
+            hullCount += submesh.hullCount;
+            unverified |= submesh.state == resource::ConvexSidecarState::Unverified;
+        }
 
-        ImGui::Text("Generated collider: %zu submeshes, %u hulls", entries.size(), hullCount);
+        ImGui::Text("Generated collider: %u submeshes, %u hulls", usableCount, hullCount);
+
+        const ImVec4 warningColor(1.0f, 0.7f, 0.2f, 1.0f);
+        if (outdatedCount > 0)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, warningColor);
+            ImGui::TextWrapped("%u %s changed since the hulls were generated. Those hulls are not used: regenerate them.",
+                               outdatedCount, outdatedCount == 1 ? "submesh" : "submeshes");
+            ImGui::PopStyleColor();
+        }
+        if (unverified)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Saved by an older version: not checked against the mesh. Regenerate after a reimport.");
+            ImGui::PopStyleColor();
+        }
 
         if (selectedSubMesh >= 0)
         {
-            const auto it = std::find_if(entries.begin(), entries.end(),
-                [this](const auto& entry)
-                {
-                    return entry.submeshIndex == static_cast<uint32_t>(selectedSubMesh);
-                });
+            const auto it = std::ranges::find(*colliderSidecar, static_cast<uint32_t>(selectedSubMesh),
+                                              &resource::ConvexSidecarSubmesh::submeshIndex);
 
-            if (it == entries.end() || !it->data.isValid())
+            if (it == colliderSidecar->end())
             {
-                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
-                                   "Selected submesh has no generated convex data");
+                ImGui::TextColored(warningColor, "Selected submesh has no generated convex data");
+            }
+            else if (it->state == resource::ConvexSidecarState::Outdated)
+            {
+                ImGui::TextColored(warningColor, "Selected submesh: its hulls are out of date");
             }
             else
             {
-                ImGui::TextDisabled("Selected submesh: %zu hulls", it->data.hulls.size());
+                ImGui::TextDisabled("Selected submesh: %u hulls", it->hullCount);
             }
         }
     }
@@ -825,18 +856,22 @@ namespace windows
         }
 
         convexRegenProgress.store(1.0f);
+        colliderSidecar.reset();
 
+        // The shape cache compares the path as text, and the content browser spells it with backslashes. Only the
+        // shapes changed: type Mesh would also free the mesh on the GPU while a frame may still draw it.
+        const std::string resolvedPath = asset::AssetDatabase::instance().resolveAssetPath(meshPath);
         auto& dispatcher = events::EventDispatcher::instance();
         events::lifecycle::AssetReleaseReadyNotification releaseNotification;
-        releaseNotification.path = meshPath;
-        releaseNotification.type = resource::AssetType::Mesh;
+        releaseNotification.path = resolvedPath;
+        releaseNotification.type = resource::AssetType::PhysicsShape;
         dispatcher.publish(releaseNotification);
 
         convexRebuiltEntityCount = 0;
         try
         {
             events::physics::RebuildBodiesUsingMeshCommand rebuild;
-            rebuild.meshPath = meshPath;
+            rebuild.meshPath = resolvedPath;
             rebuild.submeshIndex = activeConvexRegenSubmesh;
             convexRebuiltEntityCount = dispatcher.execute(rebuild);
         }
