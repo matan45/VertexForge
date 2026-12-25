@@ -2,8 +2,6 @@
 #include "../../../core/Device.hpp"
 #include "../../../core/Shader.hpp"
 #include "../../../core/PipelineUtilities.hpp"
-#include <chrono>
-#include <cmath>
 
 namespace render::postprocess
 {
@@ -85,14 +83,10 @@ namespace render::postprocess
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
                                           0, inputDescriptorSet, nullptr);
 
-        auto now = std::chrono::steady_clock::now().time_since_epoch();
-        float timeMs = std::chrono::duration<float, std::milli>(now).count();
-        float time = std::fmod(timeMs, 100000.0f);
-
         FilmGrainPushConstants pc{};
         pc.intensity = currentIntensity;
         pc.size = currentSize;
-        pc.time = time;
+        pc.time = filmGrainTime(std::chrono::steady_clock::now().time_since_epoch());
 
         commandBuffer.pushConstants(pipelineLayout, vk::ShaderStageFlagBits::eFragment,
                                      0, sizeof(FilmGrainPushConstants), &pc);

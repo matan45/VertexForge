@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../PostProcessEffect.hpp"
+#include <chrono>
+#include <cmath>
 #include <memory>
 
 namespace core
@@ -11,6 +13,15 @@ namespace core
 
 namespace render::postprocess
 {
+    // The grain's time in milliseconds, wrapped every 100 s. Real time on purpose: grain is a camera effect. Wrapped in
+    // double, because the steady clock may count from boot: as float its milliseconds move in steps of 8 and more after
+    // a day, and the grain repeats frames.
+    [[nodiscard]] inline float filmGrainTime(std::chrono::steady_clock::duration sinceEpoch) noexcept
+    {
+        const double milliseconds = std::chrono::duration<double, std::milli>(sinceEpoch).count();
+        return static_cast<float>(std::fmod(milliseconds, 100000.0));
+    }
+
     class FilmGrainEffect : public PostProcessEffect
     {
     private:
