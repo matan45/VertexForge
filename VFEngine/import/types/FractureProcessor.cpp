@@ -122,7 +122,19 @@ namespace types
             destruction::FragmentHullConfig hullConfig;
             hullConfig.maxVerticesPerHull = 32;
             hullConfig.resolution = 10000;
-            destruction::ConvexHullGenerator::generateBatch(fractureResult.fragments, hullConfig);
+            for (auto& fragment : fractureResult.fragments)
+            {
+                if (cancelFlag && cancelFlag->load())
+                {
+                    result.errorMessage = "Cancelled";
+                    return result;
+                }
+                if (fragment.mesh.lodLevels.empty())
+                    continue;
+
+                const auto& lod0 = fragment.mesh.lodLevels[0];
+                fragment.colliderHull = destruction::ConvexHullGenerator::generate(lod0.vertices, lod0.indices, hullConfig);
+            }
         }
 
         if (progressCallback)

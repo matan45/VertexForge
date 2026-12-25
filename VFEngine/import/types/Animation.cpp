@@ -1,6 +1,7 @@
 #include "print/Log.hpp"
 #include "Animation.hpp"
 #include "AnimationEventWriter.hpp"
+#include "ImportFileScope.hpp"
 #include "config/Config.hpp"
 #include "resource/AnimationResource.hpp"
 #include "resource/EndianUtils.hpp"
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <filesystem>
 #include <algorithm>
+#include <stdexcept>
 #include <system_error>
 
 #include <assimp/Importer.hpp>
@@ -36,7 +38,7 @@ namespace
     }
 
     // Events are authored in the editor and live in the .vfAnim, so a reimport keeps those of the clip it replaces.
-    // Their times are fractions of the clip. Call before the file is opened for writing, which empties it.
+    // Their times are fractions of the clip.
     std::vector<animator::AnimationEvent> eventsToKeep(const std::filesystem::path& clipPath)
     {
         std::error_code ec;
@@ -66,12 +68,12 @@ namespace types
         const aiScene* scene = importer.ReadFile(file.path.data(),
                                                  aiProcess_Triangulate |
                                                  aiProcess_LimitBoneWeights);
+        throwIfImportCancelled();
 
-        if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode)
-        {
-            vfLogError("Failed to load file for animation extraction: {}", importer.GetErrorString());
-            return;
-        }
+        // AI_SCENE_FLAGS_INCOMPLETE is set for every file without meshes, a clip-only export included.
+        if (!scene || !scene->mRootNode)
+            throw std::runtime_error("could not read the animations of '" + file.path + "': " +
+                                     importer.GetErrorString());
 
         if (progressCallback) progressCallback(0.1f);
 
@@ -98,6 +100,7 @@ namespace types
         const uint32_t numAnimations = scene->mNumAnimations;
         for (uint32_t i = 0; i < numAnimations; ++i)
         {
+            throwIfImportCancelled();
             const aiAnimation* anim = scene->mAnimations[i];
 
             resource::AnimationData animData = extractAnimation(anim);
@@ -111,17 +114,15 @@ namespace types
             std::string outputName = std::string(fileName) + "_" + animName;
 
             const std::string writtenPath = saveToFile(location, outputName, animData);
-            if (!writtenPath.empty())
-            {
-                // Two takes that sanitize to the same name share one file (the later one
-                // wins); report it once.
-                if (outWrittenFiles && std::ranges::find(*outWrittenFiles, writtenPath) == outWrittenFiles->end())
-                    outWrittenFiles->push_back(writtenPath);
 
-                vfLogDebug("Exported animation: {} (duration: {:.2f}s, {} channels)",
-                          animData.name, animData.duration / animData.ticksPerSecond,
-                          animData.channels.size());
-            }
+            // Two takes that sanitize to the same name share one file (the later one
+            // wins); report it once.
+            if (outWrittenFiles && std::ranges::find(*outWrittenFiles, writtenPath) == outWrittenFiles->end())
+                outWrittenFiles->push_back(writtenPath);
+
+            vfLogDebug("Exported animation: {} (duration: {:.2f}s, {} channels)",
+                      animData.name, animData.duration / animData.ticksPerSecond,
+                      animData.channels.size());
 
             if (progressCallback)
             {
@@ -201,12 +202,8 @@ namespace types
                                            (std::string(baseName) + "." + FileExtension::animation);
 
         const std::vector<animator::AnimationEvent> events = eventsToKeep(outputPath);
-        std::ofstream outFile(outputPath, std::ios::binary);
-        if (!outFile)
-        {
-            vfLogError("Failed to open file for writing: {}", outputPath.string());
-            return {};
-        }
+        resource::AtomicFileWriter writer = openOutput(outputPath);
+        std::ofstream& outFile = writer.stream();
 
         resource::endian::writeLE<uint8_t>(outFile, static_cast<uint8_t>(animData.headerFileType));
         resource::endian::writeLE<uint32_t>(outFile, AssetFormatVersion::major);
@@ -220,13 +217,7 @@ namespace types
 
         AnimationEventWriter::writeEventBlock(outFile, events);
 
-        // close() flushes; a failed write or flush leaves the stream failed.
-        outFile.close();
-        if (!outFile)
-        {
-            vfLogError("Failed to write animation file: {}", outputPath.string());
-            return {};
-        }
+        finishOutput(std::move(writer));
 
         vfLogDebug("Animation saved: {} channels", animData.channels.size());
         return outputPath.string();

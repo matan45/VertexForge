@@ -19,8 +19,9 @@ namespace windows
     private:
         std::atomic<bool> showWindow{false};
         std::atomic<float> currentProgress{0.0f};
-        std::string currentFile;
+        std::string currentFile; // while importing; then what became of the import
         mutable std::mutex fileMutex;
+        bool cancelling = false; // the button was pressed and the imports have not ended yet
 
         events::SubscriptionToken startToken;
         events::SubscriptionToken progressToken;

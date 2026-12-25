@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "Mesh.hpp"
+#include "ImportFileScope.hpp"
 #include "Texture.hpp"
 #include "MeshTextureImport.hpp"
 #include "MeshLODGenerator.hpp"
@@ -30,6 +31,7 @@
 #include <iterator>
 #include <cctype>
 #include <cmath>
+#include <stdexcept>
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
 #include <assimp/material.h>
@@ -37,6 +39,11 @@
 
 namespace
 {
+    std::filesystem::path fracturedMeshPath(std::string_view location, std::string_view fileName)
+    {
+        return std::filesystem::path(location) / (std::string(fileName) + "_fractured." + FileExtension::mesh);
+    }
+
     glm::mat4 convertMatrix(const aiMatrix4x4& m)
     {
         return glm::transpose(glm::mat4(
@@ -651,6 +658,7 @@ namespace
     {
         writeSubmeshHeader(outFile, name, lod0.vertices.size(), lod0.indices.size() / 3);
         auto lodLevels = lodGen.generateLODLevels(lod0);
+        types::throwIfImportCancelled();
 
         for (uint32_t lod = 0; lod < resource::LOD_LEVEL_COUNT; ++lod)
             serializer.writeLODLevelCompressed(outFile, lodLevels[lod]);
@@ -658,12 +666,17 @@ namespace
         vfLogDebug("  Generating meshlets...");
         std::array<types::MeshletBuildResult, resource::LOD_LEVEL_COUNT> meshletResults;
         for (uint32_t lod = 0; lod < resource::LOD_LEVEL_COUNT; ++lod)
+        {
+            types::throwIfImportCancelled();
             meshletResults[lod] = lodGen.buildMeshletsForLOD(lodLevels[lod]);
+        }
         serializer.writeMeshletData(outFile, meshletResults);
 
+        types::throwIfImportCancelled();
         const resource::ConvexDecompositionData convexData =
-            generateConvexData ? lodGen.generateConvexDecomposition(lod0, config)
+            generateConvexData ? lodGen.generateConvexDecomposition(lod0, config, nullptr, types::importCancelFlag())
                                : resource::ConvexDecompositionData{};
+        types::throwIfImportCancelled(); // a cancelled V-HACD run returns no hulls
         serializer.writeConvexDecompositionData(outFile, convexData);
     }
 
@@ -690,8 +703,8 @@ namespace
         return id;
     }
 
-    // Call before the writer opens `meshPath`, which empties the file a reimport replaces. Everything is logged as
-    // an error: a Release editor prints no warnings, and authored data must not vanish without a word.
+    // Takes over what the editor stored in the file a reimport replaces. Everything is logged as an error: a Release
+    // editor prints no warnings, and authored data must not vanish without a word.
     void keepAuthoredData(const std::filesystem::path& meshPath, types::ExtractedSkeleton& skeleton)
     {
         resource::SkeletonData old;
@@ -732,16 +745,24 @@ namespace types
             ? static_cast<uint64_t>(rawMeshBytes) * 4u
             : 0u;
         MeshDecodeLock decodeLock;
+        throwIfImportCancelled(); // the wait for the slot can be long
         memory::ScopedCpuMemory decodeGuard(meshDecodeCategory(), decodeEstimate);
 
         Assimp::Importer importer;
         const aiScene* scene = importer.ReadFile(file.path.data(),
                                                  aiProcess_Triangulate | aiProcess_FlipUVs |
                                                  aiProcess_CalcTangentSpace);
+        throwIfImportCancelled();
 
-        if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode)
+        if (!scene || !scene->mRootNode)
+            throw std::runtime_error("could not read '" + file.path + "': " + importer.GetErrorString());
+
+        // Assimp's way to say that the file has no meshes; some of its loaders add a placeholder for the skeleton.
+        // Not an error: the file may be a clip-only export.
+        if (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE)
         {
-            vfLogError("Failed to load Mesh file: {}", importer.GetErrorString());
+            vfLogInfo("'{}' contains no meshes", file.path);
+            if (progressCallback) progressCallback(1.0f);
             return;
         }
 
@@ -768,9 +789,26 @@ namespace types
                 generateAndSaveFracturedMesh(location, fileName, scene, file.config, progressCallback,
                                              outWrittenFiles);
             }
+            catch (const ImportCancelled&)
+            {
+                throw;
+            }
+            catch (const AssetWriteError&)
+            {
+                throw;
+            }
             catch (const std::exception& e)
             {
-                vfLogError("Fracture generation crashed for {}: {}", fileName, e.what());
+                std::string problem = "'" + std::string(fileName) + "' was imported without a new fractured version: " +
+                    e.what();
+                const std::filesystem::path fractured = fracturedMeshPath(location, fileName);
+                std::error_code ec;
+                if (std::filesystem::exists(fractured, ec))
+                {
+                    problem += ". '" + fractured.string() +
+                        "' is the one of an earlier import and does not match the new mesh";
+                }
+                reportImportProblem(std::move(problem));
             }
         }
 
@@ -808,6 +846,7 @@ namespace types
 
         for (unsigned int i = 0; i < scene->mNumTextures; ++i)
         {
+            throwIfImportCancelled();
             const aiTexture* tex = scene->mTextures[i];
             if (!tex || !tex->pcData)
                 continue;
@@ -897,18 +936,15 @@ namespace types
 
         for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
         {
+            throwIfImportCancelled();
             const std::string stem = makeUniqueMeshFileStem(fileName, scene->mMeshes[i], i,
                                                             scene->mNumMeshes, usedStems);
             const std::filesystem::path newFileLocation =
                 std::filesystem::path(location) / (stem + "." + FileExtension::mesh);
 
             keepAuthoredData(newFileLocation, skeleton);
-            std::ofstream outFile(newFileLocation, std::ios::binary);
-            if (!outFile)
-            {
-                vfLogError("Failed to open file for writing: {}", newFileLocation.string());
-                continue;
-            }
+            resource::AtomicFileWriter writer = openOutput(newFileLocation);
+            std::ofstream& outFile = writer.stream();
 
             // One mesh per file => numMeshes == 1.
             writeFileHeader(outFile, 1);
@@ -918,7 +954,7 @@ namespace types
 
             serializer.writeSkeletonData(outFile, skeleton);
 
-            outFile.close();
+            finishOutput(std::move(writer));
 
             if (outWrittenFiles)
                 outWrittenFiles->push_back(newFileLocation.string());
@@ -956,9 +992,8 @@ namespace types
         }
         if (plan.size() > kMaxCombinedSections)
         {
-            vfLogError("Combined mesh '{}' has {} sections, exceeding the supported limit of {}",
-                       fileName, plan.size(), kMaxCombinedSections);
-            return;
+            throw std::runtime_error("combined mesh '" + std::string(fileName) + "' has " + std::to_string(plan.size()) +
+                                     " sections, more than the supported " + std::to_string(kMaxCombinedSections));
         }
 
         const std::filesystem::path outputPath =
@@ -966,12 +1001,8 @@ namespace types
 
         ExtractedSkeleton noBones;
         keepAuthoredData(outputPath, noBones);
-        std::ofstream outFile(outputPath, std::ios::binary);
-        if (!outFile)
-        {
-            vfLogError("Failed to open file for writing: {}", outputPath.string());
-            return;
-        }
+        resource::AtomicFileWriter writer = openOutput(outputPath);
+        std::ofstream& outFile = writer.stream();
 
         writeFileHeader(outFile, static_cast<uint32_t>(plan.size()));
 
@@ -991,6 +1022,7 @@ namespace types
             LODMeshData group;
             for (size_t inst : plan[s].instanceIndices)
             {
+                throwIfImportCancelled();
                 const auto& instance = instances[inst];
                 LODMeshData part = convertAssimpMesh(instance.mesh, noBones);
                 applyStaticTransform(part, instance.transform);
@@ -1012,12 +1044,7 @@ namespace types
         }
 
         serializer.writeSkeletonData(outFile, noBones);
-        outFile.close();
-        if (!outFile)
-        {
-            vfLogError("Failed while writing combined mesh: {}", outputPath.string());
-            return;
-        }
+        finishOutput(std::move(writer));
 
         if (outWrittenFiles)
             outWrittenFiles->push_back(outputPath.string());
@@ -1043,10 +1070,7 @@ namespace types
         LODMeshData lod0 = convertAssimpMesh(scene->mMeshes[0], skeleton);
 
         if (lod0.vertices.size() < 4 || lod0.indices.size() < 12)
-        {
-            vfLogWarning("No fracture data for {}: its first mesh has fewer than 4 triangles", fileName);
-            return;
-        }
+            throw std::runtime_error("its first mesh has fewer than 4 triangles");
 
         resource::MeshData inputMesh;
         inputMesh.name = std::string(fileName);
@@ -1065,34 +1089,25 @@ namespace types
                 {
                     progressCallback(0.85f + progress * 0.1f);
                 }
-            });
+            },
+            importCancelFlag());
+        throwIfImportCancelled();
 
         if (!fractureResult.success)
-        {
-            vfLogWarning("Fracture generation failed for {}: {}", fileName, fractureResult.errorMessage);
-            return;
-        }
+            throw std::runtime_error("the fracture failed (" + fractureResult.errorMessage + ")");
 
         // VK-1868: the header, the convex hulls and the .vfmeta all count these fragments, so none may be
-        // skipped below. Checked before the file is opened, which would empty an existing one.
+        // skipped below.
         if (!std::ranges::all_of(fractureResult.fragmentMeshes.meshes, destruction::VoronoiFracture::hasUsableGeometry))
-        {
-            vfLogError("Fractured mesh of {} not written: a fragment has no geometry", fileName);
-            return;
-        }
+            throw std::runtime_error("a fragment has no geometry");
 
         // Write single _fractured.vfMesh with all fragments as submeshes
-        std::filesystem::path fracturedPath = std::filesystem::path(location) /
-            (std::string(fileName) + "_fractured." + FileExtension::mesh);
+        const std::filesystem::path fracturedPath = fracturedMeshPath(location, fileName);
 
         ExtractedSkeleton noBones;
         keepAuthoredData(fracturedPath, noBones);
-        std::ofstream outFile(fracturedPath, std::ios::binary);
-        if (!outFile.is_open())
-        {
-            vfLogError("Failed to open fractured mesh file: {}", fracturedPath.string());
-            return;
-        }
+        resource::AtomicFileWriter writer = openOutput(fracturedPath);
+        std::ofstream& outFile = writer.stream();
 
         MeshSerializer serializer;
         MeshLODGenerator lodGen;
@@ -1101,6 +1116,7 @@ namespace types
 
         for (uint32_t i = 0; i < numFragments; ++i)
         {
+            throwIfImportCancelled();
             const auto& fragMesh = fractureResult.fragmentMeshes.meshes[i];
             std::string fragName = fragMesh.name.empty() ? "fragment_" + std::to_string(i) : fragMesh.name;
             uint32_t nameLen = static_cast<uint32_t>(fragName.size());
@@ -1128,21 +1144,29 @@ namespace types
         }
 
         serializer.writeSkeletonData(outFile, noBones);
-        outFile.close();
+        finishOutput(std::move(writer));
 
+        // The fragments the sidecar describes must be the ones in the file, so it waits for the new mesh.
+        //
         // VK-1847: keep the GUID on a reimport, or every reference to this asset breaks. A sidecar
         // without a valid GUID (all of them, before VK-1847) does not load, and the next AssetRef to
         // the file replaced it with a fresh one that had lost fractureData.
-        const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(fracturedPath);
-        asset::AssetMetadata meta;
-        if (auto existing = asset::AssetMetadataSerializer::load(metaPath))
-            meta = std::move(*existing);
-        else
-            meta.guid = asset::AssetGUID::generate();
-        meta.type = resource::AssetType::Mesh;
-        meta.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
-        meta.fractureData = fractureResult.metadata;
-        asset::AssetMetadataSerializer::save(meta, metaPath);
+        afterOutputCommitted(fracturedPath, [fracturedPath, fractureData = std::move(fractureResult.metadata)]
+        {
+            const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(fracturedPath);
+            asset::AssetMetadata meta;
+            if (auto existing = asset::AssetMetadataSerializer::load(metaPath))
+                meta = std::move(*existing);
+            else if (asset::AssetMetadataSerializer::mayCreate(metaPath))
+                meta.guid = asset::AssetGUID::generate();
+            else
+                throw std::runtime_error("cannot read '" + metaPath.string() + "'");
+            meta.type = resource::AssetType::Mesh;
+            meta.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
+            meta.fractureData = fractureData;
+            if (!asset::AssetMetadataSerializer::save(meta, metaPath))
+                throw std::runtime_error("cannot write '" + metaPath.string() + "'");
+        });
 
         // The controller then stamps the source and the options into the sidecar, and registers it.
         if (outWrittenFiles)

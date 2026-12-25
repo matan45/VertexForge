@@ -354,7 +354,9 @@ namespace windows
                     filename == "prn" || filename == "aux" || filename == "." || filename == "..")
                     continue;
 
-                if (entry.path().extension() == ".vfmeta" || filename == "assetdb.json")
+                // ".tmp": an asset that is being written (resource::AtomicFileWriter).
+                if (entry.path().extension() == ".vfmeta" || entry.path().extension() == ".tmp" ||
+                    filename == "assetdb.json")
                     continue;
 
                 // VK-1682: the editor's own state (the project lock), never project content.

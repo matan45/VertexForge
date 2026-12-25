@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "Audio.hpp"
+#include "ImportFileScope.hpp"
 #include "VorbisEncoder.hpp"
 #include "resource/AudioDownmix.hpp"
 #include "resource/EndianUtils.hpp"
@@ -11,6 +12,7 @@
 #include "cpumem/ScopedCpuMemory.hpp"
 
 #include <semaphore>
+#include <stdexcept>
 #include <vector>
 #include <fstream>
 #include <filesystem>
@@ -63,6 +65,7 @@ namespace types
             ? static_cast<uint64_t>(rawAudioBytes) * 12u
             : 0u;
         AudioDecodeLock decodeLock;
+        throwIfImportCancelled(); // the wait for the slot can be long
         memory::ScopedCpuMemory decodeGuard(audioDecodeCategory(), decodeEstimate);
 
         DecodedAudio decoded;
@@ -75,12 +78,12 @@ namespace types
             decoded = decodeMp3(file.path);
         else
         {
-            vfLogError("Unsupported audio file type: {}", fileType);
-            return;
+            throw std::runtime_error("unsupported audio file type: " + std::string(fileType));
         }
 
         if (decoded.data.empty())
-            return;
+            throw std::runtime_error("could not read the audio of '" + file.path + "'");
+        throwIfImportCancelled();
 
         // Force-mono downmix (opt-in). Done here, before both the Lossless-PCM and
         // Vorbis-encode branches, so every load type ends up mono. OpenAL only
@@ -112,12 +115,14 @@ namespace types
         else
         {
             // Encode to Vorbis
+            throwIfImportCancelled();
             float vorbisQuality = VorbisEncoder::qualityToFloat(static_cast<int>(audioConfig.quality));
             auto compressed = VorbisEncoder::encode(decoded.data.data(),
                                                      decoded.data.size(),
                                                      decoded.channels,
                                                      decoded.sampleRate,
                                                      vorbisQuality);
+            throwIfImportCancelled();
             if (compressed.empty())
             {
                 vfLogWarning("Vorbis encoding failed, falling back to PCM");
@@ -249,12 +254,8 @@ namespace types
     {
         std::filesystem::path newFileLocation = std::filesystem::path(location) / (std::string(fileName) + "." +
             FileExtension::audio);
-        std::ofstream outFile(newFileLocation, std::ios::binary);
-        if (!outFile)
-        {
-            vfLogError("Failed to open file for writing: {}", newFileLocation.string());
-            return;
-        }
+        resource::AtomicFileWriter writer = openOutput(newFileLocation);
+        std::ofstream& outFile = writer.stream();
 
         const bool isVorbis = (audioData.compressionFormat == resource::AudioCompressionFormat::Vorbis);
 
@@ -286,6 +287,6 @@ namespace types
             resource::endian::writeVectorLE<short>(outFile, audioData.data);
         }
 
-        outFile.close();
+        finishOutput(std::move(writer));
     }
 }

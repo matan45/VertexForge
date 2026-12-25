@@ -6,6 +6,7 @@
 #include <events/project/ResourceEvents.hpp>
 #include <fileops/ImportJobRunner.hpp>
 #include <impl/lifecycle/AssetLifecycleServiceImpl.hpp>
+#include <print/Log.hpp>
 #include <resource/AssetTypes.hpp>
 #include <windows/contentbrowser/FileChangeInbox.hpp>
 #include "test_repo_scan_helpers.hpp"
@@ -45,6 +46,7 @@ namespace
     using events::resource::ImportProgressNotification;
     using events::resource::ImportStartedNotification;
     using importConfig::ImportFiles;
+    using threading::CancellationToken;
     using windows::ImportJobRunner;
 
     // Bounded, so a broken runner fails the test instead of hanging it.
@@ -183,7 +185,7 @@ TEST_SUITE("ImportJobRunner")
         std::string receivedDestination;
 
         ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view destination,
-                                   ImportProgressCallback progressCallback)
+                                   ImportProgressCallback progressCallback, CancellationToken::Ptr)
         {
             importThread = std::this_thread::get_id();
             receivedDestination = std::string(destination);
@@ -250,7 +252,7 @@ TEST_SUITE("ImportJobRunner")
         std::string receivedDestination;
 
         ImportJobRunner runner([&](const std::vector<ImportFiles>&, std::string_view destination,
-                                   ImportProgressCallback)
+                                   ImportProgressCallback, CancellationToken::Ptr)
         {
             waitUntil([&] { return browsed.load(); });
             receivedDestination = std::string(destination);
@@ -271,7 +273,7 @@ TEST_SUITE("ImportJobRunner")
     {
         ImportListener listener;
         ImportJobRunner runner([](const std::vector<ImportFiles>& files, std::string_view,
-                                  ImportProgressCallback) -> ImportResult
+                                  ImportProgressCallback, CancellationToken::Ptr) -> ImportResult
         {
             if (files.size() == 2)
                 throw std::runtime_error("disk full");
@@ -302,7 +304,8 @@ TEST_SUITE("ImportJobRunner")
     {
         ImportListener listener;
         std::atomic<bool> releaseSlow{false};
-        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback)
+        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback,
+                                   CancellationToken::Ptr)
         {
             if (files[0].path == "slow.fbx")
                 waitUntil([&] { return releaseSlow.load(); });
@@ -332,7 +335,8 @@ TEST_SUITE("ImportJobRunner")
     TEST_CASE("VK-1892: a subscriber may start the next import")
     {
         ImportListener listener;
-        ImportJobRunner runner([](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback)
+        ImportJobRunner runner([](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback,
+                                  CancellationToken::Ptr)
         {
             ImportResult result;
             result.fileResults.push_back(written(files[0].path, files[0].path, resource::AssetType::Texture));
@@ -361,12 +365,14 @@ TEST_SUITE("ImportJobRunner")
         std::atomic<bool> running{false};
         std::atomic<bool> sawCancel{false};
         std::atomic<bool> finished{false};
-        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback)
+        const auto agentImport = Import::createCancelToken(); // one of the MCP server's
+        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback,
+                                   CancellationToken::Ptr cancelToken)
         {
             if (files[0].path == "long.fbx")
             {
                 running = true;
-                sawCancel = waitUntil([] { return Import::isCancellationRequested(); });
+                sawCancel = waitUntil([&] { return cancelToken->isCancelled(); });
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
             finished = true;
@@ -384,7 +390,7 @@ TEST_SUITE("ImportJobRunner")
         CHECK(sawCancel);
         CHECK(finished); // it waited for the import
         CHECK_FALSE(runner.isBusy());
-        CHECK_FALSE(Import::isCancellationRequested()); // the flag is process-wide: not left set
+        CHECK_FALSE(agentImport->isCancelled()); // only its own imports
 
         CHECK_FALSE(runner.start(filesNamed({"late.png"}), "C:/game"));
         runner.publishCompleted();
@@ -392,10 +398,173 @@ TEST_SUITE("ImportJobRunner")
         CHECK(listener.started.size() == 2);
     }
 
+    // start() used to clear the one cancel flag of the process, and with it the cancel of a running import.
+    TEST_CASE("VK-1901: starting an import does not bring back the cancelled one before it")
+    {
+        ImportListener listener;
+        std::atomic<bool> firstRuns{false};
+        std::atomic<bool> secondRan{false};
+        std::atomic<bool> firstCancelled{false};
+        std::atomic<bool> secondCancelled{true};
+        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback,
+                                   CancellationToken::Ptr cancelToken)
+        {
+            if (files[0].path == "first.fbx")
+            {
+                firstRuns = true;
+                waitUntil([&] { return secondRan.load(); });
+                firstCancelled = cancelToken->isCancelled();
+            }
+            else
+            {
+                secondCancelled = cancelToken->isCancelled();
+                secondRan = true;
+            }
+            return ImportResult{};
+        });
+
+        REQUIRE(runner.start(filesNamed({"first.fbx"}), "C:/game"));
+        REQUIRE(waitUntil([&] { return firstRuns.load(); }));
+        Import::requestCancel();
+        REQUIRE(runner.start(filesNamed({"second.fbx"}), "C:/game"));
+        REQUIRE(listener.pumpUntil(runner, 2));
+        CHECK(firstCancelled);
+        CHECK_FALSE(secondCancelled);
+    }
+
+    // The progress window sends the user to the Console, and what Import.dll logs never gets there.
+    TEST_CASE("VK-1903: the Console says why each file failed")
+    {
+        ImportListener listener;
+        ImportJobRunner runner([](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback,
+                                  CancellationToken::Ptr) -> ImportResult
+        {
+            if (files.size() == 1)
+                throw std::runtime_error("reason three");
+            ImportResult result;
+            for (const char* reason : {"reason one", "reason two"})
+            {
+                ImportFileResult failed;
+                failed.sourcePath = files[0].path;
+                failed.errorMessage = reason;
+                result.fileResults.push_back(failed);
+            }
+            result.fileResults.push_back(written(files[0].path, "C:/game/tank.vfMesh", resource::AssetType::Mesh));
+            ImportFileResult cancelled;
+            cancelled.sourcePath = files[1].path;
+            cancelled.errorMessage = std::string(controllers::kImportCancelled);
+            cancelled.cancelled = true;
+            result.fileResults.push_back(cancelled);
+            return result;
+        });
+
+        const uint64_t first = util::logSequenceCounter.load();
+        REQUIRE(runner.start(filesNamed({"tank.fbx", "late.fbx"}), "C:/game"));
+        REQUIRE(listener.pumpUntil(runner, 1));
+        REQUIRE(runner.start(filesNamed({"crash.fbx"}), "C:/game"));
+        REQUIRE(listener.pumpUntil(runner, 2));
+
+        std::vector<std::string> errors;
+        {
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            for (const util::LogEntry& entry : util::imguiConsoleBuffer)
+            {
+                if (entry.sequenceNumber >= first && entry.level == util::LogLevel::Error)
+                    errors.push_back(entry.message);
+            }
+        }
+        REQUIRE(errors.size() == 3);
+        CHECK(contains(errors[0], "tank.fbx failed: reason one"));
+        CHECK(contains(errors[1], "tank.fbx failed: reason two"));
+        CHECK(contains(errors[2], "crash.fbx failed: reason three"));
+
+        CHECK(contains(repoCode("VFEngine/mcp/tools/AssetTools.cpp"),
+                       "vfLogError(\"Importof{}failed:{}\",fileResult.sourcePath,fileResult.errorMessage);"));
+    }
+
+    // An import swaps its outputs only after prepareCommit() accepted all of them, so a full disk must show up there.
+    TEST_CASE("VK-1903: a writer flushes before the first swap")
+    {
+        const std::string writer = repoCode("VFEngine/utilities/resource/AtomicFileWriter.cpp");
+        const size_t prepare = writer.find("boolAtomicFileWriter::prepareCommit()");
+        const size_t commit = writer.find("boolAtomicFileWriter::commit()");
+        const size_t flush = writer.find("FlushFileBuffers(file)");
+        REQUIRE(prepare != std::string::npos);
+        REQUIRE(commit != std::string::npos);
+        CHECK(prepare < flush);
+        CHECK(flush < commit);
+        CHECK(writer.find("FlushFileBuffers", commit) == std::string::npos);
+    }
+
+    TEST_CASE("VK-1901: the editor and the MCP server cancel by token, and VK-1903: no importer truncates an asset")
+    {
+        for (const char* file : {"VFEngine/import/controllers/Import.hpp", "VFEngine/import/controllers/Import.cpp",
+                                 "VFEngine/editor/fileops/ImportJobRunner.hpp", "VFEngine/mcp/tools/AssetTools.cpp",
+                                 "VFEngine/editor/mcp/EditorMcpHost.cpp"})
+        {
+            CAPTURE(file);
+            CHECK_FALSE(contains(repoCode(file), "resetCancellation"));
+        }
+
+        const std::string window = repoCode("VFEngine/editor/windows/import/ImportProgressWindow.cpp");
+        CHECK(contains(window, "controllers::Import::requestCancel();"));
+        CHECK(contains(window, "ImportJobRunner::instance().isBusy()||controllers::Import::isImporting()"));
+
+        // An import that starts while a cancelled one still runs can be cancelled too.
+        const size_t startHandler = window.find("startToken=dispatcher.subscribe");
+        const size_t progressHandler = window.find("progressToken=dispatcher.subscribe");
+        REQUIRE(startHandler != std::string::npos);
+        REQUIRE(progressHandler != std::string::npos);
+        const size_t cleared = window.find("cancelling=false;", startHandler);
+        CHECK(cleared < progressHandler);
+
+        // Before the first wait for the main thread, so that an editor that shuts down finds the token.
+        const std::string tools = repoCode("VFEngine/mcp/tools/AssetTools.cpp");
+        const size_t import = tools.find("tool.name=\"assets_import\";");
+        REQUIRE(import != std::string::npos);
+        const size_t token = tools.find("controllers::Import::createCancelToken();", import);
+        REQUIRE(token != std::string::npos);
+        CHECK(token < tools.find("context.runOnMain(", import));
+        CHECK(contains(tools, "{\"cancelledCount\",result.cancelledCount}"));
+
+        for (const char* file : {"VFEngine/import/types/Mesh.cpp", "VFEngine/import/types/Animation.cpp",
+                                 "VFEngine/import/types/Texture.cpp", "VFEngine/import/types/Audio.cpp",
+                                 "VFEngine/import/types/FontSerializer.cpp",
+                                 "VFEngine/import/types/BRDFLUTExporter.cpp",
+                                 "VFEngine/import/types/MeshSocketWriter.cpp",
+                                 "VFEngine/import/types/MeshIKChainWriter.cpp",
+                                 "VFEngine/import/types/AnimationEventWriter.cpp",
+                                 "VFEngine/utilities/asset/AssetMetadataSerializer.cpp",
+                                 "VFEngine/utilities/procedural/writer/VFImageWriter.cpp",
+                                 "VFEngine/utilities/imageprocessing/writer/ImageWriter.cpp"})
+        {
+            CAPTURE(file);
+            const std::string code = repoCode(file);
+            CHECK_FALSE(contains(code, "std::ofstreamoutFile("));
+            CHECK_FALSE(contains(code, "std::ofstreamfile("));
+        }
+    }
+
+    // The image writers live in DLLs whose log reaches no console.
+    TEST_CASE("VK-1903: a tool window shows and logs why its export failed")
+    {
+        for (const char* file : {"VFEngine/editor/windows/procedural/HeightmapGeneratorWindow.cpp",
+                                 "VFEngine/editor/windows/imageprocessing/BackgroundRemovalWindow.cpp"})
+        {
+            CAPTURE(file);
+            const std::string code = repoCode(file);
+            CHECK(contains(code, "path,&error))"));
+            CHECK(contains(code, "exportStatusMessage=\"Exportfailed:\"+error;vfLogError("));
+        }
+        CHECK(contains(repoCode("VFEngine/editor/handlers/HeightmapGenerationHandler.cpp"),
+                       "tempPath.string(),&error))returnerror;"));
+    }
+
     TEST_CASE("VK-1892: nothing to import starts nothing")
     {
         ImportListener listener;
-        ImportJobRunner runner([](const std::vector<ImportFiles>&, std::string_view, ImportProgressCallback)
+        ImportJobRunner runner([](const std::vector<ImportFiles>&, std::string_view, ImportProgressCallback,
+                                  CancellationToken::Ptr)
         {
             return ImportResult{};
         });
@@ -424,7 +593,7 @@ TEST_SUITE("ImportJobRunner")
         listener.onCompleted = [&] { endedWhenAnnounced.push_back(endedThreads.load()); };
 
         ImportJobRunner runner([&endedThreads](const std::vector<ImportFiles>&, std::string_view,
-                                               ImportProgressCallback)
+                                               ImportProgressCallback, CancellationToken::Ptr)
         {
             thread_local ThreadEnd threadEnd;
             threadEnd.counter = &endedThreads;
@@ -457,7 +626,8 @@ TEST_SUITE("ImportJobRunner")
 
         ImportListener listener;
         std::atomic<bool> returning{false};
-        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback)
+        ImportJobRunner runner([&](const std::vector<ImportFiles>& files, std::string_view, ImportProgressCallback,
+                                   CancellationToken::Ptr)
         {
             ImportResult result;
             result.fileResults.push_back(written(files[0].path, mesh, resource::AssetType::Mesh));

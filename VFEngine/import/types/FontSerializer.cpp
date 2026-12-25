@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "FontSerializer.hpp"
+#include "ImportFileScope.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/VfFontHeader.hpp"
 #include "config/Config.hpp"
@@ -274,37 +275,6 @@ namespace types
             writeLE<uint32_t>(outFile, dataSize);
             outFile.write(reinterpret_cast<const char*>(fontData.atlas.pixels.data()), dataSize);
         }
-
-        bool finalizeTempFile(const std::filesystem::path& tempPath,
-                              const std::filesystem::path& filePath)
-        {
-            std::error_code ec;
-            if (std::filesystem::exists(filePath, ec))
-            {
-                std::filesystem::remove(filePath, ec);
-                if (ec)
-                {
-                    vfLogError("Failed to remove existing font file {}: {}", filePath.string(), ec.message());
-                    std::filesystem::remove(tempPath);
-                    return false;
-                }
-            }
-            else if (ec)
-            {
-                vfLogError("Failed to inspect existing font file {}: {}", filePath.string(), ec.message());
-                std::filesystem::remove(tempPath);
-                return false;
-            }
-
-            std::filesystem::rename(tempPath, filePath, ec);
-            if (ec)
-            {
-                vfLogError("Failed to rename temp file to {}: {}", filePath.string(), ec.message());
-                std::filesystem::remove(tempPath);
-                return false;
-            }
-            return true;
-        }
     } // anonymous namespace
 
     bool FontSerializer::saveToFile(std::string_view location, std::string_view fileName,
@@ -315,50 +285,16 @@ namespace types
 
         std::filesystem::path filePath = std::filesystem::path(location) /
             (std::string(fileName) + "." + FileExtension::font);
-        std::filesystem::path tempPath = filePath;
-        tempPath += ".tmp";
 
-        try
-        {
-            std::ofstream outFile(tempPath, std::ios::binary);
-            if (!outFile)
-            {
-                vfLogError("Failed to open temp file for writing: {}", tempPath.string());
-                return false;
-            }
-            outFile.exceptions(std::ios::badbit | std::ios::failbit);
+        resource::AtomicFileWriter writer = openOutput(filePath);
+        std::ofstream& outFile = writer.stream();
+        writeHeader(outFile, fontData);
+        writeMetadata(outFile, fontData);
+        writeGlyphData(outFile, fontData);
+        writeKerningData(outFile, fontData);
+        writeAtlasData(outFile, fontData);
 
-            writeHeader(outFile, fontData);
-            writeMetadata(outFile, fontData);
-            writeGlyphData(outFile, fontData);
-            writeKerningData(outFile, fontData);
-            writeAtlasData(outFile, fontData);
-
-            outFile.flush();
-            outFile.close();
-
-            if (!outFile)
-            {
-                vfLogError("Failed to flush/close font file: {}", tempPath.string());
-                std::filesystem::remove(tempPath);
-                return false;
-            }
-
-            return finalizeTempFile(tempPath, filePath);
-        }
-        catch (const std::ios_base::failure& e)
-        {
-            vfLogError("I/O error while writing font file {}: {}", tempPath.string(), e.what());
-            std::error_code ec;
-            std::filesystem::remove(tempPath, ec);
-            return false;
-        }
-        catch (const std::exception& e)
-        {
-            vfLogError("Exception while writing font file {}: {}", tempPath.string(), e.what());
-            std::error_code ec;
-            std::filesystem::remove(tempPath, ec);
-            return false;
-        }
+        finishOutput(std::move(writer));
+        return true;
     }
 }

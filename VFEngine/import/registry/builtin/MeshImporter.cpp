@@ -409,6 +409,9 @@ namespace import::builtin
 
         for (auto& path : writtenClips)
             context.outputFiles.push_back({std::move(path), resource::AssetType::Animation});
+
+        if (context.outputFiles.empty())
+            throw std::runtime_error("'" + context.file.path + "' contains no meshes or animations");
     }
 
     std::vector<ImportOptionDesc> MeshImporter::options() const

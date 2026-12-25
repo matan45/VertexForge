@@ -24,7 +24,7 @@ namespace windows
     public:
         using ImportFn = std::function<controllers::ImportResult(
             const std::vector<importConfig::ImportFiles>& files, std::string_view destination,
-            controllers::ImportProgressCallback progressCallback)>;
+            controllers::ImportProgressCallback progressCallback, threading::CancellationToken::Ptr cancelToken)>;
 
         explicit ImportJobRunner(ImportFn importFunction = &controllers::Import::importFilesInto)
             : importFn(std::move(importFunction))
@@ -53,17 +53,19 @@ namespace windows
                 started.files.push_back(file.path);
             events::EventDispatcher::instance().publish(started);
 
-            controllers::Import::resetCancellation();
+            // Made here, not on the thread: a cancel that comes before the thread runs must stop it too.
+            const auto cancelToken = controllers::Import::createCancelToken();
 
             std::packaged_task<events::resource::ImportCompletedNotification()> task(
-                [importFn = importFn, files = std::move(files), destination = std::move(destination)]()
+                [importFn = importFn, files = std::move(files), destination = std::move(destination), cancelToken]()
                 {
-                    return run(importFn, files, destination);
+                    return run(importFn, files, destination, cancelToken);
                 });
 
             // Not std::async: the JobSystem gives the importing thread one of its few external slots until that
             // thread ends, and a pooled thread outlives the import (and the JobSystem).
             Job job;
+            job.cancelToken = cancelToken;
             job.result = task.get_future();
             job.thread = std::thread(std::move(task));
             jobs.push_back(std::move(job));
@@ -94,7 +96,7 @@ namespace windows
         // True until the last import was announced.
         bool isBusy() const { return !jobs.empty(); }
 
-        // Asks the running imports to stop, waits for them and announces nothing: the windows and services that
+        // Cancels this runner's imports, waits for them and announces nothing: the windows and services that
         // listen are about to go. The importer already wrote the .vfmeta files, so the next project load finds
         // the new assets.
         void shutdown()
@@ -103,16 +105,17 @@ namespace windows
             if (jobs.empty())
                 return;
 
-            controllers::Import::requestCancel();
+            for (Job& job : jobs)
+                job.cancelToken->cancel();
             for (Job& job : jobs)
                 job.thread.join();
             jobs.clear();
-            controllers::Import::resetCancellation();
         }
 
     private:
         struct Job
         {
+            threading::CancellationToken::Ptr cancelToken;
             std::thread thread;
             std::future<events::resource::ImportCompletedNotification> result;
         };
@@ -120,9 +123,10 @@ namespace windows
         // On the import thread. Never throws an import's error: every import that started must complete.
         static events::resource::ImportCompletedNotification run(const ImportFn& importFn,
                                                                  const std::vector<importConfig::ImportFiles>& files,
-                                                                 const std::string& destination)
+                                                                 const std::string& destination,
+                                                                 const threading::CancellationToken::Ptr& cancelToken)
         {
-            // The importer also calls this from its JobSystem workers.
+            // The importer also calls this from the threads that import the files.
             const auto progressCallback = [](std::string_view currentFile, uint32_t /*fileIndex*/,
                                              uint32_t /*totalFiles*/, float fileProgress)
             {
@@ -135,7 +139,7 @@ namespace windows
             controllers::ImportResult result;
             try
             {
-                result = importFn(files, destination, progressCallback);
+                result = importFn(files, destination, progressCallback, cancelToken);
             }
             catch (const std::exception& e)
             {
@@ -146,14 +150,19 @@ namespace windows
                 result = failedResult(files, "Unknown error");
             }
 
-            vfLogInfo("Imported {} into {} ({} succeeded, {} failed)",
+            vfLogInfo("Imported {} into {} ({} succeeded, {} failed, {} cancelled)",
                       files.size() == 1 ? files.front().path : std::to_string(files.size()) + " files",
-                      destination, result.successCount, result.failureCount);
+                      destination, result.successCount, result.failureCount, result.cancelledCount);
 
             events::resource::ImportCompletedNotification completed;
             completed.results.reserve(result.fileResults.size());
             for (const auto& fileResult : result.fileResults)
             {
+                // Here, not in the importer: what Import.dll logs never reaches the Console, and the progress
+                // window sends the user there.
+                if (!fileResult.success && !fileResult.cancelled)
+                    vfLogError("Import of {} failed: {}", fileResult.sourcePath, fileResult.errorMessage);
+
                 services::ImportResult res;
                 res.sourcePath = fileResult.sourcePath;
                 res.outputPath = fileResult.outputPath;
@@ -168,8 +177,6 @@ namespace windows
         static controllers::ImportResult failedResult(const std::vector<importConfig::ImportFiles>& files,
                                                       const std::string& error)
         {
-            vfLogError("Import failed: {}", error);
-
             controllers::ImportResult result;
             result.failureCount = files.size();
             for (const auto& file : files)

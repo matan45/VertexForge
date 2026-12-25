@@ -1,6 +1,7 @@
 #include "Texture.hpp"
 #include "BlockTextureAssembly.hpp"
 #include "ImportDecodeGuard.hpp"
+#include "ImportFileScope.hpp"
 #include "print/Log.hpp"
 #include "cpumem/ScopedCpuMemory.hpp"
 
@@ -554,6 +555,7 @@ namespace types
         // Bound concurrent heavy decodes and account the scratch memory (shared cap
         // with the stb/HDR paths). ~6x the file size covers transcode + mip pyramid.
         ImportDecodeLock decodeLock;
+        throwIfImportCancelled(); // the wait for the slot can be long
         memory::ScopedCpuMemory decodeGuard(texDecodeCategory(), static_cast<uint64_t>(bytes.size()) * 6u);
 
         DecodedTexture decoded;
@@ -568,6 +570,7 @@ namespace types
         }
 
         if (progressCallback) progressCallback(0.6f);
+        throwIfImportCancelled();
         const TextureImportResult res = writeDecodedTexture(std::move(decoded), fileName, location, file.config);
         if (progressCallback) progressCallback(1.0f);
         return res;

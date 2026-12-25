@@ -1,5 +1,6 @@
 #include "FileProcessingStage.hpp"
 #include "../../registry/ImporterRegistry.hpp"
+#include "../../types/ImportFileScope.hpp"
 #include <stdexcept>
 
 namespace pipeline::stages
@@ -17,6 +18,10 @@ namespace pipeline::stages
         try
         {
             importer->process(context);
+        }
+        catch (const types::ImportCancelled&)
+        {
+            throw; // not a failure of the importer
         }
         catch (const std::exception& e)
         {

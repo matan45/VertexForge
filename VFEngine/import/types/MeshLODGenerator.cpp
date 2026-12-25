@@ -331,6 +331,10 @@ namespace types
             ));
         }
 
+        // The jobs read lod0, so none may still run when get() below throws.
+        for (const auto& future : futures)
+            future.wait();
+
         for (uint32_t level = 1; level < resource::LOD_LEVEL_COUNT; ++level)
         {
             lodLevels[level] = futures[level - 1].get();
@@ -438,7 +442,14 @@ namespace types
             points.push_back(static_cast<double>(v.position.z));
         }
 
+        VHACD::IVHACD* vhacd = VHACD::CreateVHACD();
+
+        // V-HACD calls this from inside Compute(): only raise its own flag here, never throw.
         VHACDCallback callback([&](float progress, std::string_view stage, std::string_view /*operation*/) {
+            if (cancelFlag && cancelFlag->load())
+            {
+                vhacd->Cancel();
+            }
             if (progressCallback)
             {
                 progressCallback(progress, stage);
@@ -446,8 +457,6 @@ namespace types
         });
 
         auto params = buildVHACDParams(effectiveConfig, &callback);
-
-        VHACD::IVHACD* vhacd = VHACD::CreateVHACD();
 
         bool success = vhacd->Compute(
             points.data(),

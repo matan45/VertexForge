@@ -24,6 +24,7 @@ namespace types
     class VF_IMPORT_API Texture
     {
     public:
+        // Both throw when the image cannot be decoded or its asset cannot be written.
         void loadTextureFile(const importConfig::ImportFiles& file, std::string_view fileName,
                              std::string_view location, TextureProgressCallback progressCallback = nullptr);
         void loadHDRFile(const importConfig::ImportFiles& file, std::string_view fileName,
@@ -33,7 +34,8 @@ namespace types
         // standard mip + compression pipeline (honoring the import config's
         // compression mode/quality). isCompressed (Assimp aiTexture::mHeight == 0):
         // `data` is a `byteLength`-byte encoded file (png/jpg/...). Otherwise
-        // `data` is width*height BGRA8 texels. Returns true if a .vfImage was written.
+        // `data` is width*height BGRA8 texels. Returns false when the blob cannot be decoded;
+        // throws when the .vfImage cannot be written.
         bool saveEmbeddedTexture(std::string_view fileName, std::string_view location,
                                  const unsigned char* data, size_t byteLength,
                                  bool isCompressed, uint32_t width, uint32_t height,

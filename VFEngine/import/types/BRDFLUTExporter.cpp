@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "BRDFLUTExporter.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/Types.hpp"
 #include "config/Config.hpp"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <vector>
 #include <future>
+#include <stdexcept>
 
 namespace
 {
@@ -156,13 +158,8 @@ namespace types
 
         // Write vfImage binary format
         std::filesystem::create_directories(std::filesystem::path(outputPath).parent_path());
-        std::ofstream outFile(outputPath, std::ios::binary);
-
-        if (!outFile)
-        {
-            vfLogError("Failed to open file for writing BRDF LUT: {}", outputPath);
-            return;
-        }
+        resource::AtomicFileWriter writer(outputPath);
+        std::ofstream& outFile = writer.stream();
 
         // Header
         resource::endian::writeLE<uint8_t>(outFile, static_cast<uint8_t>(resource::FileType::TEXTURE));
@@ -184,7 +181,9 @@ namespace types
 
         outFile.write(reinterpret_cast<const char*>(pixelData.data()), pixelData.size());
 
-        outFile.close();
+        // At once: the LUT belongs to the engine, not to the file being imported.
+        if (!writer.commit())
+            throw std::runtime_error(writer.error());
         vfLogInfo("BRDF LUT saved to: {}", outputPath);
 
         // Create .vfmeta sidecar so the content browser can identify this asset
@@ -208,8 +207,8 @@ namespace types
             std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
             metadata.importTimestamp = buf;
 
-            asset::AssetMetadataSerializer::save(metadata, metaPath);
-            vfLogInfo("BRDF LUT metadata saved to: {}", metaPath.string());
+            if (asset::AssetMetadataSerializer::save(metadata, metaPath)) // logs why not
+                vfLogInfo("BRDF LUT metadata saved to: {}", metaPath.string());
         }
     }
 }

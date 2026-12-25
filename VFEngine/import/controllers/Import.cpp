@@ -9,8 +9,14 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <iterator>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
 #include "../pipeline/stages/FileValidationStage.hpp"
 #include "../pipeline/stages/HeaderReadingStage.hpp"
 #include "../pipeline/stages/FileTypeDetectionStage.hpp"
@@ -22,6 +28,9 @@ namespace controllers
 {
     namespace
     {
+        std::mutex cancelTokensMutex;
+        std::vector<std::weak_ptr<threading::CancellationToken>> cancelTokens;
+
         std::string deriveOutputPath(const pipeline::ImportContext& ctx)
         {
             auto& registry = import::ImporterRegistry::instance();
@@ -60,25 +69,14 @@ namespace controllers
         // one in place (VK-1629: a reimport must update the source path, timestamp
         // and chosen options while the GUID and everything scanned into the sidecar
         // afterwards — dependencies, fracture data — survive untouched).
-        void createVfMeta(const std::string& outputPath, const std::string& sourcePath,
+        // False: the sidecar is the one from before, or there is none.
+        bool createVfMeta(const std::string& outputPath, const std::string& sourcePath,
                           resource::AssetType assetType, const importConfig::ImportConfig& config)
         {
             auto metaPath = asset::AssetMetadataSerializer::getMetaPath(outputPath);
-            const bool metaExisted = std::filesystem::exists(metaPath);
-
-            std::optional<asset::AssetMetadata> existing;
-            if (metaExisted)
-            {
-                existing = asset::AssetMetadataSerializer::load(metaPath);
-                if (!existing)
-                {
-                    // Present but unreadable. Minting a fresh GUID here would break
-                    // every AssetRef pointing at this asset, so leave it alone and
-                    // let the user repair or delete it.
-                    vfLogWarning("Leaving unreadable meta file untouched: {}", metaPath.string());
-                    return;
-                }
-            }
+            const auto existing = asset::AssetMetadataSerializer::load(metaPath);
+            if (!existing && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+                return false;
 
             asset::AssetMetadata metadata = existing.value_or(asset::AssetMetadata{});
             if (!existing)
@@ -100,12 +98,12 @@ namespace controllers
             std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
             metadata.importTimestamp = buf;
 
-            asset::AssetMetadataSerializer::save(metadata, metaPath);
+            return asset::AssetMetadataSerializer::save(metadata, metaPath);
         }
 
+        // `errors` gets what went wrong after an asset was written; its result stays a success.
         std::vector<ImportFileResult> handleFileSuccess(const pipeline::ImportContext& ctx,
-                                                        ImportProgressCallback& progressCallback,
-                                                        uint32_t completed, uint32_t totalFiles)
+                                                        std::vector<std::string>& errors)
         {
             vfLogInfo("Successfully processed: {}", ctx.file.path);
 
@@ -132,12 +130,13 @@ namespace controllers
                 fileResult.assetType = resolvedType;
 
                 // Create or refresh the .vfmeta sidecar (importSource, timestamp,
-                // import options). Existence guard: the default output path is a
-                // prediction and may not have been written.
-                if (!outputPath.empty() && std::filesystem::exists(outputPath) &&
-                    resolvedType != resource::AssetType::COUNT)
+                // import options).
+                if (!outputPath.empty() && resolvedType != resource::AssetType::COUNT &&
+                    !createVfMeta(outputPath, ctx.file.path, resolvedType, ctx.file.config))
                 {
-                    createVfMeta(outputPath, ctx.file.path, resolvedType, ctx.file.config);
+                    errors.push_back("'" + outputPath + "' was imported, but its .vfmeta could not be written, so a "
+                                     "Reimport does not know these settings. Is the .vfmeta read-only, damaged or "
+                                     "open in another program?");
                 }
 
                 results.push_back(std::move(fileResult));
@@ -152,48 +151,36 @@ namespace controllers
             }
             else
             {
-                addResult(deriveOutputPath(ctx), resource::AssetType::COUNT);
+                // The default output path is a prediction.
+                const std::string outputPath = deriveOutputPath(ctx);
+                if (!outputPath.empty() && !std::filesystem::exists(outputPath))
+                    throw std::runtime_error("the importer did not write '" + outputPath + "'");
+                addResult(outputPath, resource::AssetType::COUNT);
             }
-
-            if (progressCallback)
-            {
-                progressCallback(ctx.fileName, completed, totalFiles, 1.0f);
-            }
-
             return results;
         }
 
-        ImportFileResult handleFileFailure(ImportProgressCallback& progressCallback,
-                                            uint32_t completed, uint32_t totalFiles)
+        // Every error is one failed result, beside the outputs that were written.
+        void addFailures(ImportResult& result, const std::string& sourcePath, const std::vector<std::string>& errors)
         {
-            ImportFileResult fileResult;
-            fileResult.success = false;
-            fileResult.errorMessage = "Failed to process file";
-            vfLogError("Failed to process file");
-
-            if (progressCallback)
+            for (const std::string& error : errors)
             {
-                progressCallback("unknown", completed, totalFiles, 1.0f);
+                ImportFileResult fileResult;
+                fileResult.sourcePath = sourcePath;
+                fileResult.errorMessage = error;
+                result.fileResults.push_back(std::move(fileResult));
             }
-
-            return fileResult;
+            result.failureCount += errors.size();
         }
 
-        ImportFileResult handleFileException(const std::exception& e,
-                                              ImportProgressCallback& progressCallback,
-                                              uint32_t completed, uint32_t totalFiles)
+        void addCancelled(ImportResult& result, const std::string& sourcePath)
         {
             ImportFileResult fileResult;
-            fileResult.success = false;
-            fileResult.errorMessage = e.what();
-            vfLogError("Exception during file processing: {}", e.what());
-
-            if (progressCallback)
-            {
-                progressCallback("error", completed, totalFiles, 1.0f);
-            }
-
-            return fileResult;
+            fileResult.sourcePath = sourcePath;
+            fileResult.errorMessage = std::string(kImportCancelled);
+            fileResult.cancelled = true;
+            result.fileResults.push_back(std::move(fileResult));
+            ++result.cancelledCount;
         }
     }
 
@@ -205,10 +192,14 @@ namespace controllers
 
     ImportResult Import::importFilesInto(const std::vector<importConfig::ImportFiles>& paths,
                                          std::string_view targetLocation,
-                                         ImportProgressCallback progressCallback)
+                                         ImportProgressCallback progressCallback,
+                                         threading::CancellationToken::Ptr cancelToken)
     {
         ImportResult result;
         if (paths.empty()) return result;
+
+        if (!cancelToken)
+            cancelToken = createCancelToken();
 
         if (!importPipeline)
         {
@@ -228,8 +219,8 @@ namespace controllers
         // Own a copy: targetLocation may alias the static `location`, which the UI
         // thread can reassign while the pipeline is still running.
         const std::string targetCopy(targetLocation);
-        auto futures = importPipeline->processFiles(paths, targetCopy, progressCallback);
-        result = waitForCompletion(std::move(futures), progressCallback, static_cast<uint32_t>(paths.size()), paths);
+        result = waitForCompletion(importPipeline->processFiles(paths, targetCopy, progressCallback, cancelToken),
+                                   progressCallback, paths);
 
         vfLogInfo("Import process completed");
         return result;
@@ -247,8 +238,7 @@ namespace controllers
 
     void Import::initialize()
     {
-        // Import DLL has its own copy of Utilities (static lib), so its
-        // JobSystem singleton needs separate initialization.
+        // The process-wide JobSystem (Threading.dll). A host has started it already; Tests.exe may not have.
         threading::JobSystem::instance().init();
         import::builtin::ensureRegistered();
         setupPipeline();
@@ -276,25 +266,31 @@ namespace controllers
         importPipeline->addStage(std::move(stage));
     }
 
+    threading::CancellationToken::Ptr Import::createCancelToken()
+    {
+        auto token = threading::CancellationToken::create();
+        const std::lock_guard lock(cancelTokensMutex);
+        std::erase_if(cancelTokens, [](const auto& old) { return old.expired(); });
+        cancelTokens.push_back(token);
+        return token;
+    }
+
     void Import::requestCancel()
     {
-        cancelRequested.store(true);
-        vfLogInfo("Import cancellation requested");
-    }
-
-    bool Import::isCancellationRequested()
-    {
-        return cancelRequested.load();
-    }
-
-    void Import::resetCancellation()
-    {
-        cancelRequested.store(false);
-    }
-
-    std::atomic<bool>* Import::getCancelFlag()
-    {
-        return &cancelRequested;
+        size_t cancelled = 0;
+        {
+            const std::lock_guard lock(cancelTokensMutex);
+            for (const auto& entry : cancelTokens)
+            {
+                const auto token = entry.lock();
+                if (!token || token->isCancelled())
+                    continue;
+                token->cancel();
+                ++cancelled;
+            }
+        }
+        if (cancelled > 0)
+            vfLogInfo("Import cancellation requested");
     }
 
     std::vector<import::FormatInfo> Import::supportedFormats()
@@ -330,15 +326,11 @@ namespace controllers
 
     void Import::waitForIdle()
     {
-        if (activeImports.load() == 0)
-            return;
-
-        requestCancel();
         while (activeImports.load() != 0)
         {
+            requestCancel(); // each time: another import may have started meanwhile
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        resetCancellation();
     }
 
     bool Import::isImporting()
@@ -357,55 +349,48 @@ namespace controllers
 
     }
 
-    ImportResult Import::waitForCompletion(std::vector<std::future<std::optional<pipeline::ImportContext>>>&& futures,
+    ImportResult Import::waitForCompletion(pipeline::ImportRun run,
                                            ImportProgressCallback progressCallback,
-                                           uint32_t totalFiles,
                                            const std::vector<importConfig::ImportFiles>& originalPaths)
     {
         ImportResult result;
-        uint32_t completed = 0;
+        const uint32_t totalFiles = static_cast<uint32_t>(run.files.size());
 
-        for (size_t i = 0; i < futures.size(); ++i)
+        for (size_t i = 0; i < run.files.size(); ++i)
         {
-            const std::string sourcePath = (i < originalPaths.size()) ? originalPaths[i].path : "";
+            const std::string& sourcePath = originalPaths[i].path;
+            const pipeline::ImportFileOutcome outcome = run.files[i].get();
 
-            try
+            if (outcome.cancelled)
+                addCancelled(result, sourcePath);
+            addFailures(result, sourcePath, outcome.errors);
+
+            // A file whose only output could not be replaced has nothing left to report as written.
+            if (outcome.context && (outcome.errors.empty() || !outcome.context->outputFiles.empty()))
             {
-                auto futureResult = futures[i].get();
-                completed++;
-
-                if (futureResult.has_value())
+                try
                 {
-                    // A single input file may now yield several output assets
+                    // A single input file may yield several output assets
                     // (one .vfMesh per mesh), so success produces N results.
-                    auto successResults = handleFileSuccess(*futureResult, progressCallback,
-                                                            completed, totalFiles);
+                    std::vector<std::string> errors;
+                    auto successResults = handleFileSuccess(*outcome.context, errors);
                     result.successCount += successResults.size();
-                    for (auto& r : successResults)
-                    {
-                        r.sourcePath = sourcePath;
-                        result.fileResults.push_back(std::move(r));
-                    }
+                    std::ranges::move(successResults, std::back_inserter(result.fileResults));
+                    addFailures(result, sourcePath, errors);
                 }
-                else
+                catch (const std::exception& e)
                 {
-                    ImportFileResult fileResult = handleFileFailure(progressCallback, completed, totalFiles);
-                    fileResult.sourcePath = sourcePath;
-                    result.failureCount++;
-                    result.fileResults.push_back(std::move(fileResult));
+                    vfLogError("Import of {} failed: {}", sourcePath, e.what());
+                    addFailures(result, sourcePath, {e.what()});
                 }
             }
-            catch (const std::exception& e)
-            {
-                completed++;
-                ImportFileResult fileResult = handleFileException(e, progressCallback, completed, totalFiles);
-                fileResult.sourcePath = sourcePath;
-                result.failureCount++;
-                result.fileResults.push_back(std::move(fileResult));
-            }
+
+            if (progressCallback)
+                progressCallback(sourcePath, static_cast<uint32_t>(i + 1), totalFiles, 1.0f);
         }
 
-        vfLogInfo("Import completed: {} successful, {} failed", result.successCount, result.failureCount);
+        vfLogInfo("Import completed: {} successful, {} failed, {} cancelled", result.successCount,
+                  result.failureCount, result.cancelledCount);
         return result;
     }
 }

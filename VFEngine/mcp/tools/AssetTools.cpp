@@ -10,6 +10,7 @@
 #include "events/asset/AssetDatabaseEvents.hpp"
 #include "events/project/ProjectEvents.hpp"
 #include "events/project/ResourceEvents.hpp"
+#include "print/Log.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -183,8 +184,9 @@ namespace mcp::tools
                 "folder, project_info.assetFolder) and created if missing. Blocks until the import finishes. "
                 "A model with animations (FBX, GLB, DAE, ...) also writes one <model>_<take>.vfAnim clip per "
                 "animation take next to its meshes, each listed as its own result with assetType Animation. "
-                "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount} "
-                "with project-relative output paths.";
+                "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount, "
+                "cancelledCount} with project-relative output paths. A file that fails leaves the assets of its last "
+                "import unchanged. The user can cancel in the editor: a file stopped by that has cancelled:true.";
             tool.inputSchema = schema::object({
                 {"files", schema::array(schema::string("Absolute source file path"), "Source files to import (max 64)")},
                 {"targetDir", schema::string("Destination folder relative to the MCP root, e.g. 'models/props' "
@@ -194,6 +196,9 @@ namespace mcp::tools
             tool.timeout = std::chrono::milliseconds(120000);
             tool.handler = [context](const nlohmann::json& args) -> ToolResult
             {
+                // First: an editor that shuts down cancels the imports it finds.
+                const auto cancelToken = controllers::Import::createCancelToken();
+
                 ArgReader reader(args);
                 const std::vector<std::string> files = reader.requireStringArray("files");
                 const std::string targetDir = reader.requireString("targetDir");
@@ -252,8 +257,6 @@ namespace mcp::tools
                 std::string importError;
                 try
                 {
-                    controllers::Import::resetCancellation();
-
                     // Progress is published from the importing thread exactly like the
                     // editor's import dialog; ImportProgressWindow's handler is thread-safe.
                     auto progressCallback = [](std::string_view currentFile, uint32_t, uint32_t, float fileProgress)
@@ -265,11 +268,12 @@ namespace mcp::tools
                     };
                     // Explicit target: the process-wide Import location tracks the
                     // content browser and must not be redirected by an agent import.
-                    result = controllers::Import::importFilesInto(importFiles, location, progressCallback);
+                    result = controllers::Import::importFilesInto(importFiles, location, progressCallback, cancelToken);
                 }
                 catch (const std::exception& e)
                 {
                     importError = e.what();
+                    vfLogError("Import into {} failed: {}", location, importError);
                 }
 
                 // Always complete, so the progress window ends, the content browser reloads its
@@ -278,6 +282,12 @@ namespace mcp::tools
                 std::vector<services::ImportResult> completed;
                 for (const controllers::ImportFileResult& fileResult : result.fileResults)
                 {
+                    // For the Console, where the progress window sends the user; Import.dll's log does not reach it.
+                    if (!fileResult.success && !fileResult.cancelled)
+                    {
+                        vfLogError("Import of {} failed: {}", fileResult.sourcePath, fileResult.errorMessage);
+                    }
+
                     services::ImportResult res;
                     res.sourcePath = fileResult.sourcePath;
                     res.outputPath = fileResult.outputPath;
@@ -322,13 +332,18 @@ namespace mcp::tools
                     {
                         item["error"] = res.errorMessage;
                     }
+                    if (res.errorMessage == controllers::kImportCancelled)
+                    {
+                        item["cancelled"] = true;
+                    }
                     results.push_back(std::move(item));
                 }
 
                 nlohmann::json out{
                     {"results", std::move(results)},
                     {"successCount", result.successCount},
-                    {"failureCount", result.failureCount}
+                    {"failureCount", result.failureCount},
+                    {"cancelledCount", result.cancelledCount}
                 };
                 if (!notified)
                 {

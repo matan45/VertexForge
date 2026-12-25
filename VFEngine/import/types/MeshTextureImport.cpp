@@ -1,4 +1,5 @@
 #include "MeshTextureImport.hpp"
+#include "ImportFileScope.hpp"
 #include "Texture.hpp"
 #include "print/Log.hpp"
 #include "string/FileNameSanitize.hpp"
@@ -98,6 +99,7 @@ namespace types
                 const unsigned int count = material->GetTextureCount(type);
                 for (unsigned int i = 0; i < count; ++i)
                 {
+                    throwIfImportCancelled();
                     aiString aiPath;
                     if (material->GetTexture(type, i, &aiPath) != AI_SUCCESS || aiPath.length == 0)
                         continue;
@@ -171,42 +173,47 @@ namespace types
                     const std::string stem = uniqueStem(sanitizeStem(resolved.stem().string()));
                     const importConfig::ImportFiles textureFile(resolved.string(), config);
 
-                    if (isKtx || isDds)
+                    // A texture that cannot be decoded is skipped. Its asset from an earlier import may
+                    // still exist, so only the import itself says what was written.
+                    try
                     {
-                        // KTX2/KTX1/DDS (VK-1642): decode to .vfImage (LDR) or .vfHdr (HDR).
-                        const TextureImportResult result =
-                            isKtx ? textureWriter.loadKtxFile(textureFile, stem, location)
-                                  : textureWriter.loadDdsFile(textureFile, stem, location);
-                        if (result != TextureImportResult::Failed)
+                        if (isKtx || isDds)
                         {
-                            const std::string& ext = (result == TextureImportResult::WroteVfHdr)
-                                                         ? FileExtension::hdr : FileExtension::textrue;
-                            const std::string outPath = outPathForExt(stem, ext);
-                            if (std::filesystem::exists(outPath, ec))
-                                outWrittenTextures.push_back(outPath);
+                            // KTX2/KTX1/DDS (VK-1642): decode to .vfImage (LDR) or .vfHdr (HDR).
+                            const TextureImportResult result =
+                                isKtx ? textureWriter.loadKtxFile(textureFile, stem, location)
+                                      : textureWriter.loadDdsFile(textureFile, stem, location);
+                            if (result == TextureImportResult::WroteVfHdr)
+                                outWrittenTextures.push_back(outPathForExt(stem, FileExtension::hdr));
+                            else if (result == TextureImportResult::WroteVfImage)
+                                outWrittenTextures.push_back(outPathFor(stem));
+                        }
+                        else if (isHdrSourceExtension(extLower))
+                        {
+                            // Radiance .hdr is float data. Sending it through loadTextureFile would
+                            // decode it with stb's LDR path and write an 8-bit .vfImage, silently
+                            // clamping and gamma-mapping the range with no way to recover it.
+                            // loadHDRFile is the same writer HdrImporter uses for this exact format.
+                            textureWriter.loadHDRFile(textureFile, stem, location);
+                            outWrittenTextures.push_back(outPathForExt(stem, FileExtension::hdr));
+                        }
+                        else
+                        {
+                            textureWriter.loadTextureFile(textureFile, stem, location);
+                            outWrittenTextures.push_back(outPathFor(stem));
                         }
                     }
-                    else if (isHdrSourceExtension(extLower))
+                    catch (const ImportCancelled&)
                     {
-                        // Radiance .hdr is float data. Sending it through loadTextureFile would
-                        // decode it with stb's LDR path and write an 8-bit .vfImage, silently
-                        // clamping and gamma-mapping the range with no way to recover it.
-                        // loadHDRFile is the same writer HdrImporter uses for this exact format.
-                        textureWriter.loadHDRFile(textureFile, stem, location);
-
-                        const std::string outPath = outPathForExt(stem, FileExtension::hdr);
-                        if (std::filesystem::exists(outPath, ec))
-                            outWrittenTextures.push_back(outPath);
+                        throw;
                     }
-                    else
+                    catch (const AssetWriteError&)
                     {
-                        textureWriter.loadTextureFile(textureFile, stem, location);
-
-                        // loadTextureFile returns void and logs its own errors; treat the
-                        // written .vfImage's existence as the success signal.
-                        const std::string outPath = outPathFor(stem);
-                        if (std::filesystem::exists(outPath, ec))
-                            outWrittenTextures.push_back(outPath);
+                        throw;
+                    }
+                    catch (const std::exception& e)
+                    {
+                        vfLogError("Material texture '{}' was skipped: {}", resolved.string(), e.what());
                     }
                 }
             }

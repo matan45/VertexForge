@@ -2,6 +2,7 @@
 #include "Font.hpp"
 #include "FontAtlasGenerator.hpp"
 #include "FontSerializer.hpp"
+#include "ImportFileScope.hpp"
 
 #include <fstream>
 #include <algorithm>
@@ -12,6 +13,25 @@
 
 namespace types
 {
+    namespace
+    {
+        // Also on the paths that throw: a cancelled import, an output that cannot be written.
+        struct FreeTypeGuard
+        {
+            FT_Library& library;
+            FT_Face& face;
+
+            FreeTypeGuard(FT_Library& library, FT_Face& face) : library(library), face(face) {}
+            ~FreeTypeGuard()
+            {
+                if (face) FT_Done_Face(face);
+                if (library) FT_Done_FreeType(library);
+            }
+            FreeTypeGuard(const FreeTypeGuard&) = delete;
+            FreeTypeGuard& operator=(const FreeTypeGuard&) = delete;
+        };
+    }
+
     bool Font::loadFromFile(const importConfig::ImportFiles& file, std::string_view fileName,
                             std::string_view location, const FontImportConfig& config,
                             FontProgressCallback progressCallback) const
@@ -30,7 +50,7 @@ namespace types
         FT_Face face = nullptr;
         if (!initFreeType(library, face, fontBuffer, file.path))
             return false;
-        auto cleanupFT = [&]() { if (face) FT_Done_Face(face); if (library) FT_Done_FreeType(library); };
+        const FreeTypeGuard freeTypeGuard(library, face);
 
         bool colorFont = isColorFont(face);
         selectFontSize(face, config, colorFont);
@@ -39,6 +59,7 @@ namespace types
         FontImportConfig effectiveConfig;
         initFontData(face, fontData, config, effectiveConfig, fileName, colorFont);
         if (progressCallback) progressCallback(0.2f);
+        throwIfImportCancelled();
 
         FontAtlasGenerator atlasGen;
         bool atlasSuccess = false;
@@ -72,10 +93,10 @@ namespace types
         if (!atlasSuccess)
         {
             vfLogError("Failed to generate font atlas for: {}", file.path);
-            cleanupFT();
             return false;
         }
         if (progressCallback) progressCallback(0.8f);
+        throwIfImportCancelled();
 
         if (config.includeKerning)
             atlasGen.extractKerningPairs(face, 1.0f, fontData.glyphs, fontData.kerningPairs);
@@ -84,11 +105,7 @@ namespace types
                   [](const auto& a, const auto& b) { return a.codepoint < b.codepoint; });
 
         if (!FontSerializer{}.saveToFile(location, fileName, fontData))
-        {
-            cleanupFT();
             return false;
-        }
-        cleanupFT();
         if (progressCallback) progressCallback(1.0f);
 
         const char* atlasKind = "grayscale";
