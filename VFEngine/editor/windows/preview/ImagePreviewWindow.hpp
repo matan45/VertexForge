@@ -3,6 +3,7 @@
 #include "PreviewWindowChrome.hpp"
 #include "data/DTOs.hpp"
 #include "data/AsyncLoadingTypes.hpp"
+#include "events/EventTypes.hpp"
 #include "resource/Types.hpp"
 #include <string>
 #include <future>
@@ -38,6 +39,8 @@ namespace windows
         std::future<std::shared_ptr<resource::TextureData>> channelFuture;
         int pendingChannel = 0;
 
+        events::SubscriptionToken assetReloadToken;
+
     public:
         explicit ImagePreviewWindow(const std::string& filePath, bool hdr = false);
         ~ImagePreviewWindow() override;
@@ -48,6 +51,8 @@ namespace windows
 
     private:
         void loadImageAsync();
+        // Cancels a load in flight and releases the image and the channel texture; the view settings stay.
+        void releaseImage();
         void updateAsyncLoading();
         void updateChannelLoading();
         void drawImagePanel();

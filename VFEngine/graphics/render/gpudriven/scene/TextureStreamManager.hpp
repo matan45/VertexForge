@@ -141,13 +141,19 @@ namespace render::gpudriven
 
         // VK-1480: convert a TailOnly texture back into a full streamed image on the SAME bindless
         // slot (in-place descriptor swap; old image retired via the deletion queue). Called when SVT
-        // is disabled so textures don't stay permanently blurry. No-op / true if already Full.
+        // is disabled so textures don't stay permanently blurry. No-op / true if already Full. Opens the file again
+        // when a failed reload dropped its stream handle (VK-1900).
         bool promoteToFull(const std::string& path);
 
         // Fully release a streamed texture: unregister its bindless slot, destroy the
         // image (deferred), close the stream handle and drop pending reads/uploads.
         // Returns false if the path was not registered for streaming.
         bool unregisterTexture(const std::string& path);
+
+        // VK-1900: the file was rewritten. Builds the image again from it, tail-only or full as before, on the SAME
+        // bindless slot, and retires the old one. Returns true when it was replaced; a path that is not registered,
+        // or a file that cannot be read, changes nothing on screen.
+        bool reloadTexture(const std::string& path);
 
         // Per-frame update: process reads, upload, update priorities, submit new reads, evict
         void update(const glm::vec3& cameraPos, uint64_t frameIndex);
@@ -157,6 +163,9 @@ namespace render::gpudriven
 
         // Check if a texture is registered for streaming
         bool isRegistered(const std::string& path) const;
+
+        // The registered paths that name the same asset as path: materials spell one file in more than one way.
+        std::vector<std::string> keysOf(const std::string& path) const;
 
         // Update the minimum distance to camera for a texture (call per-object per-frame)
         void updateTextureDistance(const std::string& path, float distance);
@@ -177,6 +186,20 @@ namespace render::gpudriven
 
     private:
         void createStagingBuffer(size_t size);
+
+        // Reads the mips that stay resident and creates tex's image, view and sampler. The caller sets path and
+        // requestedFormat.
+        bool createResidentImage(StreamableTexture& tex, resource::TextureStreamHandle& handle,
+                                 TextureResidency residency);
+
+        // Puts fresh on current's bindless slot and retires current's image.
+        void replaceImage(StreamableTexture& current, StreamableTexture&& fresh);
+
+        // Gives tex's memory back to the budget and frees its image once no frame in flight uses it.
+        void retireImage(StreamableTexture& tex);
+
+        // Waits for path's reads in flight, which use its stream handle, and drops their results.
+        void drainReads(const std::string& path);
 
         // Create the Vulkan image with full mip chain, upload tail mips
         bool createStreamableImage(StreamableTexture& tex, const resource::TextureStreamHeader& header,

@@ -13,24 +13,6 @@
 
 namespace core
 {
-    static vk::Format resolveVulkanFormat(resource::TextureCompressionFormat compression, vk::Format uncompressedFormat)
-    {
-        switch (compression)
-        {
-            case resource::TextureCompressionFormat::BC7:
-            {
-                if (uncompressedFormat == vk::Format::eR8G8B8A8Srgb ||
-                    uncompressedFormat == vk::Format::eB8G8R8A8Srgb)
-                    return vk::Format::eBc7SrgbBlock;
-                return vk::Format::eBc7UnormBlock;
-            }
-            case resource::TextureCompressionFormat::BC6H:
-                return vk::Format::eBc6HUfloatBlock;
-            default:
-                return uncompressedFormat;
-        }
-    }
-
     Texture::Texture(Device& device) : device{device}
     {
         vk::CommandPoolCreateInfo poolInfo{};

@@ -1,5 +1,6 @@
 #include "TextureStreamManager.hpp"
 #include "BindlessTextureManager.hpp"
+#include "TextureMipCheck.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/ImageUtilities.hpp"
@@ -7,6 +8,7 @@
 #include "print/Log.hpp"
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
 
 namespace render::gpudriven
@@ -498,7 +500,16 @@ namespace render::gpudriven
                     TextureMipReadResult result;
                     result.path = pathCopy;
                     result.mipLevel = nextMip;
-                    result.success = handlePtr->readMipLevel(nextMip, result.mipData);
+                    try
+                    {
+                        result.success = handlePtr->readMipLevel(nextMip, result.mipData) &&
+                            isMipOfHeader(handlePtr->getHeader(), nextMip, result.mipData);
+                    }
+                    catch (const std::exception& e)
+                    {
+                        // A size read at an offset of the previous file can ask for more memory than there is.
+                        vfLogError("TextureStreamManager: Reading mip {} of '{}' failed: {}", nextMip, pathCopy, e.what());
+                    }
                     return result;
                 }));
 
@@ -508,8 +519,21 @@ namespace render::gpudriven
 
     void TextureStreamManager::processEvictions()
     {
-        float usageRatio = static_cast<float>(currentVRAMUsage) / static_cast<float>(config.vramBudgetBytes);
-        if (usageRatio < config.evictionThreshold) return;
+        // An image keeps the memory of its whole mip chain, so evicting only stops the use of its fine mips and
+        // currentVRAMUsage stays as it is. The budget is held against the mips in use, never more than allocated.
+        const auto budgetShare = [this](size_t bytes)
+        {
+            return static_cast<float>(bytes) / static_cast<float>(config.vramBudgetBytes);
+        };
+        if (budgetShare(currentVRAMUsage) < config.evictionThreshold) return;
+
+        size_t bytesInUse = 0;
+        for (const auto& [path, tex] : textures)
+        {
+            for (uint32_t m = tex.lowestLoadedMip; m < tex.totalMipLevels; ++m)
+                bytesInUse += estimateMipVRAM(tex.width, tex.height, m, tex.format);
+        }
+        if (budgetShare(bytesInUse) < config.evictionThreshold) return;
 
         struct EvictionCandidate
         {
@@ -521,7 +545,7 @@ namespace render::gpudriven
         for (const auto& [path, tex] : textures)
         {
             if (tex.tailOnly) continue; // VK-1480: never evict tail-only fallbacks
-            if (tex.lowestLoadedMip < tex.totalMipLevels - config.tailMipCount)
+            if (tex.lowestLoadedMip < residentTailStart(tex.totalMipLevels, config.tailMipCount))
             {
                 float ageFactor = static_cast<float>(currentFrame - tex.lastAccessFrame + 1);
                 candidates.push_back({path, tex.distanceToCamera * ageFactor});
@@ -534,7 +558,7 @@ namespace render::gpudriven
         uint32_t evictions = 0;
         for (const auto& candidate : candidates)
         {
-            if (static_cast<float>(currentVRAMUsage) / static_cast<float>(config.vramBudgetBytes) <= config.evictionTarget)
+            if (budgetShare(bytesInUse) <= config.evictionTarget)
                 break;
 
             auto texIt = textures.find(candidate.path);
@@ -542,14 +566,14 @@ namespace render::gpudriven
 
             auto& tex = texIt->second;
 
-            uint32_t newLowestMip = tex.totalMipLevels - config.tailMipCount;
+            const uint32_t newLowestMip = residentTailStart(tex.totalMipLevels, config.tailMipCount);
             if (newLowestMip > tex.lowestLoadedMip)
             {
                 size_t freedBytes = 0;
                 for (uint32_t m = tex.lowestLoadedMip; m < newLowestMip; ++m)
                     freedBytes += estimateMipVRAM(tex.width, tex.height, m, tex.format);
 
-                currentVRAMUsage = (freedBytes <= currentVRAMUsage) ? currentVRAMUsage - freedBytes : 0;
+                bytesInUse -= std::min(freedBytes, bytesInUse);
 
                 tex.lowestLoadedMip = newLowestMip;
                 updateSamplerAndDescriptor(tex);

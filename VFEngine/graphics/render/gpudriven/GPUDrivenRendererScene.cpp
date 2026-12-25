@@ -18,6 +18,7 @@
 #include "../../animation/AnimatorStateMachine.hpp"
 #include "../../animation/AnimationLayerStack.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "resource/ResourceManager.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/Types.hpp"
@@ -31,6 +32,7 @@
 #include "memory/GpuAllocationStats.hpp"   // VK-1539: diagnosticsActive gate
 #include "memory/VramAssetSnapshot.hpp"    // VK-1539: per-asset VRAM attribution publish
 #include <algorithm>
+#include <set>
 #include <unordered_map>
 
 namespace render::gpudriven
@@ -49,6 +51,14 @@ namespace render::gpudriven
         // that sees every layer. Water needs a definite answer because RTT views render into their
         // own depth image while set 9 still points at the MAIN view's color copy and depth.
         thread_local bool tlsInRTTContext = false;
+
+        template <typename Matches>
+        bool namesTexture(const mesh::ExtractedPBRValues& pbr, const Matches& matches)
+        {
+            return matches(pbr.albedoTexturePath) || matches(pbr.normalTexturePath) || matches(pbr.ormTexturePath) ||
+                matches(pbr.metallicTexturePath) || matches(pbr.roughnessTexturePath) || matches(pbr.aoTexturePath) ||
+                matches(pbr.emissionTexturePath) || matches(pbr.heightTexturePath);
+        }
     }
 
     void GPUDrivenRenderer::updateScene(
@@ -439,14 +449,7 @@ namespace render::gpudriven
         std::vector<std::string> materialsToInvalidate;
         for (const auto& [matPath, pbrValues] : materials.pbrCache)
         {
-            if (pbrValues.albedoTexturePath == texturePath ||
-                pbrValues.normalTexturePath == texturePath ||
-                pbrValues.ormTexturePath == texturePath ||
-                pbrValues.metallicTexturePath == texturePath ||
-                pbrValues.roughnessTexturePath == texturePath ||
-                pbrValues.aoTexturePath == texturePath ||
-                pbrValues.emissionTexturePath == texturePath ||
-                pbrValues.heightTexturePath == texturePath)
+            if (namesTexture(pbrValues, [&texturePath](const std::string& path) { return path == texturePath; }))
             {
                 materialsToInvalidate.push_back(matPath);
             }
@@ -467,6 +470,81 @@ namespace render::gpudriven
         materials.registeredPaths.erase(materialPath);
         materials.pbrCache.erase(materialPath);
         materials.loaded.erase(materialPath);
+    }
+
+    bool GPUDrivenRenderer::usesTextureAsset(const std::string& texturePath) const
+    {
+        return (textureStreamManager && !textureStreamManager->keysOf(texturePath).empty()) ||
+            (materials.textureCache && materials.textureCache->usesTexture(texturePath));
+    }
+
+    void GPUDrivenRenderer::reloadTextureAsset(core::TextureReloadSource& source)
+    {
+        std::set<std::string> cached;
+        std::set<std::string> keys;
+        if (textureStreamManager)
+        {
+            for (std::string& key : textureStreamManager->keysOf(source.getPath())) keys.insert(std::move(key));
+        }
+        if (materials.textureCache)
+        {
+            for (std::string& key : materials.textureCache->keysOf(source.getPath())) cached.insert(std::move(key));
+            keys.insert(cached.begin(), cached.end());
+
+            // Terrain layers take their textures from this cache only, and the RVT pages hold the old one's pixels.
+            if (materials.textureCache->reloadTexture(source)) invalidateTerrainLayerData();
+        }
+
+        for (const std::string& key : keys)
+        {
+            const bool streamed = textureStreamManager && textureStreamManager->reloadTexture(key);
+            const uint32_t slot = bindlessTextures ? bindlessTextures->getTextureIndex(key) : INVALID_TEXTURE_INDEX;
+            // Also for a path the streamer holds but could not read again: its slot may still show the cache's old
+            // view, which is gone.
+            if (!streamed && slot != INVALID_TEXTURE_INDEX && cached.contains(key))
+            {
+                bindlessTextures->updateTexture(slot, materials.textureCache->getViewForPath(key),
+                                                materials.textureCache->getSamplerForPath(key));
+            }
+            renewSVTRegistration(key, slot);
+        }
+
+        // The materials ask for their textures again: one that could not be loaded gets another try, and SVT may page
+        // a file it refused before.
+        for (const auto& [materialPath, pbrValues] : materials.pbrCache)
+        {
+            if (namesTexture(pbrValues, [&source](const std::string& path) { return source.matches(path); }))
+            {
+                materials.registeredPaths.erase(materialPath);
+            }
+        }
+
+        if (shadowSystem) shadowSystem->notifySceneChanged(); // alpha-masked casters
+    }
+
+    void GPUDrivenRenderer::renewSVTRegistration(const std::string& texturePath, uint32_t slot)
+    {
+        if (!svtManager) return;
+
+        // Materials sample the atlas their tag points at. Image ids are reused, so an old tag must not survive.
+        const auto tag = svtTaggedIndices.find(texturePath);
+        const bool wasPaged = tag != svtTaggedIndices.end();
+        const bool srgb = wasPaged && svtManager->isSrgbImage(tag->second);
+        svtManager->unregisterTexture(texturePath);
+        if (wasPaged) svtTaggedIndices.erase(tag);
+
+        if (wasPaged && slot < 4096u)
+        {
+            const uint32_t tagged = svtManager->registerTexture(texturePath, srgb);
+            if (tagged != INVALID_TEXTURE_INDEX)
+            {
+                svtTaggedIndices[texturePath] = tagged;
+                svtManager->setFallbackIndex(tagged & 0x7FFFFFFFu, slot);
+                return;
+            }
+        }
+        // SVT does not page the new file (too small, not BC7), so its coarse tail is no longer enough.
+        if (textureStreamManager) textureStreamManager->promoteToFull(texturePath);
     }
 
     void GPUDrivenRenderer::registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects)

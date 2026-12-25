@@ -39,6 +39,7 @@ namespace core
     class Device;
     class SwapChain;
     class DeferredDeletionQueue;
+    class TextureReloadSource;
     class ThreadCommandPoolManager;
 }
 
@@ -443,6 +444,12 @@ namespace render
         // subsequent applies; removeHdrEnvironment reverts the mesh + skybox.
         void applyHdrEnvironment(std::string_view path);
         void removeHdrEnvironment();
+        // VK-1900: the file was rewritten in place; everything that shows it takes the new one. The render thread is
+        // idle, and before reloadTexture the caller waits for the GPU. The HDR needs no wait: the old environment
+        // stays until the new bake publishes.
+        bool usesTexture(const std::string& path) const;
+        void reloadTexture(core::TextureReloadSource& source);
+        void reloadHdrEnvironment(const std::string& path);
         bool isHdrEnvironmentActive() const { return hdrCaptureMeshBound; }
         // VK-1569/VK-1574: the dynamic sky and the HDR capture are mutually exclusive owners of the
         // mesh IBL descriptor. Both apply and remove have to respect this, or one silently unbinds

@@ -14,6 +14,7 @@ namespace core
     class SwapChain;
     class Shader;
     class Texture;
+    class TextureReloadSource;
 }
 
 namespace render::vfx
@@ -62,6 +63,7 @@ namespace render::vfx
 
         std::unique_ptr<core::Texture> customTexture;
         std::string currentTexturePath;
+        std::string failedTexturePath; // asked for and not loaded: a reimport may repair the file
 
         VFXFlipbookPushConstants flipbookPC{1.0f, 1.0f, 0.1f, 0, RenderModeFlags::Billboard, 1.0f};
 
@@ -80,6 +82,10 @@ namespace render::vfx
         void setParticleInstances(const std::vector<VFXInstanceData>& instances);
 
         void setTexture(const std::string& texturePath);
+
+        // VK-1900: the file behind path was rewritten. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void setFlipbookConfig(const VFXFlipbookConfig& config);
 

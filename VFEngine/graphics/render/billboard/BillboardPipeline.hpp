@@ -14,6 +14,7 @@ namespace core
     class SwapChain;
     class Shader;
     class Texture;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -100,6 +101,10 @@ namespace render::billboard
                                      vk::ImageView imageView, vk::Sampler externalSampler);
         void unregisterExternalTexture(const std::string& key);
         void clearExternalTextures();
+
+        // VK-1900: the file behind path was rewritten. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         void recordCommandBufferGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;

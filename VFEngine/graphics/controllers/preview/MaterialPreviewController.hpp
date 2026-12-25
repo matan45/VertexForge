@@ -4,8 +4,11 @@
 #include "material/MaterialTypes.hpp"
 #include "../../core/VulkanContext.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
+#include <array>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 
@@ -34,7 +37,7 @@ namespace controllers
     struct TextureManagerImpl
     {
         static constexpr int MAX_TEXTURES = 16;
-        std::unordered_map<std::string, PreviewTextureGPU> textureCache;
+        std::map<std::pair<std::string, bool>, PreviewTextureGPU> textureCache; // by path and sRGB
         std::array<std::string, MAX_TEXTURES> textureSlots;
         PreviewTextureGPU defaultTexture;
         bool texturesNeedUpdate = false;
@@ -99,6 +102,9 @@ namespace controllers
         bool pendingDescriptorUpdate = false;
         std::vector<bool> pendingDescriptorUpdateFrames;
 
+        // The set of every image is rewritten, each before its image is recorded again.
+        void requestDescriptorUpdate();
+
         // Update texture descriptors (called when safe after fence wait)
         void updateTextureDescriptorsIfPending(uint32_t imageIndex);
 
@@ -111,6 +117,9 @@ namespace controllers
         
         void setMaterialParams(const PreviewMaterialParams& params);
         const PreviewMaterialParams& getMaterialParams() const { return materialParams; }
+
+        // VK-1900: the file was rewritten in place. Main thread, no preview frame is being recorded.
+        void reloadTexture(const std::string& path);
 
         // Get texture slot index for a path (-1 if not loaded)
         int getTextureSlot(const std::string& path) const;

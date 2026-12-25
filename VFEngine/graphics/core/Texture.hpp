@@ -31,6 +31,7 @@ namespace core {
 		VulkanAllocation imageAllocation;
 		vk::ImageView imageView;
 		ImageData imageData;
+		vk::Format requestedFormat = vk::Format::eR8G8B8A8Srgb;
 
 		vk::Sampler sampler;
 
@@ -58,6 +59,8 @@ namespace core {
 		const vk::ImageView& getImageView() const { return imageView; }
 		const vk::Sampler& getSampler() const { return sampler; }
 		const ImageData& getImageData() const { return imageData; }
+		// The format the owner asked for, before the file's compression replaced it (see resolveTextureFormat).
+		vk::Format getRequestedFormat() const { return requestedFormat; }
 		const std::vector<vk::DescriptorSet>& getMipDescriptorSets() const { return mipDescriptorSets; }
 
 		// Moves Vulkan handles into the DeferredDeletionQueue and nulls them.

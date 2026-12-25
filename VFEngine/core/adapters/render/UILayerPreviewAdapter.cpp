@@ -1,10 +1,32 @@
 #include "UILayerPreviewAdapter.hpp"
 #include "../../services/data/EntityConversion.hpp"
+#include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
+#include "resource/AssetTypes.hpp"
 
 namespace core
 {
+    UILayerPreviewAdapter::UILayerPreviewAdapter()
+    {
+        // VK-1900: published in the AssetLifecycle stage, before any preview of this frame is recorded.
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type != resource::AssetType::Texture) return;
+
+                for (const auto& [instanceId, controller] : controllers)
+                {
+                    if (controller) controller->reloadTexture(notification.path);
+                }
+            });
+    }
+
     UILayerPreviewAdapter::~UILayerPreviewAdapter() noexcept
     {
+        if (assetReloadToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+        }
         controllers.clear();
     }
 

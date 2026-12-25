@@ -55,6 +55,9 @@ namespace asset
         // Lookups
         std::optional<std::string> getPath(const AssetGUID& guid) const;
         std::optional<AssetGUID> getGUID(const std::string& path) const;
+        // The GUID of a path that may be written in another case than the registered one: Windows opens both.
+        // Compares every registered path when the exact one is unknown, so not for per-frame code.
+        std::optional<AssetGUID> getGUIDIgnoringCase(const std::string& path) const;
         std::optional<AssetDatabaseEntry> getEntry(const AssetGUID& guid) const;
         std::vector<AssetDatabaseEntry> getAllAssets() const;
         std::vector<AssetDatabaseEntry> getAssetsByType(resource::AssetType type) const;

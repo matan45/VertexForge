@@ -30,6 +30,7 @@ namespace core
 {
     class Device;
     class Texture;
+    class TextureReloadSource;
     class DeferredDeletionQueue;
 }
 
@@ -65,6 +66,14 @@ namespace render::vfx
         // Drop the reference taken by a matching acquire(path, srgb). Teardown is deferred.
         void release(const std::string& path, bool srgb);
 
+        // VK-1900: the file behind path was rewritten. Its slots (sRGB, linear) and their references stay, so
+        // no emitter has to be touched. The caller has waited for the device. A path that could not be loaded counts
+        // as used: forgetFailed returns true for it, and the emitters that asked for it, which got the default slot
+        // and hold no reference, must acquire again.
+        bool usesTexture(const std::string& path);
+        bool reloadTexture(core::TextureReloadSource& source);
+        bool forgetFailed(const core::TextureReloadSource& source);
+
         // Advance the deferred-teardown clock and drain any slots whose window has elapsed.
         void tick(uint32_t frameNumber);
 
@@ -79,6 +88,7 @@ namespace render::vfx
         {
             return (srgb ? "s:" : "l:") + path;
         }
+        static std::string pathOfKey(const std::string& key) { return key.substr(2); }
 
         // 1x1 UNORM image with the given RGBA pixel; backs the white + neutral-normal defaults.
         void createSolidImage(const std::array<uint8_t, 4>& rgba,

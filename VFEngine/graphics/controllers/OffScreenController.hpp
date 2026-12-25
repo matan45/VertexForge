@@ -161,6 +161,9 @@ namespace controllers
         // VK-1867: the file was rewritten in place. Drops both GPU copies and loads the mesh again if it was loaded.
         void meshReload(const std::string& meshPath);
         void textureRelease(const std::string& texturePath);
+        // VK-1900: the file was rewritten in place. Main thread, render thread idle.
+        void textureReload(const std::string& texturePath);
+        void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
         void meshUpdateCamera(render::occlusion::CameraId cameraId, const glm::mat4& view,
                               const glm::mat4& projection, const glm::vec3& cameraPos, float time = 0.0f);

@@ -12,6 +12,7 @@ namespace core
     class DeferredDeletionQueue;
     class Device;
     class SwapChain;
+    class TextureReloadSource;
 }
 
 namespace render::mesh
@@ -94,6 +95,10 @@ namespace render
         void cleanUp();
         void cleanUpShaders();
         void setDeletionQueue(core::DeferredDeletionQueue* queue);
+
+        // VK-1900: textures of the edit-mode canvas images. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void setCameraFrustumDrawList(std::vector<mesh::CameraFrustumRenderData>&& frustums);
 

@@ -13,6 +13,7 @@
 #include "events/terrain/OceanEvents.hpp"
 #include "events/project/SceneEvents.hpp"
 #include "events/asset/AssetDatabaseEvents.hpp"
+#include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../clipboard/ClipboardManager.hpp"
 #include "../../dragdrop/DragDropManager.hpp"
 #include "../../fileops/ImportJobRunner.hpp"
@@ -146,6 +147,14 @@ namespace windows
                     previewManager->openPreview(fs::path(notification.filePath), AssetType::Model);
                 }
             });
+
+        // VK-1900: a material's thumbnail also shows its textures, whose files are not part of its own freshness
+        // check. Published on the main thread, unlike the file operations above.
+        assetReloadToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Texture) thumbnailCache.invalidateRendered();
+            });
     }
 
     ContentBrowser::~ContentBrowser()
@@ -161,6 +170,7 @@ namespace windows
         if (folderSelectedToken.isValid()) dispatcher.unsubscribe(folderSelectedToken);
         if (batchCompletedToken.isValid()) dispatcher.unsubscribe(batchCompletedToken);
         if (openMeshPreviewToken.isValid()) dispatcher.unsubscribe(openMeshPreviewToken);
+        if (assetReloadToken.isValid()) dispatcher.unsubscribe(assetReloadToken);
     }
 
     void ContentBrowser::draw()

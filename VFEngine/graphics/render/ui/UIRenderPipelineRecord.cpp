@@ -4,14 +4,17 @@
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "resource/Types.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 
 namespace render::ui
 {
@@ -53,6 +56,28 @@ namespace render::ui
         textureCache.emplace(texturePath, std::move(entry));
 
         return true;
+    }
+
+    bool UIRenderPipeline::usesTexture(const std::string& path) const
+    {
+        return std::any_of(textureCache.begin(), textureCache.end(),
+            [&path](const auto& entry) { return asset::isSameAsset(entry.first, path); });
+    }
+
+    bool UIRenderPipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        bool reloaded = false;
+        for (auto& [path, entry] : textureCache)
+        {
+            if (!source.matches(path)) continue;
+            auto fresh = source.create(entry.texture->getRequestedFormat());
+            if (!fresh) continue;
+
+            uiBindless.updateTexture(entry.bindlessIndex, fresh->getImageView(), fresh->getSampler());
+            entry.texture = std::move(fresh);
+            reloaded = true;
+        }
+        return reloaded;
     }
 
     void UIRenderPipeline::registerExternalTexture(const std::string& key, uint32_t imageIndex,

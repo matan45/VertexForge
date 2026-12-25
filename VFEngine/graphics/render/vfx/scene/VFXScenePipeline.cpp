@@ -5,13 +5,16 @@
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/Shader.hpp"
 #include "../../../core/Texture.hpp"
+#include "../../../core/TextureReloadSource.hpp"
 #include "../../../core/PipelineUtilities.hpp"
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/ImageUtilities.hpp"
 #include "../../../core/Utilities.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
+#include <utility>
 
 namespace render::vfx
 {
@@ -401,6 +404,7 @@ namespace render::vfx
     {
         if (texturePath == currentTexturePath)
         {
+            failedTexturePath.clear(); // both empty: the newest effect has no texture to wait for
             return;
         }
 
@@ -408,6 +412,7 @@ namespace render::vfx
 
         customTexture.reset();
         currentTexturePath.clear();
+        failedTexturePath = texturePath; // until it is loaded
 
         if (texturePath.empty() || !std::filesystem::exists(texturePath))
         {
@@ -421,19 +426,44 @@ namespace render::vfx
 
         try
         {
-            customTexture = std::make_unique<core::Texture>(device);
-            customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false);
-            currentTexturePath = texturePath;
-            vfLogInfo("VFX scene texture loaded: {}", texturePath);
+            // A failed load leaves a texture without a view, which must not reach the descriptor.
+            auto texture = std::make_unique<core::Texture>(device);
+            if (texture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false) && texture->getImageView())
+            {
+                customTexture = std::move(texture);
+                currentTexturePath = texturePath;
+                failedTexturePath.clear();
+                vfLogInfo("VFX scene texture loaded: {}", texturePath);
+            }
+            else
+            {
+                vfLogError("Failed to load VFX scene texture '{}'", texturePath);
+            }
         }
         catch (const std::exception& e)
         {
             vfLogError("Failed to load VFX scene texture '{}': {}", texturePath, e.what());
-            customTexture.reset();
-            currentTexturePath.clear();
         }
 
         updateDescriptorSet();
+    }
+
+    bool VFXScenePipeline::usesTexture(const std::string& path) const
+    {
+        return asset::isSameAsset(customTexture ? currentTexturePath : failedTexturePath, path);
+    }
+
+    bool VFXScenePipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        if (!source.matches(customTexture ? currentTexturePath : failedTexturePath)) return false;
+        auto fresh = customTexture ? source.create(customTexture->getRequestedFormat())
+                                   : source.create(vk::Format::eR8G8B8A8Srgb);
+        if (!fresh) return false;
+
+        if (!customTexture) currentTexturePath = std::exchange(failedTexturePath, {});
+        const auto old = std::exchange(customTexture, std::move(fresh));
+        updateDescriptorSet();
+        return true;
     }
 
     void VFXScenePipeline::setFlipbookConfig(const VFXFlipbookConfig& config)

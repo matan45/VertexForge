@@ -2,8 +2,10 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "events/EventDispatcher.hpp"
+#include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "resource/ResourceManager.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
 #include "TextureCompressor.hpp"
 #include "../../dragdrop/DragDropManager.hpp"
@@ -20,6 +22,20 @@ namespace windows
           , isHDR(hdr)
     {
         updateWindowTitle();
+
+        // VK-1900: a reimport rewrote the file. Zoom, mip level and channel stay as the user set them.
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                const bool isImage = notification.type == resource::AssetType::Texture ||
+                    notification.type == resource::AssetType::HDR;
+                // Before the first draw nothing is loaded yet.
+                if (needsInit || !isImage || !asset::isSameAsset(notification.path, imagePath)) return;
+
+                releaseImage();
+                loadImageAsync();
+                if (channelView != 0) startChannelBuild(channelView);
+            });
     }
 
     void ImagePreviewWindow::updateWindowTitle()
@@ -31,29 +47,10 @@ namespace windows
 
     ImagePreviewWindow::~ImagePreviewWindow()
     {
-        auto& dispatcher = events::EventDispatcher::instance();
+        if (assetReloadToken.isValid())
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
 
-        if (loadingProgress.isLoading())
-        {
-            events::render::CancelTextureLoadingCommand cancelCmd;
-            cancelCmd.instanceId = this;
-            dispatcher.execute(cancelCmd);
-        }
-
-        // Wait for pending channel future to avoid dangling state
-        if (channelFuture.valid())
-        {
-            channelFuture.wait();
-        }
-
-        releaseChannelTexture();
-
-        if (imageHandle.isValid())
-        {
-            events::render::ReleaseEditorTextureCommand releaseCmd;
-            releaseCmd.handle = imageHandle.imguiDescriptorSet;
-            dispatcher.execute(releaseCmd);
-        }
+        releaseImage();
     }
 
     void ImagePreviewWindow::draw()
@@ -162,7 +159,7 @@ namespace windows
         ImGui::EndDragDropTarget();
     }
 
-    void ImagePreviewWindow::switchToImage(const std::string& path, bool hdr)
+    void ImagePreviewWindow::releaseImage()
     {
         auto& dispatcher = events::EventDispatcher::instance();
 
@@ -174,13 +171,13 @@ namespace windows
             loadingProgress = {};
         }
 
+        // Wait for pending channel future to avoid dangling state
         if (channelFuture.valid())
         {
             channelFuture.wait();
             channelFuture = {};
         }
         releaseChannelTexture();
-        channelView = 0;
         pendingChannel = 0;
 
         if (imageHandle.isValid())
@@ -190,9 +187,15 @@ namespace windows
             dispatcher.execute(releaseCmd);
             imageHandle = {};
         }
+    }
+
+    void ImagePreviewWindow::switchToImage(const std::string& path, bool hdr)
+    {
+        releaseImage();
 
         imagePath = path;
         isHDR = hdr;
+        channelView = 0;
         selectedMipLevel = 0;
         zoom = 1.0f;
         updateWindowTitle();
@@ -230,6 +233,9 @@ namespace windows
             events::render::GetLoadedTextureHandleQuery handleQuery;
             handleQuery.instanceId = this;
             imageHandle = dispatcher.query(handleQuery);
+            // A reimported file may have fewer mips than the level the user looked at.
+            selectedMipLevel = std::clamp(selectedMipLevel, 0,
+                                          std::max(0, static_cast<int>(imageHandle.mipLevels) - 1));
         }
     }
 
@@ -252,10 +258,15 @@ namespace windows
             return;
         }
 
+        // A copy of the one mip shown: ResourceManager may hand textureData itself to other loaders.
+        resource::TextureData source;
+        source.compressionFormat = textureData->compressionFormat;
+        source.mipData.push_back(textureData->mipData[0]);
+
         // Decompress if BC7
-        if (textureData->compressionFormat == resource::TextureCompressionFormat::BC7)
+        if (source.compressionFormat == resource::TextureCompressionFormat::BC7)
         {
-            if (!types::TextureCompressor::decompressAllMips(*textureData))
+            if (!types::TextureCompressor::decompressAllMips(source))
             {
                 pendingChannel = 0;
                 return;
@@ -265,7 +276,12 @@ namespace windows
         // Channel index: 1=R(0), 2=G(1), 3=B(2), 4=A(3)
         int channelIndex = pendingChannel - 1;
 
-        const auto& srcMip = textureData->mipData[0];
+        const auto& srcMip = source.mipData[0];
+        if (srcMip.data.size() < static_cast<size_t>(srcMip.width) * srcMip.height * 4)
+        {
+            pendingChannel = 0;
+            return;
+        }
         resource::TextureData channelData;
         channelData.width = textureData->width;
         channelData.height = textureData->height;

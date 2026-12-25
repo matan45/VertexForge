@@ -89,6 +89,8 @@ namespace controllers
         void meshRelease(const std::string& meshPath);
         void meshReload(const std::string& meshPath);
         void textureRelease(const std::string& texturePath);
+        void textureReload(const std::string& texturePath);
+        void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
         void meshUpdateCamera(CameraId cameraId, const glm::mat4& view, const glm::mat4& projection,
                               const glm::vec3& cameraPos, float time = 0.0f);

@@ -70,12 +70,17 @@ namespace render::ibl
         [[nodiscard]] const ImageData& getBrdfLUT() const { return brdfLUT; }
 
         // Request a new HDR environment. Non-blocking: kicks the off-thread decode and stores the
-        // pending epoch (FNV-1a of the path). The source descriptor re-points + the epoch flips only
+        // pending epoch (sourceEpochFor). The source descriptor re-points + the epoch flips only
         // once the upload is resident (see pollSource); until then the old maps stay live.
         void setSource(const std::string& hdrPath);
+
+        // VK-1900: the file behind path was rewritten. When it is the current source it is decoded again and rides the
+        // same path as setSource: the old environment stays until the new bake publishes, or for good when the new
+        // file cannot be read. Returns whether it was the source. Main thread, render thread idle; no GPU wait.
+        bool reloadSource(const std::string& path);
         [[nodiscard]] bool hasSource() const { return hasSrc || pendingFuture.valid(); }
 
-        // The epoch recordCapture should drive with (the resident source's path hash). Changes only
+        // The epoch recordCapture should drive with (the resident source's sourceEpochFor). Changes only
         // when a newly-decoded HDR becomes resident, which restarts the capture cycle.
         [[nodiscard]] uint64_t currentEpoch() const { return sourceEpoch; }
 
@@ -122,8 +127,10 @@ namespace render::ibl
         // Equirectangular HDR source (bound to srcDS). Async-decoded, uploaded on the render thread.
         std::shared_ptr<core::Texture> hdrTexture;
         std::future<std::shared_ptr<resource::HDRData>> pendingFuture;
-        uint64_t pendingEpoch = 0; // path hash of the source currently decoding (0 if none)
-        uint64_t sourceEpoch = 0;  // path hash of the resident source the scheduler bakes
+        uint64_t pendingEpoch = 0; // epoch of the source currently decoding (0 if none)
+        uint64_t sourceEpoch = 0;  // epoch of the resident source the scheduler bakes
+        std::string sourcePath;    // the last path setSource was given
+        uint32_t sourceGeneration = 0; // reloadSource calls that hit, part of the epoch
         bool hasSrc = false;
         // Old source textures kept alive until cleanup when no deletion queue is available.
         std::vector<std::shared_ptr<core::Texture>> retiredSources;

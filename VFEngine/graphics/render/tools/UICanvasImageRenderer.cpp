@@ -3,10 +3,14 @@
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/PipelineUtilities.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 #include <filesystem>
+#include <utility>
 
 namespace render::mesh
 {
@@ -245,6 +249,28 @@ namespace render::mesh
         textureCache.emplace(texturePath, std::move(entry));
 
         return true;
+    }
+
+    bool UICanvasImageRenderer::usesTexture(const std::string& path) const
+    {
+        return std::any_of(textureCache.begin(), textureCache.end(),
+            [&path](const auto& entry) { return asset::isSameAsset(entry.first, path); });
+    }
+
+    bool UICanvasImageRenderer::reloadTexture(core::TextureReloadSource& source)
+    {
+        bool reloaded = false;
+        for (auto& [path, entry] : textureCache)
+        {
+            if (!source.matches(path)) continue;
+            auto fresh = source.create(entry.texture->getRequestedFormat());
+            if (!fresh) continue;
+
+            updateDescriptorSet(entry.descriptorSet, fresh->getImageView(), fresh->getSampler());
+            entry.texture = std::move(fresh);
+            reloaded = true;
+        }
+        return reloaded;
     }
 
     void UICanvasImageRenderer::render(const vk::CommandBuffer& commandBuffer,

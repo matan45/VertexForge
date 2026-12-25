@@ -2,6 +2,7 @@
 #include "../../core/VulkanContext.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/CommandPool.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/ImageUtilities.hpp"
@@ -394,6 +395,15 @@ namespace controllers
         {
             ownedFontCache->requestInvalidate(fontPath);
         }
+    }
+
+    void UILayerPreviewController::reloadTexture(const std::string& texturePath)
+    {
+        if (!uiPipeline || !uiPipeline->usesTexture(texturePath)) return;
+
+        device.getLogicalDevice().waitIdle();
+        core::TextureReloadSource source(device, texturePath);
+        uiPipeline->reloadTexture(source);
     }
 
     void* UILayerPreviewController::render()

@@ -342,6 +342,32 @@ namespace render
             hdrEnvCapture->cleanup();             // now safe to destroy env/irradiance/prefilter live maps
     }
 
+    bool RenderPassHandler::usesTexture(const std::string& path) const
+    {
+        const auto shows = [&path](const auto& owner) { return owner && owner->usesTexture(path); };
+        if (shows(decalPipeline) || shows(billboardPipeline) || shows(uiPipeline) || shows(debugRenderer)) return true;
+
+        if (gpuDrivenRendererInitialized) return gpuDrivenRenderer->usesTextureAsset(path);
+        return meshPipelineInitialized && meshPipeline->getMaterialTextureCache().usesTexture(path);
+    }
+
+    void RenderPassHandler::reloadTexture(core::TextureReloadSource& source)
+    {
+        if (decalPipeline) decalPipeline->reloadTexture(source);
+        if (billboardPipeline) billboardPipeline->reloadTexture(source);
+        if (uiPipeline) uiPipeline->reloadTexture(source);
+        if (debugRenderer) debugRenderer->reloadTexture(source);
+
+        // The GPU-driven renderer shares the mesh pipeline's cache and has to point its bindless slots at the new copy.
+        if (gpuDrivenRendererInitialized) gpuDrivenRenderer->reloadTextureAsset(source);
+        else if (meshPipelineInitialized) meshPipeline->getMaterialTextureCache().reloadTexture(source);
+    }
+
+    void RenderPassHandler::reloadHdrEnvironment(const std::string& path)
+    {
+        if (hdrEnvCapture && hdrEnvCapture->isInitialized()) hdrEnvCapture->reloadSource(path);
+    }
+
     // VK-1569: hash of everything the sky bake depends on. The capture starts a fresh cycle only
     // when this changes after the previous cycle published, so a static sky is captured once while a
     // changing sky rolls with ~1-cycle latency.

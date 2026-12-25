@@ -110,7 +110,7 @@ namespace services {
 		sceneClearedSubscription = dispatcher.subscribe<events::scene::SceneClearedNotification>(
 			[](const events::scene::SceneClearedNotification&)
 			{
-				resource::AssetLifecycleManager::instance().clear();
+				resource::ResourceManager::resetLifecycleReferences();
 			});
 
 		sceneLoadedSubscription = dispatcher.subscribe<events::scene::SceneLoadedNotification>(
@@ -139,7 +139,9 @@ namespace services {
 				for (const auto& result : notification.results)
 				{
 					const bool reloadable = result.assetType == resource::AssetType::Mesh ||
-						result.assetType == resource::AssetType::Animation;
+						result.assetType == resource::AssetType::Animation ||
+						result.assetType == resource::AssetType::Texture ||
+						result.assetType == resource::AssetType::HDR;
 					if (result.success && reloadable && !result.outputPath.empty())
 					{
 						pendingReloads.push_back({result.outputPath, result.assetType});
@@ -185,13 +187,22 @@ namespace services {
 			done.push_back(path);
 
 			const bool isMesh = request.type == resource::AssetType::Mesh;
-			if (isMesh)
+			switch (request.type)
 			{
+			case resource::AssetType::Mesh:
 				resource::ResourceManager::invalidateMeshCache(ref);
-			}
-			else
-			{
+				break;
+			case resource::AssetType::Animation:
 				resource::ResourceManager::invalidateAnimationCache(ref);
+				break;
+			case resource::AssetType::Texture:
+				resource::ResourceManager::invalidateTextureCache(ref);
+				break;
+			case resource::AssetType::HDR:
+				resource::ResourceManager::invalidateHDRCache(ref);
+				break;
+			default:
+				break;
 			}
 
 			events::lifecycle::AssetReloadedNotification notification;

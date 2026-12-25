@@ -15,6 +15,7 @@ namespace core
     class SwapChain;
     class Shader;
     class Texture;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -89,6 +90,9 @@ namespace render::vfx
         void setRibbonSegments(uint32_t imageIndex, const std::vector<VFXRibbonSegmentData>& segments);
 
         void setTexture(const std::string& texturePath);
+        // VK-1900: the file was rewritten in place. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
         void setRenderingConfig(float alphaClipThreshold, ::vfx::VFXBlendMode blendMode,
                                 float ribbonWidth,
                                 const glm::vec3& glowColor = glm::vec3(1.0f),

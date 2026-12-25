@@ -6,6 +6,7 @@
 #include "../../common/PerImageBuffer.hpp"
 #include "../../common/PerImageInstanceBuffers.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
+#include <array>
 #include <memory>
 #include <vector>
 #include <string>
@@ -16,6 +17,7 @@ namespace core
     class SwapChain;
     class Shader;
     class Texture;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -100,7 +102,8 @@ namespace render::vfx
         std::unique_ptr<core::Texture> matNormalTexture;
         std::unique_ptr<core::Texture> matOrmTexture;
         std::unique_ptr<core::Texture> matEmissiveTexture;
-        std::string currentMaterialKey; // albedo|normal|orm|emissive change key (skip reloads when unchanged)
+        // Albedo, normal, ORM, emissive: skip reloads when unchanged. A map that could not be loaded keeps its path.
+        std::array<std::string, 4> materialMapPaths;
 
         VFXMeshPreviewPushConstants pushConstants;
 
@@ -121,6 +124,9 @@ namespace render::vfx
         void setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances);
 
         void setTexture(const std::string& texturePath);
+        // VK-1900: the file was rewritten in place. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
         // VK-1526: assign (or clear) a PBR material for the preview. `resolved.hasMaterial == false` clears it,
         // restoring the single-.vfImage path. Loads the material's maps into the set-0 material samplers.
         void setMaterial(const ResolvedVFXMeshMaterial& resolved);

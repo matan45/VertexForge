@@ -126,6 +126,35 @@ TEST_SUITE("VfxMeshReload")
         CHECK_FALSE(asset::isSameAsset("assets/rock_shard.vfMesh", newPath));
     }
 
+    TEST_CASE("VK-1900: the case of a path does not matter, as for Windows")
+    {
+        const ProjectRoot project;
+        auto& database = ProjectRoot::database();
+        const std::string oldPath = project.absolute("assets/ice_shard.vfMesh");
+        const std::string newPath = project.absolute("assets/vfx/ice_shard.vfMesh");
+
+        // By the path alone: nothing is registered.
+        CHECK(asset::isSameAsset("Assets/VFX/Ice_Shard.vfmesh", newPath));
+        CHECK(asset::isSameAsset(newPath, "ASSETS\\vfx\\ice_shard.vfMesh"));
+        CHECK_FALSE(asset::isSameAsset("Assets/VFX/Rock_Shard.vfMesh", newPath));
+        CHECK_FALSE(asset::isSameAsset("Assets/Ice_Shard.vfMesh", newPath));
+
+        // Through the GUID of a moved file.
+        const asset::AssetGUID guid = asset::AssetGUID::generate();
+        database.registerAssetWithGUID(guid, oldPath, resource::AssetType::Mesh);
+        database.registerAssetWithGUID(guid, newPath, resource::AssetType::Mesh);
+        CHECK(asset::isSameAsset("Assets/Ice_Shard.vfMesh", newPath));
+        CHECK(asset::isSameAsset(newPath, "Assets/Ice_Shard.vfMesh"));
+        CHECK_FALSE(asset::isSameAsset("Assets/Ice_Shard2.vfMesh", newPath));
+
+        // The database keeps the spelling it was given: only this lookup ignores the case.
+        const std::string otherCase = project.absolute("Assets/Ice_Shard.vfMesh");
+        CHECK((database.getGUIDIgnoringCase(otherCase) == guid));
+        CHECK_FALSE(database.getGUID(otherCase).has_value());
+        CHECK_FALSE(database.getGUIDIgnoringCase(project.absolute("Assets/Rock_Shard.vfMesh")).has_value());
+        CHECK(database.getAssetCount() == 1);
+    }
+
     TEST_CASE("VK-1898: matching registers nothing")
     {
         const ProjectRoot project;
@@ -143,7 +172,7 @@ TEST_SUITE("VfxMeshReload")
     TEST_CASE("VK-1898: the renderer lets go of the old buffers before the cache destroys them")
     {
         const std::string code = compactSource("graphics/controllers/VFXSceneRenderer.cpp");
-        const std::string reload = bodyOf(code, "voidVFXSceneRenderer::reloadMesh(", "uint32_tVFXSceneRenderer::pickInstanceSeed(");
+        const std::string reload = bodyOf(code, "voidVFXSceneRenderer::reloadMesh(", "voidVFXSceneRenderer::reloadTexture(");
 
         checkInOrder(reload, {"if(!gpuMeshPipeline||!gpuMeshCache||!gpuBufferManager)", "gpuMeshCache->getLoadedMeshIds()",
                               "asset::isSameAsset(meshId,assetPath)", "gpuMeshPipeline->detachMesh(meshId);",
@@ -200,7 +229,8 @@ TEST_SUITE("VfxMeshReload")
         const std::string runtime = compactSource("core/adapters/vfx/VFXRuntimeAdapter.cpp");
         CHECK(runtime.find("dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>("
                            "[this](constevents::lifecycle::AssetReloadedNotification&n){"
-                           "if(renderer&&n.type==resource::AssetType::Mesh)renderer->reloadMesh(n.path);}));")
+                           "if(!renderer)return;if(n.type==resource::AssetType::Mesh)renderer->reloadMesh(n.path);"
+                           "elseif(n.type==resource::AssetType::Texture)renderer->reloadTexture(n.path);}));")
               != std::string::npos);
         checkInOrder(bodyOf(runtime, "VFXRuntimeAdapter::~VFXRuntimeAdapter()", "voidVFXRuntimeAdapter::init("),
                      {"unsubscribeTerrainNotifications();", "renderer.reset();"});

@@ -137,7 +137,7 @@ namespace render::vfx
         matNormalTexture.reset();
         matOrmTexture.reset();
         matEmissiveTexture.reset();
-        currentMaterialKey.clear();
+        materialMapPaths = {};
         currentMeshPath.clear();
         currentMeshId.clear();
         meshVertexBuffer = nullptr;

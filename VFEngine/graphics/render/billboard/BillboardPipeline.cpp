@@ -3,14 +3,17 @@
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/PipelineUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "../../core/ImageUtilities.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <cassert>
+#include <utility>
 
 namespace render::billboard
 {
@@ -264,6 +267,28 @@ namespace render::billboard
 
         vfLogInfo("Billboard custom texture loaded: {}", texturePath);
         return true;
+    }
+
+    bool BillboardPipeline::usesTexture(const std::string& path) const
+    {
+        return std::any_of(customTextureCache.begin(), customTextureCache.end(),
+            [&path](const auto& entry) { return asset::isSameAsset(entry.first, path); });
+    }
+
+    bool BillboardPipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        bool reloaded = false;
+        for (auto& [path, entry] : customTextureCache)
+        {
+            if (!source.matches(path)) continue;
+            auto fresh = source.create(entry.texture->getRequestedFormat());
+            if (!fresh) continue;
+
+            updateDescriptorSet(entry.descriptorSet, fresh->getImageView(), fresh->getSampler());
+            entry.texture = std::move(fresh);
+            reloaded = true;
+        }
+        return reloaded;
     }
 
     void BillboardPipeline::registerExternalTexture(const std::string& key, uint32_t imageIndex,

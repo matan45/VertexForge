@@ -4,9 +4,13 @@
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/OffScreen.hpp"
 #include "../../../core/Texture.hpp"
+#include "../../../core/TextureReloadSource.hpp"
+#include "../../../core/RenderManager.hpp"
 #include "../../../core/DynamicRenderingHelpers.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
+#include <utility>
 
 namespace render::vfx
 {
@@ -51,9 +55,15 @@ namespace render::vfx
         try
         {
             customTexture = std::make_unique<core::Texture>(device);
-            customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false);
-            currentTexturePath = texturePath;
-            vfLogInfo("VFX texture loaded: {}", texturePath);
+            if (customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false))
+            {
+                currentTexturePath = texturePath;
+                vfLogInfo("VFX texture loaded: {}", texturePath);
+            }
+            else
+            {
+                customTexture.reset(); // it has no image to bind
+            }
         }
         catch (const std::exception& e)
         {
@@ -62,7 +72,24 @@ namespace render::vfx
             currentTexturePath.clear();
         }
 
-        updateDescriptorSet();
+        updateDescriptorSets();
+    }
+
+    bool VFXBillboardPipeline::usesTexture(const std::string& path) const
+    {
+        return customTexture && asset::isSameAsset(currentTexturePath, path);
+    }
+
+    bool VFXBillboardPipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        if (!customTexture || !source.matches(currentTexturePath)) return false;
+
+        auto fresh = source.create(customTexture->getRequestedFormat());
+        if (!fresh) return false;
+
+        const auto old = std::exchange(customTexture, std::move(fresh));
+        updateDescriptorSets();
+        return true;
     }
 
     void VFXBillboardPipeline::setFlipbookConfig(const VFXFlipbookConfig& config)

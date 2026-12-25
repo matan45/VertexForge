@@ -1,18 +1,22 @@
 #include "HeightmapGeneratorWindow.hpp"
+#include "../asset/GeneratedTextureAsset.hpp"
 #include "events/render/RenderEvents.hpp"
+#include "print/Log.hpp"
 #include "resource/Types.hpp"
 #include <imgui.h>
-#include "asset/AssetMetadataSerializer.hpp"
-#include "asset/AssetMetadata.hpp"
 #include "generator/HeightmapPresets.hpp"
 #include <random>
 #include <chrono>
 #include <filesystem>
-#include <ctime>
 #include <vector>
 
 namespace windows
 {
+    namespace
+    {
+        constexpr const char* GENERATED_SOURCE = "procedural://heightmap";
+    }
+
     HeightmapGeneratorWindow::~HeightmapGeneratorWindow()
     {
         if (generationFuture.valid())
@@ -30,14 +34,15 @@ namespace windows
 
     void HeightmapGeneratorWindow::draw()
     {
-        if (!visible)
-            return;
-
-        // Poll async generation and export
+        // Poll async generation and export, also while hidden: a finished export has to be announced to
+        // whatever shows the texture.
         if (generating)
             pollGeneration();
         if (exporting)
             pollExport();
+
+        if (!visible)
+            return;
 
         // Update preview BEFORE rendering so the descriptor set is valid for ImGui::Image
         if (previewDirty && !generating)
@@ -356,31 +361,10 @@ namespace windows
         exportFuture = std::async(std::launch::async,
             [resultCopy = std::move(resultCopy), path]()
             {
-                bool ok = procedural::HeightmapGenerator::saveAsVFImage(resultCopy, path);
-                if (ok)
-                {
-                    // Generate .vfmeta sidecar
-                    auto metaPath = asset::AssetMetadataSerializer::getMetaPath(path);
-                    asset::AssetMetadata metadata;
-                    metadata.guid = asset::AssetGUID::generate();
-                    metadata.type = resource::AssetType::Texture;
-                    metadata.importSourcePath = "procedural://heightmap";
-                    metadata.formatVersion = 1;
-
-                    auto time = std::time(nullptr);
-                    std::tm tm{};
-#ifdef _WIN32
-                    localtime_s(&tm, &time);
-#else
-                    localtime_r(&time, &tm);
-#endif
-                    char buf[32];
-                    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-                    metadata.importTimestamp = buf;
-
-                    asset::AssetMetadataSerializer::save(metadata, metaPath);
-                }
-                return ok;
+                std::string error;
+                if (procedural::HeightmapGenerator::saveAsVFImage(resultCopy, path, &error))
+                    writeGeneratedTextureMeta(path, GENERATED_SOURCE);
+                return error;
             });
     }
 
@@ -393,16 +377,19 @@ namespace windows
         if (status != std::future_status::ready)
             return;
 
-        bool success = exportFuture.get();
+        const std::string error = exportFuture.get();
+        const bool success = error.empty();
         exporting = false;
 
         if (success)
         {
             exportStatusMessage = "Exported: " + pendingExportPath;
+            publishGeneratedTexture(pendingExportPath, GENERATED_SOURCE);
         }
         else
         {
-            exportStatusMessage = "Export failed!";
+            exportStatusMessage = "Export failed: " + error;
+            vfLogError("Heightmap export failed: {}", error);
         }
     }
 

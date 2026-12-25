@@ -4,6 +4,7 @@
 #include "../render/gpudriven/brush/HydraulicErosionPipeline.hpp"
 #include "../core/VulkanContext.hpp"
 #include "../core/SwapChain.hpp"
+#include "../core/TextureReloadSource.hpp"
 #include "../core/AsyncComputeManager.hpp"
 #include "../core/ThreadCommandPoolManager.hpp"
 #include "../render/OffScreenViewPort.hpp"
@@ -338,6 +339,21 @@ namespace controllers
                 gpu->releaseTextureAsset(texturePath);
             }
         }
+    }
+
+    void OffScreenController::textureReload(const std::string& texturePath)
+    {
+        auto* handler = getRenderPassHandler();
+        if (!handler || !handler->usesTexture(texturePath)) return;
+
+        waitForIdle(); // the old copies go at once
+        core::TextureReloadSource source(device, texturePath);
+        handler->reloadTexture(source);
+    }
+
+    void OffScreenController::hdrReload(const std::string& hdrPath)
+    {
+        if (auto* handler = getRenderPassHandler()) handler->reloadHdrEnvironment(hdrPath);
     }
 
     void OffScreenController::materialRelease(const std::string& materialPath)

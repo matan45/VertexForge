@@ -37,14 +37,27 @@ namespace core {
                 }
             });
 
-        // VK-1867: published in the AssetLifecycle stage, with the render thread idle.
+        // VK-1867, VK-1900: published in the AssetLifecycle stage, with the render thread idle.
         assetReloadToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
             [this](const events::lifecycle::AssetReloadedNotification& notification)
             {
-                if (!this->offScreen || notification.type != resource::AssetType::Mesh) return;
+                if (!this->offScreen) return;
 
-                this->offScreen->meshReload(notification.path);
-                vfLogInfo("OffScreenAdapter: Reloaded mesh GPU resources for '{}'", notification.path);
+                switch (notification.type)
+                {
+                case resource::AssetType::Mesh:
+                    this->offScreen->meshReload(notification.path);
+                    vfLogInfo("OffScreenAdapter: Reloaded mesh GPU resources for '{}'", notification.path);
+                    break;
+                case resource::AssetType::Texture:
+                    this->offScreen->textureReload(notification.path);
+                    break;
+                case resource::AssetType::HDR:
+                    this->offScreen->hdrReload(notification.path);
+                    break;
+                default:
+                    break;
+                }
             });
     }
 

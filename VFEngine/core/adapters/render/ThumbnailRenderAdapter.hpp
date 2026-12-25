@@ -1,4 +1,5 @@
 #pragma once
+#include "../../services/events/EventTypes.hpp"
 #include "../../services/events/render/ThumbnailEvents.hpp"
 #include "../../services/data/DTOs.hpp"
 #include "../../services/data/AsyncLoadingTypes.hpp"
@@ -59,6 +60,7 @@ namespace core
         std::unique_ptr<controllers::MeshPreviewController> meshController;
         std::unique_ptr<controllers::MaterialPreviewController> materialController;
         bool handlersRegistered = false;
+        events::SubscriptionToken assetReloadToken;
 
         static constexpr uint32_t THUMB_SIZE = 128;
         static constexpr int MESH_SETTLE_FRAMES = 2;

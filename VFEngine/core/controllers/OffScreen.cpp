@@ -99,6 +99,16 @@ namespace controllers {
 		offScreenController->textureRelease(texturePath);
 	}
 
+	void OffScreen::textureReload(const std::string& texturePath)
+	{
+		offScreenController->textureReload(texturePath);
+	}
+
+	void OffScreen::hdrReload(const std::string& hdrPath)
+	{
+		offScreenController->hdrReload(hdrPath);
+	}
+
 	void OffScreen::materialRelease(const std::string& materialPath)
 	{
 		offScreenController->materialRelease(materialPath);

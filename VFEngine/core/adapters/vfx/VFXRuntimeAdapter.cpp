@@ -657,13 +657,16 @@ namespace core
                     pendingConfigInvalidations.push_back(n.filePath);
                 }));
 
-        // VK-1898: published in the AssetLifecycle stage, with the render thread idle, so the mesh is
-        // replaced at once. The effect's config holds only the mesh's path, so it stays cached.
+        // VK-1898, VK-1900: published in the AssetLifecycle stage, with the render thread idle, so the mesh or
+        // texture is replaced at once. The effect's config holds only the path, so it stays cached.
         terrainSubscriptions.push_back(
             dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
                 [this](const events::lifecycle::AssetReloadedNotification& n) {
-                    if (renderer && n.type == resource::AssetType::Mesh)
+                    if (!renderer) return;
+                    if (n.type == resource::AssetType::Mesh)
                         renderer->reloadMesh(n.path);
+                    else if (n.type == resource::AssetType::Texture)
+                        renderer->reloadTexture(n.path);
                 }));
     }
 

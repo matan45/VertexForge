@@ -153,6 +153,11 @@ namespace render::mesh
         // Leave textureDescriptorSet as-is: with all-NONE indices the shader never samples it.
     }
 
+    bool SkinnedMeshPipeline::usesTexture(const std::string& path) const
+    {
+        return materialTextureCache && materialTextureCache->usesTexture(path);
+    }
+
     void SkinnedMeshPipeline::createMeshGPUBuffers(const resource::MeshesData& meshesData)
     {
         if (!loadedMesh) return;

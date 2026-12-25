@@ -16,6 +16,7 @@ namespace core
     class SwapChain;
     class Shader;
     class Texture;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -77,6 +78,9 @@ namespace render::vfx
         void setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances);
 
         void setTexture(const std::string& texturePath);
+        // VK-1900: the file was rewritten in place. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void setFlipbookConfig(const VFXFlipbookConfig& config);
 

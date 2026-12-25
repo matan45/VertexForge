@@ -1,4 +1,5 @@
 #include "Texture.hpp"
+#include "TextureFormat.hpp"
 #include "Device.hpp"
 #include "BufferUtilities.hpp"
 #include "ImageUtilities.hpp"
@@ -15,20 +16,6 @@
 
 namespace core
 {
-    static vk::Format resolveVulkanFormat(resource::TextureCompressionFormat compression, vk::Format uncompressedFormat)
-    {
-        switch (compression)
-        {
-            case resource::TextureCompressionFormat::BC7:
-                return (uncompressedFormat == vk::Format::eR8G8B8A8Srgb || uncompressedFormat == vk::Format::eB8G8R8A8Srgb)
-                    ? vk::Format::eBc7SrgbBlock : vk::Format::eBc7UnormBlock;
-            case resource::TextureCompressionFormat::BC6H:
-                return vk::Format::eBc6HUfloatBlock;
-            default:
-                return uncompressedFormat;
-        }
-    }
-
     namespace
     {
         struct MipUploadParams
@@ -166,13 +153,14 @@ namespace core
         }
 
         imageData = {texturePtr->width, texturePtr->height, texturePtr->numbersOfChannels, texturePtr->mipLevels};
-        vk::Format hdrFormat = resolveVulkanFormat(texturePtr->compressionFormat, vk::Format::eR32G32B32A32Sfloat);
+        vk::Format hdrFormat = resolveTextureFormat(texturePtr->compressionFormat, vk::Format::eR32G32B32A32Sfloat);
 
         MipUploadParams params{device, commandPool, image, imageAllocation, texturePtr->mipData,
                                texturePtr->width, texturePtr->height, texturePtr->mipLevels, hdrFormat, true};
         if (!stageAndUploadMips(params)) return;
 
-        texturePtr->releaseCPUData();
+        // Never releaseCPUData() here: ResourceManager may hand the same object to another loader, which would then
+        // find no pixels. They go when the last owner drops it.
         createSampler(texturePtr->mipLevels);
 
         ImageViewInfoRequest imageViewRequest(device.getLogicalDevice(), image);
@@ -197,7 +185,7 @@ namespace core
         }
 
         imageData = {hdrData.width, hdrData.height, hdrData.numbersOfChannels, hdrData.mipLevels};
-        vk::Format hdrFormat = resolveVulkanFormat(hdrData.compressionFormat, vk::Format::eR32G32B32A32Sfloat);
+        vk::Format hdrFormat = resolveTextureFormat(hdrData.compressionFormat, vk::Format::eR32G32B32A32Sfloat);
 
         MipUploadParams params{device, commandPool, image, imageAllocation, hdrData.mipData,
                                hdrData.width, hdrData.height, hdrData.mipLevels, hdrFormat, true};
@@ -247,14 +235,14 @@ namespace core
         }
 
         imageData = {texturePtr->width, texturePtr->height, texturePtr->numbersOfChannels, texturePtr->mipLevels};
-        vk::Format resolvedFormat = resolveVulkanFormat(texturePtr->compressionFormat, format);
+        requestedFormat = format;
+        vk::Format resolvedFormat = resolveTextureFormat(texturePtr->compressionFormat, format);
 
         bool isCompressed = (texturePtr->compressionFormat != resource::TextureCompressionFormat::Uncompressed);
         MipUploadParams params{device, commandPool, image, imageAllocation, texturePtr->mipData,
                                texturePtr->width, texturePtr->height, texturePtr->mipLevels, resolvedFormat, isCompressed};
         if (!stageAndUploadMips(params)) return false;
 
-        texturePtr->releaseCPUData();
         createSampler(texturePtr->mipLevels);
 
         ImageViewInfoRequest imageViewRequest(device.getLogicalDevice(), image);
@@ -281,7 +269,8 @@ namespace core
         }
 
         imageData = {textureData.width, textureData.height, textureData.numbersOfChannels, textureData.mipLevels};
-        vk::Format resolvedFormat = resolveVulkanFormat(textureData.compressionFormat, format);
+        requestedFormat = format;
+        vk::Format resolvedFormat = resolveTextureFormat(textureData.compressionFormat, format);
 
         bool isCompressed = (textureData.compressionFormat != resource::TextureCompressionFormat::Uncompressed);
         MipUploadParams params{device, commandPool, image, imageAllocation, textureData.mipData,

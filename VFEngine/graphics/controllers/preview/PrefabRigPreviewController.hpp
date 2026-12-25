@@ -85,9 +85,9 @@ namespace controllers
         // structure drifted (or nothing is built) so the caller can fall back to buildFromDesc().
         bool updateTransformsFromDesc(const PrefabRigDesc& desc);
 
-        // A file changed under its old path: a mesh or clip was imported again, a .vfAnimator was saved. While the rig
-        // uses it, updateTransformsFromDesc() fails, so the caller rebuilds, and the rebuild reads the file again. The
-        // sockets and IK chains edited here and not saved yet stay.
+        // A file changed under its old path: a mesh, clip or texture was imported again, a .vfAnimator was saved.
+        // While the rig uses it, updateTransformsFromDesc() fails, so the caller rebuilds, and the rebuild reads the
+        // file again. The sockets and IK chains edited here and not saved yet stay.
         void onAssetReloaded(resource::AssetType type, const std::string& path);
 
         // Advances the assembly (animators -> attachments -> IK), then re-uploads each skeletal

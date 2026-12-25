@@ -15,6 +15,7 @@ namespace core
     class Device;
     class SwapChain;
     class Texture;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -109,6 +110,10 @@ namespace render::decal
 
         void render(const vk::CommandBuffer& cmd, uint32_t imageIndex);
         void renderGraphManaged(const vk::CommandBuffer& cmd, uint32_t imageIndex);
+
+        // VK-1900: the file behind path was rewritten. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         bool hasDecals() const { return !currentDecals.empty(); }
         bool isInitialized() const { return initialized; }

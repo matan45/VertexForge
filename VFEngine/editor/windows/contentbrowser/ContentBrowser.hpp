@@ -67,6 +67,7 @@ namespace windows
         events::SubscriptionToken projectLoadedToken;
         events::SubscriptionToken batchCompletedToken;
         events::SubscriptionToken openMeshPreviewToken;
+        events::SubscriptionToken assetReloadToken;
         FileChangeInbox fileChanges;
 
         AssetThumbnailCache thumbnailCache;

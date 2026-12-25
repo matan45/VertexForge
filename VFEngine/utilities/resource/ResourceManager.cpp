@@ -14,6 +14,7 @@
 #include "VFSHelpers.hpp"
 #include <algorithm>
 #include <cctype>
+#include <vector>
 
 namespace resource
 {
@@ -46,7 +47,6 @@ namespace resource
         releaseExpired(meshCache);
         releaseExpired(fontCache);
         releaseExpired(animationCache);
-        releaseExpired(animatorCache);
 
         auto cleanExpired = [](auto& cache) {
             std::erase_if(cache, [](const auto& pair) { return pair.second.expired(); });
@@ -56,7 +56,31 @@ namespace resource
         cleanExpired(terrainMaterialCache);
         cleanExpired(humanoidRigCache);
         cleanExpired(retargetMapCache);
+        cleanExpired(animatorCache); // loaded without a reference, like the ones above
         std::erase_if(shaderCache, [](const auto& pair) { return pair.second.expired(); });
+    }
+
+    void ResourceManager::resetLifecycleReferences()
+    {
+        std::scoped_lock lock(cacheMutex);
+        unloadUnusedResources();
+
+        auto& lifecycle = AssetLifecycleManager::instance();
+        std::vector<AssetEntry> held;
+        const auto collect = [&lifecycle, &held](const auto& cache) {
+            for (const auto& [guid, resource] : cache) {
+                if (const AssetEntry entry = lifecycle.getAssetEntry(guid); entry.refCount > 0) held.push_back(entry);
+            }
+        };
+        collect(textureCache);
+        collect(hdrCache);
+        collect(audioCache);
+        collect(meshCache);
+        collect(fontCache);
+        collect(animationCache);
+
+        lifecycle.clear();
+        for (const AssetEntry& entry : held) lifecycle.acquire(entry.guid, entry.type, entry.estimatedMemoryBytes);
     }
 
     static FileType getExpectedTypeFromExtension(const std::string& ext)
@@ -494,10 +518,35 @@ namespace resource
         terrainMaterialCache.erase(ref.getGUID());
     }
 
+    uint64_t ResourceManager::reloadGeneration(const asset::AssetGUID& guid)
+    {
+        const auto it = reloadGenerations.find(guid);
+        return it != reloadGenerations.end() ? it->second : 0;
+    }
+
+    template <typename T>
+    void ResourceManager::dropRewritten(
+        const asset::AssetRef& ref,
+        std::unordered_map<asset::AssetGUID, std::weak_ptr<T>, asset::AssetGUID::Hash>& cache,
+        PendingLoadMap<asset::AssetGUID, T, asset::AssetGUID::Hash>& pendingLoads)
+    {
+        const auto guid = ref.getGUID();
+        if (!guid.isValid()) return;
+
+        std::scoped_lock lock(cacheMutex);
+        ++reloadGenerations[guid];
+        // The next load must read the new file instead of joining one that began before the rewrite.
+        pendingLoads.erase(guid);
+        // A cache entry holds one lifecycle reference. The periodic cleanup gives it back only for entries it still sees.
+        if (cache.erase(guid) > 0)
+        {
+            AssetLifecycleManager::instance().release(guid);
+        }
+    }
+
     void ResourceManager::invalidateFontCache(const asset::AssetRef& ref)
     {
-        std::scoped_lock lock(cacheMutex);
-        fontCache.erase(ref.getGUID());
+        dropRewritten(ref, fontCache, pendingFontLoads);
     }
 
     std::shared_ptr<animator::AnimatorData> ResourceManager::loadAnimator(const asset::AssetRef& ref)
@@ -514,14 +563,22 @@ namespace resource
 
     void ResourceManager::invalidateMeshCache(const asset::AssetRef& ref)
     {
-        std::scoped_lock lock(cacheMutex);
-        meshCache.erase(ref.getGUID());
+        dropRewritten(ref, meshCache, pendingMeshLoads);
     }
 
     void ResourceManager::invalidateAnimationCache(const asset::AssetRef& ref)
     {
-        std::scoped_lock lock(cacheMutex);
-        animationCache.erase(ref.getGUID());
+        dropRewritten(ref, animationCache, pendingAnimationLoads);
+    }
+
+    void ResourceManager::invalidateTextureCache(const asset::AssetRef& ref)
+    {
+        dropRewritten(ref, textureCache, pendingTextureLoads);
+    }
+
+    void ResourceManager::invalidateHDRCache(const asset::AssetRef& ref)
+    {
+        dropRewritten(ref, hdrCache, pendingHDRLoads);
     }
 
     std::shared_ptr<retargeting::HumanoidRigData> ResourceManager::loadHumanoidRig(const asset::AssetRef& ref)

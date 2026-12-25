@@ -3,10 +3,13 @@
 #include "../../gpudriven/scene/BindlessTextureManager.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/Texture.hpp"
+#include "../../../core/TextureReloadSource.hpp"
 #include "../../../core/ImageUtilities.hpp"
 #include "../../../core/DeferredDeletionQueue.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <filesystem>
 #include <utility>
@@ -158,6 +161,39 @@ namespace render::vfx
         }
         std::lock_guard lock(mutex_);
         table_.release(makeKey(path, srgb), currentFrame_);
+    }
+
+    bool VFXBindlessTextures::usesTexture(const std::string& path)
+    {
+        std::lock_guard lock(mutex_);
+        const auto names = [&path](const std::string& key) { return asset::isSameAsset(pathOfKey(key), path); };
+        return table_.anyFailed(names) ||
+            std::any_of(textures_.begin(), textures_.end(), [&names](const auto& entry) { return names(entry.first); });
+    }
+
+    bool VFXBindlessTextures::reloadTexture(core::TextureReloadSource& source)
+    {
+        std::lock_guard lock(mutex_);
+        bool reloaded = false;
+        for (auto& [key, texture] : textures_)
+        {
+            if (!source.matches(pathOfKey(key))) continue;
+            const auto slot = table_.indexOf(key);
+            if (!slot) continue;
+            auto fresh = source.create(texture->getRequestedFormat());
+            if (!fresh) continue;
+
+            manager_->updateTexture(*slot, fresh->getImageView(), fresh->getSampler());
+            texture = std::move(fresh);
+            reloaded = true;
+        }
+        return reloaded;
+    }
+
+    bool VFXBindlessTextures::forgetFailed(const core::TextureReloadSource& source)
+    {
+        std::lock_guard lock(mutex_);
+        return table_.forgetFailed([&source](const std::string& key) { return source.matches(pathOfKey(key)); });
     }
 
     void VFXBindlessTextures::tick(uint32_t frameNumber)

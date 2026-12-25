@@ -217,6 +217,8 @@ namespace controllers
 
         // VK-1898: a reimport rewrote this mesh; every pipeline that draws it takes the new file.
         void reloadMesh(const std::string& assetPath);
+        // VK-1900: the same for a texture.
+        void reloadTexture(const std::string& assetPath);
 
         // VK-1451 — composited sequence preview transport.
         void setSequence(const VFXSequencePreviewDesc& desc);

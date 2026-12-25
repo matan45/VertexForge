@@ -115,6 +115,8 @@ namespace render::mesh
         void loadMaterial(const ExtractedPBRValues& pbr);
         // Clears any bound material textures and returns the set to its default state.
         void clearMaterial();
+        // VK-1900: whether loadMaterial() ever asked for the texture, loaded or not.
+        bool usesTexture(const std::string& path) const;
         // Packed per-slot texture indices for the currently bound material (all-NONE if
         // none). The owning controller copies this into SkinnedMeshRenderData before render.
         const std::array<uint32_t, 4>& getMaterialTextureIndices() const { return materialTextureIndices; }

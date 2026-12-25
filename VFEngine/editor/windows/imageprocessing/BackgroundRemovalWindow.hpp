@@ -42,8 +42,9 @@ namespace windows
 
         // Export state
         std::string exportPath;
+        std::string pendingExportPath;
         bool exporting = false;
-        std::future<bool> exportFuture;
+        std::future<std::string> exportFuture; // why it failed, or empty
         std::string exportStatusMessage;
 
     public:

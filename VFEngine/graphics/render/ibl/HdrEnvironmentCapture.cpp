@@ -1,5 +1,6 @@
 #include "HdrEnvironmentCapture.hpp"
 #include "BRDFLUTGenerator.hpp"
+#include "HdrSourceEpoch.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/Texture.hpp"
@@ -11,6 +12,7 @@
 #include "../../core/DeferredDeletionQueue.hpp"
 #include "resource/ResourceManager.hpp"
 #include "resource/Types.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
 #include "print/Log.hpp"
 
@@ -34,15 +36,6 @@ namespace render::ibl
 
     namespace
     {
-        // FNV-1a over the resolved path — stable, so a given HDR is captured once and a new path
-        // restarts the cycle (matching AmbientCaptureScheduler's epoch contract).
-        uint64_t fnv1a(const std::string& s)
-        {
-            uint64_t h = 1469598103934665603ull;
-            for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; }
-            return h;
-        }
-
         void imageBarrier(const vk::CommandBuffer& cmd, vk::Image image,
                           vk::PipelineStageFlags2 srcStage, vk::AccessFlags2 srcAccess,
                           vk::PipelineStageFlags2 dstStage, vk::AccessFlags2 dstAccess,
@@ -567,7 +560,7 @@ namespace render::ibl
 
     void HdrEnvironmentCapture::captureBlocking(uint64_t epoch)
     {
-        (void)epoch; // the resident source's path hash (sourceEpoch) is authoritative here.
+        (void)epoch; // the resident source's epoch (sourceEpoch) is authoritative here.
         if (!initialized)
             return;
 
@@ -585,14 +578,31 @@ namespace render::ibl
 
     void HdrEnvironmentCapture::setSource(const std::string& hdrPath)
     {
-        const uint64_t epoch = fnv1a(hdrPath);
+        sourcePath = hdrPath;
+        const uint64_t epoch = sourceEpochFor(hdrPath, sourceGeneration);
         if (hasSrc && epoch == sourceEpoch)
-            return; // already the active source
+        {
+            // Already the active source. Another one may still be decoding: it was replaced before it arrived.
+            pendingFuture = {};
+            pendingEpoch = 0;
+            return;
+        }
         if (pendingFuture.valid() && epoch == pendingEpoch)
             return; // already loading this source
 
         pendingEpoch = epoch;
         pendingFuture = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(hdrPath));
+    }
+
+    bool HdrEnvironmentCapture::reloadSource(const std::string& path)
+    {
+        if (!asset::isSameAsset(sourcePath, path))
+            return false;
+
+        ++sourceGeneration;
+        pendingEpoch = sourceEpochFor(sourcePath, sourceGeneration);
+        pendingFuture = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(sourcePath));
+        return true;
     }
 
     void HdrEnvironmentCapture::pollSource()
@@ -630,6 +640,11 @@ namespace render::ibl
 
         auto newTex = std::make_shared<core::Texture>(device);
         newTex->loadHDRFromData(*hdr, false);
+        if (!newTex->getImageView())
+        {
+            vfLogError("HdrEnvironmentCapture: HDR upload failed; keeping previous environment");
+            return;
+        }
 
         if (hdrTexture)
         {
@@ -715,8 +730,10 @@ namespace render::ibl
         hdrTexture.reset();
         retiredSources.clear();
         hasSrc = false;
+        pendingFuture = {};
         pendingEpoch = 0;
         sourceEpoch = 0;
+        sourcePath.clear();
 
         initialized = false;
     }

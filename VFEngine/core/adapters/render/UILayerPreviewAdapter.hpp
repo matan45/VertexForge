@@ -11,6 +11,7 @@
 
 #include "../../services/providers/render/IUILayerPreviewProvider.hpp"
 #include "../../graphics/controllers/preview/UILayerPreviewController.hpp"
+#include "../../services/events/EventTypes.hpp"
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -24,9 +25,10 @@ namespace core
         std::unordered_map<services::PreviewInstanceId,
                            std::unique_ptr<::controllers::UILayerPreviewController>> controllers;
         std::vector<std::string> fontFallbackChain;
+        events::SubscriptionToken assetReloadToken;
 
     public:
-        explicit UILayerPreviewAdapter() = default;
+        explicit UILayerPreviewAdapter();
         ~UILayerPreviewAdapter() noexcept override;
 
         void initUILayerPreview(services::PreviewInstanceId instanceId) override;

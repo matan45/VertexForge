@@ -3,15 +3,13 @@
 #include "events/EventDispatcher.hpp"
 #include "events/project/ResourceEvents.hpp"
 #include "events/terrain/HeightmapGenerationEvents.hpp"
-#include "asset/AssetMetadata.hpp"
-#include "asset/AssetMetadataSerializer.hpp"
 #include "resource/AtomicFileReplace.hpp"
 #include "generator/HeightmapGenerator.hpp"
 #include "generator/HeightmapPresets.hpp"
+#include "../windows/asset/GeneratedTextureAsset.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <ctime>
 #include <cwctype>
 #include <exception>
 #include <filesystem>
@@ -30,6 +28,8 @@ namespace handlers
 
         // HeightmapGenerationRequest::preset value meaning "no preset": generator defaults + overrides.
         constexpr std::string_view customPreset = "custom";
+
+        constexpr const char* generatedSource = "procedural://heightmap";
 
         constexpr uint32_t minResolution = 64;
         constexpr uint32_t maxResolution = 8192;
@@ -50,7 +50,6 @@ namespace handlers
             procedural::HeightmapParams params;
             fs::path target;
             bool overwrite = false;
-            asset::AssetGUID guid;
             services::HeightmapJobStatus status; // Running, with everything known up front
         };
 
@@ -74,21 +73,6 @@ namespace handlers
             constexpr std::wstring_view expected = L".vfimage";
             return std::equal(extension.begin(), extension.end(), expected.begin(), expected.end(),
                               [](wchar_t actual, wchar_t lower) { return std::towlower(actual) == lower; });
-        }
-
-        // Local time, in the format HeightmapGeneratorWindow stamps on its exports.
-        std::string currentTimestamp()
-        {
-            auto time = std::time(nullptr);
-            std::tm tm{};
-#ifdef _WIN32
-            localtime_s(&tm, &time);
-#else
-            localtime_r(&time, &tm);
-#endif
-            char buf[32];
-            std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-            return buf;
         }
 
         // Applies one optional numeric override after checking it against the range of the
@@ -222,8 +206,9 @@ namespace handlers
             // saveAsVFImage opens a narrow path, which Windows reads in the process code page (UTF-8
             // under the VK-1684 manifest) -- path::string() is that encoding (and throws for a name it
             // cannot express).
-            if (!procedural::HeightmapGenerator::saveAsVFImage(result, tempPath.string()))
-                return std::format("could not write {}", pathToUtf8(tempPath));
+            std::string error;
+            if (!procedural::HeightmapGenerator::saveAsVFImage(result, tempPath.string(), &error))
+                return error;
 
             // Begin refused an existing file without overwrite; don't clobber one that appeared since.
             std::error_code ec;
@@ -235,19 +220,9 @@ namespace handlers
             if (!resource::replaceFileAtomically(tempPath, job.target))
                 return std::format("could not replace {} (is it open in another program?)", pathToUtf8(job.target));
 
-            // Same fields HeightmapGeneratorWindow writes, but under the GUID Begin resolved.
-            asset::AssetMetadata metadata;
-            metadata.guid = job.guid;
-            metadata.type = resource::AssetType::Texture;
-            metadata.importSourcePath = "procedural://heightmap";
-            metadata.formatVersion = 1;
-            metadata.importTimestamp = currentTimestamp();
-            if (!asset::AssetMetadataSerializer::save(metadata, asset::AssetMetadataSerializer::getMetaPath(job.target)))
-            {
-                // Not a failure: the image is complete and usable, and the AssetSavedNotification
-                // still registers it (the asset database writes a .vfmeta for a file it lacks one for).
-                vfLogWarning("[Heightmap] Wrote {} but not its .vfmeta", pathToUtf8(job.target));
-            }
+            // Regenerating keeps the asset's GUID. A .vfmeta that cannot be written is logged and no failure: the
+            // image is complete, and the asset database writes a .vfmeta for a file that has none.
+            windows::writeGeneratedTextureMeta(job.target.string(), generatedSource);
 
             return {};
         }
@@ -402,13 +377,6 @@ namespace handlers
         job.target = target;
         job.overwrite = request.overwrite;
 
-        // Regenerating keeps the asset's identity: a fresh GUID (what the window does on every
-        // export) would leave the asset database's entry, and anything referencing it, pointing at
-        // a GUID the .vfmeta no longer has.
-        const auto existingMeta =
-            asset::AssetMetadataSerializer::load(asset::AssetMetadataSerializer::getMetaPath(target));
-        job.guid = existingMeta ? existingMeta->guid : asset::AssetGUID::generate();
-
         job.status.state = services::HeightmapJobState::Running;
         job.status.outputPath = request.outputPath;
         job.status.width = request.resolution;
@@ -507,10 +475,9 @@ namespace handlers
         if (done)
         {
             // Main thread, once per job, after the .vfImage and its .vfmeta are complete: the asset
-            // database registers the file under the .vfmeta GUID and the content browser refreshes.
-            events::resource::AssetSavedNotification saved;
-            saved.filePath = outputPath;
-            events::EventDispatcher::instance().publish(saved);
+            // database registers the file under the .vfmeta GUID, the content browser refreshes, and
+            // whatever shows a heightmap that was overwritten loads the new one.
+            windows::publishGeneratedTexture(outputPath, generatedSource);
         }
     }
 }

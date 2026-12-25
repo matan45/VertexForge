@@ -1,6 +1,7 @@
 #include "VFXSceneRenderer.hpp"
 #include "../core/Device.hpp"
 #include "../core/SwapChain.hpp"
+#include "../core/TextureReloadSource.hpp"
 #include "../render/vfx/scene/VFXScenePipeline.hpp"
 #include "../render/vfx/particle/VFXParticleSystem.hpp"
 #include "../render/vfx/compute/GPUVFXBufferManager.hpp"
@@ -709,6 +710,63 @@ namespace controllers
                 gpuBufferManager->updateEmitterDrawIndexCount(slot, gpuMeshPipeline->getEmitterMeshIndexCount(slot));
             }
             staleDrawSlots.insert(slot);
+        }
+    }
+
+    void VFXSceneRenderer::reloadTexture(const std::string& assetPath)
+    {
+        const bool inTable = bindlessTextures && bindlessTextures->usesTexture(assetPath);
+        const bool inCpuPipeline = cpuPipeline && cpuPipeline->usesTexture(assetPath);
+        if (!inTable && !inCpuPipeline)
+        {
+            return;
+        }
+
+        device.getLogicalDevice().waitIdle();
+        core::TextureReloadSource source(device, assetPath);
+        if (inTable)
+        {
+            bindlessTextures->reloadTexture(source);
+            if (bindlessTextures->forgetFailed(source))
+            {
+                retryEmitterTextures();
+            }
+        }
+        if (inCpuPipeline)
+        {
+            cpuPipeline->reloadTexture(source);
+        }
+    }
+
+    void VFXSceneRenderer::retryEmitterTextures()
+    {
+        // The pipelines ignore a path they already hold, so only the emitters with a default slot load anything.
+        for (const auto& [id, instance] : instances)
+        {
+            if (!instance.gpuDriven)
+            {
+                continue;
+            }
+
+            const uint32_t slot = instance.gpuEmitterIndex;
+            const auto& config = instance.config;
+            if (gpuRenderPipeline)
+            {
+                gpuRenderPipeline->setEmitterTexture(slot, config.texturePath);
+            }
+            if (gpuMeshPipeline && instance.pipelineRenderMode == render::vfx::VFXRenderMode::MeshParticle)
+            {
+                gpuMeshPipeline->setEmitterTexture(slot, config.texturePath);
+                applyMeshMaterial(slot, config.materialPath);
+            }
+            if (gpuRibbonPipeline && instance.pipelineRenderMode == render::vfx::VFXRenderMode::Ribbon)
+            {
+                gpuRibbonPipeline->setEmitterTexture(slot, config.texturePath);
+            }
+            if (gpuDistortionPipeline && config.distortionEnabled)
+            {
+                gpuDistortionPipeline->setEmitterDistortionTexture(slot, config.distortionTexturePath);
+            }
         }
     }
 

@@ -11,14 +11,14 @@ namespace core
         assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
             [this](const events::lifecycle::AssetReloadedNotification& notification)
             {
-                if (notification.type != resource::AssetType::Mesh) return;
+                const bool isMesh = notification.type == resource::AssetType::Mesh;
+                if (!isMesh && notification.type != resource::AssetType::Texture) return;
 
                 for (const auto& [instanceId, controller] : controllers)
                 {
-                    if (controller)
-                    {
-                        controller->reloadMesh(notification.path);
-                    }
+                    if (!controller) continue;
+                    if (isMesh) controller->reloadMesh(notification.path);
+                    else controller->reloadTexture(notification.path);
                 }
             });
     }

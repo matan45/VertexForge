@@ -1,6 +1,7 @@
 #include "VFXPreviewController.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/CommandPool.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/Utilities.hpp"
@@ -295,6 +296,28 @@ namespace controllers
         {
             mesh->setMesh(path);
         }
+    }
+
+    void VFXPreviewController::reloadTexture(const std::string& assetPath)
+    {
+        if (!initialized) return;
+
+        const auto forEachPipeline = [this](const auto& visit)
+        {
+            const auto visitAll = [&visit](const auto&... pipelines) { ((pipelines ? visit(*pipelines) : void()), ...); };
+            visitAll(pipeline, meshPipeline, ribbonPipeline);
+            for (const auto& bundle : bundles) visitAll(bundle.billboard, bundle.mesh, bundle.ribbon);
+            // A seek brings these back without setTexture.
+            for (const auto& [stepIndex, bundle] : parkedBundles) visitAll(bundle.billboard, bundle.mesh, bundle.ribbon);
+        };
+
+        bool used = false;
+        forEachPipeline([&used, &assetPath](const auto& target) { used = used || target.usesTexture(assetPath); });
+        if (!used) return;
+
+        device.getLogicalDevice().waitIdle();
+        core::TextureReloadSource source(device, assetPath);
+        forEachPipeline([&source](auto& target) { target.reloadTexture(source); });
     }
 
     void VFXPreviewController::setParams(const VFXPreviewParams& params)

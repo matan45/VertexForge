@@ -582,7 +582,9 @@ namespace controllers
             const animator::AnimatorData* data = assembly->animatorData(i);
             if ((type == resource::AssetType::Mesh && asset::isSameAsset(path, assembly->meshPath(i))) ||
                 (type == resource::AssetType::Animator && asset::isSameAsset(path, assembly->animatorPath(i))) ||
-                (type == resource::AssetType::Animation && data && prefabrig::animatorPlaysClip(*data, path)))
+                (type == resource::AssetType::Animation && data && prefabrig::animatorPlaysClip(*data, path)) ||
+                (type == resource::AssetType::Texture && i < pipelines.size() && pipelines[i] &&
+                 pipelines[i]->usesTexture(path)))
             {
                 reloadRequested = true;
                 return;

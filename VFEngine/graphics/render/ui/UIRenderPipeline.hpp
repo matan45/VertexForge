@@ -15,6 +15,7 @@ namespace core
     class Device;
     class SwapChain;
     class Shader;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -110,6 +111,11 @@ namespace render::ui
                                      vk::ImageView imageView, vk::Sampler externalSampler);
         void unregisterExternalTexture(const std::string& key);
         void clearExternalTextures();
+
+        // VK-1900: the file behind path was rewritten. The bindless slot stays, so prepared instances stay valid.
+        // The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         // overlayPass=false records the main UI groups; overlayPass=true records

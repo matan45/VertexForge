@@ -42,6 +42,7 @@ namespace core
     class Device;
     class SwapChain;
     class DeferredDeletionQueue;
+    class TextureReloadSource;
 }
 
 namespace types
@@ -861,6 +862,10 @@ namespace render::gpudriven
         void releaseMeshAsset(const std::string& meshPath);
         void releaseTextureAsset(const std::string& texturePath);
         void releaseMaterialAsset(const std::string& materialPath);
+        // VK-1900: the file was rewritten in place. Its copies are replaced on the bindless slots they have, those of
+        // the MaterialTextureCache too. The render thread is idle and the caller has waited for the GPU.
+        bool usesTextureAsset(const std::string& texturePath) const;
+        void reloadTextureAsset(core::TextureReloadSource& source);
 
         void setTileRAMEvictor(TerrainStreamManager::TileRAMEvictor evictor);
         void setTileLoadContextProvider(TerrainStreamManager::TileLoadContextProvider loader);
@@ -878,6 +883,8 @@ namespace render::gpudriven
 
     private:
         bool registerMaterialTextures(const std::string& materialPath);
+        // Lets SVT page the rewritten file: the atlas holds tiles of the old one. slot = the whole image's.
+        void renewSVTRegistration(const std::string& texturePath, uint32_t slot);
         void registerTerrainLayerTextures(const std::string& materialPath);
         void registerTextureDependencies(const std::string& materialPath,
                                           const std::vector<std::string>& texturePaths);
