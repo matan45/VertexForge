@@ -40,7 +40,8 @@ namespace util {
 	// Minimum log level threshold. Default Info shows Info/Warning/Error.
 	// Set to LogLevel::Debug or LogLevel::Trace for verbose output.
 	// Set to LogLevel::Error for shipped/exported games (errors always log).
-	inline LogLevel minLogLevel = LogLevel::Info;
+	// Atomic: the main thread writes it (EditorSettingsService) while every thread logs (VK-1819).
+	inline std::atomic<LogLevel> minLogLevel{LogLevel::Info};
 
 	// Engine log gate: when false, engine Trace/Debug/Info/Warning are
 	// suppressed everywhere (console, spdlog, ImGui console buffer) - only

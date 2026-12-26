@@ -113,6 +113,16 @@ namespace services {
         size_t bytesUploadedThisFrame = 0;
     };
 
+    // VK-1816: the VK-1807 draw canary. A type of its own: a field in TerrainDebugStats would change an
+    // SDK-exported layout.
+    struct TerrainDrawHealth {
+        bool available = false;            // a terrain pipeline exists
+        uint32_t mainViewHeartbeat = 0;    // moves with every executed main-view terrain draw
+        uint32_t silentDispatches = 0;     // draws recorded since it last moved; stops at the limit
+        uint32_t silentDispatchLimit = 0;
+        bool alarm = false;
+    };
+
     struct TextureStreamDebugStats {
         uint32_t totalRegistered = 0;
         uint32_t fullyLoaded = 0;
@@ -345,6 +355,8 @@ namespace services {
 
         virtual void setSnowAccumulation(float value) = 0;
         virtual void setWetness(float value) = 0;
+
+        virtual TerrainDrawHealth getTerrainDrawHealth() const { return {}; } // VK-1816
     };
 
 }

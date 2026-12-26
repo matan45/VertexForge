@@ -2,9 +2,11 @@
 
 #include "../../interfaces/world/IWorldSectorService.hpp"
 #include "../../events/EventTypes.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/animation/AnimationSnapshotEvents.hpp"
 #include "world/WorldSectorManager.hpp"
+#include "world/WorldSectorSerialization.hpp"
 #include "world/SectorDataLayerOps.hpp"
 #include "world/SectorRepartitionPlanner.hpp"
 #include "world/WorldDefinition.hpp"
@@ -183,6 +185,12 @@ namespace services
             // also carries the reservations for reads still in flight.
             uint64_t prefetchedBytes = 0;
 
+            // VK-1845: failed reads in a row. After kMaxSectorLoadAttempts the streamer stops offering the sector:
+            // it was read again every frame, with an error line each time. An explicit loadSector and Play entry
+            // start over.
+            std::unordered_map<world::SectorCoord, uint8_t, world::SectorCoordHash> failedLoads;
+            std::unordered_set<world::SectorCoord, world::SectorCoordHash> unreadableSectors;
+
             // VK-1595: a session-only streaming config for tuning radii and budgets without
             // dirtying the world. NEVER serialized - saveWorld writes the grid's persisted config,
             // which this deliberately shadows rather than replaces. Retained across play/stop so a
@@ -281,6 +289,32 @@ namespace services
         // Assigned since the last Save World. The world's files know nothing about them, so loadWorld
         // queues them again, unless Stop brought their sectors back (editedSectors).
         std::unordered_set<uint64_t> unsavedSectorEntities;
+        // VK-1845: what the sector files hold of each entity, children included. Most component edits set no dirty
+        // flag, so Save World, Play entry and an edit-mode unload compare the content. An unload by hand compares the
+        // sector, so that no entity ends up in no file at all. Edit mode only: Play leaves them alone.
+        struct SavedEntity
+        {
+            uint8_t gridIndex = world::kPrimaryGridIndex;
+            world::SectorCoord coord;
+            // False: that sector was saved without it, and no other one with it yet.
+            bool inFile = true;
+            std::optional<world::WorldSectorSerialization::EntityContentHash> content; // root entities only
+            // The components in the file that no loaded plugin reads; a save drops them. Root entities only.
+            std::vector<std::string> missingPlugins;
+
+            [[nodiscard]] bool isIn(uint8_t grid, const world::SectorCoord& sector) const
+            {
+                return inFile && gridIndex == grid && coord == sector;
+            }
+        };
+        std::unordered_map<uint64_t, SavedEntity> savedEntities;
+        // VK-1845: the registration ids of loaded sectors with an entity that could not be read. Saving one would drop
+        // that entity from the file. Edit mode only: Play leaves them alone.
+        std::unordered_set<uint64_t> incompleteSectors;
+        // VK-1845: grids, streaming or HLOD settings changed since the last Save World. Play puts it aside with
+        // editedSectors.
+        bool worldSettingsEdited = false;
+        bool savedWorldSettingsEdited = false;
         // True in Play and in the Runtime: a gameplay spawn belongs to no file. Set and cleared with
         // or without an open world: the Runtime announces Play before its world opens (VK-1865).
         std::atomic<bool> gameplaySession = false;
@@ -301,6 +335,15 @@ namespace services
         // The overlay centres on this rather than re-deriving a camera position, so the panel can
         // never disagree with the rings it is drawing.
         glm::vec3 lastStreamingOrigin{0.0f};
+
+        // ---- VK-1845: streaming tests (main thread only, session only) ----
+        // Stands in for the camera as streaming source 0.
+        std::optional<glm::vec3> testStreamingCentre;
+        // Updates in a row that changed nothing and had nothing in flight. Two, because one update can only start work.
+        static constexpr uint32_t kSettledPasses = 2;
+        uint32_t quietStreamingPasses = 0;
+        // What the last pass wanted but a budget or the editor's selection held back.
+        uint32_t heldStreamingActions = 0;
 
         // VK-1595: reused across frames so the overlay path allocates nothing in the steady state.
         // clear() keeps capacity; the snapshot hands out borrowed pointers into these.
@@ -352,6 +395,7 @@ namespace services
         ::events::SubscriptionToken sceneClearedToken;
         ::events::SubscriptionToken entityCreatedToken;
         ::events::SubscriptionToken prefabInstantiatedToken; // VK-1846
+        ::events::SubscriptionToken entityReparentedToken;   // VK-1845
         ::events::SubscriptionToken terrainCreatedToken;
         ::events::SubscriptionToken terrainLoadedToken;
         ::events::SubscriptionToken streamingPolicyChangedToken; // VK-1597
@@ -459,7 +503,7 @@ namespace services
 
         // Rebuild the runtime list to match worldDefinition.grids, preserving nothing. Every path
         // that opens or closes a world goes through it, so a GridRuntime never outlives the grid
-        // definition it was built for.
+        // definition it was built for. Neither does an HLOD bake or a sector's lights (VK-1845).
         void rebuildGridRuntimes();
 
         // The grid whose manager currently buckets this entity, if any. Used by every path that
@@ -480,6 +524,10 @@ namespace services
 
         void handleSectorLoad(uint8_t gridIndex, const world::SectorCoord& coord);
         void handleSectorUnload(uint8_t gridIndex, const world::SectorCoord& coord);
+        // VK-1845: a load that never got its entities. The sector was announced as active, so it is announced as
+        // gone again, or terrain, ocean and navmesh would keep its tiles.
+        void rewindSectorLoad(uint8_t gridIndex, world::WorldSector& sector);
+        void noteFailedSectorLoad(uint8_t gridIndex, const world::SectorCoord& coord);
 
         // VK-1592 scheduler plumbing. submitSectorLoad tracks the future in the grid's
         // pendingAsyncLoads BEFORE handing the work to the scheduler, and returns false when a load
@@ -636,6 +684,9 @@ namespace services
         void publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector);
         // Tells the light streaming which lights the sector brought in.
         void registerSectorLights(uint8_t gridIndex, const world::WorldSector& sector);
+        // VK-1845: for the paths that drop every sector without unloading it.
+        void unregisterAllSectorLights();
+        std::unordered_set<uint64_t> lightSectors; // the registration ids with lights registered
         // Only the Editor handles the light commands. An error there is logged once per command and never stops the
         // sector: its lights are drawn, only not registered.
         template<typename TCommand>
@@ -650,6 +701,52 @@ namespace services
         [[nodiscard]] bool editedWorldIsBack(const std::string& worldPath) const;
         // Why the world's files must not be written now, or nullptr.
         [[nodiscard]] const char* saveRefusal() const;
+        // VK-1845: why a new world must not be created at this path, or empty.
+        [[nodiscard]] static std::string createWorldRefusal(const std::filesystem::path& worldPath);
+        // The name of another .vfworld in this world's folder, or empty. It would share the sector files.
+        [[nodiscard]] static std::string otherWorldInFolder(const std::filesystem::path& worldPath);
+
+        // ---- VK-1845: what the files hold (see savedEntities). WorldSectorSavedStateOps.cpp ----
+        // Call these in Edit mode only.
+        // The sector's file was just read. Its entities are not alive yet, except those that stayed alive.
+        void rememberFileEntities(uint8_t gridIndex, const world::SectorCoord& coord,
+                                  const std::vector<nlohmann::json>& entityData);
+        // The root entity as it is now is what the sector's file holds.
+        void rememberSavedEntity(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
+        // The same for a root that was alive before its sector loaded: the file decides, not the entity.
+        void rememberFileContent(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid,
+                                 const nlohmann::json& fileContent);
+        // These sectors were just written: a file holds what its sector lists and nothing else.
+        void rememberSavedSectors(const std::vector<std::pair<uint8_t, world::SectorCoord>>& sectors);
+        void forgetSavedState();
+        void rekeySavedStateAfterGridRemoval(uint8_t removedGrid);
+        // Part of the world's sectors as far as saving goes: alive, and its root is an entity that streams.
+        [[nodiscard]] bool streamsWithSectors(uint64_t uuid) const;
+        void warnAboutMissingPlugins(uint8_t gridIndex, const world::WorldSector& sector) const;
+        [[nodiscard]] SectorUnloadCheck sectorUnloadCheck(uint8_t gridIndex, const world::SectorCoord& coord);
+        // Why unloading this loaded sector by hand would take a saved entity out of every file, or bring an old copy
+        // of one back. Empty = it does not.
+        [[nodiscard]] std::string unloadRefusal(uint8_t gridIndex, const world::WorldSector& sector);
+        // Fills the stranded entities of the status.
+        void findStrandedEntities(WorldFileStatus& status);
+        void warnAboutStrandedEntities();
+        [[nodiscard]] bool isIncomplete(uint8_t gridIndex, const world::SectorCoord& coord) const
+        {
+            return incompleteSectors.contains(world::sectorRegistrationId(gridIndex, coord));
+        }
+        // Whether an entity of this resident sector differs from the sector's file.
+        [[nodiscard]] bool sectorContentEdited(uint8_t gridIndex, const world::WorldSector& sector) const;
+        // Marks every resident sector dirty whose content differs from its file.
+        void refreshDirtyFromContent();
+        // Edit mode: a sector the streamer wants to unload. Marks it dirty and returns true when it has unsaved edits.
+        bool keepEditedSector(uint8_t gridIndex, const world::SectorCoord& coord);
+        // Edit mode: a root that got a parent is saved inside that parent, and a child that became a root needs a
+        // sector.
+        void onEntityReparented(entt::entity entity, entt::entity newParent);
+        // The topmost parent below the scene root, or the entity itself.
+        [[nodiscard]] entt::entity rootEntityOf(entt::entity entity) const;
+        // Whether a sector file has the entity: its root is in a sector.
+        [[nodiscard]] bool isRootInSector(entt::entity entity) const;
         void onTransformChanged(uint64_t uuid, const glm::vec3& newPosition);
 
         // VK-1846: see PendingSectorAssignment. Queueing does nothing outside world mode or during
@@ -661,7 +758,8 @@ namespace services
         // Edit mode. Precondition: canReceiveEntity. Lists the entity in the sector exactly once.
         void assignToResidentSector(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
         // VK-1866: a root the loader skipped because it is already alive. The sector's load listed it;
-        // this maps it too, by its LIVE position, so its moves are saved and migrate it.
+        // this maps it too, by its LIVE position, so its moves are saved and migrate it. VK-1845: one that hangs under
+        // another entity by now leaves the list instead.
         void adoptLiveEntity(uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& coord);
         // VK-1866: moves an entity's entry (from and to may be the same sector) and restores both dirty
         // flags, which the manager always sets.
@@ -676,11 +774,18 @@ namespace services
         // Edit mode: takes a deleted root entity out of its sector, so Save World drops it from the
         // .vfsector too.
         void onRootEntityDeleted(uint64_t uuid, entt::entity entity);
-        // Whether an entity may join this sector. No file means there is nothing to lose; otherwise
-        // the file must have been read first (the data-loss rule of world::canMigrateEntity).
-        [[nodiscard]] static bool canReceiveEntity(const world::WorldSector* sector)
+        // Whether the sector's live entities are all there is of it. No file means there is nothing to
+        // lose; otherwise the file must have been read first (the data-loss rule of
+        // world::canMigrateEntity).
+        [[nodiscard]] static bool isResident(const world::WorldSector* sector)
         {
             return !sector || sector->filePath.empty() || world::canMigrateEntity(*sector);
+        }
+        // Whether an entity may join this sector: the next Save World can write it. VK-1845: not one with an entity
+        // that could not be read.
+        [[nodiscard]] bool canReceiveEntity(uint8_t gridIndex, const world::SectorCoord& coord) const
+        {
+            return isResident(gridRuntime(gridIndex).manager.getSector(coord)) && !isIncomplete(gridIndex, coord);
         }
 
         // VK-1597: interactive half of the streaming-policy flip - takes effect immediately so the
@@ -740,8 +845,24 @@ namespace services
         // VK-1599: one grid per call - the buffers are shared and the snapshot is documented
         // single-consumer, so returning every grid at once is exactly the aliasing hazard that
         // contract forbids. The panel switches grids instead.
-        [[nodiscard]] ::events::world::StreamingOverlaySnapshot buildOverlaySnapshot(uint8_t gridIndex,
-                                                                                     int32_t maxRadius);
+        // VK-1818: the caller owns the buffers, so a second consumer cannot overwrite the panel's.
+        [[nodiscard]] ::events::world::StreamingOverlaySnapshot buildOverlaySnapshot(
+            uint8_t gridIndex, int32_t maxRadius, std::vector<::events::world::StreamingOverlayCell>& cells,
+            std::vector<::events::world::StreamingOverlaySource>& sources);
+
+        // ---- VK-1845: inspection and streaming tests (WorldSectorInspectionOps.cpp) ----
+        void registerInspectionHandlers(::events::EventDispatcher& dispatcher);
+        [[nodiscard]] WorldFileStatus worldFileStatus(bool compareContent);
+        [[nodiscard]] WorldSectorSummary summarizeSector(uint8_t gridIndex, const world::WorldSector& sector) const;
+        [[nodiscard]] WorldSectorContents sectorContents(uint8_t gridIndex, const world::SectorCoord& coord) const;
+        [[nodiscard]] EntitySectorInfo entitySectorInfo(entt::entity entity);
+        [[nodiscard]] WorldStreamingStatus worldStreamingStatus();
+        bool setTestStreamingCentre(const std::optional<glm::vec3>& position);
+        // Play, or a grid that streams in edit mode.
+        [[nodiscard]] bool isStreamingActive() const;
+        // Whether a load, a spawn, an unload or an assignment is still going to change something.
+        [[nodiscard]] bool hasStreamingWork();
+        void restartSettling() { quietStreamingPasses = 0; }
 
         // Drop every gameplay-registered streaming source and restart id allocation.
         // Takes streamingSourcesMutex - do not call while already holding it.
@@ -770,15 +891,10 @@ namespace services
         // sectors come back empty and the entities are orphaned at their old coords.
         void destroyAllSectorEntities();
 
-        // Moves this world's outgoing files - every sector named by `paths`, each one's tier-0
-        // .vfHLOD sibling, and every tier-1+ bake in `cells` - into `backupDir`. Deliberately
-        // per-file rather than renaming the sectors/ directory: a second .vfworld in the same
-        // folder shares that directory, and taking it wholesale would carry off its sectors too.
-        [[nodiscard]] bool moveWorldFilesToBackup(
-            const std::unordered_map<world::SectorCoord, std::string, world::SectorCoordHash>& paths,
-            const std::unordered_map<world::HLODCellCoord, std::string,
-                                     world::HLODCellCoordHash>& cells,
-            const std::filesystem::path& backupDir) const;
+        // Every file of one grid's sectors: the .vfsector files and their tier-0 bakes.
+        void appendSectorFiles(uint8_t gridIndex, std::vector<std::filesystem::path>& files) const;
+        // The tier-1+ bakes. They sit next to the .vfworld, not in sectors/.
+        void appendHLODCellFiles(std::vector<std::filesystem::path>& files) const;
     };
 
 } // namespace services

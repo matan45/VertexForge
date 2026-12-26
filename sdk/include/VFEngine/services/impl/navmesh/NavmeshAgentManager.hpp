@@ -3,6 +3,7 @@
 #include "../../providers/navmesh/INavmeshProvider.hpp"
 #include "../../data/EntityHandle.hpp"
 #include "../../data/DTOs.hpp"
+#include "../../events/navmesh/NavigationDebugEvents.hpp"
 #include "navigation/FormationSlots.hpp"
 #include "navigation/NavmeshData.hpp"
 #include <glm/glm.hpp>
@@ -46,6 +47,8 @@ namespace services
         float getAgentSpeed(EntityHandle entity) const;
         GroupMoveStatus getGroupStatus(uint64_t groupId) const;
         std::vector<glm::vec3> getGroupCorridor(uint64_t groupId) const;
+        // VK-1818: every crowd agent and group move as it is now.
+        ::events::navmesh::NavigationDebugData getDebugData() const;
         void updatePositions(float deltaTime);
 
         // VK-1660: the NavmeshAgentComponent's editable fields; nullopt without the component.
@@ -131,6 +134,8 @@ namespace services
         // Adds a crowd agent at `position` (a navmesh surface point) shaped by `agent`; -1 on failure.
         int addCrowdAgentFor(const glm::vec3& position, const components::NavmeshAgentComponent& agent);
         void removeEntityFromGroup(uint64_t entityId);
+        // Flagged as arrived, or already within ARRIVAL_DISTANCE of its slot.
+        bool hasMemberArrived(const GroupMember& member) const;
         bool rebuildGroupCorridor(GroupCorridor& group, uint64_t currentVersion);
         void updateGroupSteering(float deltaTime);
         void finishCompletedGroups();

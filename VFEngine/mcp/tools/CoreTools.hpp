@@ -50,6 +50,13 @@ namespace mcp::tools
     void registerEQSTools(ToolRegistry& registry, const ToolContext& context);        // eqs_* (VK-1660)
     void registerNavigationTools(ToolRegistry& registry, const ToolContext& context); // navmesh_*, route_* (VK-1660)
     void registerVolumetricTools(ToolRegistry& registry, const ToolContext& context); // volumetric_* (VK-1660)
+    void registerRenderStatsTools(ToolRegistry& registry, const ToolContext& context); // stats_*, lights_streaming_set (VK-1816)
+    void registerProfilerTools(ToolRegistry& registry, const ToolContext& context);   // profiler_* (VK-1817)
+    void registerMemoryTools(ToolRegistry& registry, const ToolContext& context);     // memory_*, assets_lifecycle_get, assets_force_release (VK-1817)
+    void registerSubsystemDebugTools(ToolRegistry& registry, const ToolContext& context); // *_debug_get, *_debug_set (VK-1818)
+    void registerDiagnosticsTools(ToolRegistry& registry, const ToolContext& context); // editor_window_*, validation_* (VK-1819)
+    void registerDestructionTools(ToolRegistry& registry, const ToolContext& context); // destruction_* (VK-1844)
+    void registerWorldTools(ToolRegistry& registry, const ToolContext& context);      // world_*, entity_set_streaming (VK-1845)
 
     // Registers all of the above. Called once on the main thread before start().
     void registerCoreTools(ToolRegistry& registry, MainThreadQueue& queue);

@@ -107,6 +107,38 @@ namespace plugin {
     //      only the two HLOD mesh commands, and IObjectStreamingProvider / IObjectStreamingService are now
     //      IHLODMeshProvider / IHLODMeshService. IRenderTextureProvider gains showLatestImages, which shifts its
     //      later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
+    // VK-1816 (no bump): new types only (services::TerrainDrawHealth, events::render::GetTerrainDrawHealthQuery,
+    //      events::render::lightstreaming::IsLightStreamingRunningQuery), one virtual appended to
+    //      services::IOffScreenProvider and two to services::ILightStreamingProvider, which a plugin can neither
+    //      obtain nor implement (PluginContext exposes only the dispatcher). No SDK-exported layout changes:
+    //      the draw canary is not a field of TerrainDebugStats for that reason.
+    // VK-1817 (no bump): threading::TaskProfiler, render::GpuPassStats, resource::AssetLifecycleManager,
+    //      resource::ResourceLoadScheduler and services::FrameTaskGraph gain members (some private layouts
+    //      change), and forceRelease() returns bool. All are singletons or host-owned objects that a plugin never
+    //      creates, copies or embeds; no virtual function and no event struct changes.
+    // VK-1818 (no bump): new types only (services::VFXInstanceRow, vfxruntime::GetVFXInstancesQuery,
+    //      events::audio::VoiceCaptureState and its query and command, events::navmesh::NavigationDebugData and
+    //      its query, events::world::StreamingRing and its query, types::voicerows, services::rttdebug) and one
+    //      virtual with a default body appended to services::IVFXRuntimeProvider, which a plugin can neither
+    //      obtain nor implement. No existing exported struct changes.
+    // VK-1819 (no bump): new types only (events::editor::SetSessionLogLevelCommand / GetLogLevelStateQuery,
+    //      events::application::GetMainWindowStateQuery / SetMainWindowCommand, events::render's validation events
+    //      and their data). util::minLogLevel is now a std::atomic, but it is a per-binary inline variable;
+    //      launch::EditorArguments gains `streamlineLog`, and no plugin is ever handed one.
+    // VK-1821 (no bump): new types only (postprocess::UpscaleSupport and its parts,
+    //      events::postprocess::GetUpscaleSupportQuery, which only the editor answers).
+    //      services::UpscaleStatus and services::IPostProcessProvider are unchanged.
+    // VK-1844 (no bump): new types only (events::destruction::GetDestructionStateQuery,
+    //      services::DestructionStateData and its parts). DestructionServiceImpl, DebrisManager and
+    //      DamagePropagationManager gain private members and non-virtual accessors; they are SDK-exported, but a
+    //      plugin cannot obtain one (PluginContext exposes only the dispatcher). The command and notification
+    //      structs keep their layout. DestructibleComponentData::fragmentLifetime defaults to 10, as the component
+    //      does (was 5); no plugin of the repo creates one.
+    // VK-1845 / VK-1818 (no bump): new types only (events/world/WorldInspectionEvents.hpp, data/WorldInspectionData.hpp,
+    //      StreamingRing and GetStreamingRingQuery in WorldSectorEvents.hpp). No event or DTO a plugin could already use
+    //      changed. SectorStreamer::update got two defaulted parameters, SectorEntityLoader's
+    //      EntityAlreadyAliveCallback a 4th one and the loader a new EntityLoadFailedCallback: engine internals of
+    //      World.dll, which no plugin links.
     constexpr uint32_t VF_PLUGIN_API_VERSION = 29;
 
 }

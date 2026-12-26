@@ -39,7 +39,19 @@ namespace threading {
 		static TaskProfiler& instance();
 
 		void setEnabled(bool enabled);
+
+		// Whether frames are recorded: the user's switch is on, or a capture is alive.
 		bool isEnabled() const;
+		// The user's switch alone (setEnabled).
+		bool isSwitchedOn() const;
+
+		// VK-1817: a capture records without touching the user's switch. Captures nest and may start and end on any
+		// thread. The history is cleared when nothing records any more. Use TaskProfilerCapture.
+		void beginCapture();
+		void endCapture();
+
+		// Opens a frame: entries appended until recordFrame() belong to that frame, not to the last recorded one.
+		void beginFrame();
 
 		// Record one frame's profile data
 		void recordFrame(const std::vector<TaskProfileEntry>& entries);
@@ -56,7 +68,8 @@ namespace threading {
 		// Compute per-task statistics across the history
 		std::vector<TaskProfileStats> computeStats() const;
 
-		// Append entries to the most recent frame snapshot (for render thread injection)
+		// Add entries measured outside the frame graph (render thread, timings inside a task) to the open frame, or to
+		// the most recent snapshot when no frame is open.
 		void appendToLatestFrame(const std::vector<TaskProfileEntry>& entries);
 
 		// Get the thread count seen in profiling data
@@ -65,13 +78,30 @@ namespace threading {
 	private:
 		TaskProfiler() = default;
 
+		// The caller holds the mutex.
+		bool isRecording() const;
+		void clearUnlessRecording();
+
 		mutable std::mutex mutex;
 		std::vector<FrameProfileSnapshot> history;
+		std::vector<TaskProfileEntry> frameEntries; // appended to the open frame
 		size_t writeIndex = 0;
 		bool wrapped = false;
 		uint32_t maxThreadId = 0;
+		uint32_t captures = 0;
 		bool enabled = false;
+		bool frameOpen = false;
 	};
 #pragma warning(pop)
+
+	// Records frames for its lifetime (VK-1817). See TaskProfiler::beginCapture.
+	class TaskProfilerCapture {
+	public:
+		TaskProfilerCapture() { TaskProfiler::instance().beginCapture(); }
+		~TaskProfilerCapture() { TaskProfiler::instance().endCapture(); }
+
+		TaskProfilerCapture(const TaskProfilerCapture&) = delete;
+		TaskProfilerCapture& operator=(const TaskProfilerCapture&) = delete;
+	};
 
 }

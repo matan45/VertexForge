@@ -41,13 +41,22 @@ namespace events::render::lightstreaming
         std::string_view getName() const override { return "GetLightStreamingConfig"; }
     };
 
+    // VK-1816: false while the engine has no light stream manager. The stats are then zeros, the config is the
+    // default one, and SetLightStreamingConfigCommand does nothing.
+    struct IsLightStreamingRunningQuery : ::events::IQuery<bool>
+    {
+        std::string_view getName() const override { return "IsLightStreamingRunning"; }
+    };
+
     // ---- Shadow Streaming ----
 
+    // The last view that ran ShadowSystem::beginFrame; the three counters are 0 while shadows are off. Pages
+    // allocated when a light registers are not counted: they bypass the per-frame budget.
     struct ShadowStreamingStats
     {
         uint32_t pagesAllocatedThisFrame = 0;
         uint32_t pagesEvictedThisFrame = 0;
-        uint32_t pendingPages = 0;
+        uint32_t pendingPages = 0; // wanted pages without a tile: over the per-frame budget, or the pool is full
         float poolUtilization = 0.0f;
     };
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../graphics/render/lighting/LightStreamManager.hpp"
+#include "../../events/render/LightStreamingEvents.hpp" // ShadowStreamingStats
 
 namespace services
 {
@@ -15,5 +16,9 @@ namespace services
         // world may run several streaming grids and the packed coord alone already fills 32.
         virtual void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds) = 0;
         virtual void unregisterSectorLights(uint64_t sectorId) = 0;
+
+        // VK-1816
+        virtual ::events::render::lightstreaming::ShadowStreamingStats getShadowStreamingStats() const { return {}; }
+        virtual bool isLightStreamingRunning() const { return false; }
     };
 }

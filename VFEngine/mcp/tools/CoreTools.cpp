@@ -31,5 +31,12 @@ namespace mcp::tools
         registerEQSTools(registry, context);
         registerNavigationTools(registry, context);
         registerVolumetricTools(registry, context);
+        registerRenderStatsTools(registry, context);
+        registerProfilerTools(registry, context);
+        registerMemoryTools(registry, context);
+        registerSubsystemDebugTools(registry, context);
+        registerDiagnosticsTools(registry, context);
+        registerDestructionTools(registry, context);
+        registerWorldTools(registry, context);
     }
 }

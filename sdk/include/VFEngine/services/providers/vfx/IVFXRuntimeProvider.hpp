@@ -171,7 +171,7 @@ namespace services
         // source-compatible; the runtime adapter overrides it.
         virtual void setSignificanceBudget(uint32_t budget) { (void)budget; }
 
-        // Per-instance debug snapshot for the VFX debug window (capped by the impl).
+        // Per-instance debug snapshot for the VFX debug window.
         struct InstanceDebugInfo
         {
             VFXInstanceId id = 0;
@@ -190,5 +190,9 @@ namespace services
         // itself, so transient instances are destroyed in one place. Non-pure so
         // existing test providers stay source-compatible; the runtime adapter overrides it.
         virtual std::vector<VFXInstanceId> destroyTransientInstances() { return {}; }
+
+        // VK-1818: one row per live instance (dormant ones left out), in no particular order. Last and
+        // non-pure, so existing providers keep their vtable layout and still compile.
+        virtual std::vector<VFXInstanceRow> getInstanceRows() const { return {}; }
     };
 }

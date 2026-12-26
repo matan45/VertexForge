@@ -55,8 +55,8 @@ namespace services {
 		// Execute the frame graph (blocks until all tasks complete)
 		void execute();
 
-		// Get the latest profile data
-		const threading::FrameProfileSnapshot& getLatestProfile() const;
+		// The newest recorded frame; empty while profiling is off
+		threading::FrameProfileSnapshot getLatestProfile() const;
 
 		// Get the graph structure for visualization
 		const std::vector<std::string>& getTaskNames() const;
@@ -75,7 +75,6 @@ namespace services {
 		std::vector<threading::TaskProfileEntry> frameProfile;
 
 		std::unique_ptr<threading::TaskGraph> graph;
-		threading::FrameProfileSnapshot latestProfile;
 
 		// Cached for structure queries
 		std::vector<std::string> cachedNames;
