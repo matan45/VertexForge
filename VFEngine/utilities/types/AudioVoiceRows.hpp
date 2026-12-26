@@ -3,15 +3,13 @@
 // VK-1515: the non-UI half of the active-sounds overlay — ordering, aggregation and
 // formatting of voice rows.
 //
-// Split out from AudioDebugWindow.cpp so it can be tested without an ImGui context or an
-// audio device, in the same spirit as core/audio/VoicePolicy.hpp and BusMetering.hpp: the
-// decisions are pure functions over plain data, and only the drawing needs a frame.
-// Precedent for a doctested editor header: windows/contentbrowser/AssetQueryParser.hpp and
-// windows/viewport/GroupTransformMath.hpp.
+// Pure functions over plain data, in the same spirit as core/audio/VoicePolicy.hpp and
+// BusMetering.hpp. VK-1818: here, not in the editor, because the Audio Debug window and MCP's
+// audio_debug_get must order and count the voices the same way.
 //
 // Header-only and imgui-free — Tests links neither imgui nor the Audio DLL.
 
-#include "types/AudioTypes.hpp"
+#include "AudioTypes.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -20,7 +18,7 @@
 #include <string_view>
 #include <vector>
 
-namespace windows::voicerows
+namespace types::voicerows
 {
     // Column order here IS the table's column order — the sort spec arrives from ImGui as a
     // column index, and this is what it indexes into.

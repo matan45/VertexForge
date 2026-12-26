@@ -5,6 +5,7 @@
 #include "../core/Device.hpp"
 #include "../core/SwapChain.hpp"
 #include "print/Log.hpp"
+#include "rendertexture/RenderTextureRequest.hpp"
 
 namespace controllers
 {
@@ -72,6 +73,9 @@ namespace controllers
 
         lastRenderedHandle = static_cast<void*>(result);
         rendered = rendered || viewport->didSubmitLastRender();
+        // The viewport gives up before any GPU work or wait, so asking again next frame costs nothing.
+        if (rendertexture::keepsRenderRequest(desc.updateMode, viewport->didSubmitLastRender()))
+            renderRequested = true;
 
         // What shows this texture gets the new image from RenderTextureAdapter::showLatestImages. That runs every
         // frame, because a frame that did not render the texture needs its latest image too.

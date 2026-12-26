@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <string>
 
+namespace voicerows = types::voicerows;
+
 namespace
 {
     constexpr float kLevelMeterWidth = 70.0f;

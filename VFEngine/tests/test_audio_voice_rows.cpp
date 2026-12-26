@@ -1,5 +1,5 @@
 #include <doctest.h>
-#include <windows/audio/AudioVoiceRows.hpp>
+#include <types/AudioVoiceRows.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -9,7 +9,7 @@
 
 // ============================================================
 // VK-1515: the active-sounds overlay's ordering and aggregation
-// (editor/windows/audio/AudioVoiceRows.hpp).
+// (utilities/types/AudioVoiceRows.hpp).
 //
 // Worth testing rather than eyeballing for two reasons, both about lying to the reader:
 //
@@ -18,14 +18,14 @@
 //     reshuffle under the cursor at 10Hz, and a debug view that will not hold still is
 //     worse than none.
 //   * The descending comparator is the classic `ascending ? less : !less` trap — UB that
-//     usually looks fine. AssetLifecycleWindow.cpp:189 has it today.
+//     usually looks fine. AssetLifecycleWindow had it until VK-1817.
 //
 // CPU-only: no ImGui context, no audio device. That is why the header is pure.
 // ============================================================
 
 namespace
 {
-    using namespace windows::voicerows;
+    using namespace types::voicerows;
     using types::AudioVoiceKind;
     using types::AudioVoiceRow;
 

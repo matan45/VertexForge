@@ -8,7 +8,7 @@
 // thread at 10Hz, so reading them at 60Hz would just copy the same vector sixty times.
 
 #include "imguiHandler/ImguiWindow.hpp"
-#include "AudioVoiceRows.hpp"
+#include "types/AudioVoiceRows.hpp"
 #include "types/AudioTypes.hpp"
 
 #include <vector>
@@ -31,7 +31,7 @@ namespace windows
         float refreshTimer = REFRESH_INTERVAL;
         static constexpr float REFRESH_INTERVAL = 0.5f;
 
-        voicerows::Column sortColumn = voicerows::Column::Level;
+        types::voicerows::Column sortColumn = types::voicerows::Column::Level;
         bool sortAscending = false; // loudest first: the default question is "what is loud"
 
     public:

@@ -500,6 +500,11 @@ namespace core
         return out;
     }
 
+    std::vector<services::VFXInstanceRow> VFXRuntimeAdapter::getInstanceRows() const
+    {
+        return renderer ? renderer->getInstanceRows() : std::vector<services::VFXInstanceRow>{};
+    }
+
     void VFXRuntimeAdapter::updateSceneColliders()
     {
         // Skip if no VFX instances are active

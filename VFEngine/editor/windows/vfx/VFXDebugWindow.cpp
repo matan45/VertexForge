@@ -117,7 +117,7 @@ namespace windows
         if (budget.vfxCullDistance > 0.0f)
             ImGui::Text("  Cull distance:        %.1f", budget.vfxCullDistance);
         else
-            ImGui::TextDisabled("  Cull distance:        (unlimited)");
+            ImGui::TextDisabled("  Cull distance:        (no global limit)");
 
         // VK-1503 (M4 slice-c) — significance cap: bound the number of live effect
         // instances by importance. 0 = unlimited (disabled). Setting a budget dispatches
@@ -125,6 +125,10 @@ namespace windows
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Text("Significance Cap:");
+        // VK-1818: an AI agent can change the budget too, so the field shows the engine's value
+        // whenever it is not being edited.
+        if (!significanceBudgetEditing)
+            significanceBudgetInput = static_cast<int>(budget.maxLiveInstances);
         if (ImGui::InputInt("Max live instances (0=unlimited)", &significanceBudgetInput))
         {
             if (significanceBudgetInput < 0)
@@ -134,9 +138,11 @@ namespace windows
                 services::events::vfxruntime::SetVFXSignificanceBudgetCommand cmd;
                 cmd.budget = static_cast<uint32_t>(significanceBudgetInput);
                 events::EventDispatcher::instance().execute(cmd);
+                budget.maxLiveInstances = cmd.budget; // before the next stats refresh
             }
             catch (const std::exception&) { /* no runtime provider */ }
         }
+        significanceBudgetEditing = ImGui::IsItemActive();
         if (budget.maxLiveInstances > 0)
             ImGui::Text("  Evicted (soft-stopped): %u / cap %u", budget.evictedInstances,
                         budget.maxLiveInstances);
@@ -268,7 +274,6 @@ namespace windows
             budget.poolTotalSlots = r.poolTotalSlots;
             budget.culledEmitters = r.culledEmitters;
             budget.throttledEmitters = r.throttledEmitters;
-            budget.vfxCullDistance = r.vfxCullDistance;
             budget.eventsThisFrame = r.eventsThisFrame;
             budget.rawEventsThisFrame = r.rawEventsThisFrame;
             budget.eventBudget = r.eventBudget;
@@ -283,6 +288,14 @@ namespace windows
             budget.maxLiveInstances = r.maxLiveInstances;
         }
         catch (const std::exception&) { /* no runtime provider */ }
+
+        try
+        {
+            // VK-1818: the budget stats keep the distance while distance culling is off.
+            const auto r = dispatcher.query(services::events::vfxruntime::GetVFXCullStateQuery{});
+            budget.vfxCullDistance = r.distanceCullEnabled ? r.maxDrawDistance : 0.0f;
+        }
+        catch (const std::exception&) {}
 
         try
         {

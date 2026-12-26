@@ -453,7 +453,7 @@ namespace services
         uint32_t priority = 0;
         bool enabled = false;
         bool hasRendered = false;       // has produced at least one frame at its current size
-        bool submittedLastFrame = false; // rendered this frame (didSubmitLastRender)
+        bool submittedLastFrame = false; // the last RenderTextureAdapter::renderAll() drew it
     };
 
     struct BillboardData
@@ -938,7 +938,7 @@ namespace services
         components::DestructionMode mode = components::DestructionMode::OneShot;
         components::DamageType damageFilter = components::DamageType::Any;
         float fragmentMassTotal = 1.0f;
-        float fragmentLifetime = 5.0f;
+        float fragmentLifetime = 10.0f;
 
         float propagationRadius = 0.0f;
         float propagationDamage = 50.0f;

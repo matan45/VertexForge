@@ -58,6 +58,7 @@ namespace
         int purgeCalls = 0;
         std::vector<services::VFXInstanceId> transientIds{11, 12};
         size_t count = 0;
+        std::vector<services::VFXInstanceRow> rows;
 
         services::VFXInstanceId createInstance(const services::VFXRuntimeParams& params) override
         {
@@ -106,6 +107,7 @@ namespace
         BudgetStats getBudgetStats() const override { return {}; }
         LODConfig getLODConfig() const override { return {}; }
         void setLODConfig(const LODConfig&) override {}
+        std::vector<services::VFXInstanceRow> getInstanceRows() const override { return rows; }
     };
 
     // VFXRuntimeServiceImpl never unregisters its handlers, so a test that registers them must
@@ -136,6 +138,7 @@ namespace
         d.unregisterCommandHandler<rt::SetVFXSignificanceBudgetCommand>();
         d.unregisterQueryHandler<rt::GetVFXInstanceDebugQuery>();
         d.unregisterQueryHandler<rt::GetVFXRecentWarningsQuery>();
+        d.unregisterQueryHandler<rt::GetVFXInstancesQuery>();
         d.unregisterQueryHandler<::events::vfx::snapshot::CaptureVFXSnapshotQuery>();
         d.unregisterCommandHandler<::events::vfx::snapshot::SeekVFXInstanceCommand>();
     }
@@ -272,5 +275,36 @@ TEST_SUITE("VFXRuntimeService")
         services::VFXRuntimeServiceImpl withoutProvider(nullptr);
         CHECK(withoutProvider.instanceCount() == 0);
         withoutProvider.purgeTransientIfPending(); // no provider: a no-op
+    }
+
+    TEST_CASE("GetVFXInstancesQuery answers with every row of the provider")
+    {
+        namespace rt = services::events::vfxruntime;
+        auto& d = ::events::EventDispatcher::instance();
+
+        RecordingVFXProvider provider;
+        for (uint32_t i = 1; i <= 100; ++i) // more than the 64 the debug list once stopped at
+        {
+            services::VFXInstanceRow row;
+            row.id = i;
+            row.particleCount = i * 10;
+            provider.rows.push_back(row);
+        }
+        {
+            services::VFXRuntimeServiceImpl svc(&provider);
+            svc.registerEventHandlers();
+            auto cleanup = makeScopeExit([] { unregisterRuntimeServiceHandlers(); });
+
+            const std::vector<services::VFXInstanceRow> rows = d.query(rt::GetVFXInstancesQuery{});
+            REQUIRE(rows.size() == 100);
+            CHECK(rows.front().id == 1);
+            CHECK(rows.back().id == 100);
+            CHECK(rows.back().particleCount == 1000);
+        }
+
+        services::VFXRuntimeServiceImpl withoutProvider(nullptr);
+        withoutProvider.registerEventHandlers();
+        auto cleanup = makeScopeExit([] { unregisterRuntimeServiceHandlers(); });
+        CHECK(d.query(rt::GetVFXInstancesQuery{}).empty());
     }
 }

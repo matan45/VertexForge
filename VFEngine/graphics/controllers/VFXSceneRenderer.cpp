@@ -1452,8 +1452,10 @@ namespace controllers
             significanceScratch.push_back(cand);
         }
 
+        // Clamped: a budget above INT_MAX would turn negative and switch the cap off.
+        constexpr uint32_t maxBudget = static_cast<uint32_t>(std::numeric_limits<int>::max());
         vfx::selectSignificanceEvictions(significanceScratch,
-                                         static_cast<int>(significanceBudget),
+                                         static_cast<int>(std::min(significanceBudget, maxBudget)),
                                          vfx::kSignificanceHysteresis,
                                          significanceEvictScratch);
 
@@ -1899,17 +1901,13 @@ namespace controllers
 
     std::vector<VFXSceneRenderer::VFXInstanceDebugInfo> VFXSceneRenderer::getInstanceDebugInfo() const
     {
-        constexpr size_t MAX_DEBUG_INSTANCES = 64;
-
         std::vector<VFXInstanceDebugInfo> out;
-        out.reserve(std::min(instances.size(), MAX_DEBUG_INSTANCES));
+        out.reserve(instances.size());
 
         for (const auto& [id, instance] : instances)
         {
             if (instance.dormant)
                 continue; // dormant (pooled) instances are inert — not shown
-            if (out.size() >= MAX_DEBUG_INSTANCES)
-                break;
 
             const auto& cfg = instance.config;
 
@@ -1929,6 +1927,34 @@ namespace controllers
             info.particleCount = instance.gpuParticleCount;
             info.priority = static_cast<uint8_t>(instance.priority);
             out.push_back(info);
+        }
+        return out;
+    }
+
+    std::vector<services::VFXInstanceRow> VFXSceneRenderer::getInstanceRows() const
+    {
+        std::vector<services::VFXInstanceRow> out;
+        out.reserve(instances.size());
+
+        for (const auto& [id, instance] : instances)
+        {
+            if (instance.dormant)
+                continue;
+
+            services::VFXInstanceRow row;
+            row.id = id;
+            row.assetPath = instance.assetPath;
+            row.entityId = instance.entityId;
+            row.worldPosition = glm::vec3(instance.worldTransform[3]);
+            row.particleCount = instance.gpuParticleCount;
+            row.lod = instance.currentLOD;
+            row.priority = instance.priority;
+            row.active = instance.active;
+            row.loop = instance.loop;
+            row.persistent = instance.persistent;
+            row.significanceEvicted = instance.significanceEvicted;
+            row.inFrustum = isEmitterInFrustum(instance);
+            out.push_back(std::move(row));
         }
         return out;
     }

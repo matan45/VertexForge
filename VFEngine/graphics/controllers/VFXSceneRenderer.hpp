@@ -458,7 +458,7 @@ namespace controllers
 
         VFXBudgetStats getBudgetStats() const;
 
-        // VK-1453 (Phase 4) — per-instance snapshot for the VFX debug window (capped).
+        // VK-1453 (Phase 4) — per-instance snapshot for the VFX debug window.
         struct VFXInstanceDebugInfo
         {
             VFXInstanceId id = 0;
@@ -470,6 +470,9 @@ namespace controllers
             uint8_t priority = 2;
         };
         std::vector<VFXInstanceDebugInfo> getInstanceDebugInfo() const;
+
+        // VK-1818: one row per live instance; dormant (pooled) ones are left out.
+        std::vector<services::VFXInstanceRow> getInstanceRows() const;
 
         struct VFXLODConfig
         {
