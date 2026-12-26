@@ -1,7 +1,9 @@
 #include "CoreTools.hpp"
+#include "EnvironmentToolSupport.hpp"
 #include "NavigationToolSupport.hpp"
 #include "SettingsTable.hpp"
 #include "ToolHelpers.hpp"
+#include "WorldToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/McpUndo.hpp"
 #include "../undo/McpUndoCommands.hpp"
@@ -44,10 +46,6 @@ namespace mcp::tools::navtool
 
         // A route transform whose matrix is this close to singular cannot place markers (a zero scale).
         constexpr float minDeterminant = 1.0e-12f;
-
-        constexpr const char* worldModeReason =
-            "every new entity there is assigned to a streaming sector by its position, so a route's markers would "
-            "stream in and out with their sectors. Build routes in an ordinary scene.";
 
         std::string idText(const services::EntityHandle& entity)
         {
@@ -309,8 +307,9 @@ namespace mcp::tools::navtool
                 "snapToNavmesh (default true) moves each point onto the navmesh as FollowRoute will (within 5, 25 or "
                 "100 m); pass false for a flying agent's route (FollowRoute snaps it to the volumetric volume instead) "
                 "or to keep the points as given. The route is drawn in the viewport while the navmesh overlay is on. "
-                "One undo step. Refused in Play mode, World mode and while a scene load is pending. Returns {route, "
-                "name, markers, points, warnings}.";
+                "In World mode the route is always loaded (spatiallyLoaded false), wherever its markers are, and only the "
+                "scene file saves it. One undo step. Refused in Play mode and while a scene load is pending. Returns "
+                "{route, name, markers, points, warnings}.";
             tool.inputSchema = closedObject({
                 {"name", schema::string("Route entity name (scripts find routes by name).")},
                 {"points", pointsSchema("Marker positions in patrol order (2-256).")},
@@ -320,7 +319,7 @@ namespace mcp::tools::navtool
             tool.handler = [](const nlohmann::json& args) -> ToolResult
             {
                 env::rejectUnknownArgs(args, {"name", "points", "snapToNavmesh"}, "route_create");
-                if (const std::optional<std::string> blocked = editBlocker("create a route", worldModeReason))
+                if (const std::optional<std::string> blocked = env::editBlocker("create a route"))
                 {
                     return ToolResult::error(*blocked);
                 }
@@ -375,6 +374,9 @@ namespace mcp::tools::navtool
                         markers.push_back(toId(createMarker(route, i, localPoint(toLocal, points[i]))));
                     }
 
+                    // VK-1845: the root stands at the origin, so streaming by its position would mean nothing.
+                    worldtool::pinAlwaysLoaded(route);
+
                     // One entry for the whole route: its prefab snapshot carries the NavRoute and every marker.
                     undo::UndoRecorder recorder("MCP: Create route (" + name + ")");
                     recorder.add(undo::EntityLifetimeUndo::capture(undo::EntityLifetimeUndo::Kind::Created, route));
@@ -425,7 +427,7 @@ namespace mcp::tools::navtool
                 "fewer points the last markers are deleted. name renames the route. snapToNavmesh (default true) "
                 "snaps the points onto the navmesh as route_create does; snapToNavmesh: true without points snaps the "
                 "current markers again (e.g. after navmesh_bake). One undo step, none when nothing changes. Refused "
-                "in Play mode, World mode and while a scene load is pending. Returns {route, name, markers, points, "
+                "in Play mode and while a scene load is pending. Returns {route, name, markers, points, "
                 "changed, warnings}.";
             tool.inputSchema = closedObject({
                 {"route", schema::entity("The route entity (route_get lists them).")},
@@ -437,7 +439,7 @@ namespace mcp::tools::navtool
             tool.handler = [](const nlohmann::json& args) -> ToolResult
             {
                 env::rejectUnknownArgs(args, {"route", "points", "name", "snapToNavmesh"}, "route_set");
-                if (const std::optional<std::string> blocked = editBlocker("change a route", worldModeReason))
+                if (const std::optional<std::string> blocked = env::editBlocker("change a route"))
                 {
                     return ToolResult::error(*blocked);
                 }

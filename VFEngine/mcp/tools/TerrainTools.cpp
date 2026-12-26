@@ -517,7 +517,7 @@ namespace mcp::tools
                 "between minHeight and maxHeight; without it the terrain is flat at height 0 (then shape it with "
                 "terrain_generate_heightmap / terrain_sculpt). 'terrainMaterial' assigns an existing .vfTerrainMat "
                 "(otherwise terrain_add_layer creates one). One terrain per scene: refused while a live terrain exists "
-                "(terrain_delete it first), in Play mode and in World mode. Budget: tiles x verticesPerTile^2 <= "
+                "(terrain_delete it first), in Play mode and while a world is open. Budget: tiles x verticesPerTile^2 <= "
                 "4,500,000 (verticesPerTile: low 33, medium 65, high 129). Not undoable (terrain_delete removes it). "
                 "Returns the terrain_get_info payload plus created:true.";
             tool.inputSchema = schema::object({
@@ -579,8 +579,11 @@ namespace mcp::tools
                 }
                 if (isWorldModeActive())
                 {
-                    return ToolResult::error("Cannot create a terrain in World mode: there the terrain belongs to the "
-                                             "world's sectors and is authored in the editor's World panel");
+                    return ToolResult::error("Cannot create a terrain in World mode: the world's sectors have files "
+                                             "already and were not cut to its tiles. In a world aligned to a terrain it "
+                                             "would change the sector size under those files; in another one the sectors "
+                                             "would stay out of line with the tiles. Run world_convert_to_flat, then "
+                                             "terrain_create, then world_create, which aligns the sectors to the tiles");
                 }
                 const fs::path root = terrainProjectRoot();
                 if (dispatcher.query(authoring::IsTerrainCreationPendingQuery{}))
@@ -1770,7 +1773,7 @@ namespace mcp::tools
                 "to save without the scene or to 'Save As'. Without arguments it saves every terrain with unsaved "
                 "changes (a never-saved one to terrains/<name>.vfTerrain). With 'terrain' it saves that one; with "
                 "'path' (project-relative .vfTerrain) it saves the terrain there (overwrite:true to replace an existing "
-                "file) and that file becomes the terrain's own. Not allowed in Play mode or World mode. Returns "
+                "file) and that file becomes the terrain's own. Not allowed in Play mode. Returns "
                 "{terrains:[{terrain, name, path, incremental}], warnings} (+ terrain when one was named).";
             tool.inputSchema = schema::object({
                 {"terrain", schema::entity("Terrain to save. Default: every terrain with unsaved changes (or, with "
@@ -1794,11 +1797,6 @@ namespace mcp::tools
                 {
                     return ToolResult::error("Cannot save terrain in Play mode (it would write the running game's "
                                              "terrain); call play_stop first");
-                }
-                if (isWorldModeActive())
-                {
-                    return ToolResult::error("World mode: the terrain belongs to the world's sectors and is saved with "
-                                             "the world (Save World in the editor)");
                 }
                 if (isTerrainSaveLocked())
                 {

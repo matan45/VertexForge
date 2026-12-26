@@ -7,6 +7,7 @@
 #include <components/Components.hpp>
 #include <nlohmann/json.hpp>
 
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -210,11 +211,13 @@ TEST_SUITE("SectorEntityLoader")
         int loaded = 0;
         std::vector<uint64_t> alreadyAlive;
         loader.setOnEntityLoaded([&](uint64_t, uint8_t, const world::SectorCoord&) { ++loaded; });
-        loader.setOnEntityAlreadyAlive([&](uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& c)
+        loader.setOnEntityAlreadyAlive([&](uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& c,
+                                           const json& fileContent)
         {
             alreadyAlive.push_back(uuid);
             CHECK(gridIndex == 1);
             CHECK(c == coord);
+            CHECK(fileContent.at("name") == "Live"); // VK-1845: what the file holds, to compare with
         });
 
         const auto entry = makeEntityPayload("Live", 910800, glm::vec3(0.0f));
@@ -357,5 +360,58 @@ TEST_SUITE("SectorEntityLoader")
         CHECK(entityExists(910501));
 
         unloadAll(loader, sceneGraph, keep, {910501});
+    }
+
+    TEST_CASE("VK-1845: an entity that cannot be deserialized is announced as failed, never as loaded")
+    {
+        scene::SceneGraphSystem sceneGraph;
+        world::SectorEntityLoader loader;
+        const world::SectorCoord coord{4, 5};
+        std::vector<uint64_t> loaded;
+        std::vector<uint64_t> failed;
+        loader.setOnEntityLoaded([&](uint64_t uuid, uint8_t, const world::SectorCoord&) { loaded.push_back(uuid); });
+        loader.setOnEntityLoadFailed([&](uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& c,
+                                         const std::string& entityName, const std::string& error)
+        {
+            failed.push_back(uuid);
+            CHECK(entityName == "Broken");
+            CHECK_FALSE(error.empty());
+            CHECK(gridIndex == 2);
+            CHECK(c == coord);
+        });
+
+        std::vector<std::pair<std::string, json>> payload;
+        payload.push_back(makeEntityPayload("Broken", 910600, glm::vec3(0.0f)));
+        payload.back().second["name"] = 5;
+        payload.push_back(makeEntityPayload("Whole", 910601, glm::vec3(0.0f)));
+        loader.queueSectorLoadFromData(2, coord, payload);
+        loader.flush(sceneGraph);
+
+        CHECK(failed == std::vector<uint64_t>{910600});
+        CHECK(loaded == std::vector<uint64_t>{910601});
+        unloadAll(loader, sceneGraph, coord, {910600, 910601});
+    }
+
+    TEST_CASE("VK-1845: a step after the load that throws does not hide the entity from its sector")
+    {
+        scene::SceneGraphSystem sceneGraph;
+        world::SectorEntityLoader loader;
+        const world::SectorCoord coord{0, 0};
+        std::vector<uint64_t> loaded;
+        int failures = 0;
+        loader.setOnEntityPostLoad([](uint64_t, const std::string&, const std::string&)
+                                   { throw std::runtime_error("no asset"); });
+        loader.setOnEntityLoaded([&](uint64_t uuid, uint8_t, const world::SectorCoord&) { loaded.push_back(uuid); });
+        loader.setOnEntityLoadFailed([&](uint64_t, uint8_t, const world::SectorCoord&, const std::string&,
+                                         const std::string&) { ++failures; });
+
+        std::vector<std::pair<std::string, json>> payload;
+        payload.push_back(makeEntityPayload("Rock", 910700, glm::vec3(0.0f)));
+        loader.queueSectorLoadFromData(world::kPrimaryGridIndex, coord, payload);
+        loader.flush(sceneGraph);
+
+        CHECK(loaded == std::vector<uint64_t>{910700});
+        CHECK(failures == 0); // the entity is whole
+        unloadAll(loader, sceneGraph, coord, {910700});
     }
 }

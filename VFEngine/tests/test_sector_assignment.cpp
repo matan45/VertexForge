@@ -268,6 +268,22 @@ TEST_SUITE("SectorAssignment")
             CHECK(world::resolveEntitySectorAssignment(e, config).kind
                   == world::SectorAssignmentKind::ManagedBySeparateSystem);
         }
+        {
+            // VK-1845: it covers the screen, wherever it stands.
+            auto e = makeEntity("Canvas");
+            e.addComponent<components::UICanvasComponent>();
+            CHECK(world::resolveEntitySectorAssignment(e, config).kind
+                  == world::SectorAssignmentKind::ManagedBySeparateSystem);
+        }
+    }
+
+    TEST_CASE("VK-1845: neverStreams names what outlives its sector")
+    {
+        world::EntityStreamingTraits traits;
+        CHECK_FALSE(world::neverStreams(traits));
+        SUBCASE("always loaded") { traits.spatiallyLoaded = false; }
+        SUBCASE("owned by another system") { traits.managedBySeparateSystem = true; }
+        CHECK(world::neverStreams(traits));
     }
 
     // ---- the tables that lose the flag silently ----------------------------------------

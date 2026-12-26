@@ -318,6 +318,11 @@ namespace services
 
     void TerrainService::onSceneCleared()
     {
+        // VK-1845: before the early return. A world without terrain set it too, and the terrain of the next scene
+        // would get no streamer of its own.
+        worldModeActive = false;
+        leftWorldMode = false;
+
         if (terrainGrids.empty())
             return;
 
@@ -354,7 +359,6 @@ namespace services
         worldStreamers.clear();
         pendingPhysicsTiles.clear();
         pendingSectorTileActions.clear();
-        worldModeActive = false;
 
         vfLogInfo("TerrainService: Cleared all terrains on scene clear");
     }

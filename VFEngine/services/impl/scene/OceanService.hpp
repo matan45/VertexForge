@@ -94,6 +94,7 @@ namespace services
         std::unique_ptr<::events::SubscriptionToken> sectorActivatedSub;
         std::unique_ptr<::events::SubscriptionToken> sectorDeactivatedSub;
         std::unique_ptr<::events::SubscriptionToken> worldLoadedSub;
+        std::unique_ptr<::events::SubscriptionToken> worldClosedSub;
 
         struct PendingWaterTileAction
         {
@@ -299,5 +300,6 @@ namespace services
         void onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config);
         void onSectorDeactivated(const world::SectorCoord& coord, const world::SectorConfig& config);
         void activateWaterTilesForLoadedSectors();
+        void leaveWorldMode();
     };
 }

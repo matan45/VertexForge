@@ -88,84 +88,84 @@ namespace world
             pendingLoads.pop_front();
             ++totalProcessedLoads;
 
+            spawn(sceneGraph, pending);
+            ++processed;
+        }
+    }
+
+    void SectorEntityLoader::spawn(scene::SceneGraphSystem& sceneGraph, const PendingLoad& pending)
+    {
+        // What a callback throws is its own failure: the entity is there, and the next callbacks must still hear of it.
+        const auto notify = [&pending](const auto& callback, auto&&... arguments)
+        {
+            if (!callback)
+                return;
             try
             {
-                const auto& entityJson = pending.entityJson;
-
-                if (entityJson.contains("uuid") && entityJson["uuid"].is_number_unsigned())
-                {
-                    uint64_t uuidValue = entityJson["uuid"].get<uint64_t>();
-
-                    if (loadedThisFrame.contains(uuidValue))
-                    {
-                        ++processed;
-                        continue;
-                    }
-
-                    if (scene::EntityRegistry::findByUUID(uuidValue) != entt::null)
-                    {
-                        // VK-1866: no spawn, but the sector still has to learn about it.
-                        if (onEntityAlreadyAlive)
-                        {
-                            onEntityAlreadyAlive(uuidValue, pending.gridIndex, pending.coord);
-                        }
-                        ++processed;
-                        continue;
-                    }
-                }
-
-                scene::Entity newEntity(pending.entityName);
-
-                if (!newEntity.isValid())
-                {
-                    vfLogError("Failed to create entity '{}' during sector load", pending.entityName);
-                    ++processed;
-                    continue;
-                }
-
-                if (entityJson.contains("uuid") && entityJson["uuid"].is_number_unsigned())
-                {
-                    uint64_t uuidValue = entityJson["uuid"].get<uint64_t>();
-                    newEntity.addOrReplaceComponent<components::UUIDComponent>(uuidValue);
-                }
-
-                sceneGraph.addChild(sceneGraph.GetRoot(), newEntity);
-
-                size_t entitiesLoaded = 0;
-                size_t totalEntities = 1;
-                serialization::DeserializeEntityContext ctx{sceneGraph, false, nullptr,
-                                                            entitiesLoaded, totalEntities, {}};
-                serialization::SceneSerialization::deserializeEntity(
-                    entityJson, newEntity, ctx);
-
-                uint64_t uuid = newEntity.getUUID().getValue();
-                loadedThisFrame.insert(uuid);
-
-                if (onEntityPostLoad)
-                {
-                    std::string meshPath;
-                    std::string animatorPath;
-                    if (newEntity.hasComponent<components::MeshComponent>())
-                    {
-                        const auto& meshComp = newEntity.getComponent<components::MeshComponent>();
-                        meshPath = meshComp.meshRef.resolve();
-                        animatorPath = meshComp.animatorRef.resolve();
-                    }
-                    onEntityPostLoad(uuid, meshPath, animatorPath);
-                }
-
-                if (onEntityLoaded)
-                {
-                    onEntityLoaded(uuid, pending.gridIndex, pending.coord);
-                }
+                callback(arguments...);
             }
             catch (const std::exception& e)
             {
-                vfLogError("Failed to load entity during sector streaming: {}", e.what());
+                vfLogError("A step after loading entity '{}' failed during sector streaming: {}",
+                           pending.entityName, e.what());
             }
+        };
 
-            ++processed;
+        const auto& entityJson = pending.entityJson;
+        const auto uuidJson = entityJson.find("uuid");
+        const bool hasUuid = uuidJson != entityJson.end() && uuidJson->is_number_unsigned();
+        if (hasUuid)
+        {
+            const uint64_t uuidValue = uuidJson->get<uint64_t>();
+            if (loadedThisFrame.contains(uuidValue))
+                return;
+
+            if (scene::EntityRegistry::findByUUID(uuidValue) != entt::null)
+            {
+                // VK-1866: no spawn, but the sector still has to learn about it.
+                notify(onEntityAlreadyAlive, uuidValue, pending.gridIndex, pending.coord, entityJson);
+                return;
+            }
         }
+
+        scene::Entity newEntity;
+        try
+        {
+            newEntity = scene::Entity(pending.entityName);
+            if (hasUuid)
+                newEntity.addOrReplaceComponent<components::UUIDComponent>(uuidJson->get<uint64_t>());
+
+            sceneGraph.addChild(sceneGraph.GetRoot(), newEntity);
+
+            size_t entitiesLoaded = 0;
+            size_t totalEntities = 1;
+            serialization::DeserializeEntityContext ctx{sceneGraph, false, nullptr,
+                                                        entitiesLoaded, totalEntities, {}};
+            serialization::SceneSerialization::deserializeEntity(
+                entityJson, newEntity, ctx);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("Failed to load entity '{}' during sector streaming: {}", pending.entityName, e.what());
+            const uint64_t failed = newEntity.isAlive() ? newEntity.getUUID().getValue() : 0;
+            notify(onEntityLoadFailed, failed, pending.gridIndex, pending.coord, pending.entityName,
+                   std::string(e.what()));
+            return;
+        }
+
+        const uint64_t uuid = newEntity.getUUID().getValue();
+        loadedThisFrame.insert(uuid);
+
+        std::string meshPath;
+        std::string animatorPath;
+        if (newEntity.hasComponent<components::MeshComponent>())
+        {
+            const auto& meshComp = newEntity.getComponent<components::MeshComponent>();
+            meshPath = meshComp.meshRef.resolve();
+            animatorPath = meshComp.animatorRef.resolve();
+        }
+        notify(onEntityPostLoad, uuid, meshPath, animatorPath);
+        notify(onEntityLoaded, uuid, pending.gridIndex, pending.coord);
     }
 
 } // namespace world

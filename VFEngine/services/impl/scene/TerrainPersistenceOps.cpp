@@ -216,10 +216,7 @@ namespace services
             if (registry.valid(ent) && registry.all_of<components::TerrainColliderComponent>(ent))
                 hasPhysicsNow = registry.get<components::TerrainColliderComponent>(ent).hasCollider;
 
-            bool hasStreamingNow = false;
-            auto streamerIt = worldStreamers.find(terrainEntityId);
-            if (streamerIt != worldStreamers.end() && streamerIt->second)
-                hasStreamingNow = streamerIt->second->isEnabled();
+            const bool hasStreamingNow = persistedStreamingConfig(terrainEntityId).enabled;
 
             // Mirror what TerrainSerializer::computeFlags() would derive from the same configs.
             // Only these three flags affect header size, so the rest can stay as they were saved.
@@ -278,6 +275,23 @@ namespace services
         }
 
         return true;
+    }
+
+    terrain::TerrainStreamingConfig TerrainService::persistedStreamingConfig(uint64_t terrainEntityId) const
+    {
+        const auto streamerIt = worldStreamers.find(terrainEntityId);
+        if (streamerIt != worldStreamers.end() && streamerIt->second)
+        {
+            const auto& live = streamerIt->second->getConfig();
+            return {streamerIt->second->isEnabled(), live.loadRadius, live.unloadRadius, live.maxLoadsPerFrame,
+                    live.maxUnloadsPerFrame};
+        }
+
+        // VK-1845: a terrain opened in World mode has no streamer, and a save wrote the defaults over its settings.
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (cacheIt != fileCaches.end() && cacheIt->second)
+            return cacheIt->second->getHeader().streamingConfig;
+        return {};
     }
 
     // VK-1646. VFTR stores the DERIVED composite, which is correct -- it is the flattened artifact
@@ -726,17 +740,7 @@ namespace services
             physicsConfig.restitution = cc.restitution;
         }
 
-        terrain::TerrainStreamingConfig streamingConfig;
-        auto streamerIt = worldStreamers.find(terrainEntityId);
-        if (streamerIt != worldStreamers.end() && streamerIt->second)
-        {
-            streamingConfig.enabled = streamerIt->second->isEnabled();
-            const auto& cfg = streamerIt->second->getConfig();
-            streamingConfig.loadRadius = cfg.loadRadius;
-            streamingConfig.unloadRadius = cfg.unloadRadius;
-            streamingConfig.maxLoadsPerFrame = cfg.maxLoadsPerFrame;
-            streamingConfig.maxUnloadsPerFrame = cfg.maxUnloadsPerFrame;
-        }
+        const terrain::TerrainStreamingConfig streamingConfig = persistedStreamingConfig(terrainEntityId);
 
         auto& comp = registry.get<components::TerrainComponent>(ent);
 
@@ -862,17 +866,7 @@ namespace services
             physicsConfig.restitution = cc.restitution;
         }
 
-        terrain::TerrainStreamingConfig streamingConfig;
-        auto streamerIt = worldStreamers.find(terrainEntityId);
-        if (streamerIt != worldStreamers.end() && streamerIt->second)
-        {
-            streamingConfig.enabled = streamerIt->second->isEnabled();
-            const auto& cfg = streamerIt->second->getConfig();
-            streamingConfig.loadRadius = cfg.loadRadius;
-            streamingConfig.unloadRadius = cfg.unloadRadius;
-            streamingConfig.maxLoadsPerFrame = cfg.maxLoadsPerFrame;
-            streamingConfig.maxUnloadsPerFrame = cfg.maxUnloadsPerFrame;
-        }
+        const terrain::TerrainStreamingConfig streamingConfig = persistedStreamingConfig(terrainEntityId);
 
         // Compute actual bounds from grid tiles (supports sparse/dynamic grids)
         int32_t boundsMinX, boundsMinZ, boundsMaxX, boundsMaxZ;

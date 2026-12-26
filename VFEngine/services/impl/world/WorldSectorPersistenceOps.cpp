@@ -8,6 +8,7 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/render/HLODMeshEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/AssetDatabase.hpp"
@@ -15,13 +16,69 @@
 #include "serialization/SerializationFileAccess.hpp"
 #include "../common/ProjectPaths.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <chrono>
+#include <cwctype>
 #include <sstream>
 #include <iomanip>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace
+{
+    // VK-1845: why a sector is not written over its file.
+    constexpr std::string_view incompleteReason =
+        "an entity of its file could not be read (see the errors above), and a save would drop it from the file. Fix the "
+        "cause, then unload the sector and load it again; that gives up its unsaved edits.";
+
+    // Any case: Windows opens Island.VFWORLD as Island.vfworld.
+    bool hasExtension(const std::filesystem::path& path, std::wstring_view extension)
+    {
+        const std::wstring actual = path.extension().wstring();
+        return std::ranges::equal(actual, extension, {},
+                                  [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    }
+}
 
 namespace services
 {
+    std::string WorldSectorServiceImpl::otherWorldInFolder(const std::filesystem::path& worldPath)
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (fs::directory_iterator it(worldPath.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+        {
+            std::error_code entryError;
+            if (!it->is_regular_file(entryError) || !hasExtension(it->path(), L".vfworld"))
+                continue;
+            if (!fs::equivalent(it->path(), worldPath, entryError)) // not by name: the path may use another case
+                return it->path().filename().string();
+        }
+        return {};
+    }
+
+    std::string WorldSectorServiceImpl::createWorldRefusal(const std::filesystem::path& worldPath)
+    {
+        namespace fs = std::filesystem;
+
+        // VK-1845: every world writes <folder>/sectors/<name by coordinate>, so two worlds in one folder replace each
+        // other's files. A folder that cannot be read protects nothing here: saving into it reports its own error.
+        if (const std::string other = otherWorldInFolder(worldPath); !other.empty())
+            return "the folder already holds the world '" + other + "'";
+
+        std::error_code ec;
+        for (fs::directory_iterator it(worldPath.parent_path() / "sectors", ec), end; !ec && it != end;
+             it.increment(ec))
+        {
+            std::error_code entryError;
+            if (it->is_regular_file(entryError) && hasExtension(it->path(), L".vfsector"))
+                return "the folder already holds the sector files of a world, in 'sectors'";
+        }
+        return {};
+    }
+
     bool WorldSectorServiceImpl::createWorld(const std::string& name, const std::string& filePath,
                                               const world::SectorConfig& sectorConfig,
                                               const world::SectorStreamingConfig& streamingConfig)
@@ -32,11 +89,25 @@ namespace services
             vfLogError("Cannot create a world in Play mode: stop Play first");
             return false;
         }
+        // The save below refuses for it too, but by then the open world is gone.
+        if (hlodBaker.isRunning())
+        {
+            vfLogError("Cannot create a world: an HLOD bake is still running (cancel it, or wait until it has stopped)");
+            return false;
+        }
 
         // Two domains, deliberately: currentWorldPath stays resolved because everything derived
         // from it does file IO, while the copy tagged onto the scene is project-relative so it
         // still names the right world on a player's machine.
         const std::string worldPath = resolveProjectPath(filePath);
+
+        if (const std::string refusal = createWorldRefusal(worldPath); !refusal.empty())
+        {
+            vfLogError("Cannot create the world '{}': {}. Pick a folder of its own.", worldPath, refusal);
+            return false;
+        }
+        std::error_code existsError;
+        const bool replacesFile = std::filesystem::exists(worldPath, existsError);
 
         // VK-1591: same coord-collision hazard as loadWorld — never carry blobs across worlds
         // VK-1592: drainSectorLoads, not a bare AsyncLoadQueue::drain — a request still queued in
@@ -63,6 +134,8 @@ namespace services
         // VK-1846: the root sweep below assigns every entity, queued or not.
         clearPendingSectorAssignments();
         playRestorePending = false;
+        forgetSavedState();
+        worldSettingsEdited = false;
 
         // VK-1595: a new world starts from its own config - a session override tuned against the
         // previous world must not silently govern this one.
@@ -109,7 +182,26 @@ namespace services
         // references never pass through the sector spawn path. Register them once here.
         rescanEntityReferences();
 
-        return saveWorld(filePath);
+        if (!saveWorld(filePath))
+        {
+            // VK-1845: saveWorld logged why. Do not leave a world that has no files. The folder held no sector files
+            // before (createWorldRefusal), so all of these are from this call.
+            std::error_code ec;
+            if (!replacesFile)
+            {
+                for (const auto& [coord, storedPath] : worldDefinition.primaryGrid().sectorFilePaths)
+                    std::filesystem::remove(resolveProjectPath(storedPath), ec);
+                std::filesystem::remove(worldPath, ec);
+            }
+            clearWorld();
+            return false;
+        }
+
+        // VK-1845: the terrain and the ocean follow the sectors from here on, as after loadWorld.
+        ::events::world::WorldLoadedNotification notif;
+        notif.worldPath = worldPath;
+        ::events::EventDispatcher::instance().publish(notif);
+        return true;
     }
 
     const char* WorldSectorServiceImpl::saveRefusal() const
@@ -153,21 +245,23 @@ namespace services
             return false;
         }
 
+        std::filesystem::path worldDir = std::filesystem::path(path).parent_path();
+        std::filesystem::path sectorsDir = worldDir / "sectors";
+        std::error_code directoryError;
+        std::filesystem::create_directories(sectorsDir, directoryError);
+        if (directoryError)
+        {
+            vfLogError("Cannot save world: the folder '{}' could not be created: {}", sectorsDir.string(),
+                       directoryError.message());
+            return false;
+        }
+
         auto& root = sceneGraph->GetRoot();
         root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
             toProjectRelativePath(path);
-        std::filesystem::path worldDir = std::filesystem::path(path).parent_path();
-        std::filesystem::path sectorsDir = worldDir / "sectors";
-        std::filesystem::create_directories(sectorsDir);
 
         // VK-1846: entities created since the last update() join their sectors in this save.
         drainPendingSectorAssignments();
-        if (const size_t waiting = pendingSectorAssignmentCount(); waiting > 0)
-        {
-            vfLogWarning("[WorldSector] {} new or moved entities are not in a sector file yet: their sector is still "
-                         "loading. They are kept by the scene file; run Save World again once it has loaded.",
-                         waiting);
-        }
 
         // VK-1597: the authoritative half of the streaming-policy migration, and the ticket's own
         // "migrates it out on next Save World". The notification path only covers the inspector
@@ -176,10 +270,27 @@ namespace services
         // Runs BEFORE the save loop so the dirtied sectors it produces are written this pass.
         alwaysLoadedMigrationCount += reconcileAlwaysLoadedEntities();
 
+        // VK-1845: component edits set no dirty flag.
+        refreshDirtyFromContent();
+
+        // After the reconcile: it queues an entity whose sector is not in memory.
+        if (const size_t waiting = pendingSectorAssignmentCount(); waiting > 0)
+        {
+            vfLogWarning("[WorldSector] {} new or moved entities are not in a sector file yet: their sector is still "
+                         "loading, or its file could not be read. They are kept by the scene file; run Save World "
+                         "again once it has loaded.",
+                         waiting);
+        }
+
+        warnAboutStrandedEntities();
+
         // VK-1599: every grid writes into the same sectors/ directory; the filenames are what keep
         // them apart (world::sectorFileName prefixes grids 1+ with g<N>_). Only the PRIMARY grid
         // can have HLOD bakes to invalidate.
         std::vector<world::SectorCoord> staleHLODs;
+        std::vector<std::pair<uint8_t, world::SectorCoord>> writtenSectors;
+        size_t failedSectors = 0;
+        size_t refusedSectors = 0;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
             auto& gridPaths = worldDefinition.grid(gridIndex).sectorFilePaths;
@@ -198,17 +309,32 @@ namespace services
 
                 // VK-1846: the same rule for every sector whose file is not in memory, e.g. a dirty
                 // one the user unloaded: its live entities are at most its dynamic leftovers.
-                if (!canReceiveEntity(&sector))
+                if (!isResident(&sector))
+                    return;
+
+                // VK-1845: never saved and nothing to save, e.g. unloading it gave up its only entities. A sector
+                // whose last entity was deleted is dirty, so it is still written.
+                if (!sector.dirty && sector.filePath.empty() && sector.entityUUIDs.empty() && sector.dataLayers.empty())
                     return;
 
                 if (sector.dirty || sector.filePath.empty())
                 {
+                    if (isIncomplete(gridIndex, sector.coord))
+                    {
+                        vfLogError("[WorldSector] Sector ({},{}) on grid {} was not saved: {}", sector.coord.x,
+                                   sector.coord.z, static_cast<int>(gridIndex), incompleteReason);
+                        ++refusedSectors;
+                        return;
+                    }
+
                     std::string sectorPath =
                         (sectorsDir / world::sectorFileName(gridIndex, sector.coord)).string();
 
                     bool contentChanged = sector.dirty;
                     if (world::WorldSectorSerialization::saveSector(sector, sectorPath))
                     {
+                        warnAboutMissingPlugins(gridIndex, sector);
+                        writtenSectors.emplace_back(gridIndex, sector.coord);
                         sector.filePath = sectorPath;
                         // Only the serialized copy is relativized — sector.filePath keeps doing IO
                         gridPaths[sector.coord] = toProjectRelativePath(sectorPath);
@@ -220,8 +346,20 @@ namespace services
                             staleHLODs.push_back(sector.coord);
                         }
                     }
+                    else
+                    {
+                        // Its entities are in no file or an old one: the next Save World must write it.
+                        sector.dirty = true;
+                        ++failedSectors;
+                    }
                 }
             });
+        }
+        rememberSavedSectors(writtenSectors);
+        if (failedSectors > 0)
+        {
+            vfLogError("[WorldSector] {} sector files could not be written. Those sectors stay unsaved; run Save World "
+                       "again.", failedSectors);
         }
 
         for (const auto& coord : staleHLODs)
@@ -232,7 +370,8 @@ namespace services
 
         if (result)
         {
-            // VK-1846: these are in a .vfsector now, so a reload finds them by itself.
+            // VK-1846: these are in a .vfsector now, so a reload finds them by itself. VK-1845: not one that outlived
+            // its sector before a save: the sector is not in memory, so it was not written.
             std::erase_if(unsavedSectorEntities, [this](uint64_t uuid)
             {
                 const uint8_t gridIndex = findEntityGrid(uuid);
@@ -240,8 +379,13 @@ namespace services
                     return true;
                 const auto& manager = gridRuntime(gridIndex).manager;
                 const auto* sector = manager.getSector(manager.getEntitySector(uuid));
-                return !sector || !sector->dirty;
+                const auto saved = savedEntities.find(uuid);
+                return !sector || (!sector->dirty && saved != savedEntities.end() && saved->second.inFile);
             });
+
+            if (failedSectors > 0 || refusedSectors > 0)
+                return false;
+            worldSettingsEdited = false;
 
             // Create or update .vfmeta sidecar for the .vfworld file
             auto metaPath = asset::AssetMetadataSerializer::getMetaPath(std::filesystem::path(path));
@@ -280,9 +424,8 @@ namespace services
         // one. Both land here, so resolve into the IO domain the rest of this function works in.
         const std::string filePath = resolveProjectPath(rawFilePath);
 
-        // VK-1846: Stop opens the world again, and so does a repartition. Entities assigned since the
-        // last Save World (or still waiting) are not in its files, so queue them again below. For any
-        // other world they mean nothing.
+        // VK-1846: Stop opens the world again. Entities assigned since the last Save World (or still
+        // waiting) are not in its files, so queue them again below. For any other world they mean nothing.
         std::vector<uint64_t> unsavedEntities;
         if (playRestorePending || filePath == currentWorldPath)
         {
@@ -304,6 +447,12 @@ namespace services
             return false;
 
         clearPendingSectorAssignments();
+
+        // VK-1845: Stop brings back the edited world with files nobody wrote to in Play, so what they hold is still
+        // known. A world a script opens in Play must not clear that.
+        if (restoredSectors.empty() && !gameplaySession)
+            forgetSavedState();
+        worldSettingsEdited = !restoredSectors.empty() && savedWorldSettingsEdited;
 
         // VK-1591: prefetch blobs are keyed on a bare SectorCoord, so without this the new world's
         // (0,0) would activate the previous world's cached bytes. Drain first — an in-flight read
@@ -477,9 +626,25 @@ namespace services
             return false;
         }
 
+        // VK-1845: nor one whose file is not in memory, for the same reason.
+        if (!isResident(sector))
+        {
+            vfLogError("Cannot save sector ({},{}) on grid {}: it is not loaded, so its file would lose its entities",
+                       coord.x, coord.z, static_cast<int>(gridIndex));
+            return false;
+        }
+        if (isIncomplete(gridIndex, coord))
+        {
+            vfLogError("Cannot save sector ({},{}) on grid {}: {}", coord.x, coord.z, static_cast<int>(gridIndex),
+                       incompleteReason);
+            return false;
+        }
+
         bool result = world::WorldSectorSerialization::saveSector(*sector, filePath);
         if (result)
         {
+            warnAboutMissingPlugins(gridIndex, *sector);
+            rememberSavedSectors({{gridIndex, coord}});
             worldDefinition.grid(gridIndex).sectorFilePaths[coord] = toProjectRelativePath(filePath);
         }
         return result;
@@ -500,6 +665,7 @@ namespace services
         definition.name = name.empty() ? "Grid" : name;
         definition.sectorConfig = sectorConfig;
         definition.streamingConfig = streamingConfig;
+        world::sanitizeSectorConfig(definition.sectorConfig);
         // Sanitize, not normalize: this definition is serialized, and normalizing would resolve the
         // prefetchRadius == 0 sentinel into a literal. It bit hardest here - the Add Grid UI has no
         // prefetch field at all, so the incoming value is ALWAYS the default 0 and this line always
@@ -516,6 +682,8 @@ namespace services
         runtime->streamer.setEnabled(worldMode);
         grids.push_back(std::move(runtime));
         perGridActions.resize(grids.size());
+        worldSettingsEdited = true;
+        restartSettling();
 
         return static_cast<uint8_t>(grids.size() - 1);
     }
@@ -558,6 +726,7 @@ namespace services
         // wrong sector, and once the index passes gridCount() it would simply sit there holding
         // budget nothing can reclaim. Re-key them to match the shift.
         rekeySectorPoolsAfterGridRemoval(gridIndex);
+        rekeySavedStateAfterGridRemoval(gridIndex);
 
         // Every entity on a HIGHER grid has just had its index shifted down by one. Their
         // components still name the old index, so re-resolve them all rather than letting
@@ -577,6 +746,8 @@ namespace services
                 --policy.gridIndex;
         }
 
+        worldSettingsEdited = true;
+        restartSettling();
         return {};
     }
 
@@ -584,6 +755,12 @@ namespace services
     {
         if (!worldMode)
             return;
+
+        const std::string closedPath = currentWorldPath;
+        // VK-1845: in Play, and until Stop's restore ran, these belong to the edited world, which comes back.
+        if (!gameplaySession && !playRestorePending)
+            forgetSavedState();
+        worldSettingsEdited = false;
 
         // Drain all pending async sector and HLOD loads before clearing
         drainSectorLoads(); // VK-1592: cancels undispatched scheduler requests first
@@ -652,6 +829,11 @@ namespace services
             grid->streamer.setEnabled(false);
         worldMode = false;
         currentWorldPath.clear();
+
+        // VK-1845: the terrain and the ocean stop following the sectors, and the editor drops its caches.
+        ::events::world::WorldClosedNotification notif;
+        notif.worldPath = closedPath;
+        ::events::EventDispatcher::instance().publish(notif);
     }
 
 } // namespace services

@@ -3,11 +3,16 @@
 #include "../scene/Entity.hpp"
 #include "../scene/EntityRegistry.hpp"
 #include "../components/Components.hpp"
+#include "../archive/VFPakFormat.hpp"
+#include "../asset/AssetGUID.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/EndianUtils.hpp"
 #include "../serialization/SerializationFileAccess.hpp"
 #include "../print/Log.hpp"
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 
 namespace world
@@ -56,6 +61,69 @@ namespace world
             std::span<const uint8_t> data;
             size_t offset = 0;
         };
+
+        // Removes the path that writeAssetRef puts beside each asset GUID. The GUID names the asset; the path is
+        // absolute, so it differs on another machine and after the asset or the project moved.
+        void eraseAssetPaths(json& value)
+        {
+            if (value.is_object())
+            {
+                std::vector<std::string> pathKeys;
+                for (const auto& [key, member] : value.items())
+                {
+                    if (member.is_string() && asset::AssetGUID::isStrictHex16(member.get_ref<const std::string&>()) &&
+                        asset::AssetGUID::fromString(member.get_ref<const std::string&>()).isValid())
+                        pathKeys.push_back(key + "Path");
+                }
+                for (const std::string& key : pathKeys)
+                    value.erase(key);
+            }
+            if (value.is_structured())
+            {
+                for (json& member : value)
+                    eraseAssetPaths(member);
+            }
+        }
+
+        // Removes the position of every entity on an active socket. Returns whether there was one.
+        bool eraseSocketPositions(json& entityJson)
+        {
+            bool erased = false;
+            const auto componentsJson = entityJson.find("components");
+            const auto transform = entityJson.find("transform");
+            if (componentsJson != entityJson.end() && transform != entityJson.end() && transform->is_object())
+            {
+                const auto attachment = componentsJson->find("socketAttachment");
+                if (attachment != componentsJson->end() && attachment->is_object() &&
+                    attachment->value("isActive", true))
+                    erased = transform->erase("position") > 0;
+            }
+
+            if (const auto children = entityJson.find("children"); children != entityJson.end())
+            {
+                for (json& child : *children)
+                    erased = eraseSocketPositions(child) || erased;
+            }
+            return erased;
+        }
+
+        // Whether each active attachment in the subtree has found its socket, so that the engine places the entity.
+        bool socketsPlaceAttachments(const entt::registry& registry, entt::entity entity)
+        {
+            if (!registry.valid(entity))
+                return true;
+
+            const auto* attachment = registry.try_get<components::SocketAttachmentComponent>(entity);
+            if (attachment && attachment->isActive &&
+                (!registry.valid(attachment->parentEntity) || attachment->cachedSocketIndex < 0))
+                return false;
+
+            const auto* hierarchy = registry.try_get<components::ChildrenComponent>(entity);
+            return !hierarchy || std::ranges::all_of(hierarchy->children, [&registry](entt::entity child)
+            {
+                return socketsPlaceAttachments(registry, child);
+            });
+        }
     }
 
     // ── Shared JSON builder ──────────────────────────────────────────────
@@ -80,6 +148,50 @@ namespace world
 
         sectorJson["entities"] = entitiesJson;
         return sectorJson;
+    }
+
+    // ── Unsaved content (VK-1845) ────────────────────────────────────────
+
+    WorldSectorSerialization::EntityContentHash WorldSectorSerialization::entityContentHash(json entityJson)
+    {
+        const auto hashOf = [](const json& content)
+        {
+            const std::vector<uint8_t> bytes = json::to_msgpack(content);
+            return archive::hashBytes(bytes.data(), bytes.size());
+        };
+
+        eraseAssetPaths(entityJson);
+        EntityContentHash hash;
+        hash.all = hashOf(entityJson);
+        hash.withoutSocketPositions = eraseSocketPositions(entityJson) ? hashOf(entityJson) : hash.all;
+        return hash;
+    }
+
+    std::optional<WorldSectorSerialization::EntityContentHash>
+    WorldSectorSerialization::entityContentHash(entt::entity entity)
+    {
+        try
+        {
+            scene::Entity sceneEntity(entity);
+            return entityContentHash(serialization::SceneSerialization::serializeEntity(sceneEntity));
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("Failed to read the content of an entity: {}", e.what());
+            return std::nullopt;
+        }
+    }
+
+    bool WorldSectorSerialization::entityContentDiffers(entt::entity entity, const EntityContentHash& saved)
+    {
+        const std::optional<EntityContentHash> now = entityContentHash(entity);
+        if (!now)
+            return true;
+        if (now->all == saved.all)
+            return false;
+        // An entity whose socket was not found keeps the position the user gave it, so then every position counts.
+        return now->withoutSocketPositions != saved.withoutSocketPositions ||
+               !socketsPlaceAttachments(scene::EntityRegistry::getRegistry(), entity);
     }
 
     // ── AABB computation ─────────────────────────────────────────────────
@@ -221,12 +333,9 @@ namespace world
             }
             uint32_t sectionCount = dataLayerBlob.empty() ? 0u : 1u;
 
-            std::ofstream file(filePath, std::ios::binary);
-            if (!file.is_open())
-            {
-                vfLogError("Failed to open sector file for binary writing: {}", filePath);
-                return false;
-            }
+            // VK-1845: a write that fails half way (a full disk) must leave the old file whole.
+            resource::AtomicFileWriter writer{std::filesystem::path(filePath)};
+            std::ostream& file = writer.stream();
 
             // v3 layout: header | u64 entityBlobSize | entity msgpack |
             //            u32 sectionCount | per section: u32 id, u64 size, bytes
@@ -256,7 +365,11 @@ namespace world
                 resource::endian::writeLE<uint64_t>(file, dataLayerBlob.size());
                 file.write(reinterpret_cast<const char*>(dataLayerBlob.data()), dataLayerBlob.size());
             }
-            file.close();
+            if (!writer.commit())
+            {
+                vfLogError("Failed to save sector ({},{}): {}", coord.x, coord.z, writer.error());
+                return false;
+            }
 
             outMetadata.entityCount = header.entityCount;
             outMetadata.bounds = aabb;
@@ -345,15 +458,14 @@ namespace world
         {
             json sectorJson = buildSectorJson(sector);
 
-            std::ofstream file{filePath};
-            if (!file.is_open())
+            resource::AtomicFileWriter writer{std::filesystem::path(filePath)};
+            if (writer.isOpen())
+                writer.stream() << sectorJson.dump(2);
+            if (!writer.commit())
             {
-                vfLogError("Failed to open sector file for writing: {}", filePath);
+                vfLogError("Failed to save sector ({},{}): {}", sector.coord.x, sector.coord.z, writer.error());
                 return false;
             }
-
-            file << sectorJson.dump(2);
-            file.close();
 
             sector.dirty = false;
             sector.filePath = filePath;
@@ -410,17 +522,27 @@ namespace world
                 outEntityData.push_back(entityJson);
             }
 
-            // v3 section table. A payload that stops right after the entity blob carries no
-            // sections — the same outcome the stream reader reached by failing the read.
-            uint32_t sectionCount = 0;
-            if (version >= 3 && cursor.read(sectionCount))
+            // v3 section table. VK-1845: every v3 file has the count, so one that ends before it, or inside a section
+            // header, is cut off. Read as good, it would lose its data layers at the next save.
+            if (version >= 3)
             {
+                uint32_t sectionCount = 0;
+                if (!cursor.read(sectionCount))
+                {
+                    vfLogError("Truncated v3 sector file: it ends before its section table");
+                    return false;
+                }
+
                 for (uint32_t i = 0; i < sectionCount; ++i)
                 {
                     uint32_t sectionId = 0;
                     uint64_t sectionSize = 0;
                     if (!cursor.read(sectionId) || !cursor.read(sectionSize))
-                        break;
+                    {
+                        vfLogError("Truncated v3 sector file: it ends inside the header of section {} of {}", i + 1,
+                                   sectionCount);
+                        return false;
+                    }
 
                     // Bounds-check before touching the bytes: a corrupted size used to reach
                     // std::vector::resize and rely on catching bad_alloc.

@@ -1,6 +1,8 @@
 #include <doctest.h>
 #include <ostream> // doctest stringifies std::string_view and nlohmann::json through operator<<
 
+#include "test_unloaded_sector_stub.hpp"
+
 #include "dispatch/MainThreadQueue.hpp"
 #include "protocol/ArgReader.hpp"
 #include "protocol/ToolRegistry.hpp"
@@ -244,6 +246,7 @@ namespace
         std::optional<services::WaterBodyComponentData> body;
         std::optional<services::OceanStateData> ocean;   // an OceanComponent
         json extraComponents = json::object();           // other components the prefab snapshot carries
+        bool spatiallyLoaded = true;
     };
 
     struct FakeWaterEngine
@@ -469,6 +472,16 @@ namespace
                     {
                         nodes.at(command.entity.id).name = command.newName;
                     }
+                });
+            d.registerCommandHandler<events::scene::SetEntitySpatiallyLoadedCommand>(
+                [this](const events::scene::SetEntitySpatiallyLoadedCommand& command)
+                {
+                    if (!alive(command.entity.id))
+                    {
+                        return false;
+                    }
+                    nodes.at(command.entity.id).spatiallyLoaded = command.spatiallyLoaded;
+                    return true;
                 });
             d.registerCommandHandler<events::scene::DeleteEntityCommand>(
                 [this](const events::scene::DeleteEntityCommand& command)
@@ -1161,6 +1174,15 @@ TEST_SUITE("McpWaterTools")
             CHECK(out["body"]["depth"].get<float>() == 10.0f);
             CHECK(out["warnings"] == json::array());
         }
+        // VK-1845: the scene file keeps a body, and floating objects read it from any sector.
+        SUBCASE("World mode makes the body always loaded")
+        {
+            const json flat = fixture.callOk("water_create_body", basinLake({{"level", 1}}));
+            CHECK(fixture.engine.nodes.at(flat["entity"].get<uint64_t>()).spatiallyLoaded);
+            fixture.engine.worldMode = true;
+            const json world = fixture.callOk("water_create_body", basinLake({{"level", 1}}));
+            CHECK_FALSE(fixture.engine.nodes.at(world["entity"].get<uint64_t>()).spatiallyLoaded);
+        }
     }
 
     TEST_CASE("water_create_body refusals change nothing")
@@ -1168,11 +1190,6 @@ TEST_SUITE("McpWaterTools")
         WaterFixture fixture;
         const json lake = basinLake({{"level", 1}});
 
-        SUBCASE("World mode")
-        {
-            fixture.engine.worldMode = true;
-            CHECK(textHas(fixture.failure("water_create_body", lake), "World mode"));
-        }
         SUBCASE("Play mode")
         {
             fixture.engine.playMode = true;
@@ -1418,6 +1435,25 @@ TEST_SUITE("McpWaterTools")
 
         CHECK(fixture.engine.undoStack.size() == undoBefore);
         CHECK(watertool::sameBodyData(fixture.engine.bodyOf(lake), original));
+    }
+
+    TEST_CASE("water_set_body keeps a lake in a sector whose file is not loaded (VK-1845)")
+    {
+        WaterFixture fixture;
+        const uint64_t lake = fixture.createBody({{"center", {250, 150}}, {"halfExtents", {5, 5}}, {"level", 1}});
+        test_unloaded_sector::openWorld();
+        const services::TransformData original = fixture.engine.node(lake).transform;
+        const std::size_t undoBefore = fixture.engine.undoStack.size();
+
+        const std::string refusal =
+            fixture.failure("water_set_body", {{"entity", lake}, {"center", {350, 50}}, {"depth", 3}});
+        CHECK(textHas(refusal, "to another sector: its sector [2, 1] is not loaded"));
+        CHECK(textHas(refusal, "world_sector_load {sector:[2, 1]}"));
+        CHECK(fixture.engine.node(lake).transform == original);
+        CHECK(fixture.engine.undoStack.size() == undoBefore);
+
+        fixture.callOk("water_set_body", {{"entity", lake}, {"center", {260, 160}}, {"level", 2}});
+        CHECK(fixture.engine.node(lake).transform.position.x == 260.0f);
     }
 
     // ------------------------------------------------------------------

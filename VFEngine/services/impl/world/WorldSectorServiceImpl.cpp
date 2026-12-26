@@ -82,7 +82,8 @@ namespace services
                 // it (the payload is the only copy of its data) but do NOT re-capture it into the
                 // sector, or the very next unload would destroy it again. The next Save World
                 // rewrites the file without it - see reconcileAlwaysLoadedEntities.
-                if (!world::readEntityStreamingTraits(sceneEntity).spatiallyLoaded)
+                // VK-1845: the same for one that became a camera or a UI canvas.
+                if (world::neverStreams(world::readEntityStreamingTraits(sceneEntity)))
                     return;
 
                 if (sceneEntity.hasComponent<components::TransformComponent>())
@@ -99,29 +100,62 @@ namespace services
             // on each load/save cycle. removeEntityFromSector uses std::remove, so a file already
             // doubled by the old behaviour collapses back to one entry on its next load.
             //
-            // The !spatiallyLoaded early-return above deliberately runs BEFORE this, leaving those
+            // The neverStreams early-return above deliberately runs BEFORE this, leaving those
             // UUIDs in the parse-time list for reconcileAlwaysLoadedEntities to strip and count.
             //
             // Entity was loaded from file, so nothing needs a save and the dirty flags stay as they
             // were. VK-1866: kept, not cleared - an unsaved data layer, or a live entity that left
             // this sector during the same load, may have set this sector's flag.
             const world::SectorCoord target = manager.worldPositionToSectorCoord(assignPos);
-            moveSectorEntryKeepingDirty(manager, coord, manager, target, uuid);
-
-            // If assignPos resolved to a DIFFERENT sector the entity genuinely moved, and that sector
-            // is dirty on purpose. Not in gameplay: a dirty sector is never auto-unloaded.
-            if (target != coord && !gameplaySession)
+            if (gameplaySession)
             {
-                if (auto* sector = manager.getSector(target))
-                    sector->dirty = true;
+                moveSectorEntryKeepingDirty(manager, coord, manager, target, uuid);
+                return;
             }
+
+            // VK-1845: straight from the file, so this is its saved content.
+            if (!playRestorePending)
+                rememberSavedEntity(gridIndex, coord, uuid);
+
+            // If assignPos resolved to a DIFFERENT sector the entity genuinely moved, and both sectors
+            // are dirty on purpose. VK-1845: only into a sector that the next save can write, as in
+            // adoptLiveEntity. Otherwise it stays in the sector whose file has it: listed in the other
+            // one, the next save of this sector would drop it, and no file would have it.
+            if (target != coord && canReceiveEntity(gridIndex, target))
+            {
+                manager.removeEntityFromSector(uuid, coord);
+                assignToResidentSector(gridIndex, target, uuid);
+                return;
+            }
+            moveSectorEntryKeepingDirty(manager, coord, manager, coord, uuid);
+        });
+
+        // VK-1845: what exists of the entity is only a part of what the file holds. In the scene it would be saved as
+        // if it were whole: by Save Scene now, and into the sector once that adopts it.
+        entityLoader.setOnEntityLoadFailed([this](uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& coord,
+                                                  const std::string& entityName, const std::string& error)
+        {
+            if (gameplaySession)
+                return;
+            // World.dll logs it too, but only what this binary logs reaches the Console window and logs_read.
+            vfLogError("[WorldSector] Entity '{}' (uuid {}) of sector ({},{}) on grid {} could not be read: {}. Repair the "
+                       "sector's file, then unload the sector and load it again. Until then it cannot be saved.",
+                       entityName, uuid, coord.x, coord.z, static_cast<int>(gridIndex), error);
+            incompleteSectors.insert(world::sectorRegistrationId(gridIndex, coord));
+            if (scene::Entity part(scene::EntityRegistry::findByUUID(uuid)); part.isAlive())
+                this->sceneGraph->removeEntity(part);
         });
 
         // VK-1866: the loader skips a root that is already alive, but the sector lists it by now.
         entityLoader.setOnEntityAlreadyAlive([this](uint64_t uuid, uint8_t gridIndex,
-                                                    const world::SectorCoord& coord)
+                                                    const world::SectorCoord& coord,
+                                                    const nlohmann::json& fileContent)
         {
             adoptLiveEntity(uuid, gridIndex, coord);
+
+            // VK-1845: the live entity may differ from the file, so it is the file that counts as saved.
+            if (!gameplaySession && !playRestorePending)
+                rememberFileContent(gridIndex, coord, uuid, fileContent);
         });
 
         entityLoader.setOnEntityUnloaded([this](uint64_t uuid, uint8_t gridIndex,
@@ -554,6 +588,12 @@ namespace services
         // world open/close, where carrying anything over - a tracked sector set, a pending read, a
         // cached blob - would attribute the previous world's state to the new one. That is the same
         // argument drainSectorLoads and clearStreamingResidency already make coord by coord.
+        //
+        // VK-1845: the same for a running bake, whose results would be recorded in the next world, and for the lights
+        // that no sector unload will unregister any more.
+        hlodBaker.cancel();
+        unregisterAllSectorLights();
+
         grids.clear();
         grids.reserve(worldDefinition.grids.size());
         for (const auto& definition : worldDefinition.grids)
@@ -584,6 +624,7 @@ namespace services
         // VK-1600: the config just changed, so the budget-vs-ring verdict may have too.
         prefetchBudgetWarned = false;
         warnIfPrefetchBudgetUndersized();
+        restartSettling();
     }
 
     void WorldSectorServiceImpl::warnIfPrefetchBudgetUndersized()
@@ -642,10 +683,14 @@ namespace services
             grid->streamingConfigOverride.reset();
             grid->streamer.setPaused(false);
         }
+        testStreamingCentre.reset(); // VK-1845: a point of the world it was set in
+        restartSettling();
     }
 
     ::events::world::StreamingOverlaySnapshot
-    WorldSectorServiceImpl::buildOverlaySnapshot(uint8_t gridIndex, int32_t maxRadius)
+    WorldSectorServiceImpl::buildOverlaySnapshot(uint8_t gridIndex, int32_t maxRadius,
+                                                 std::vector<::events::world::StreamingOverlayCell>& cells,
+                                                 std::vector<::events::world::StreamingOverlaySource>& sources)
     {
         ::events::world::StreamingOverlaySnapshot snapshot;
         if (!worldMode)
@@ -715,8 +760,8 @@ namespace services
         snapshot.burstFramesRemaining = runtime.streamer.getBurstFramesRemaining();
 
         // clear() keeps capacity, so after the first fill this whole loop allocates nothing.
-        overlayCells.clear();
-        overlaySources.clear();
+        cells.clear();
+        sources.clear();
 
         const auto& tiers = worldDefinition.hlodConfig.tiers;
         // VK-1599: HLOD is bound to the primary grid, so a non-primary grid's cells never carry a
@@ -757,7 +802,7 @@ namespace services
                     }
                 }
 
-                overlayCells.push_back(cell);
+                cells.push_back(cell);
             }
         }
 
@@ -766,7 +811,7 @@ namespace services
             ::events::world::StreamingOverlaySource cameraSource;
             cameraSource.position = origin;
             cameraSource.isCamera = true;
-            overlaySources.push_back(cameraSource);
+            sources.push_back(cameraSource);
         }
         {
             std::lock_guard lock(streamingSourcesMutex);
@@ -777,14 +822,14 @@ namespace services
                 source.radiusMultiplier = src.radiusMultiplier;
                 source.priority = src.priority;
                 source.targetState = src.targetState;
-                overlaySources.push_back(source);
+                sources.push_back(source);
             }
         }
 
-        snapshot.cells = overlayCells.data();
-        snapshot.cellCount = static_cast<uint32_t>(overlayCells.size());
-        snapshot.sources = overlaySources.data();
-        snapshot.sourceCount = static_cast<uint32_t>(overlaySources.size());
+        snapshot.cells = cells.data();
+        snapshot.cellCount = static_cast<uint32_t>(cells.size());
+        snapshot.sources = sources.data();
+        snapshot.sourceCount = static_cast<uint32_t>(sources.size());
         return snapshot;
     }
 
@@ -922,6 +967,8 @@ namespace services
                 // The manager owns the live copy; the streamer reads the size through it, so this
                 // is the only push needed.
                 gridRuntime(cmd.gridIndex).manager.setConfig(definition.sectorConfig);
+                worldSettingsEdited = true;
+                restartSettling();
                 return true;
             });
 
@@ -1190,6 +1237,7 @@ namespace services
                 auto& persisted = worldDefinition.grid(cmd.gridIndex).streamingConfig;
                 persisted = cmd.config;
                 world::sanitizeStreamingConfig(persisted);
+                worldSettingsEdited = true;
                 applyEffectiveStreamingConfig(); // an active override still wins
             });
 
@@ -1199,6 +1247,7 @@ namespace services
             {
                 if (!worldMode) return;
                 world::SectorStreamingConfig normalized = cmd.config;
+                world::sanitizeStreamingConfig(normalized); // VK-1845: as a persisted config; normalize clamps radii only
                 world::normalizeStreamingConfig(normalized);
                 gridRuntime(cmd.gridIndex).streamingConfigOverride = normalized;
                 applyEffectiveStreamingConfig();
@@ -1230,6 +1279,7 @@ namespace services
                 // defeat the tool.
                 for (auto& grid : grids)
                     grid->streamer.setPaused(cmd.paused);
+                restartSettling();
             });
 
         dispatcher.registerCommandHandler<::events::world::StepStreamingFrameCommand>(
@@ -1237,6 +1287,7 @@ namespace services
             {
                 for (auto& grid : grids)
                     grid->streamer.requestStep();
+                restartSettling();
             });
 
         dispatcher.registerQueryHandler<::events::world::GetStreamingPausedQuery>(
@@ -1262,7 +1313,18 @@ namespace services
         dispatcher.registerQueryHandler<::events::world::GetStreamingOverlaySnapshotQuery>(
             [this](const ::events::world::GetStreamingOverlaySnapshotQuery& query)
             {
-                return buildOverlaySnapshot(query.gridIndex, query.maxRadius);
+                return buildOverlaySnapshot(query.gridIndex, query.maxRadius, overlayCells, overlaySources);
+            });
+
+        // VK-1818: the same ring for a caller that keeps the result, so it owns its cells and sources.
+        dispatcher.registerQueryHandler<::events::world::GetStreamingRingQuery>(
+            [this](const ::events::world::GetStreamingRingQuery& query)
+            {
+                ::events::world::StreamingRing ring;
+                ring.summary = buildOverlaySnapshot(query.gridIndex, query.maxRadius, ring.cells, ring.sources);
+                ring.summary.cells = nullptr;
+                ring.summary.sources = nullptr;
+                return ring;
             });
 
         dispatcher.registerQueryHandler<::events::world::GetAlwaysLoadedMigrationCountQuery>(
@@ -1346,6 +1408,7 @@ namespace services
             [this](const ::events::world::hlod::SetHLODConfigCommand& cmd)
             {
                 worldDefinition.hlodConfig = cmd.config;
+                worldSettingsEdited = worldMode;
                 applyEffectiveStreamingConfig(); // VK-1595: honour an active session override
             });
 
@@ -1417,6 +1480,11 @@ namespace services
         dispatcher.registerCommandHandler<::events::world::hlod::InvalidateHLODCommand>(
             [this](const ::events::world::hlod::InvalidateHLODCommand& cmd)
             {
+                if (const char* refusal = saveRefusal()) // VK-1845: see beginHLODBake
+                {
+                    vfLogError("Cannot invalidate the HLOD of sector ({},{}): {}", cmd.coord.x, cmd.coord.z, refusal);
+                    return;
+                }
                 invalidateHLODForSector(cmd.coord);
             });
 
@@ -1452,6 +1520,7 @@ namespace services
                     // VK-1846: entities still waiting for a sector are queued again after Stop.
                     stashPendingSectorAssignments();
                     savedUnsavedSectorEntities = std::exchange(unsavedSectorEntities, {});
+                    savedWorldSettingsEdited = std::exchange(worldSettingsEdited, false); // VK-1845
                     // Never the world of an earlier Play: this one may start in a scene without a world.
                     savedWorldDefinition = {};
                     savedWorldPath.clear();
@@ -1461,10 +1530,12 @@ namespace services
                 else
                 {
                     unsavedSectorEntities = std::exchange(savedUnsavedSectorEntities, {});
+                    worldSettingsEdited = savedWorldSettingsEdited; // loadWorld needs the saved one again
                     playRestorePending = true; // VK-1846: the snapshot restore reloads the world
                 }
 
                 if (!worldMode) return;
+                restartSettling(); // VK-1845
 
                 if (notif.currentMode == services::EditorMode::Play)
                 {
@@ -1477,6 +1548,9 @@ namespace services
                     // Edit branch below. Anything registered in edit mode (a nav invoker, a
                     // leftover) must not pin sectors for the play session.
                     clearStreamingSources();
+
+                    // VK-1845: component edits set no dirty flag, and a clean sector is read from its file below.
+                    refreshDirtyFromContent();
 
                     // Entering play mode — simulate runtime: unload all sectors so they
                     // stream in based on camera distance (like a fresh world load)
@@ -1518,7 +1592,8 @@ namespace services
                     int loadedCount = 0;
                     int totalStaticEntities = 0;
 
-                    // Remove static sector entities from scene; keep dynamic ones alive.
+                    // Remove static sector entities from scene; keep dynamic ones alive, and those that
+                    // never stream (VK-1845: a camera added after the assignment went with its sector).
                     // VK-1599: every grid - a clutter-grid entity is just as resident as a
                     // landmark, and leaving it behind would double it when the grid re-streams.
                     for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
@@ -1536,15 +1611,17 @@ namespace services
 
                             for (uint64_t uuid : sector.entityUUIDs)
                             {
-                                bool isDynamic = false;
+                                bool staysAlive = false;
                                 auto ent = scene::EntityRegistry::findByUUID(uuid);
                                 if (ent != entt::null)
                                 {
                                     scene::Entity sceneEntity(ent);
                                     if (sceneEntity.hasComponent<components::TransformComponent>())
-                                        isDynamic = !sceneEntity.getComponent<components::TransformComponent>().isStatic;
+                                        staysAlive = !sceneEntity.getComponent<components::TransformComponent>().isStatic;
+                                    staysAlive = staysAlive ||
+                                                 world::neverStreams(world::readEntityStreamingTraits(sceneEntity));
                                 }
-                                if (!isDynamic)
+                                if (!staysAlive)
                                     staticUUIDs.push_back(uuid);
                             }
 
@@ -1553,6 +1630,8 @@ namespace services
                         });
                     }
 
+                    // VK-1845: no sector reports its unload here. Those that stay register again below.
+                    unregisterAllSectorLights();
                     entityLoader.flush(*sceneGraph);
 
                     for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
@@ -1575,6 +1654,12 @@ namespace services
 
                         // Sector states changed wholesale — reseed the streamer's tracking
                         grid.streamer.setEnabled(true);
+                    }
+                    // VK-1845: try every file again. The streamer is seeded anew, so an old failure says nothing.
+                    for (auto& grid : grids)
+                    {
+                        grid->failedLoads.clear();
+                        grid->unreadableSectors.clear();
                     }
                     // VK-1595: and drop the freeze with them. Pause promises "resume from exactly
                     // where you froze", but every saved sector was just force-reset to Unloaded above,
@@ -1823,6 +1908,15 @@ namespace services
                 queueSectorAssignment(notif.rootEntity);
             });
 
+        // VK-1845: Edit mode only, like every change of sector membership by the user.
+        entityReparentedToken = dispatcher.subscribe<::events::scene::EntityReparentedNotification>(
+            [this](const ::events::scene::EntityReparentedNotification& notif)
+            {
+                if (!worldMode || gameplaySession)
+                    return;
+                onEntityReparented(internal::fromHandle(notif.entity), internal::fromHandle(notif.newParent));
+            });
+
         sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
             [this](const ::events::scene::SceneClearedNotification&)
             {
@@ -1831,6 +1925,11 @@ namespace services
                     stashPendingSectorAssignments();
                 else
                     clearPendingSectorAssignments();
+
+                // VK-1845: what the files hold is kept for the edited world, which comes back after Stop.
+                if (!gameplaySession && !playRestorePending)
+                    forgetSavedState();
+                worldSettingsEdited = false;
 
                 if (worldMode)
                 {
@@ -1895,12 +1994,20 @@ namespace services
                     onTerrainAvailable(tileSize);
                 }
             });
+
+        registerInspectionHandlers(dispatcher);
     }
 
     bool WorldSectorServiceImpl::beginHLODBake(bool missingOnly)
     {
-        // The worldMode guard is what keeps a bake out of play mode; do not weaken it.
         if (!worldMode) return false;
+        // VK-1845: a bake reads the sector files and writes into the edited world's definition, and Play has another
+        // definition that Stop throws away.
+        if (const char* refusal = saveRefusal())
+        {
+            vfLogError("Cannot bake HLODs: {}", refusal);
+            return false;
+        }
         if (hlodBaker.isRunning()) return false;
         if (worldDefinition.hlodConfig.tiers.empty()) return false;
 
@@ -2011,7 +2118,7 @@ namespace services
 
         // Same resolve-before-IO rule as beginHLODBake: the planner hands back the .vfworld's
         // project-relative sector paths, and both the generator's reads and HLODSerialization's
-        // bare ofstream below would otherwise resolve them against the process CWD.
+        // write would otherwise resolve them against the process CWD.
         for (auto& memberFile : plan->memberSectorFiles)
             memberFile = resolveProjectPath(memberFile);
 
@@ -2067,10 +2174,17 @@ namespace services
 
         // A fresh bake supersedes whatever the streamer thinks it has for this cell.
         hlodStreamer.forgetProxy(cell);
+        worldSettingsEdited = true;
     }
 
     bool WorldSectorServiceImpl::generateSectorHLOD(const world::SectorCoord& coord, uint8_t tier)
     {
+        if (const char* refusal = saveRefusal()) // VK-1845: see beginHLODBake
+        {
+            vfLogError("Cannot bake the HLOD of sector ({},{}): {}", coord.x, coord.z, refusal);
+            return false;
+        }
+
         const auto* tierConfig = findHLODTier(tier);
         if (!tierConfig) return false;
 
@@ -2083,7 +2197,7 @@ namespace services
         // re-bakes never compete with loads. This path is still SYNCHRONOUS on the main thread:
         // it is a single stale cell, not a whole-world bake, and running it through the async
         // baker would fight the explicit Generate All the user may have started.
-        if (hlodRegenQueue.empty() || gameplaySession || !worldDefinition.hlodConfig.enabled)
+        if (hlodRegenQueue.empty() || saveRefusal() || !worldDefinition.hlodConfig.enabled)
             return;
 
         // VK-1599: "streaming is idle" means EVERY grid. A re-bake reads the primary grid's sector
@@ -2146,7 +2260,8 @@ namespace services
                     invalidatedAny = true;
             }
 
-            worldDefinition.hlodCells.erase(cell);
+            if (worldDefinition.hlodCells.erase(cell) > 0)
+                worldSettingsEdited = true;
             if (tier.tier == 0)
                 sector->hlodFilePath.clear();
 
@@ -2197,6 +2312,7 @@ namespace services
                 newConfig.sectorWorldSize = expected;
                 primaryRuntime().manager.setConfig(newConfig);
                 worldDefinition.primaryGrid().sectorConfig = newConfig;
+                worldSettingsEdited = true;
             }
         }
         else
@@ -2220,6 +2336,7 @@ namespace services
         // world's id-1 source and read as a teleport on its very first frame.
         lastSourcePositionsForVelocity.clear();
         sourceVelocityScratch.clear();
+        testStreamingCentre.reset(); // VK-1845: every caller changes the world or the mode
         for (auto& grid : grids)
             grid->streamer.resetMotionTracking();
 

@@ -1,4 +1,5 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "SectorEntitySubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -68,6 +69,50 @@ namespace services
             }
             return true;
         }
+
+        // Moves every file into `backupDir`, or none: a failure part-way through puts everything
+        // back. A file that does not exist is skipped. Deliberately per-file rather than renaming the
+        // sectors/ directory: a second .vfworld in the same folder shares that directory, and taking
+        // it wholesale would carry off its sectors too.
+        bool moveFilesToBackup(const std::vector<fs::path>& files, const fs::path& backupDir)
+        {
+            std::error_code ec;
+            fs::create_directories(backupDir, ec);
+            if (ec)
+            {
+                vfLogError("[Repartition] Cannot create backup directory '{}': {}",
+                           backupDir.string(), ec.message());
+                return false;
+            }
+
+            std::vector<std::pair<fs::path, fs::path>> moved; // from -> to
+            for (const fs::path& from : files)
+            {
+                std::error_code existsEc;
+                if (!fs::exists(from, existsEc))
+                    continue;
+
+                const fs::path to = backupDir / from.filename();
+                if (moveIfPresent(from, to))
+                {
+                    moved.emplace_back(from, to);
+                    continue;
+                }
+
+                for (auto it = moved.rbegin(); it != moved.rend(); ++it)
+                {
+                    std::error_code restoreEc;
+                    fs::rename(it->second, it->first, restoreEc);
+                    if (restoreEc)
+                    {
+                        vfLogError("[Repartition] Rollback failed for '{}' - the file is still in '{}'.",
+                                   it->first.string(), backupDir.string());
+                    }
+                }
+                return false;
+            }
+            return true;
+        }
     }
 
     // ---- guards -------------------------------------------------------------------------
@@ -122,26 +167,10 @@ namespace services
         // world name in them, so two .vfworld files in one folder already share a sector directory
         // AND collide on filenames. Backing up and replacing that set would take the other world's
         // sectors with it. Pre-existing hazard; refusing is the only honest thing to do here.
+        if (const std::string other = otherWorldInFolder(currentWorldPath); !other.empty())
         {
-            std::error_code ec;
-            const fs::path worldDir = fs::path(currentWorldPath).parent_path();
-            const fs::path thisWorld = fs::path(currentWorldPath).filename();
-
-            // A construction failure leaves the iterator at end(), so the loop simply does not run
-            // and the guard passes - the same outcome as a folder with no sibling world.
-            for (const auto& entry : fs::directory_iterator(worldDir, ec))
-            {
-                std::error_code statEc;
-                if (!entry.is_regular_file(statEc) || statEc)
-                    continue;
-                if (entry.path().extension() != ".vfworld")
-                    continue;
-                if (entry.path().filename() == thisWorld)
-                    continue;
-
-                return "'" + entry.path().filename().string() + "' shares this folder, and both "
-                       "worlds share the 'sectors' directory. Move one of them out first.";
-            }
+            return "'" + other + "' shares this folder, and both "
+                   "worlds share the 'sectors' directory. Move one of them out first.";
         }
 
         if (!newConfig)
@@ -256,79 +285,23 @@ namespace services
 
     // ---- backup -------------------------------------------------------------------------
 
-    bool WorldSectorServiceImpl::moveWorldFilesToBackup(
-        const std::unordered_map<world::SectorCoord, std::string, world::SectorCoordHash>& paths,
-        const std::unordered_map<world::HLODCellCoord, std::string,
-                                 world::HLODCellCoordHash>& cells,
-        const fs::path& backupDir) const
+    void WorldSectorServiceImpl::appendSectorFiles(uint8_t gridIndex, std::vector<fs::path>& files) const
     {
-        std::error_code ec;
-        fs::create_directories(backupDir, ec);
-        if (ec)
-        {
-            vfLogError("[Repartition] Cannot create backup directory '{}': {}",
-                       backupDir.string(), ec.message());
-            return false;
-        }
-
-        // Remembered so a failure part-way through can put everything back. Until the staged set
-        // is moved into place this is fully reversible, and that is the whole reason the backup
-        // happens before the commit rather than after it.
-        std::vector<std::pair<fs::path, fs::path>> moved; // from -> to
-
-        auto tryMove = [&](const fs::path& from) -> bool
-        {
-            std::error_code existsEc;
-            if (!fs::exists(from, existsEc))
-                return true;
-
-            const fs::path to = backupDir / from.filename();
-            if (!moveIfPresent(from, to))
-                return false;
-
-            moved.emplace_back(from, to);
-            return true;
-        };
-
-        auto rollback = [&]()
-        {
-            for (auto it = moved.rbegin(); it != moved.rend(); ++it)
-            {
-                std::error_code restoreEc;
-                fs::rename(it->second, it->first, restoreEc);
-                if (restoreEc)
-                {
-                    vfLogError("[Repartition] Rollback failed for '{}' - the file is still in '{}'.",
-                               it->first.string(), backupDir.string());
-                }
-            }
-        };
-
-        for (const auto& [coord, storedPath] : paths)
+        for (const auto& [coord, storedPath] : worldDefinition.grid(gridIndex).sectorFilePaths)
         {
             const fs::path sectorPath = resolveProjectPath(storedPath);
-            if (!tryMove(sectorPath) || !tryMove(tier0HlodPathFor(sectorPath)))
-            {
-                rollback();
-                return false;
-            }
+            files.push_back(sectorPath);
+            files.push_back(tier0HlodPathFor(sectorPath));
         }
+    }
 
-        // Tier 1+ bakes sit next to the .vfworld rather than in sectors/, so they need naming
-        // explicitly (HLODCellPlanner::hlodOutputPathForCell).
-        for (const auto& [cell, storedPath] : cells)
+    void WorldSectorServiceImpl::appendHLODCellFiles(std::vector<fs::path>& files) const
+    {
+        for (const auto& [cell, storedPath] : worldDefinition.hlodCells)
         {
-            if (storedPath.empty())
-                continue;
-
-            if (!tryMove(resolveProjectPath(storedPath)))
-            {
-                rollback();
-                return false;
-            }
+            if (!storedPath.empty())
+                files.push_back(resolveProjectPath(storedPath));
         }
-
-        return true;
     }
 
     // ---- teardown -----------------------------------------------------------------------
@@ -349,7 +322,9 @@ namespace services
         {
         gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
         {
-            if (sector.entityUUIDs.empty())
+            // VK-1845: an entity that outlived its unloaded sector may hold edits, or children, that no file has. It
+            // stays alive, as after a scene load.
+            if (sector.entityUUIDs.empty() || !world::canMigrateEntity(sector))
                 return;
 
             // entityUUIDs is a parse-time root list that can legitimately hold a UUID more than
@@ -517,17 +492,16 @@ namespace services
         // VK-1599: only the grid being repartitioned gives up its files - the other grids' sectors
         // stay exactly where they are, so the outgoing set is this grid's inventory alone. The bake
         // inventory follows the same rule: its cells are keyed on primary-grid coords, so only a
-        // repartition of the primary grid stops them meaning anything. Hand over an empty set for
-        // any other grid, or a clutter-grid resize would carry the primary grid's .vfHLOD files
-        // off into sectors.bak while leaving its .vfsector files exactly where they were.
-        static const std::unordered_map<world::HLODCellCoord, std::string,
-                                        world::HLODCellCoordHash> kNoHLODCells;
-        if (!moveWorldFilesToBackup(worldDefinition.grid(gridIndex).sectorFilePaths,
-                                    repartitioningPrimaryGrid ? worldDefinition.hlodCells
-                                                              : kNoHLODCells,
-                                    backupDir))
+        // repartition of the primary grid stops them meaning anything. Add them for any other grid,
+        // and a clutter-grid resize would carry the primary grid's .vfHLOD files off into
+        // sectors.bak while leaving its .vfsector files exactly where they were.
+        std::vector<fs::path> outgoing;
+        appendSectorFiles(gridIndex, outgoing);
+        if (repartitioningPrimaryGrid)
+            appendHLODCellFiles(outgoing);
+        if (!moveFilesToBackup(outgoing, backupDir))
         {
-            // moveWorldFilesToBackup rolled itself back, so the live world is intact.
+            // moveFilesToBackup rolled itself back, so the live world is intact.
             vfLogError("[Repartition] Could not back up the outgoing sector set - aborting.");
             abandonStaging();
             if (outSummary)
@@ -566,6 +540,10 @@ namespace services
         // skips any UUID already in the registry - so without this sweep the reloaded sectors come
         // back empty and every entity is stranded at its old coord.
         destroyAllSectorEntities();
+
+        // VK-1845: the entities that no sector file has, e.g. one that waits for its sector. clearWorld forgets them.
+        stashPendingSectorAssignments();
+        const std::unordered_set<uint64_t> unsavedEntities = std::exchange(unsavedSectorEntities, {});
         clearWorld();
 
         if (!loadWorld(worldPath))
@@ -574,6 +552,8 @@ namespace services
                        worldPath);
             return false;
         }
+        for (const uint64_t uuid : unsavedEntities)
+            queueSectorAssignment(uuid);
 
         // clearWorld dropped the root's world tag and loadWorld does not re-add it (only
         // createWorld and saveWorld do), so restore it here or the scene stops auto-loading its
@@ -628,15 +608,21 @@ namespace services
         const fs::path worldDir = fs::path(worldPath).parent_path();
         const fs::path backupDir = worldDir / "sectors.bak";
 
-        // Spawn everything, synchronously. Deliberately NOT the streaming path: loadSector is
-        // async and drainSectorLoads CANCELS rather than waits, so it is the wrong tool for
-        // "bring the whole world in". queueSectorLoadFromData + flush is the same spawn code the
-        // streamer ends up in, minus the budget.
+        // VK-1845: every file is read, and moved to the backup, before the first entity is spawned. So a
+        // file that cannot be read or moved leaves the world as it is.
         //
         // VK-1599: EVERY grid. Flattening dissolves the world into a plain scene, so an entity left
         // in a clutter grid's .vfsector would simply be lost. The dedupe set spans grids too - a
         // UUID can only exist once in the registry however many grids list it.
+        struct SectorPayload
+        {
+            uint8_t gridIndex;
+            world::SectorCoord coord;
+            std::vector<std::pair<std::string, nlohmann::json>> entities;
+        };
+        std::vector<SectorPayload> payloads;
         std::unordered_set<uint64_t> uniqueUUIDs;
+        std::vector<fs::path> outgoing;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
             std::vector<world::RepartitionSourceSector> sources;
@@ -645,8 +631,8 @@ namespace services
 
             for (auto& source : sources)
             {
-                std::vector<std::pair<std::string, nlohmann::json>> payload;
-                payload.reserve(source.entities.size());
+                SectorPayload payload{gridIndex, source.coord, {}};
+                payload.entities.reserve(source.entities.size());
 
                 for (auto& entityJson : source.entities)
                 {
@@ -659,49 +645,48 @@ namespace services
                             continue;
                     }
 
-                    std::string name = entityJson.value("name", "Unnamed");
-                    payload.emplace_back(std::move(name), std::move(entityJson));
+                    std::string name = fileEntityName(entityJson);
+                    payload.entities.emplace_back(std::move(name), std::move(entityJson));
                 }
-
-                source.entities.clear();
-                entityLoader.queueSectorLoadFromData(gridIndex, source.coord, payload);
+                payloads.push_back(std::move(payload));
             }
+            appendSectorFiles(gridIndex, outgoing);
         }
+        appendHLODCellFiles(outgoing);
 
-        entityLoader.flush(*sceneGraph);
+        // The .vfmeta goes with the world file here (unlike a repartition, which keeps the world file
+        // and so must keep its GUID): a flattened project has no .vfworld for the sidecar to describe.
+        outgoing.push_back(asset::AssetMetadataSerializer::getMetaPath(fs::path(worldPath)));
+        outgoing.push_back(worldPath);
 
-        // Back the world up before removing it. Per-sector data layers are a sector concept and do
-        // not survive flattening - the backup is the only copy, which is exactly why the move
-        // happens rather than a delete.
+        // Per-sector data layers are a sector concept and do not survive flattening - the backup is
+        // the only copy, which is exactly why the files are moved rather than deleted.
         //
         // One backup generation, same policy as a repartition: a leftover sectors.bak from an
         // earlier migration would otherwise interleave with this one and neither would be a usable
         // snapshot of anything.
         std::error_code ec;
         fs::remove_all(backupDir, ec);
-
-        // VK-1599: flattening takes EVERY grid's sectors - the world is being dissolved into a
-        // plain scene, so nothing may be left behind. HLOD cells go with the first pass.
-        for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
+        if (!moveFilesToBackup(outgoing, backupDir))
         {
-            const bool first = (gridIndex == 0);
-            if (!moveWorldFilesToBackup(worldDefinition.grid(gridIndex).sectorFilePaths,
-                                        first ? worldDefinition.hlodCells
-                                              : std::unordered_map<world::HLODCellCoord, std::string,
-                                                                   world::HLODCellCoordHash>{},
-                                        backupDir))
-            {
-                vfLogError("[Flatten] Could not back up the sector set - aborting. The entities are "
-                           "now resident in the scene; reload the scene to discard them.");
-                return false;
-            }
+            vfLogError("[Flatten] Could not back up the world files - aborting. The world is still open and "
+                       "complete.");
+            return false;
         }
 
-        // The .vfmeta goes with it here (unlike a repartition, which keeps the world file and so
-        // must keep its GUID): a flattened project has no .vfworld for the sidecar to describe.
-        const fs::path metaPath = asset::AssetMetadataSerializer::getMetaPath(fs::path(worldPath));
-        moveIfPresent(worldPath, backupDir / fs::path(worldPath).filename());
-        moveIfPresent(metaPath, backupDir / metaPath.filename());
+        // Spawn everything, synchronously. Deliberately NOT the streaming path: loadSector is
+        // async and drainSectorLoads CANCELS rather than waits, so it is the wrong tool for
+        // "bring the whole world in". queueSectorLoadFromData + flush is the same spawn code the
+        // streamer ends up in, minus the budget.
+        for (auto& payload : payloads)
+            entityLoader.queueSectorLoadFromData(payload.gridIndex, payload.coord, payload.entities);
+
+        entityLoader.flush(*sceneGraph);
+        if (!incompleteSectors.empty())
+        {
+            vfLogError("[Flatten] Some entities could not be read and are not in the scene (see the errors above). Their "
+                       "data is only in '{}'.", backupDir.string());
+        }
 
         const auto entityCount = static_cast<uint32_t>(uniqueUUIDs.size());
 

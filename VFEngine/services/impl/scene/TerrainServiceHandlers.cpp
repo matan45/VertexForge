@@ -25,6 +25,7 @@
 #include "../../events/terrain/CaveBrushEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/terrain/SplineTerrainEvents.hpp"
 #include "../../events/terrain/SplineTerrainUndoEvents.hpp"
@@ -134,6 +135,16 @@ namespace services
                 activateTilesForLoadedSectors();
             });
         worldLoadedSub = std::make_unique<events::SubscriptionToken>(worldLoadedToken);
+
+        // VK-1845: the scene stays open, so its terrain is a flat scene's from now on.
+        auto worldClosedToken = dispatcher.subscribe<events::world::WorldClosedNotification>(
+            [this](const events::world::WorldClosedNotification&)
+            {
+                worldModeActive = false;
+                pendingSectorTileActions.clear();
+                leftWorldMode = true;
+            });
+        worldClosedSub = std::make_unique<events::SubscriptionToken>(worldClosedToken);
 
         // Sector-driven terrain streaming subscriptions
         // VK-1599: only the primary grid drives terrain tiles. Every grid covers the same ground,

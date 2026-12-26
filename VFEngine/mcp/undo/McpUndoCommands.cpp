@@ -7,6 +7,7 @@
 #include "events/scene/EntityTransformEvents.hpp"
 #include "events/scene/PluginComponentEvents.hpp"
 #include "events/scene/ScenePersistenceEvents.hpp"
+#include "events/world/WorldSectorEvents.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -278,6 +279,128 @@ namespace mcp::undo
     size_t ActiveUndo::getMemoryFootprint() const
     {
         return sizeof(*this) + entityName.size();
+    }
+
+    // ------------------------------------------------------------------
+    // StreamingTraitsUndo
+    // ------------------------------------------------------------------
+
+    StreamingTraits readStreamingTraits(const services::EntityHandle& entity)
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+        events::scene::IsEntityStaticQuery isStatic;
+        isStatic.entity = entity;
+        events::scene::IsEntitySpatiallyLoadedQuery spatiallyLoaded;
+        spatiallyLoaded.entity = entity;
+        events::scene::GetEntityStreamingGridQuery streamingGrid;
+        streamingGrid.entity = entity;
+        return {dispatcher.query(isStatic), dispatcher.query(spatiallyLoaded), dispatcher.query(streamingGrid)};
+    }
+
+    void applyStreamingTraits(const services::EntityHandle& entity, const StreamingTraits& traits)
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+        const StreamingTraits current = readStreamingTraits(entity);
+        const auto check = [&entity](bool ok, const char* trait)
+        {
+            if (!ok)
+            {
+                throw std::runtime_error(std::string("the engine did not set ") + trait + " of entity " +
+                                         idText(tools::toId(entity)));
+            }
+        };
+
+        if (traits.isStatic != current.isStatic)
+        {
+            events::scene::SetEntityStaticCommand command;
+            command.entity = entity;
+            command.isStatic = traits.isStatic;
+            check(dispatcher.execute(command), "isStatic");
+        }
+        // Before spatiallyLoaded: turning that on assigns the entity to a sector of its grid.
+        if (traits.streamingGrid != current.streamingGrid)
+        {
+            events::scene::SetEntityStreamingGridCommand command;
+            command.entity = entity;
+            command.gridIndex = traits.streamingGrid;
+            check(dispatcher.execute(command), "streamingGrid");
+        }
+        if (traits.spatiallyLoaded != current.spatiallyLoaded)
+        {
+            events::scene::SetEntitySpatiallyLoadedCommand command;
+            command.entity = entity;
+            command.spatiallyLoaded = traits.spatiallyLoaded;
+            check(dispatcher.execute(command), "spatiallyLoaded");
+        }
+    }
+
+    namespace
+    {
+        // nullopt when the world has no such grid. Grid 0 always exists, also without a world, and is never renumbered.
+        std::optional<std::string> gridName(uint8_t index)
+        {
+            if (index == 0)
+            {
+                return std::string();
+            }
+            auto& dispatcher = events::EventDispatcher::instance();
+            if (!dispatcher.query(events::world::IsWorldModeQuery{}))
+            {
+                return std::nullopt;
+            }
+            const std::vector<events::world::WorldGridInfo> grids =
+                dispatcher.query(events::world::GetWorldGridsQuery{});
+            return index < grids.size() ? std::optional<std::string>(grids[index].name) : std::nullopt;
+        }
+    }
+
+    StreamingTraitsUndo::StreamingTraitsUndo(uint32_t entity, std::string entityName, StreamingTraits before,
+                                             StreamingTraits after)
+        : entity(entity), entityName(std::move(entityName)), before(before), after(after),
+          beforeGrid(gridName(before.streamingGrid).value_or("")), afterGrid(gridName(after.streamingGrid).value_or(""))
+    {
+    }
+
+    void StreamingTraitsUndo::apply(const StreamingTraits& from, const StreamingTraits& to,
+                                    const std::string& toGrid) const
+    {
+        requireLive(entity);
+        const services::EntityHandle handle = currentHandle(entity);
+
+        StreamingTraits target = readStreamingTraits(handle);
+        if (to.isStatic != from.isStatic)
+        {
+            target.isStatic = to.isStatic;
+        }
+        if (to.spatiallyLoaded != from.spatiallyLoaded)
+        {
+            target.spatiallyLoaded = to.spatiallyLoaded;
+        }
+        if (to.streamingGrid != from.streamingGrid)
+        {
+            // world_set_grid is not undoable, and may have removed the grid or given its number to another one.
+            if (gridName(to.streamingGrid) != toGrid)
+            {
+                throw std::runtime_error("entity " + idText(entity) + " cannot go back to grid " +
+                                         std::to_string(to.streamingGrid) + " ('" + toGrid +
+                                         "'), which was removed or renamed");
+            }
+            target.streamingGrid = to.streamingGrid;
+        }
+        applyStreamingTraits(handle, target);
+    }
+
+    void StreamingTraitsUndo::execute() { apply(before, after, afterGrid); }
+    void StreamingTraitsUndo::undo() { apply(after, before, beforeGrid); }
+
+    std::string StreamingTraitsUndo::getDescription() const
+    {
+        return "MCP: Set streaming (" + entityName + ")";
+    }
+
+    size_t StreamingTraitsUndo::getMemoryFootprint() const
+    {
+        return sizeof(*this) + entityName.size() + beforeGrid.size() + afterGrid.size();
     }
 
     // ------------------------------------------------------------------

@@ -955,7 +955,7 @@ namespace
         {
             fixture.engine.worldMode = true;
             CHECK(textHas(fixture.failure("volumetric_bake", json::object()),
-                          "Cannot bake volumetric navigation in World mode"));
+                          "Cannot bake volumetric navigation in World mode: the bake sees only the entities in memory"));
         }
         SUBCASE("no volume")
         {

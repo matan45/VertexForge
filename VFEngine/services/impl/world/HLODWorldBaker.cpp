@@ -71,7 +71,7 @@ namespace services
 
     void HLODWorldBaker::cancel()
     {
-        if (!running)
+        if (!running || cancelled)
             return;
 
         cancelled = true;

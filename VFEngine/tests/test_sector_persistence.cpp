@@ -807,6 +807,43 @@ TEST_SUITE("SectorPersistence")
         }
     }
 
+    TEST_CASE("VK-1845: a v3 file that ends after its entities, before the end of its sections, is refused")
+    {
+        // Read as good, it would lose its data layers at the next save.
+        resetTestRoot();
+        TestEntities scope{{920120, {1.0f, 0.0f, 1.0f}}};
+        auto sector = makeSector({920120});
+        size_t expectedLayers = 0;
+        SUBCASE("without data layers") {}
+        SUBCASE("with data layers")
+        {
+            sector.dataLayers["moisture"] = {0x01, 0x02, 0x03};
+            sector.dataLayers["emptyLayer"] = {};
+            expectedLayers = 2;
+        }
+        const std::string path = (testRoot() / "cut_v3.vfsector").string();
+        REQUIRE(world::WorldSectorSerialization::saveSector(sector, path));
+        const std::vector<uint8_t> whole = slurp(path);
+
+        std::vector<nlohmann::json> entityData;
+        world::SectorDataLayers layers;
+        REQUIRE(world::WorldSectorSerialization::loadSectorFromMemory(whole, entityData, &layers));
+        CHECK(entityData.size() == 1);
+        CHECK(layers.size() == expectedLayers);
+
+        uint64_t entityBytes = 0;
+        std::memcpy(&entityBytes, whole.data() + world::SECTOR_HEADER_SIZE, sizeof(entityBytes));
+        entityBytes = resource::endian::toLittleEndian(entityBytes);
+        const size_t entitiesEnd = world::SECTOR_HEADER_SIZE + sizeof(entityBytes) + static_cast<size_t>(entityBytes);
+        REQUIRE(entitiesEnd < whole.size());
+        for (size_t size = entitiesEnd; size < whole.size(); ++size)
+        {
+            CAPTURE(size - entitiesEnd);
+            CHECK_FALSE(world::WorldSectorSerialization::loadSectorFromMemory(
+                std::span<const uint8_t>(whole).first(size), entityData, &layers));
+        }
+    }
+
     TEST_CASE("readSectorMetadataFromMemory matches the header read from disk")
     {
         resetTestRoot();

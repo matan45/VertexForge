@@ -4,6 +4,7 @@
 #include "EnvironmentToolSupport.hpp"
 #include "PathSandbox.hpp"
 #include "TerrainToolSupport.hpp"
+#include "WorldToolSupport.hpp"
 
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorModeEvents.hpp"
@@ -23,6 +24,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace mcp::tools
@@ -148,6 +150,11 @@ namespace mcp::tools
                             hasComponent<events::scene::HasSpotLightComponentQuery>(entity.handle));
             appendIfMissing(services::ComponentTypeId::Material,
                             hasComponent<events::material::HasMaterialComponentQuery>(entity.handle));
+            // VK-1844: it has no ComponentTypeId.
+            if (hasComponent<events::scene::HasDestructibleComponentQuery>(entity.handle))
+            {
+                names.push_back("Destructible");
+            }
             return names;
         }
 
@@ -328,6 +335,22 @@ namespace mcp::tools
             return warnings;
         }
 
+        // VK-1845: what a scene_save that failed halfway did write, as the end of its error, or "".
+        std::string alreadyWritten(const nlohmann::json& terrains, const std::string& world)
+        {
+            std::string out;
+            for (const nlohmann::json& terrain : terrains)
+            {
+                out += (out.empty() ? "" : ", ") + std::string("terrain '") + terrain.at("name").get<std::string>() +
+                    "' (" + terrain.at("path").get<std::string>() + ")";
+            }
+            if (!world.empty())
+            {
+                out += (out.empty() ? "" : ", ") + world;
+            }
+            return out.empty() ? out : ". Already written: " + out;
+        }
+
         void registerSceneSave(ToolRegistry& registry)
         {
             ToolDef tool;
@@ -338,14 +361,19 @@ namespace mcp::tools
                 "working directory; '.vfScene' is appended when there is no extension. Without 'path' the scene "
                 "is saved over the file it was last loaded from or saved to (error when it has none). Saving to a new "
                 "path makes that file the current one. Not allowed in Play mode or while a scene load is in progress. "
+                "In World mode the open world is saved before the scene, as world_save does (saveWorld:false skips that, "
+                "and is the only way while an HLOD bake runs); the save is refused while entities of an unloaded sector "
+                "are still leaving (world_streaming_status {waitMs}). "
                 "Terrain data lives in its own .vfTerrain file, so first "
                 "every terrain with unsaved changes is saved (a never-saved one to terrains/<name>.vfTerrain); if any "
-                "terrain fails to save, the scene is NOT written. The navmesh and the volumetric volumes' grids live in "
+                "terrain or the world fails to save, the scene is NOT written. The navmesh and the volumetric volumes' grids live in "
                 "files of their own too, which navmesh_bake and volumetric_bake write: a warning names a bake that was "
-                "never saved. Returns {saved, path, terrains:[{terrain, name, path, incremental}], warnings}.";
+                "never saved. Returns {saved, path, terrains:[{terrain, name, path, incremental}], world:{path, "
+                "sectorsWritten} (null when no world was saved), warnings}.";
             tool.inputSchema = schema::object({
                 {"path", schema::string("Target .vfScene path (absolute or project-relative). Optional.")},
-                {"saveTerrains", schema::boolean("Save terrains with unsaved changes first. Default true.")}
+                {"saveTerrains", schema::boolean("Save terrains with unsaved changes first. Default true.")},
+                {"saveWorld", schema::boolean("In World mode, save the world first. Default true.")}
             });
             // Writing a large terrain takes seconds.
             tool.timeout = std::chrono::milliseconds(300000);
@@ -354,6 +382,7 @@ namespace mcp::tools
                 ArgReader reader(args);
                 auto& dispatcher = events::EventDispatcher::instance();
                 const bool saveTerrains = reader.optBool("saveTerrains", true);
+                const bool saveWorld = reader.optBool("saveWorld", true);
 
                 // In Play, and until play_stop's restore has run, this would write the running game state over
                 // the authored scene.
@@ -386,6 +415,24 @@ namespace mcp::tools
                     target = std::filesystem::path(current);
                 }
 
+                // VK-1845: what the world refuses is known before anything is written.
+                if (isWorldModeActive())
+                {
+                    const std::string refusal =
+                        saveWorld ? worldtool::worldFileStatus(false).saveRefusal : std::string();
+                    if (!refusal.empty())
+                    {
+                        return ToolResult::error("Scene NOT saved, nothing was written: the world cannot be saved now (" +
+                                                 refusal + "). saveWorld:false saves the scene without the world.");
+                    }
+                    if (worldtool::worldStreamingStatus().pendingEntityUnloads > 0)
+                    {
+                        return ToolResult::error("Scene NOT saved, nothing was written: entities of an unloaded sector are "
+                                                 "still alive, and the scene file would keep them, discarded edits "
+                                                 "included. " + std::string(worldtool::waitUntilSettled));
+                    }
+                }
+
                 if (target.has_parent_path())
                 {
                     std::error_code ec;
@@ -406,7 +453,43 @@ namespace mcp::tools
                     terrains = saveUnsavedTerrains();
                     if (!terrains.ok)
                     {
-                        return ToolResult::error("Scene NOT saved: " + terrains.error);
+                        return ToolResult::error("Scene NOT saved: " + terrains.error +
+                                                 alreadyWritten(terrains.saved, {}));
+                    }
+                }
+
+                // VK-1845: the world goes first. Its save decides which entities only the scene file keeps, and a scene
+                // file must not name a world whose files miss its entities.
+                nlohmann::json world = nullptr;
+                if (isWorldModeActive() && saveWorld)
+                {
+                    worldtool::WorldSaveReport report = worldtool::saveOpenWorld();
+                    if (!report.ok)
+                    {
+                        return ToolResult::error(
+                            "Scene NOT saved: " + report.error +
+                            alreadyWritten(terrains.saved, report.sectorsWritten == 0
+                                                               ? std::string()
+                                                               : worldtool::countText(report.sectorsWritten, "sector file",
+                                                                                      "sector files")));
+                    }
+                    world = {{"path", report.path}, {"sectorsWritten", report.sectorsWritten}};
+                    for (std::string& warning : report.warnings)
+                    {
+                        terrains.warnings.push_back(std::move(warning));
+                    }
+                }
+                else if (isWorldModeActive())
+                {
+                    const std::string unsaved = worldtool::unsavedText(worldtool::worldFileStatus(true));
+                    if (!unsaved.empty())
+                    {
+                        terrains.warnings.push_back("The world was not saved: its files miss " + unsaved + ". Run "
+                                                    "scene_save without saveWorld:false to write them.");
+                    }
+                    for (std::string& warning : worldtool::sectorWarnings(worldtool::countRoots()))
+                    {
+                        terrains.warnings.push_back(std::move(warning));
                     }
                 }
 
@@ -414,7 +497,11 @@ namespace mcp::tools
                 command.filePath = target.string();
                 if (!dispatcher.execute(command))
                 {
-                    return ToolResult::error("Failed to save scene to '" + pathToUtf8(target) + "' (see logs_read)");
+                    return ToolResult::error(
+                        "Failed to save scene to '" + pathToUtf8(target) + "' (see logs_read)" +
+                        alreadyWritten(terrains.saved, world.is_null()
+                                                           ? std::string()
+                                                           : "world " + world.at("path").get<std::string>()));
                 }
                 for (std::string& warning : unsavedNavigationWarnings())
                 {
@@ -424,6 +511,7 @@ namespace mcp::tools
                     {"saved", true},
                     {"path", pathToUtf8(target)},
                     {"terrains", terrains.saved},
+                    {"world", std::move(world)},
                     {"warnings", terrains.warnings}
                 });
             };

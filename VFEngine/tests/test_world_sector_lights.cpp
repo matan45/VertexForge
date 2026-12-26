@@ -144,4 +144,40 @@ TEST_SUITE("WorldSectorLights")
         CHECK(registered[1].lightEntityIds ==
               std::vector<uint32_t>{static_cast<uint32_t>(scene::EntityRegistry::findByUUID(uuid))});
     }
+
+    TEST_CASE("VK-1845: the lights of a sector go with its world")
+    {
+        namespace ls = events::render::lightstreaming;
+        std::vector<uint64_t> registered;
+        std::vector<uint64_t> unregistered;
+
+        WorldServiceFixture f("VertexForge_VK1845_Lights");
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.registerCommandHandler<ls::RegisterSectorLightsCommand>(
+            [&](const ls::RegisterSectorLightsCommand& command) { registered.push_back(command.sectorId); });
+        dispatcher.registerCommandHandler<ls::UnregisterSectorLightsCommand>(
+            [&](const ls::UnregisterSectorLightsCommand& command) { unregistered.push_back(command.sectorId); });
+
+        createLamp(f);
+        const std::vector<uint64_t> lampOnly{world::sectorRegistrationId(0, lampSector)};
+        f.createWorld();
+        REQUIRE(registered == lampOnly);
+
+        SUBCASE("closed") { f.worldService.clearWorld(); }
+        SUBCASE("a new scene") { f.switchScene(); }
+        SUBCASE("another world is opened") { REQUIRE(f.worldService.loadWorld(f.writeOtherWorld())); }
+        SUBCASE("its sector unloaded before")
+        {
+            REQUIRE(f.worldService.unloadSector(0, lampSector));
+            REQUIRE(unregistered == lampOnly);
+            f.worldService.clearWorld();
+        }
+        SUBCASE("Play drops every sector and streams them in again")
+        {
+            f.setMode(services::EditorMode::Edit, services::EditorMode::Play);
+            CHECK(unregistered == lampOnly);
+            REQUIRE(f.updateUntil([&] { return registered.size() == 2; }));
+        }
+        CHECK(unregistered == lampOnly);
+    }
 }

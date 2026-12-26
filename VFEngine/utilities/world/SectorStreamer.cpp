@@ -174,7 +174,9 @@ namespace world
     void SectorStreamer::update(
         const std::vector<StreamingSource>& sources,
         const WorldSectorManager& manager,
-        std::vector<SectorStreamingAction>& outActions)
+        std::vector<SectorStreamingAction>& outActions,
+        const std::unordered_set<SectorCoord, SectorCoordHash>* unreadable,
+        const std::function<bool(const SectorCoord&)>& isHeld)
     {
         outActions.clear();
         // Reset before the early return: update() is not called at all while streaming is gated
@@ -332,6 +334,8 @@ namespace world
             const WorldSector* sector = manager.getSector(coord);
             if (!sector || sector->filePath.empty())
                 continue;
+            if (unreadable && unreadable->contains(coord))
+                continue;
 
             if (target.target == SectorTargetState::Activated)
             {
@@ -466,8 +470,11 @@ namespace world
 
         for (const auto& candidate : unloadCandidates)
         {
-            if (!unloadBudget.tryConsume())
+            if (unloadBudget.exhausted())
                 break;
+            if (isHeld && isHeld(candidate.coord))
+                continue;
+            unloadBudget.tryConsume();
             trackedSectors.erase(candidate.coord);
             outActions.push_back({candidate.coord, SectorTargetState::Unloaded});
         }

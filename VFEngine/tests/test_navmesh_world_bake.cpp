@@ -1,10 +1,14 @@
 #include <doctest.h>
+#include "test_world_inspection_fixture.hpp"
+#include <impl/navmesh/NavmeshServiceImpl.hpp>
 #include <impl/navmesh/NavmeshWorldBaker.hpp>
 #include <impl/navmesh/NavmeshTileManager.hpp>
 #include <providers/navmesh/INavmeshProvider.hpp>
 #include <types/NavmeshTypes.hpp>
 #include <world/WorldTypes.hpp>
 #include <threading/JobSystem.hpp>
+#include <events/navmesh/NavmeshEvents.hpp>
+#include <events/render/RenderEvents.hpp>
 
 #include <algorithm>
 #include <filesystem>
@@ -357,5 +361,57 @@ TEST_SUITE("NavmeshWorldBake")
 
         CHECK(f.loadedSectors.empty());
         CHECK(f.loadCalls.size() == f.unloadCalls.size());
+    }
+
+    TEST_CASE("VK-1949: a sector the user edited during the bake stays loaded")
+    {
+        namespace wt = world_test;
+        wt::InspectionFixture f("VertexForge_VK1949_Bake");
+        BakeStubProvider provider;
+        services::NavmeshServiceImpl navmesh(&provider);
+        navmesh.registerEventHandlers();
+        f.dispatcher().registerQueryHandler<events::render::GetShowNavmeshDebugQuery>(
+            [](const events::render::GetShowNavmeshDebugQuery&) { return false; });
+        test_scene_stubs::stubCommand<events::render::ClearNavmeshDebugMeshCommand>();
+
+        f.createWorld();
+        const ::world::SectorCoord unedited(8, 0);
+        const auto lamp = f.createEntity("Lamp", wt::originPosition);
+        const auto rock = f.createEntity("Rock", glm::vec3(850.0f, 0.0f, 50.0f));
+        const uint64_t lampUuid = f.uuidOf(lamp);
+        const uint64_t rockUuid = f.uuidOf(rock);
+        f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        f.reopenWorld({lamp, rock});
+
+        events::navmesh::BakeWorldNavmeshCommand bake;
+        bake.outputDirectory = (f.project / "navmesh").string();
+        bake.settings.includeTerrain = false;
+        bake.settings.includeFoliage = false;
+        REQUIRE(f.dispatcher().execute(bake));
+        const auto bakeState = [&] { return f.dispatcher().query(events::navmesh::GetWorldNavmeshBakeProgressQuery{}).state; };
+
+        bool edited = false;
+        const bool finished = f.updateUntil([&]
+        {
+            navmesh.update(0.016f, false);
+            if (!edited && f.stateOf(wt::origin) == ::world::SectorState::Loaded)
+            {
+                f.setIntensity(services::internal::toHandle(scene::EntityRegistry::findByUUID(lampUuid)), 5.0f);
+                edited = true;
+            }
+            return bakeState() != events::navmesh::WorldNavmeshBakeState::Baking;
+        });
+        REQUIRE(finished);
+        REQUIRE(edited);
+        CHECK(bakeState() == events::navmesh::WorldNavmeshBakeState::Complete);
+
+        f.updateFrames(3);
+        CHECK(f.stateOf(wt::origin) == ::world::SectorState::Loaded);
+        REQUIRE(f.alive(lampUuid));
+        CHECK(f.intensityOf(lampUuid) == 5.0f);
+        CHECK(f.stateOf(unedited) == ::world::SectorState::Unloaded);
+        CHECK_FALSE(f.alive(rockUuid));
     }
 }

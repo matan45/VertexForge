@@ -46,7 +46,7 @@ namespace world
         if (!entityJson.is_object())
             return traits;
 
-        // Mirrors readEntityStreamingTraits' component list exactly (SectorAssignment.cpp:83-88).
+        // Mirrors readEntityStreamingTraits' component list exactly (SectorAssignment.cpp).
         // The keys are the ones SceneSerializeDispatch writes for those components.
         if (auto components = entityJson.find("components");
             components != entityJson.end() && components->is_object())
@@ -56,7 +56,8 @@ namespace world
                 || components->contains("terrainTile")
                 || components->contains("ocean")
                 || components->contains("ibl")
-                || components->contains("camera");
+                || components->contains("camera")
+                || components->contains("uiCanvas");
 
             // Absent means spatially loaded on the primary grid - see StreamingPolicyComponent
             // (VK-1597 for the flag, VK-1599 for the grid).

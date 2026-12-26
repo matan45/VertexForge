@@ -94,6 +94,43 @@ namespace mcp::undo
         bool after;
     };
 
+    // VK-1845: entity_set_streaming writes the three traits together, as one entry. Undo and redo write only the
+    // traits that the edit changed, and throw when the grid to go back to was removed or renamed since.
+    struct StreamingTraits
+    {
+        bool isStatic = true;
+        bool spatiallyLoaded = true;
+        uint8_t streamingGrid = 0;
+
+        bool operator==(const StreamingTraits&) const = default;
+    };
+
+    StreamingTraits readStreamingTraits(const services::EntityHandle& entity);
+    // Writes the traits that differ from the entity's current ones. Throws when the engine refuses one.
+    void applyStreamingTraits(const services::EntityHandle& entity, const StreamingTraits& traits);
+
+    class StreamingTraitsUndo : public services::IUndoableCommand
+    {
+    public:
+        StreamingTraitsUndo(uint32_t entity, std::string entityName, StreamingTraits before, StreamingTraits after);
+
+        void execute() override;
+        void undo() override;
+        std::string getDescription() const override;
+        size_t getMemoryFootprint() const override;
+
+    private:
+        void apply(const StreamingTraits& from, const StreamingTraits& to, const std::string& toGrid) const;
+
+        uint32_t entity;
+        std::string entityName;
+        StreamingTraits before;
+        StreamingTraits after;
+        // The names of the two grids at the edit: world_set_grid numbers the grids anew when it removes one.
+        std::string beforeGrid;
+        std::string afterGrid;
+    };
+
     // entity_set_parent: redo appends under newParent (ReparentEntityCommand, as the
     // tool did); undo puts the entity back at oldIndex under oldParent.
     class ReparentUndo : public services::IUndoableCommand

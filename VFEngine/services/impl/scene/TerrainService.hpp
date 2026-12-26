@@ -264,6 +264,10 @@ namespace services
         std::unique_ptr<::events::SubscriptionToken> sectorActivatedSub;
         std::unique_ptr<::events::SubscriptionToken> sectorDeactivatedSub;
         std::unique_ptr<::events::SubscriptionToken> worldLoadedSub;
+        std::unique_ptr<::events::SubscriptionToken> worldClosedSub;
+        // VK-1845: set when a world closes with its scene still open. The next visibility tick gives the terrain its
+        // own streaming back, not the notification itself: a repartition closes and reopens the world in one go.
+        bool leftWorldMode = false;
 
         struct PendingTileStreamAction
         {
@@ -275,8 +279,16 @@ namespace services
 
         void onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config);
         void onSectorDeactivated(const world::SectorCoord& coord, const world::SectorConfig& config);
+        // What an earlier event of this sector queued. Both handlers compare with the tiles that are there now, so a
+        // queued unload would still take a tile the sector needs again, and a queued load bring back one it gave up.
+        void dropPendingTileActions(const world::SectorCoord& coord, const world::SectorConfig& config);
         void processPendingSectorTileActions();
         void activateTilesForLoadedSectors();
+        void restoreFlatTerrainStreaming();
+        // Whether the terrain's file holds this tile, so that it can come back after an unload.
+        [[nodiscard]] bool isTileInFile(uint64_t terrainEntityId, const terrain::TileCoord& coord) const;
+        // The streaming settings a save writes: the streamer's, else (World mode has none) those of the open file.
+        [[nodiscard]] terrain::TerrainStreamingConfig persistedStreamingConfig(uint64_t terrainEntityId) const;
 
         // Async terrain creation state
         struct PendingTerrainCreation

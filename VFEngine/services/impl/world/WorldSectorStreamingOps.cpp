@@ -1,7 +1,9 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "SectorEntitySubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
 #include "world/WorldSectorSerialization.hpp"
 #include "world/HLODSerialization.hpp"
@@ -25,6 +27,7 @@
 #include <cmath>
 #include <limits>
 #include <unordered_set>
+#include <utility>
 #include <nlohmann/json.hpp>
 
 namespace
@@ -89,40 +92,21 @@ namespace
                world::sectorCoordToId(world::SectorCoord(cell.x, cell.z));
     }
 
-    // VK-1590: WorldSector::entityUUIDs is the PARSE-TIME ROOT list. It overstates reality
-    // (entities whose spawn threw, or that were deduped away, stay in it) and understates it
-    // (nested children are absent — SectorEntityLoader only records payload roots). The
-    // reference resolver keys on "what actually exists", so filter and expand before feeding it.
-    void collectSubtreeUUIDs(entt::registry& registry, entt::entity entity,
-                             std::vector<uint64_t>& out)
-    {
-        if (entity == entt::null || !registry.valid(entity))
-            return;
-
-        if (const auto* uuidComp = registry.try_get<components::UUIDComponent>(entity))
-        {
-            out.push_back(uuidComp->id.getValue());
-        }
-
-        if (const auto* childrenComp = registry.try_get<components::ChildrenComponent>(entity))
-        {
-            for (auto child : childrenComp->children)
-            {
-                collectSubtreeUUIDs(registry, child, out);
-            }
-        }
-    }
-
-    std::vector<uint64_t> expandLiveUUIDs(const std::vector<uint64_t>& rootUUIDs)
+    // VK-1845: the transform pass runs later in the frame, so an entity spawned in this update has no world matrix
+    // yet, and VFXPlayModeHandler starts only the effects of entities that have one. The pass writes it again.
+    void addMissingWorldTransforms(const std::vector<uint64_t>& uuids)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
-        std::vector<uint64_t> live;
-        live.reserve(rootUUIDs.size());
-        for (uint64_t uuid : rootUUIDs)
+        for (const uint64_t uuid : uuids)
         {
-            collectSubtreeUUIDs(registry, scene::EntityRegistry::findByUUID(uuid), live);
+            const entt::entity entity = scene::EntityRegistry::findByUUID(uuid);
+            if (entity == entt::null || !registry.all_of<components::TransformComponent>(entity) ||
+                registry.all_of<components::WorldTransformComponent>(entity))
+                continue;
+
+            const glm::mat4 world = scene::composeWorldMatrix(registry, entity);
+            registry.emplace<components::WorldTransformComponent>(entity).worldMatrix = world;
         }
-        return live;
     }
 }
 
@@ -157,7 +141,12 @@ namespace services
 #endif
 
         if (!worldMode)
+        {
+            // VK-1845: a bake that the closing world cancelled is still running until its last cell is done, and
+            // createWorld and saveWorld refuse as long as it does.
+            hlodBaker.update();
             return;
+        }
 
         auto now = std::chrono::steady_clock::now();
         float deltaTime = std::chrono::duration<float>(now - lastUpdateTime).count();
@@ -194,6 +183,11 @@ namespace services
             {
                 cameraSrc.position = cachedCameraPos;
             }
+            if (testStreamingCentre)
+            {
+                cameraSrc.position = *testStreamingCentre;
+                cameraSrc.viewDir = glm::vec3(0.0f); // the camera looks from somewhere else
+            }
             cameraSrc.radiusMultiplier = 1.0f;
             cameraSrc.priority = 0;
             cameraSrc.id = 0;
@@ -219,10 +213,6 @@ namespace services
 
         // Edit-mode rail: never auto-unload the sector holding the selected entity - panels
         // and gizmos hold live references to it.
-        //
-        // VK-1599: the selection lives on exactly one grid, and the reseed below has to fire
-        // on THAT grid's streamer. Reseeding every grid would drop the ring state of grids
-        // that had nothing to do with the selection.
         //
         // VK-1600: resolved before refreshStreamingPools, which has to pin the same sector - a
         // count guardrail that evicted the selection would defeat the unload veto further down.
@@ -255,15 +245,13 @@ namespace services
         // whole-world switch: if ANY grid wants to stream in edit mode, the pass runs and the other
         // grids' streamers simply produce what their own radii ask for.
         int entityBudget = 0;
-        bool anyEditModeStreaming = false;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
-        {
-            const auto& config = getEffectiveStreamingConfig(gridIndex);
-            entityBudget = std::max(entityBudget, config.maxEntitiesPerFrame);
-            anyEditModeStreaming = anyEditModeStreaming || config.editModeStreaming;
-        }
+            entityBudget = std::max(entityBudget, getEffectiveStreamingConfig(gridIndex).maxEntitiesPerFrame);
 
-        if (gameplaySession || anyEditModeStreaming)
+        bool streamed = false; // VK-1845: whether this pass changed a sector's state
+        heldStreamingActions = 0;
+
+        if (isStreamingActive())
         {
             // Update resource load scheduler with current camera position for priority
             // re-computation. Deliberately still inside the gate: this re-prioritises every queued
@@ -280,7 +268,19 @@ namespace services
             for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
             {
                 auto& runtime = gridRuntime(gridIndex);
-                runtime.streamer.update(sources, runtime.manager, perGridActions[gridIndex]);
+                // VK-1845: the streamer knows only the dirty flag, and most component edits set none.
+                const auto isHeld = [&](const world::SectorCoord& coord)
+                {
+                    const auto* sector = runtime.manager.getSector(coord);
+                    if (!sector || sector->state != world::SectorState::Loaded)
+                        return false; // a prefetched sector holds only bytes
+                    if (!isEditorHeldSector(gridIndex, coord) && !keepEditedSector(gridIndex, coord))
+                        return false;
+                    ++heldStreamingActions;
+                    return true;
+                };
+                runtime.streamer.update(sources, runtime.manager, perGridActions[gridIndex],
+                                        &runtime.unreadableSectors, isHeld);
             }
             world::mergeGridStreamingActions(perGridActions, streamingActions);
 
@@ -344,16 +344,15 @@ namespace services
                         handleSectorPrefetchDrop(gridIndex, action.coord);
                         break;
                     }
-                    if (isEditorHeldSector(gridIndex, action.coord))
-                    {
-                        // The streamer already dropped this coord from its tracking;
-                        // force a reseed so it retries once the selection moves on
-                        runtime.streamer.setEnabled(true);
-                        break;
-                    }
                     handleSectorUnload(gridIndex, action.coord);
                     break;
                 }
+
+                const auto* sectorAfter = runtime.manager.getSector(action.coord);
+                if (sectorAfter && sectorAfter->state != currentState)
+                    streamed = true;
+                else
+                    ++heldStreamingActions;
             }
 
             // HLOD proxy streaming (beyond sector unload radius).
@@ -454,6 +453,11 @@ namespace services
             }
         }
 
+        // VK-1845: only the pass above collects the HLOD reads. Left in flight they never end, and a repartition refuses
+        // while one is. The HLOD streamer asks for these cells again when it runs next.
+        if (!hlodRequests.empty() && !(isStreamingActive() && worldDefinition.hlodConfig.enabled))
+            drainHlodLoads();
+
         drawDebugSectors();
 
         // VK-1594: pump the async all-tier bake before the incremental re-bake queue - the queue
@@ -482,7 +486,9 @@ namespace services
         {
         gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
         {
+            // VK-1845: the read counts too. Its entities are queued only once it has landed.
             if (sector.state == world::SectorState::Loading &&
+                !gridRuntime(gridIndex).pendingAsyncLoads.contains(sector.coord) &&
                 !entityLoader.hasPendingLoadsForSector(gridIndex, sector.coord))
             {
                 finishSectorLoad(gridIndex, sector);
@@ -509,6 +515,11 @@ namespace services
         // VK-1846: after the Loading -> Loaded transitions, so an entity that waited for a sector
         // joins it in the same frame, before an edit-mode streamer could unload it again.
         drainPendingSectorAssignments();
+
+        if (streamed || hasStreamingWork())
+            quietStreamingPasses = 0;
+        else if (quietStreamingPasses < kSettledPasses)
+            ++quietStreamingPasses;
     }
 
     template<typename TCommand>
@@ -546,7 +557,18 @@ namespace services
             return;
 
         cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
+        lightSectors.insert(cmd.sectorId);
         sendLightCommand(cmd);
+    }
+
+    void WorldSectorServiceImpl::unregisterAllSectorLights()
+    {
+        for (const uint64_t sectorId : std::exchange(lightSectors, {}))
+        {
+            events::render::lightstreaming::UnregisterSectorLightsCommand cmd;
+            cmd.sectorId = sectorId;
+            sendLightCommand(cmd);
+        }
     }
 
     void WorldSectorServiceImpl::finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector)
@@ -554,12 +576,17 @@ namespace services
         sector.state = world::SectorState::Loaded;
         registerSectorLights(gridIndex, sector);
 
-        // Clear any unconsumed snapshots for this sector's entities
+        // What is actually in the registry, expanded through each payload's nested children - not the
+        // parse-time root list.
+        const std::vector<uint64_t> liveEntities = expandLiveUUIDs(sector.entityUUIDs);
+        addMissingWorldTransforms(liveEntities);
+
+        // Clear any unconsumed snapshots for this sector's entities. Not the VFX ones: VFXPlayModeHandler reads
+        // them in a later frame task, and GetVFXSnapshotQuery takes each one out.
         for (uint64_t uuid : sector.entityUUIDs)
         {
             physicsSnapshots.erase(uuid);
             animationSnapshots.erase(uuid);
-            vfxSnapshots.erase(uuid);
             audioSnapshots.erase(uuid);
         }
 
@@ -569,9 +596,7 @@ namespace services
         notif.entityCount = static_cast<uint32_t>(sector.entityUUIDs.size());
         ::events::EventDispatcher::instance().publish(notif);
 
-        // VK-1590: feed the resolver what is actually in the registry, expanded through
-        // each payload's nested children — not the parse-time root list.
-        referenceResolver.onSectorLoaded(expandLiveUUIDs(sector.entityUUIDs));
+        referenceResolver.onSectorLoaded(liveEntities); // VK-1590
     }
 
     void WorldSectorServiceImpl::activateResidentSector(uint8_t gridIndex, const world::SectorCoord& coord)
@@ -592,7 +617,13 @@ namespace services
 
     bool WorldSectorServiceImpl::loadSector(uint8_t gridIndex, const world::SectorCoord& coord)
     {
-        auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
+        auto& runtime = gridRuntime(gridIndex);
+        auto* sector = runtime.manager.getSector(coord);
+
+        // VK-1845: a second read would drop the unsaved entities from the sector's list and clear its dirty flag.
+        if (sector && (sector->state == world::SectorState::Loaded || sector->state == world::SectorState::Loading))
+            return true;
+
         if (!sector || sector->filePath.empty())
         {
             vfLogError("Cannot load sector ({},{}) on grid {}: no file path",
@@ -600,6 +631,10 @@ namespace services
             return false;
         }
 
+        // Asked for by name, so a file that could not be read gets a new chance.
+        runtime.failedLoads.erase(coord);
+        runtime.unreadableSectors.erase(coord);
+        restartSettling();
         handleSectorLoad(gridIndex, coord);
         return true;
     }
@@ -622,7 +657,33 @@ namespace services
         if (sector->state != world::SectorState::Loaded)
             return false;
 
+        // VK-1845: giving up unsaved edits is what the caller asked for. Losing an entity that a file has is not.
+        if (!saveRefusal())
+        {
+            if (const std::string refusal = unloadRefusal(gridIndex, *sector); !refusal.empty())
+            {
+                vfLogError("Cannot unload sector ({},{}) on grid {}: {}.", coord.x, coord.z,
+                           static_cast<int>(gridIndex), refusal);
+                return false;
+            }
+        }
+
+        const std::vector<uint64_t> listed = sector->entityUUIDs;
+        restartSettling();
         handleSectorUnload(gridIndex, coord);
+
+        // VK-1845: whoever asks for this gives up what was not saved, so nothing is left to save: Save World leaves
+        // the file alone, and a reload queues no entity that is gone. The entities that stayed alive are still
+        // listed.
+        if (!saveRefusal())
+        {
+            sector->dirty = false;
+            for (const uint64_t uuid : listed)
+            {
+                if (std::ranges::find(sector->entityUUIDs, uuid) == sector->entityUUIDs.end())
+                    unsavedSectorEntities.erase(uuid);
+            }
+        }
         return true;
     }
 
@@ -822,7 +883,7 @@ namespace services
         {
             // Blob vanished between the caller's check and here.
             if (auto* sector = runtime.manager.getSector(coord))
-                sector->state = world::SectorState::Unloaded;
+                rewindSectorLoad(gridIndex, *sector);
             return;
         }
 
@@ -852,7 +913,48 @@ namespace services
                 }))
         {
             if (auto* sector = runtime.manager.getSector(coord))
-                sector->state = world::SectorState::Unloaded;
+                rewindSectorLoad(gridIndex, *sector);
+        }
+    }
+
+    void WorldSectorServiceImpl::rewindSectorLoad(uint8_t gridIndex, world::WorldSector& sector)
+    {
+        // A prefetch announced nothing (see handleSectorPrefetch).
+        if (sector.state != world::SectorState::Loading)
+        {
+            sector.state = world::SectorState::Unloaded;
+            return;
+        }
+
+        const world::SectorConfig config = gridRuntime(gridIndex).manager.getConfig();
+        ::events::world::SectorDeactivatedNotification deactivated;
+        deactivated.gridIndex = gridIndex;
+        deactivated.drivesWorldSystems = (gridIndex == world::kPrimaryGridIndex);
+        deactivated.coord = sector.coord;
+        deactivated.sectorConfig = config;
+        ::events::EventDispatcher::instance().publish(deactivated);
+
+        sector.state = world::SectorState::Unloaded;
+
+        ::events::world::SectorUnloadedNotification unloaded;
+        unloaded.gridIndex = gridIndex;
+        unloaded.drivesWorldSystems = (gridIndex == world::kPrimaryGridIndex);
+        unloaded.coord = sector.coord;
+        unloaded.sectorConfig = config;
+        ::events::EventDispatcher::instance().publish(unloaded);
+    }
+
+    void WorldSectorServiceImpl::noteFailedSectorLoad(uint8_t gridIndex, const world::SectorCoord& coord)
+    {
+        auto& runtime = gridRuntime(gridIndex);
+        uint8_t& failures = runtime.failedLoads[coord];
+        if (failures < kMaxSectorLoadAttempts)
+            ++failures;
+        if (failures == kMaxSectorLoadAttempts && runtime.unreadableSectors.insert(coord).second)
+        {
+            vfLogWarning("[WorldSector] Sector ({},{}) on grid {} could not be read {} times and is left out until it "
+                         "is loaded by hand or Play starts",
+                         coord.x, coord.z, static_cast<int>(gridIndex), static_cast<int>(kMaxSectorLoadAttempts));
         }
     }
 
@@ -1227,9 +1329,28 @@ namespace services
             const uint8_t gridIndex = world::gridIndexFromRegistrationId(key);
             if (gridIndex >= gridCount())
                 continue;
+            const world::SectorCoord coord = world::sectorCoordFromRegistrationId(key);
+            // VK-1845: the pool has dropped the entry already. The sector stays, over the budget, until it is saved.
+            if (keepEditedSector(gridIndex, coord))
+            {
+                loadedSectorPool.put(key, /*cost=*/1, streamingFrame,
+                                     sectorPoolPriority(gridIndex, coord, frameStreamingSources), /*pinned=*/true);
+                continue;
+            }
             // The NORMAL unload path, notifications and all - this sector really did activate.
-            handleSectorUnload(gridIndex, world::sectorCoordFromRegistrationId(key));
+            handleSectorUnload(gridIndex, coord);
         }
+    }
+
+    bool WorldSectorServiceImpl::keepEditedSector(uint8_t gridIndex, const world::SectorCoord& coord)
+    {
+        if (gameplaySession)
+            return false;
+        auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
+        if (!sector || sector->state != world::SectorState::Loaded || !sectorContentEdited(gridIndex, *sector))
+            return false;
+        sector->dirty = true;
+        return true;
     }
 
     resource::LoadHint WorldSectorServiceImpl::sectorLoadHint(uint8_t gridIndex,
@@ -1646,7 +1767,7 @@ namespace services
                 // scheduler shutdown). Not an error - rewind and let the streamer re-emit.
                 if (result.abandoned)
                 {
-                    sector->state = world::SectorState::Unloaded;
+                    rewindSectorLoad(gridIndex, *sector);
                     vfLogDebug("Sector ({},{}) on grid {} load abandoned by the scheduler; will retry",
                                coord.x, coord.z, static_cast<int>(gridIndex));
                     return;
@@ -1654,10 +1775,11 @@ namespace services
 
                 if (!result.success)
                 {
-                    sector->state = world::SectorState::Unloaded;
                     vfLogError("Async sector {} failed for ({},{}) on grid {}",
                                result.wasPrefetch ? "prefetch" : "load", coord.x, coord.z,
                                static_cast<int>(gridIndex));
+                    rewindSectorLoad(gridIndex, *sector);
+                    noteFailedSectorLoad(gridIndex, coord);
                     return;
                 }
 
@@ -1709,9 +1831,18 @@ namespace services
                                                      std::vector<nlohmann::json>& entityData,
                                                      world::SectorDataLayers& dataLayers)
     {
-        auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
+        auto& runtime = gridRuntime(gridIndex);
+        auto* sector = runtime.manager.getSector(coord);
         if (!sector)
             return;
+
+        runtime.failedLoads.erase(coord);
+        runtime.unreadableSectors.erase(coord);
+        if (!gameplaySession && !playRestorePending) // VK-1845
+        {
+            incompleteSectors.erase(world::sectorRegistrationId(gridIndex, coord));
+            rememberFileEntities(gridIndex, coord, entityData);
+        }
 
         // VK-1600: this sector is now resident whichever route it took - the streamer's gated
         // path, or the ungated explicit loadSector(). put() rather than admit() because the
@@ -1738,7 +1869,8 @@ namespace services
         const bool unsavedLayers = world::mergeSectorDataLayers(sector->dataLayers, dataLayers);
         publishDataLayersLoaded(gridIndex, *sector);
 
-        sector->entityUUIDs.clear();
+        // What stayed alive through the unload (dynamic and always-loaded entities).
+        const std::vector<uint64_t> retained = std::exchange(sector->entityUUIDs, {});
         std::vector<std::pair<std::string, nlohmann::json>> entityNamesAndJson;
         entityNamesAndJson.reserve(entityData.size());
         for (auto& data : entityData)
@@ -1747,11 +1879,27 @@ namespace services
             {
                 sector->entityUUIDs.push_back(data["uuid"].get<uint64_t>());
             }
-            std::string name = data.value("name", "Unnamed");
+            std::string name = fileEntityName(data);
             entityNamesAndJson.emplace_back(std::move(name), std::move(data));
         }
 
         entityLoader.queueSectorLoadFromData(gridIndex, coord, entityNamesAndJson);
+
+        // VK-1845: one that is still mapped here but not in the file was never saved. Off the list, no save would
+        // ever write it.
+        bool unsavedEntities = false;
+        if (!gameplaySession)
+        {
+            for (const uint64_t uuid : retained)
+            {
+                if (scene::EntityRegistry::findByUUID(uuid) == entt::null ||
+                    !runtime.manager.hasEntitySector(uuid) || !(runtime.manager.getEntitySector(uuid) == coord) ||
+                    std::ranges::find(sector->entityUUIDs, uuid) != sector->entityUUIDs.end())
+                    continue;
+                sector->entityUUIDs.push_back(uuid);
+                unsavedEntities = true;
+            }
+        }
 
         // State stays Loading until all entities are processed (checked in update())
         //
@@ -1761,7 +1909,8 @@ namespace services
         // create-layer -> unload -> reload used to land here with the layer still resident and the
         // dirty flag cleared - after which Save World skipped the sector and the layer was never
         // written. Play mode still must never dirty: that would pin the sector against unload.
-        sector->dirty = unsavedLayers && !gameplaySession;
+        // VK-1845: nor when an entity that stayed alive is missing from the file.
+        sector->dirty = (unsavedLayers || unsavedEntities) && !gameplaySession;
     }
 
     void WorldSectorServiceImpl::publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector)
@@ -1827,6 +1976,8 @@ namespace services
         // sector on the very next frame. Also the release side of a budget-driven eviction,
         // which reaches this function through executeLoadedSectorEvictions.
         loadedSectorPool.remove(world::sectorRegistrationId(gridIndex, coord));
+        if (!gameplaySession)
+            incompleteSectors.erase(world::sectorRegistrationId(gridIndex, coord)); // VK-1845
 
         sector->state = world::SectorState::Unloading;
 
@@ -1843,6 +1994,7 @@ namespace services
         // Unregister the sector's lights before its entities are destroyed
         events::render::lightstreaming::UnregisterSectorLightsCommand lightsCmd;
         lightsCmd.sectorId = world::sectorRegistrationId(gridIndex, coord);
+        lightSectors.erase(lightsCmd.sectorId);
         sendLightCommand(lightsCmd);
 
         // Cancel any pending entity loads for this sector (prevents recreating entities after unload)
@@ -1852,6 +2004,8 @@ namespace services
         // and — VK-1597 — anything pinned as not spatially loaded.
         std::vector<uint64_t> staticUUIDs;
         std::vector<uint64_t> retainedUUIDs;
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity sceneRoot = sceneGraph->GetRoot().getHandle();
 
         for (uint64_t uuid : sector->entityUUIDs)
         {
@@ -1859,6 +2013,11 @@ namespace services
             auto ent = scene::EntityRegistry::findByUUID(uuid);
             if (ent != entt::null)
             {
+                // VK-1845: it was put under another entity, in Play by a script: it stays and goes with that one.
+                const auto* parent = registry.try_get<components::ParentComponent>(ent);
+                if (parent && parent->parent != sceneRoot)
+                    continue;
+
                 scene::Entity sceneEntity(ent);
                 if (sceneEntity.hasComponent<components::TransformComponent>())
                 {
@@ -1869,8 +2028,9 @@ namespace services
                 // it could be violated. A pinned entity can still be listed here - a .vfsector
                 // written before it was pinned lists it, and reconcileAlwaysLoadedEntities does not
                 // run until the next Save World - so destroying it on that word alone would be
-                // exactly the bug the flag exists to prevent.
-                retain = retain || !world::readEntityStreamingTraits(sceneEntity).spatiallyLoaded;
+                // exactly the bug the flag exists to prevent. VK-1845: the same for an entity that
+                // became a camera or a UI canvas after it was assigned.
+                retain = retain || world::neverStreams(world::readEntityStreamingTraits(sceneEntity));
             }
 
             if (retain)
@@ -1942,7 +2102,7 @@ namespace services
 
         // VK-1846: dirtying a sector whose file was never read would make Save World overwrite that
         // file with only this entity. Load it first.
-        if (canReceiveEntity(manager.getSector(newCoord)))
+        if (canReceiveEntity(gridIndex, newCoord))
             assignToResidentSector(gridIndex, newCoord, uuid);
         else
             queueSectorAssignment(uuid);
@@ -1979,8 +2139,21 @@ namespace services
 
         // Root children only, as in drainPendingSectorAssignments.
         const auto* parent = registry.try_get<components::ParentComponent>(entity);
-        if (!parent || parent->parent != sceneGraph->GetRoot().getHandle())
+        if (!parent)
             return;
+        if (parent->parent != sceneGraph->GetRoot().getHandle())
+        {
+            // VK-1845: a child by now, saved inside its root. This sector's file still has it as an entity of its own,
+            // so the next Save World writes the file without it.
+            std::erase(sector->entityUUIDs, uuid);
+            if (!gameplaySession)
+            {
+                sector->dirty = true;
+                if (!isRootInSector(entity))
+                    ++alwaysLoadedMigrationCount; // only the scene file has it then
+            }
+            return;
+        }
 
         // An always-loaded one stays listed: reconcileAlwaysLoadedEntities strips it at Save World.
         const auto assignment = resolveEntityAssignment(scene::Entity(entity));
@@ -2000,7 +2173,7 @@ namespace services
             // removeEntityFromSector would drop the mapping to its real sector too. The file is stale,
             // but it is rewritten only when the sector that has the entity now can be saved.
             std::erase(sector->entityUUIDs, uuid);
-            if (!gameplaySession && canReceiveEntity(mappedManager.getSector(mappedCoord)))
+            if (!gameplaySession && canReceiveEntity(mappedGrid, mappedCoord))
                 sector->dirty = true;
             return;
         }
@@ -2015,7 +2188,7 @@ namespace services
 
         // Moved in the editor before its sector loaded: migrate it as onTransformChanged does.
         manager.removeEntityFromSector(uuid, coord);
-        if (canReceiveEntity(gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord)))
+        if (canReceiveEntity(assignment.gridIndex, assignment.coord))
             assignToResidentSector(assignment.gridIndex, assignment.coord, uuid);
         else
             queueSectorAssignment(uuid);
@@ -2136,7 +2309,7 @@ namespace services
 
             const auto* sector = gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord);
 
-            if (canReceiveEntity(sector))
+            if (canReceiveEntity(assignment.gridIndex, assignment.coord))
             {
                 assignToResidentSector(assignment.gridIndex, assignment.coord, pending.uuid);
                 continue;
@@ -2152,15 +2325,32 @@ namespace services
                 pending.lastCoord = assignment.coord;
                 pending.loadAttempts = 0;
             }
+            else if (sector->state == world::SectorState::Loaded)
+            {
+                // VK-1845: loaded, but incomplete. Only the user can read it again: that gives up its edits.
+                if (pending.loadAttempts <= kMaxSectorLoadAttempts)
+                {
+                    vfLogWarning("[WorldSector] An entity of sector ({},{}) on grid {} could not be read, so the sector "
+                                 "cannot be saved, and entity {} does not join it. It stays in the scene and joins once "
+                                 "the sector was loaded again without an error.",
+                                 assignment.coord.x, assignment.coord.z,
+                                 static_cast<int>(assignment.gridIndex), pending.uuid);
+                    pending.loadAttempts = kMaxSectorLoadAttempts + 1;
+                }
+            }
             else if (sector->state != world::SectorState::Loading &&
                      pending.loadAttempts <= kMaxSectorLoadAttempts)
             {
-                if (pending.loadAttempts < kMaxSectorLoadAttempts)
+                // VK-1845: handleSectorLoad, because loadSector forgets the failures, and with them the streamer's
+                // reason to leave the sector alone.
+                if (pending.loadAttempts < kMaxSectorLoadAttempts &&
+                    !gridRuntime(assignment.gridIndex).unreadableSectors.contains(assignment.coord))
                 {
-                    loadSector(assignment.gridIndex, assignment.coord);
+                    handleSectorLoad(assignment.gridIndex, assignment.coord);
                 }
                 else
                 {
+                    pending.loadAttempts = kMaxSectorLoadAttempts;
                     vfLogWarning("[WorldSector] Sector ({},{}) on grid {} could not be loaded, so entity {} is not "
                                  "part of it yet. It stays in the scene and joins the sector once that loads.",
                                  assignment.coord.x, assignment.coord.z,
@@ -2217,7 +2407,7 @@ namespace services
         const auto assignment = resolveEntityAssignment(scene::Entity(entity));
         if (!assignment.isSpatial())
             return;
-        if (!canReceiveEntity(gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord)))
+        if (!isResident(gridRuntime(assignment.gridIndex).manager.getSector(assignment.coord)))
         {
             vfLogWarning("[WorldSector] Entity {} was deleted while its sector ({},{}) on grid {} was not loaded. If "
                          "that sector's file lists it, it comes back when the sector loads: delete it then and run "
@@ -2225,6 +2415,63 @@ namespace services
                          uuid, assignment.coord.x, assignment.coord.z,
                          static_cast<int>(assignment.gridIndex));
         }
+    }
+
+    void WorldSectorServiceImpl::onEntityReparented(entt::entity entity, entt::entity newParent)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const auto* uuidComp = registry.try_get<components::UUIDComponent>(entity);
+        if (!uuidComp)
+            return;
+        const uint64_t uuid = uuidComp->id.getValue();
+        const entt::entity sceneRoot = sceneGraph->GetRoot().getHandle();
+
+        if (newParent == sceneRoot)
+        {
+            queueSectorAssignment(uuid); // the drain skips one that has a sector already
+            return;
+        }
+
+        const uint8_t gridIndex = findEntityGrid(uuid);
+        if (gridIndex >= gridCount())
+            return;
+
+        // The new root's save writes it. Left in its sector's list, it would be written there too and come back twice.
+        auto& manager = gridRuntime(gridIndex).manager;
+        const world::SectorCoord coord = manager.getEntitySector(uuid);
+        const auto* before = manager.getSector(coord);
+        const bool wasDirty = before && before->dirty;
+        const bool resident = before && world::canMigrateEntity(*before);
+        manager.removeEntityFromSector(uuid, coord);
+        unsavedSectorEntities.erase(uuid);
+        if (!resident)
+        {
+            // Its file is not in memory, so no save may replace it. reconcileAlwaysLoadedEntities cleans up once it is.
+            if (auto* sector = manager.getSector(coord))
+                sector->dirty = wasDirty;
+        }
+
+        if (!isRootInSector(newParent))
+            ++alwaysLoadedMigrationCount; // only the scene file has it now
+    }
+
+    entt::entity WorldSectorServiceImpl::rootEntityOf(entt::entity entity) const
+    {
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity sceneRoot = sceneGraph->GetRoot().getHandle();
+        entt::entity top = entity;
+        for (const auto* parent = registry.try_get<components::ParentComponent>(top);
+             parent && registry.valid(parent->parent) && parent->parent != sceneRoot;
+             parent = registry.try_get<components::ParentComponent>(top))
+            top = parent->parent;
+        return top;
+    }
+
+    bool WorldSectorServiceImpl::isRootInSector(entt::entity entity) const
+    {
+        const auto* uuidComp =
+            scene::EntityRegistry::getRegistry().try_get<components::UUIDComponent>(rootEntityOf(entity));
+        return uuidComp && findEntityGrid(uuidComp->id.getValue()) < gridCount();
     }
 
     uint8_t WorldSectorServiceImpl::findEntityGrid(uint64_t uuid) const
@@ -2299,19 +2546,11 @@ namespace services
             return; // already unbucketed and staying that way
         }
 
-        // Re-derive the assignment rather than trusting the old coord: the entity may have been
-        // moved while it was pinned (TransformChangedNotification ignores entities with no sector),
-        // and its grid may have just changed.
-        auto entity = scene::EntityRegistry::findByUUID(uuid);
-        if (entity == entt::null)
-            return;
-
-        const scene::Entity sceneEntity(entity);
-        const auto assignment = resolveEntityAssignment(sceneEntity);
-        if (!assignment.isSpatial())
-            return;
-
-        gridRuntime(assignment.gridIndex).manager.assignEntityToSector(uuid, assignment.coord);
+        // The drain re-derives the assignment: the entity may have been moved while it was pinned
+        // (TransformChangedNotification ignores entities with no sector), and its grid may have just
+        // changed. VK-1845: it also knows what a direct assignment got wrong here: nested entities,
+        // sectors without a file and sectors whose file is not in memory.
+        queueSectorAssignment(uuid);
     }
 
     uint32_t WorldSectorServiceImpl::reconcileAlwaysLoadedEntities()
@@ -2325,13 +2564,18 @@ namespace services
             uint8_t gridIndex;
             uint64_t uuid;
             world::SectorCoord coord;
-            // True when the entity is leaving the sector system entirely (pinned always-loaded)
-            // rather than merely moving to another grid. Only the former counts as a migration:
+            // True when only the scene file will have the entity from now on, rather than another
+            // sector file. Only the former counts as a migration:
             // the World Sectors window uses that count to warn that a Save Scene is still owed,
             // and a grid move is written by Save World like any other sector edit.
             bool leavingSectors;
+            // VK-1845: it became a child, and is saved inside its root.
+            bool nested;
         };
         std::vector<PendingRemoval> toRemove;
+
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity sceneRoot = sceneGraph->GetRoot().getHandle();
 
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
@@ -2351,14 +2595,18 @@ namespace services
 
                     const scene::Entity sceneEntity(entity);
                     const auto traits = world::readEntityStreamingTraits(sceneEntity);
+                    const auto* parent = registry.try_get<components::ParentComponent>(entity);
 
-                    // Two reasons to pull an entity out of this sector: it is pinned
-                    // always-loaded, or VK-1599 moved it onto a different grid and the sector file
-                    // it was written into still lists it.
-                    if (!traits.spatiallyLoaded)
-                        toRemove.push_back({gridIndex, uuid, sector.coord, true});
+                    // Three reasons to pull an entity out of this sector: it is a child of another
+                    // entity by now, it never streams (pinned always-loaded, or a camera or UI canvas
+                    // by now), or VK-1599 moved it onto a different grid and the sector file it was
+                    // written into still lists it.
+                    if (parent && parent->parent != sceneRoot)
+                        toRemove.push_back({gridIndex, uuid, sector.coord, !isRootInSector(entity), true});
+                    else if (world::neverStreams(traits))
+                        toRemove.push_back({gridIndex, uuid, sector.coord, true, false});
                     else if (worldDefinition.clampGridIndex(traits.gridIndex) != gridIndex)
-                        toRemove.push_back({gridIndex, uuid, sector.coord, false});
+                        toRemove.push_back({gridIndex, uuid, sector.coord, false, false});
                 }
             });
         }
@@ -2377,10 +2625,9 @@ namespace services
             gridRuntime(pending.gridIndex).manager.removeEntityFromSector(pending.uuid, pending.coord);
 
             if (pending.leavingSectors)
-            {
                 ++migrated;
+            if (pending.leavingSectors || pending.nested)
                 continue;
-            }
 
             // A grid change is a move, not a migration out of the world - re-bucket it on the grid
             // it now names so Save World writes it into that grid's sector set.
@@ -2390,8 +2637,14 @@ namespace services
 
             const scene::Entity sceneEntity(entity);
             const auto assignment = resolveEntityAssignment(sceneEntity);
-            if (assignment.isSpatial())
-                gridRuntime(assignment.gridIndex).manager.assignEntityToSector(pending.uuid, assignment.coord);
+            if (!assignment.isSpatial())
+                continue;
+
+            // VK-1845: as in onTransformChanged. A sector whose file is not in memory is loaded first.
+            if (canReceiveEntity(assignment.gridIndex, assignment.coord))
+                assignToResidentSector(assignment.gridIndex, assignment.coord, pending.uuid);
+            else
+                queueSectorAssignment(pending.uuid);
         }
 
         return migrated;

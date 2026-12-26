@@ -1,6 +1,8 @@
 #include "NavmeshServiceImpl.hpp"
 #include "../navigation/SceneGeometryCollector.hpp"
+#include "../../events/navmesh/NavigationDebugEvents.hpp"
 #include "../../events/navmesh/NavmeshEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
 #include "../../events/terrain/HoleBrushEvents.hpp"
@@ -92,6 +94,14 @@ namespace services
         };
         worldOps.unloadSector = [](const ::world::SectorCoord& coord)
         {
+            // VK-1949: a world bake runs over many frames. A sector the user edited meanwhile stays loaded, because an
+            // unload gives up unsaved edits.
+            ::events::world::GetSectorUnloadCheckQuery check;
+            check.coord = coord;
+            const SectorUnloadCheck unload = ::events::EventDispatcher::instance().query(check);
+            if (unload.unsavedEdits || !unload.refusal.empty())
+                return false;
+
             ::events::world::UnloadSectorCommand cmd;
             cmd.coord = coord;
             return ::events::EventDispatcher::instance().execute(cmd);
@@ -281,6 +291,12 @@ namespace services
             [this](const events::navmesh::GetGroupCorridorDebugQuery& query)
             {
                 return agentManager.getGroupCorridor(query.groupId);
+            });
+
+        dispatcher.registerQueryHandler<events::navmesh::GetNavigationDebugQuery>(
+            [this](const events::navmesh::GetNavigationDebugQuery&)
+            {
+                return agentManager.getDebugData();
             });
 
         dispatcher.registerQueryHandler<events::navmesh::HasNavmeshQuery>(

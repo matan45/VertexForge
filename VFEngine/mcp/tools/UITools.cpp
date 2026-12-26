@@ -196,8 +196,8 @@ namespace mcp::tools
                 "viewport_screenshot. referenceResolution (default [1920, 1080]) is the pixel space every widget is "
                 "laid out in; scaleMode scaleWithScreenSize (default) scales it uniformly by min(screen / reference), "
                 "constantPixelSize keeps 1 reference px = 1 screen px. sortOrder orders canvases. A canvas cannot be "
-                "placed inside other UI. Refused in Play mode, World mode and while a scene load is pending. One undo "
-                "step. Returns {entity, name, parent, renderMode, canvas, rect, hint}.";
+                "placed inside other UI. In World mode a canvas at the scene root is always loaded and only the scene "
+                "file saves it. Refused in Play mode and while a scene load is pending. One undo step. Returns {entity, name, parent, renderMode, canvas, rect, hint}.";
             nlohmann::json properties = transformProperties();
             properties["name"] = schema::string("Entity name. Default 'Canvas'.");
             properties["parent"] = schema::entity("Parent entity (not UI). Omit for the scene root.");
@@ -222,10 +222,6 @@ namespace mcp::tools
                 if (const std::optional<std::string> blocked = env::editBlocker("create a UI canvas"))
                 {
                     return ToolResult::error(*blocked);
-                }
-                if (isWorldModeActive())
-                {
-                    return ToolResult::error(uitool::worldModeRefusal);
                 }
 
                 const ArgReader reader(args);
@@ -407,8 +403,8 @@ namespace mcp::tools
                 " 'text' sets the caption; section objects (label, button, progressBar, ...) set initial values and are "
                 "strict (unknown keys or out-of-range values create nothing). A Button carries its own image and label "
                 "(colour it with button.normalColor); a Checkbox gets a '<name>Label' child part. Warns about duplicate "
-                "names (scripts' Entity::findByName takes the first). Refused in Play mode, World mode and while a scene "
-                "load is pending. One undo step. Returns {entity, type, name, parent, canvasId, parts, resolved (x, y, w, "
+                "names (scripts' Entity::findByName takes the first). Refused in Play mode and while a scene load is "
+                "pending. One undo step. Returns {entity, type, name, parent, canvasId, parts, resolved (x, y, w, "
                 "h in reference px, y down), widget (as ui_get reports it), warnings}.";
             tool.inputSchema = addWidgetSchema();
             tool.handler = [](const nlohmann::json& args) -> ToolResult
@@ -420,10 +416,6 @@ namespace mcp::tools
                 if (const std::optional<std::string> blocked = env::editBlocker("add a UI widget"))
                 {
                     return ToolResult::error(*blocked);
-                }
-                if (isWorldModeActive())
-                {
-                    return ToolResult::error(uitool::worldModeRefusal);
                 }
 
                 const ArgReader reader(args);

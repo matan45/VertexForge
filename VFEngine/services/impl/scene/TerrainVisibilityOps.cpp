@@ -33,6 +33,9 @@ namespace services
         }
         else if (!saveInProgress.load(std::memory_order_acquire))
         {
+            if (leftWorldMode)
+                restoreFlatTerrainStreaming();
+
             for (auto& [entityId, grid] : terrainGrids)
             {
                 auto streamerIt = worldStreamers.find(entityId);

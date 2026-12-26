@@ -317,6 +317,8 @@ namespace services
             vfLogWarning("streamOutTile: refusing to unload dirty tile ({}, {})", tileX, tileZ);
             return false;
         }
+        if (!isTileInFile(terrainEntity.id, coord))
+            return false; // VK-1845: it exists only in memory
 
         // Remove physics bodies for this tile (surface + cave)
         if (physicsProvider && physicsProvider->hasTerrainCollider(terrainEntity))
@@ -394,8 +396,19 @@ namespace services
         }
     }
 
+    void TerrainService::dropPendingTileActions(const world::SectorCoord& coord, const world::SectorConfig& config)
+    {
+        const int32_t tps = config.tilesPerSector;
+        std::erase_if(pendingSectorTileActions, [&](const PendingTileStreamAction& action)
+        {
+            return action.coord.x >= coord.x * tps && action.coord.x < (coord.x + 1) * tps &&
+                   action.coord.z >= coord.z * tps && action.coord.z < (coord.z + 1) * tps;
+        });
+    }
+
     void TerrainService::onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
+        dropPendingTileActions(coord, config);
         if (terrainGrids.empty())
             return;
 
@@ -425,6 +438,7 @@ namespace services
 
     void TerrainService::onSectorDeactivated(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
+        dropPendingTileActions(coord, config);
         if (terrainGrids.empty())
             return;
 
@@ -432,7 +446,9 @@ namespace services
 
         for (auto& [entityId, grid] : terrainGrids)
         {
-            auto cacheIt = fileCaches.find(entityId);
+            const auto cacheIt = fileCaches.find(entityId);
+            if (cacheIt == fileCaches.end() || !cacheIt->second)
+                continue; // VK-1845: never saved, so an unloaded tile could not come back
 
             for (int32_t tx = coord.x * tps; tx < (coord.x + 1) * tps; ++tx)
             {
@@ -442,9 +458,8 @@ namespace services
                     if (!grid->hasTile(tileCoord))
                         continue;
 
-                    // Skip dirty tiles
-                    if (cacheIt != fileCaches.end() && cacheIt->second
-                        && cacheIt->second->isTileDirty(tileCoord))
+                    // Skip dirty tiles, and those the file does not hold
+                    if (cacheIt->second->isTileDirty(tileCoord) || !isTileInFile(entityId, tileCoord))
                         continue;
 
                     pendingSectorTileActions.push_back({entityId, tileCoord, false});
@@ -464,7 +479,6 @@ namespace services
         int loadsRemaining = cachedStreamingConfig.maxTerrainLoadsPerFrame;
         int unloadsRemaining = cachedStreamingConfig.maxTerrainUnloadsPerFrame;
 
-        bool anyChanged = false;
         std::unordered_set<uint64_t> changedTerrains;
 
         auto it = pendingSectorTileActions.begin();
@@ -498,15 +512,11 @@ namespace services
             }
 
             if (success)
-            {
-                anyChanged = true;
                 changedTerrains.insert(it->terrainEntityId);
-                it = pendingSectorTileActions.erase(it);
-            }
-            else
-            {
-                ++it; // Keep for retry next frame
-            }
+
+            // VK-1845: also when it failed, for no later frame can do better: the tile is there already (or gone), was
+            // edited since, or lost its terrain. The next event of its sector looks at it again.
+            it = pendingSectorTileActions.erase(it);
         }
 
         for (uint64_t terrainId : changedTerrains)
@@ -523,6 +533,7 @@ namespace services
         worldModeActive = isWorld;
         if (!isWorld)
             return;
+        leftWorldMode = false;
 
         cachedSectorConfig = dispatcher.query(::events::world::GetSectorConfigQuery{});
         cachedStreamingConfig = dispatcher.query(::events::world::GetWorldStreamingStatsQuery{});
@@ -532,6 +543,41 @@ namespace services
         {
             onSectorActivated(coord, cachedSectorConfig);
         }
+    }
+
+    void TerrainService::restoreFlatTerrainStreaming()
+    {
+        leftWorldMode = false;
+
+        std::vector<uint64_t> terrainIds;
+        for (const auto& [entityId, grid] : terrainGrids)
+            terrainIds.push_back(entityId);
+
+        for (const uint64_t entityId : terrainIds)
+        {
+            auto& streamer = worldStreamers[entityId];
+            if (!streamer)
+            {
+                const terrain::TerrainStreamingConfig saved = persistedStreamingConfig(entityId);
+                streamer = std::make_unique<terrain::TerrainWorldStreamer>(terrain::StreamingConfig{
+                    saved.loadRadius, saved.unloadRadius, saved.maxLoadsPerFrame, saved.maxUnloadsPerFrame});
+                streamer->setEnabled(saved.enabled);
+            }
+
+            // A terrain that does not stream has every tile in memory, and the sectors unloaded some.
+            if (!streamer->isEnabled())
+                loadAllTiles(EntityHandle{entityId});
+        }
+    }
+
+    bool TerrainService::isTileInFile(uint64_t terrainEntityId, const terrain::TileCoord& coord) const
+    {
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (cacheIt == fileCaches.end() || !cacheIt->second)
+            return false;
+        const auto& index = cacheIt->second->getIndexMap();
+        const auto entryIt = index.find(coord);
+        return entryIt != index.end() && entryIt->second.heightDataOffset != 0;
     }
 
     void TerrainService::loadAllTiles(EntityHandle terrainEntity)

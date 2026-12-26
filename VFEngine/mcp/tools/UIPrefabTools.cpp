@@ -182,7 +182,7 @@ namespace mcp::tools::uitool
                 "root or under a non-UI 'parent'; a widget prefab needs 'parent' (a canvas or a widget inside one). "
                 "Optional 'name' renames its root and 'placement' {preset, size, margin, offset, relativeTo} re-places a "
                 "widget prefab (everything below it moves along). ListView rows are built from their templates. Refused "
-                "in Play mode, World mode and while a scene load is pending. One undo step. Returns {entity, name, path, "
+                "in Play mode and while a scene load is pending. One undo step. Returns {entity, name, path, "
                 "parent, canvasId, listItemsBuilt, widget (as ui_get reports it)}.";
             tool.inputSchema = closedObject({
                 {"path", schema::string("Project-relative .vfPrefab path")},
@@ -198,10 +198,6 @@ namespace mcp::tools::uitool
                 if (const std::optional<std::string> blocked = env::editBlocker("instantiate a UI prefab"))
                 {
                     return ToolResult::error(*blocked);
-                }
-                if (isWorldModeActive())
-                {
-                    return ToolResult::error(worldModeRefusal);
                 }
                 const ArgReader reader(args);
                 const fs::path root = terrainProjectRoot();
