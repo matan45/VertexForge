@@ -47,6 +47,8 @@ namespace mcp::tools::env
     using EdgeDetectionSettings = ::postprocess::EdgeDetectionSettings;
     using FXAASettings = ::postprocess::FXAASettings;
     using UpscaleSettings = ::postprocess::UpscaleSettings;
+    using FrameGenSettings = ::postprocess::FrameGenSettings; // VK-1821
+    using ReflexSettings = ::postprocess::ReflexSettings;
 
     // Canonical enum spellings, indexed by the enumerator's value. Matched case-insensitively.
     inline constexpr std::array<std::string_view, 3> fogQualityNames{"Low", "Medium", "High"};
@@ -78,8 +80,8 @@ namespace mcp::tools::env
                                       PostProcessMasterSettings, ToneMappingSettings, AutoExposureSettings,
                                       BloomSettings, ColorGradingSettings, SSAOSettings, VignetteSettings,
                                       ChromaticAberrationSettings, FilmGrainSettings, DepthOfFieldSettings,
-                                      EdgeDetectionSettings, FXAASettings, UpscaleSettings, ShadowQualitySettings,
-                                      DisplayAntiAliasingSettings>;
+                                      EdgeDetectionSettings, FXAASettings, UpscaleSettings, FrameGenSettings,
+                                      ReflexSettings, ShadowQualitySettings, DisplayAntiAliasingSettings>;
 
     // The section's table name ("atmosphere", "clouds", "volumetric fog", "GI", "bloom", ...). Any thread.
     std::string_view sectionName(const SectionValue& value);
@@ -105,6 +107,9 @@ namespace mcp::tools::env
     // pending scene load (IsSceneLoadPendingQuery; a missing handler counts as "not pending").
     // `action` completes "Cannot <action> ...".
     std::optional<std::string> editBlocker(std::string_view action);
+
+    // The scene-load half of editBlocker, for tools that also work in Play mode.
+    std::optional<std::string> sceneLoadBlocker(std::string_view action);
 
     // IsWeatherEnabledQuery; false when no weather service is registered.
     bool isWeatherEnabled();

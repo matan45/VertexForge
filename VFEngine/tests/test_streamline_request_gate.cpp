@@ -281,7 +281,8 @@ TEST_SUITE("StreamlineRequestGate")
         CHECK(applyFrameGen.find("request.numFramesToGenerate+1") != std::string::npos);
         CHECK(applyFrameGen.find("settings.numFramesToGenerate+1") == std::string::npos);
 
-        // The unsupported-GPU warning is written once, not on every apply.
+        // The unsupported warning is written once, not on every apply, and names the cause (VK-1821).
+        CHECK(applyFrameGen.find("upscaleUnsupportedText(featureSupport.frameGeneration)") != std::string::npos);
         CHECK(applyFrameGen.find("if(settings.enabled&&!frameGenUnsupportedLogged)") != std::string::npos);
         CHECK(applyFrameGen.find("frameGenUnsupportedLogged=true;") != std::string::npos);
     }
@@ -354,5 +355,19 @@ TEST_SUITE("StreamlineRequestGate")
         REQUIRE(refresh != std::string::npos);
         CHECK(displaySet < refresh);
         CHECK(handlerRecreated < refresh);
+
+        // VK-1821: the new display size reaches the ResolutionManager whether or not DLSS runs, and the render extent
+        // override is cleared when neither DLSS nor dynamic resolution splits the resolution.
+        const size_t manager = recreate.find("if(upscaleManager){");
+        const size_t splits = recreate.find("constboolsplitsResolution=upscaleManager->isActive()||");
+        const size_t overrideSet = recreate.find(
+            "swapChain.setRenderExtentOverride(splitsResolution?resMgr.getRenderResolution():vk::Extent2D{0,0});");
+        REQUIRE(manager != std::string::npos);
+        REQUIRE(splits != std::string::npos);
+        REQUIRE(overrideSet != std::string::npos);
+        CHECK(manager < displaySet);
+        CHECK(displaySet < splits);
+        CHECK(splits < overrideSet);
+        CHECK(overrideSet < handlerRecreated);
     }
 }

@@ -1,11 +1,32 @@
 #include "PostProcessConfigWindow.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/render/PostProcessEvents.hpp"
+#include "events/render/UpscaleSupportEvents.hpp"
 #include "events/project/SceneEvents.hpp"
 #include <imgui.h>
 
 namespace windows
 {
+    namespace
+    {
+        void drawUnavailable(const char* feature, const postprocess::UpscaleFeatureSupport& support, const char* needs)
+        {
+            ImGui::PushTextWrapPos(0.0f); // a reason can be longer than the window is wide
+            ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f), "%s is not available: %s. It needs %s.", feature,
+                               postprocess::upscaleUnsupportedText(support).c_str(), needs);
+            ImGui::PopTextWrapPos();
+        }
+    }
+
+    const postprocess::UpscaleSupport& PostProcessConfigWindow::getUpscaleSupport()
+    {
+        if (!upscaleSupport.has_value())
+        {
+            upscaleSupport = events::EventDispatcher::instance().query(events::postprocess::GetUpscaleSupportQuery{});
+        }
+        return *upscaleSupport;
+    }
+
     void PostProcessConfigWindow::show()
     {
         visible = true;
@@ -284,8 +305,8 @@ namespace windows
                     if (!canEnableFrameGen)
                     {
                         ImGui::EndDisabled();
-                        ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f),
-                            "Frame Generation not supported (requires RTX 40xx+).");
+                        drawUnavailable("Frame Generation", getUpscaleSupport().frameGeneration,
+                                        "an RTX 40 series GPU or newer");
                     }
 
                     if (settings.frameGen.enabled)
@@ -364,8 +385,7 @@ namespace windows
                 if (!canEnableReflex)
                 {
                     ImGui::EndDisabled();
-                    ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f),
-                        "Reflex not supported (requires an NVIDIA GPU with Streamline).");
+                    drawUnavailable("Reflex", getUpscaleSupport().reflex, "an NVIDIA GPU");
                 }
 
                 if (settings.reflex.enabled && canEnableReflex)

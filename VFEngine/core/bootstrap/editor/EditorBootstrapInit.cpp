@@ -8,6 +8,7 @@
 #include "../../adapters/render/MaterialPreviewAdapter.hpp"
 #include "../../adapters/render/MeshPreviewAdapter.hpp"
 #include "../../adapters/render/ThumbnailRenderAdapter.hpp"
+#include "../../adapters/render/ValidationDiagnosticsAdapter.hpp"
 #include "../../adapters/animation/AnimationAuthoringAdapter.hpp"
 #include "../../adapters/animation/AnimationPreviewAdapter.hpp"
 #include "../../adapters/render/PrefabRigPreviewAdapter.hpp"
@@ -68,6 +69,7 @@ namespace core
         meshPreviewAdapter = std::make_unique<MeshPreviewAdapter>();
         thumbnailRenderAdapter = std::make_unique<ThumbnailRenderAdapter>();
         animationAuthoringAdapter = std::make_unique<AnimationAuthoringAdapter>();
+        validationDiagnosticsAdapter = std::make_unique<ValidationDiagnosticsAdapter>();
         animationPreviewAdapter = std::make_unique<AnimationPreviewAdapter>();
         prefabRigPreviewAdapter = std::make_unique<PrefabRigPreviewAdapter>();
         uiLayerPreviewAdapter = std::make_unique<UILayerPreviewAdapter>();
@@ -119,6 +121,8 @@ namespace core
         navmeshAdapter->init();
         thumbnailRenderAdapter->init(); // registers Content Browser thumbnail render handlers
         animationAuthoringAdapter->init(); // registers the MCP animation authoring handlers (VK-1656)
+        validationDiagnosticsAdapter->init(); // registers the MCP validation message handlers (VK-1819)
+        postProcessAdapter->init(); // registers the upscale support query for the MCP render settings (VK-1821)
 
         // Wire VFX runtime provider to offscreen renderer
         offScreenAdapter->setVFXRuntimeProvider(vfxRuntimeAdapter.get());

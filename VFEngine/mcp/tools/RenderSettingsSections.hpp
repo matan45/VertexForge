@@ -23,7 +23,8 @@ namespace mcp::tools::env
         std::is_same_v<S, ::postprocess::ChromaticAberrationSettings> ||
         std::is_same_v<S, ::postprocess::FilmGrainSettings> || std::is_same_v<S, ::postprocess::DepthOfFieldSettings> ||
         std::is_same_v<S, ::postprocess::EdgeDetectionSettings> || std::is_same_v<S, ::postprocess::FXAASettings> ||
-        std::is_same_v<S, ::postprocess::UpscaleSettings>;
+        std::is_same_v<S, ::postprocess::UpscaleSettings> || std::is_same_v<S, ::postprocess::FrameGenSettings> ||
+        std::is_same_v<S, ::postprocess::ReflexSettings>;
 
     // The RenderSettings::postProcess member such a section is stored in.
     template <typename S>
@@ -77,6 +78,14 @@ namespace mcp::tools::env
         else if constexpr (std::is_same_v<S, ::postprocess::FXAASettings>)
         {
             return &PostProcessSettings::fxaa;
+        }
+        else if constexpr (std::is_same_v<S, ::postprocess::FrameGenSettings>)
+        {
+            return &PostProcessSettings::frameGen;
+        }
+        else if constexpr (std::is_same_v<S, ::postprocess::ReflexSettings>)
+        {
+            return &PostProcessSettings::reflex;
         }
         else
         {

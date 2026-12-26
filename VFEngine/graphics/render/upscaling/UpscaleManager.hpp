@@ -4,6 +4,7 @@
 #include "ReflexRequestGate.hpp"
 #include "StreamlineRequestGate.hpp"
 #include "../../../utilities/postprocess/PostProcessTypes.hpp"
+#include "../../../utilities/postprocess/UpscaleSupport.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <memory>
@@ -220,6 +221,10 @@ namespace render::upscaling
         static std::vector<const char*> getRequiredInstanceExtensions();
         static std::vector<const char*> getRequiredDeviceExtensions();
 
+        /// VK-1821: why DLSS SR, Frame Generation or Reflex is unsupported. Fixed in setVulkanDevice, before the
+        /// render thread starts.
+        const ::postprocess::UpscaleSupport& getFeatureSupport() const { return featureSupport; }
+
         static bool isStreamlineAvailable() { return streamlineAvailable; }
         static bool isDLSSAvailable() { return instance && instance->dlssSupported; }
         static bool isDLSSGAvailable() { return instance && instance->dlssGSupported; }
@@ -264,6 +269,8 @@ namespace render::upscaling
         // VK-1827: copied from core::Device::validationWrapsHandles() in setVulkanDevice. True only when the
         // validation layer still wraps handles; queryFeatureSupport then turns Reflex and DLSS-G off.
         bool validationWrapsHandles = false;
+        // VK-1821: written at the end of queryFeatureSupport, after the guard above has decided.
+        ::postprocess::UpscaleSupport featureSupport;
         ::postprocess::ReflexMode activeReflexMode = ::postprocess::ReflexMode::Off;
         // VK-1804: applyReflexSettings runs at the end of every full post-process apply. The gate
         // lets only a request that differs from the one Streamline last accepted reach
@@ -304,7 +311,7 @@ namespace render::upscaling
         // The Frame Generation settings of the last applyFrameGenSettings call: the frame count the resize
         // path re-sends with the new sizes.
         ::postprocess::FrameGenSettings appliedFrameGenSettings{};
-        // VK-1811: "DLSS Frame Generation not supported on this GPU" was written. Support is decided once,
+        // VK-1811: "DLSS Frame Generation is not available" was written. Support is decided once,
         // when the device is set (queryFeatureSupport), so the warning is written once per process.
         bool frameGenUnsupportedLogged = false;
 

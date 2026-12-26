@@ -3,8 +3,11 @@
 #include "../../core/Device.hpp"
 #include "../../../utilities/print/Log.hpp"
 #include "../../../utilities/config/Config.hpp"
+#include "../../../utilities/launch/StreamlineLog.hpp"
 
 #include <array>
+#include <exception>
+#include <string_view>
 
 #ifdef VF_STREAMLINE_ENABLED
 #include <sl.h>
@@ -101,8 +104,10 @@ namespace render::upscaling
         switch (r)
         {
         case sl::Result::eOk: return "Ok";
+        case sl::Result::eErrorIO: return "ErrorIO";
         case sl::Result::eErrorDriverOutOfDate: return "ErrorDriverOutOfDate";
         case sl::Result::eErrorOSOutOfDate: return "ErrorOSOutOfDate";
+        case sl::Result::eErrorOSDisabledHWS: return "ErrorOSDisabledHWS";
         case sl::Result::eErrorDeviceNotCreated: return "ErrorDeviceNotCreated";
         case sl::Result::eErrorNoSupportedAdapterFound: return "ErrorNoSupportedAdapterFound";
         case sl::Result::eErrorAdapterNotSupported: return "ErrorAdapterNotSupported";
@@ -110,6 +115,7 @@ namespace render::upscaling
         case sl::Result::eErrorVulkanAPI: return "ErrorVulkanAPI";
         case sl::Result::eErrorDXGIAPI: return "ErrorDXGIAPI";
         case sl::Result::eErrorD3DAPI: return "ErrorD3DAPI";
+        case sl::Result::eErrorNRDAPI: return "ErrorNRDAPI";
         case sl::Result::eErrorNVAPI: return "ErrorNVAPI";
         case sl::Result::eErrorReflexAPI: return "ErrorReflexAPI";
         case sl::Result::eErrorNGXFailed: return "ErrorNGXFailed";
@@ -121,6 +127,7 @@ namespace render::upscaling
         case sl::Result::eErrorNotInitialized: return "ErrorNotInitialized";
         case sl::Result::eErrorComputeFailed: return "ErrorComputeFailed";
         case sl::Result::eErrorInitNotCalled: return "ErrorInitNotCalled";
+        case sl::Result::eErrorExceptionHandler: return "ErrorExceptionHandler";
         case sl::Result::eErrorInvalidParameter: return "ErrorInvalidParameter";
         case sl::Result::eErrorMissingConstants: return "ErrorMissingConstants";
         case sl::Result::eErrorDuplicatedConstants: return "ErrorDuplicatedConstants";
@@ -137,6 +144,67 @@ namespace render::upscaling
         case sl::Result::eErrorInvalidState: return "ErrorInvalidState";
         case sl::Result::eWarnOutOfVRAM: return "WarnOutOfVRAM";
         default: return "Unknown";
+        }
+    }
+
+    // VK-1821: the cause a slIsFeatureSupported answer proves. eErrorFeatureNotSupported stays Other on purpose:
+    // Ray Reconstruction returns it for a missing application identity too (see initStreamline), so it does not
+    // prove a GPU limit.
+    static ::postprocess::UpscaleUnsupportedReason unsupportedReasonOf(sl::Result r)
+    {
+        using Reason = ::postprocess::UpscaleUnsupportedReason;
+        switch (r)
+        {
+        case sl::Result::eOk: return Reason::None;
+        case sl::Result::eErrorOSDisabledHWS: return Reason::HardwareSchedulingOff;
+        case sl::Result::eErrorDriverOutOfDate: return Reason::DriverOutOfDate;
+        case sl::Result::eErrorOSOutOfDate: return Reason::OSOutOfDate;
+        case sl::Result::eErrorNoSupportedAdapterFound:
+        case sl::Result::eErrorAdapterNotSupported: return Reason::AdapterNotSupported;
+        case sl::Result::eErrorNoPlugins:
+        case sl::Result::eErrorFeatureMissing:
+        case sl::Result::eErrorFeatureFailedToLoad:
+        case sl::Result::eErrorFeatureMissingDependency: return Reason::NotLoaded;
+        default: return Reason::Other;
+        }
+    }
+
+    static sl::LogLevel toStreamlineLogLevel(launch::StreamlineLogLevel level)
+    {
+        switch (level)
+        {
+        case launch::StreamlineLogLevel::Default: return sl::LogLevel::eDefault;
+        case launch::StreamlineLogLevel::Verbose: return sl::LogLevel::eVerbose;
+        case launch::StreamlineLogLevel::Off:     break;
+        }
+        return sl::LogLevel::eOff;
+    }
+
+    // VK-1819: every line Streamline logs, sent to the engine log. Runs on Streamline's own log thread, which
+    // slShutdown stops, so no line comes after it. The text already starts with the time and "[streamline]" and
+    // ends with a line break.
+    static void onStreamlineLog(sl::LogType type, const char* message) noexcept
+    {
+        if (message == nullptr) return;
+
+        std::string_view text(message);
+        while (text.ends_with('\n') || text.ends_with('\r'))
+            text.remove_suffix(1);
+        if (text.empty()) return;
+
+        launch::countStreamlineLogMessage();
+        try
+        {
+            if (type == sl::LogType::eError)
+                vfLogError("{}", text);
+            else if (type == sl::LogType::eWarn)
+                vfLogWarning("{}", text);
+            else
+                vfLogInfo("{}", text);
+        }
+        catch (const std::exception&)
+        {
+            // Streamline's log thread must not die of a line that could not be formatted.
         }
     }
 #endif
@@ -163,7 +231,11 @@ namespace render::upscaling
 
         sl::Preferences prefs{};
         prefs.showConsole = false;
-        prefs.logLevel = sl::LogLevel::eOff;
+        // VK-1819: --streamline-log, off by default. The callback is set also when it is off: Streamline's own
+        // overrides (SL_LOG_LEVEL, the registry, sl.interposer.json) are applied after these preferences and can
+        // turn the log on, and then its lines reach the engine log too.
+        prefs.logLevel = toStreamlineLogLevel(launch::streamlineLogLevel());
+        prefs.logMessageCallback = &onStreamlineLog;
         prefs.featuresToLoad = featuresToLoad;
         prefs.numFeaturesToLoad = static_cast<uint32_t>(std::size(featuresToLoad));
         prefs.engine = sl::EngineType::eCustom;
@@ -410,6 +482,14 @@ namespace render::upscaling
             vfLogWarning("Streamline DLSS requirements query failed: {} ({})",
                          slResultToString(reqResult), static_cast<int>(reqResult));
         }
+
+        // VK-1821: after the VK-1827 guard, so a feature it switched off is reported with that reason.
+        featureSupport.superResolution = ::postprocess::upscaleFeatureSupport(
+            dlssSupported, unsupportedReasonOf(dlssResult), slResultToString(dlssResult));
+        featureSupport.frameGeneration = ::postprocess::upscaleFeatureSupport(
+            dlssGSupported, unsupportedReasonOf(dlssGResult), slResultToString(dlssGResult));
+        featureSupport.reflex = ::postprocess::upscaleFeatureSupport(
+            reflexSupported, unsupportedReasonOf(reflexResult), slResultToString(reflexResult));
 #endif
     }
 
@@ -1058,7 +1138,9 @@ namespace render::upscaling
             // warning is written once.
             if (settings.enabled && !frameGenUnsupportedLogged)
             {
-                vfLogWarning("DLSS Frame Generation not supported on this GPU");
+                // VK-1821: the GPU is not always the cause (the VK-1827 guard, a Windows setting, the driver).
+                vfLogWarning("DLSS Frame Generation is not available: {}",
+                             ::postprocess::upscaleUnsupportedText(featureSupport.frameGeneration));
                 frameGenUnsupportedLogged = true;
             }
             frameGenActive = false;

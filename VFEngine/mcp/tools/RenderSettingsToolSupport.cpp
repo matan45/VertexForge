@@ -327,6 +327,41 @@ namespace mcp::tools::env
         return table;
     }
 
+    const SectionTable<FrameGenSettings>& frameGenTable()
+    {
+        using S = FrameGenSettings;
+        static const SectionTable<S> table{
+            "frame generation",
+            {
+                boolField<S, &S::enabled>("enabled",
+                    "Run DLSS Frame Generation. It needs DLSS running (postProcess.upscale) and Reflex, which it "
+                    "switches on; elsewhere it stays off."),
+                uintField<S, &S::numFramesToGenerate>("numFramesToGenerate", 1.0, 3.0,
+                    "Generated frames per rendered frame: 1 = 2x, 2 = 3x, 3 = 4x. Above 1 needs an RTX 50 series GPU."),
+            },
+            nullptr
+        };
+        return table;
+    }
+
+    const SectionTable<ReflexSettings>& reflexTable()
+    {
+        using S = ReflexSettings;
+        static const SectionTable<S> table{
+            "Reflex",
+            {
+                boolField<S, &S::enabled>("enabled",
+                    "Run NVIDIA Reflex (lower input latency). While false, Reflex still runs when Frame Generation "
+                    "needs it."),
+                enumField<S, ::postprocess::ReflexMode, &S::mode>("mode",
+                    "On = low latency, OnBoost = also keeps the GPU clocks up. Off with enabled:true runs as On; use "
+                    "enabled:false to turn Reflex off."),
+            },
+            nullptr
+        };
+        return table;
+    }
+
     const SectionTable<ShadowQualitySettings>& shadowTable()
     {
         using S = ShadowQualitySettings;
@@ -384,11 +419,6 @@ namespace mcp::tools::env
         if (key == "ssr")
         {
             return "screen-space reflections are not saved with the scene";
-        }
-        if (key == "frameGen" || key == "reflex")
-        {
-            return "frame generation and Reflex are latency features, not part of the look; set them in the "
-                   "editor's Post Process window";
         }
         return std::nullopt;
     }

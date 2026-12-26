@@ -17,8 +17,11 @@
 #include "events/project/ProjectEvents.hpp"
 #include "events/render/PostProcessEvents.hpp"
 #include "events/render/RenderEvents.hpp"
+#include "events/render/UpscaleSupportEvents.hpp"
 #include "events/scene/ComponentPhysicsLightEvents.hpp"
 #include "events/scene/SceneSettingsEvents.hpp"
+
+#include <render/upscaling/FrameGenDecision.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -157,6 +160,8 @@ namespace
         bool loadPending = false;
         bool storeSucceeds = true;
         bool dlssSupported = true;
+        bool frameGenSupported = true;
+        bool reflexSupported = true;
         bool effectSetSucceeds = true; // false: the effect vanished (its plugin unloaded) after the listing
 
         types::RenderSettings scene = types::RenderSettings::createDefault();
@@ -220,16 +225,25 @@ namespace
                     log.push_back("ApplyDisplaySettings");
                     appliedDisplay = notification;
                 });
-            // UpscaleManager::applySettings: DLSS and Auto resolve to DLSS where it is supported.
+            // UpscaleManager::applySettings: DLSS and Auto resolve to DLSS where it is supported. VK-1821: Frame
+            // Generation and Reflex follow the engine's own rules (FrameGenDecision.hpp).
             d.registerQueryHandler<events::postprocess::GetUpscaleStatusQuery>(
                 [this](const events::postprocess::GetUpscaleStatusQuery&)
                 {
                     services::UpscaleStatus status;
-                    status.streamlineAvailable = dlssSupported;
+                    status.streamlineAvailable = true;
                     status.dlssSupported = dlssSupported;
+                    status.dlssGSupported = frameGenSupported;
+                    status.reflexSupported = reflexSupported;
                     const bool active = live.upscale.enabled && live.upscale.mode != ::postprocess::UpscaleMode::Off &&
                                         dlssSupported;
                     status.activeMode = active ? ::postprocess::UpscaleMode::DLSS : ::postprocess::UpscaleMode::Off;
+                    using namespace ::render::upscaling;
+                    status.frameGenActive = frameGenSupported && reflexSupported &&
+                        frameGenActionFor(live.frameGen.enabled, active, false) == FrameGenAction::Apply;
+                    const ::postprocess::ReflexSettings reflex = effectiveReflexFor(live.reflex, status.frameGenActive);
+                    status.reflexActive = reflexSupported && reflex.enabled;
+                    status.reflexMode = status.reflexActive ? reflex.mode : ::postprocess::ReflexMode::Off;
                     return status;
                 });
 
@@ -373,12 +387,13 @@ TEST_CASE("mcp render settings tools: four Main-affinity tools with closed schem
     nlohmann::json postProcess = schema["properties"]["postProcess"];
     CHECK(schemaValue(postProcess, "additionalProperties") == false);
     for (const char* key : {"enabled", "toneMapping", "autoExposure", "bloom", "colorGrading", "ssao", "vignette",
-                            "chromaticAberration", "filmGrain", "depthOfField", "edgeDetection", "fxaa", "upscale"})
+                            "chromaticAberration", "filmGrain", "depthOfField", "edgeDetection", "fxaa", "upscale",
+                            "frameGen", "reflex"})
     {
         CAPTURE(key);
         CHECK(postProcess["properties"].contains(key));
     }
-    for (const char* key : {"volumetricFog", "underwater", "rainDroplets", "ssr", "frameGen", "reflex"})
+    for (const char* key : {"volumetricFog", "underwater", "rainDroplets", "ssr"})
     {
         CAPTURE(key);
         CHECK_FALSE(postProcess["properties"].contains(key));
@@ -391,6 +406,13 @@ TEST_CASE("mcp render settings tools: four Main-affinity tools with closed schem
           nlohmann::json::array({"Native", "Quality", "Balanced", "Performance", "UltraPerformance"}));
     CHECK(postProcess["properties"]["fxaa"]["properties"]["quality"]["enum"] ==
           nlohmann::json::array({"Low", "Medium", "High", "Ultra"}));
+    CHECK(schemaValue(postProcess["properties"]["frameGen"], "additionalProperties") == false);
+    CHECK(postProcess["properties"]["frameGen"]["properties"]["numFramesToGenerate"]["type"] == "integer");
+    CHECK(postProcess["properties"]["frameGen"]["properties"]["numFramesToGenerate"]["minimum"] == 1);
+    CHECK(postProcess["properties"]["frameGen"]["properties"]["numFramesToGenerate"]["maximum"] == 3);
+    CHECK(schemaValue(postProcess["properties"]["reflex"], "additionalProperties") == false);
+    CHECK(postProcess["properties"]["reflex"]["properties"]["mode"]["enum"] ==
+          nlohmann::json::array({"Off", "On", "OnBoost"}));
     CHECK(schema["properties"]["shadows"]["properties"]["quality"]["enum"] ==
           nlohmann::json::array({"Off", "Low", "Medium", "High", "Ultra"}));
     CHECK(schema["properties"]["display"]["properties"]["msaa"]["enum"] == nlohmann::json::array({"Off", "X2", "X4", "X8"}));
@@ -421,7 +443,8 @@ TEST_CASE("mcp render settings tools: invalid arguments fail the whole call and 
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", 5}}), "'postProcess' must be an object (got 5)"));
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"glow", true}}}}),
                    "unknown postProcess key 'glow'; valid keys: enabled, toneMapping, autoExposure, bloom, colorGrading, "
-                   "ssao, vignette, chromaticAberration, filmGrain, depthOfField, edgeDetection, fxaa, upscale"));
+                   "ssao, vignette, chromaticAberration, filmGrain, depthOfField, edgeDetection, fxaa, upscale, "
+                   "frameGen, reflex"));
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"bloom", {{"glow", 1}}}}}}),
                    "unknown postProcess.bloom key 'glow'; valid keys: enabled, threshold, intensity, radius, passes"));
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"volumetricFog", {{"enabled", true}}}}}}),
@@ -441,6 +464,13 @@ TEST_CASE("mcp render settings tools: invalid arguments fail the whole call and 
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"fxaa", {{"edgeThreshold", 0.5}}}}}}),
                    "'postProcess.fxaa.edgeThreshold' must be between 0.063 and 0.333 (got 0.5)"));
 
+    CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"frameGen", {{"numFramesToGenerate", 0}}}}}}),
+                   "'postProcess.frameGen.numFramesToGenerate' must be between 1 and 3 (got 0)"));
+    CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"frameGen", {{"numFramesToGenerate", 4}}}}}}),
+                   "'postProcess.frameGen.numFramesToGenerate' must be between 1 and 3 (got 4)"));
+    CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"frameGen", {{"multiplier", 2}}}}}}),
+                   "unknown postProcess.frameGen key 'multiplier'; valid keys: enabled, numFramesToGenerate"));
+
     // Types and enum names.
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"enabled", "yes"}}}}),
                    "'postProcess.enabled' must be a boolean (got \"yes\")"));
@@ -451,6 +481,8 @@ TEST_CASE("mcp render settings tools: invalid arguments fail the whole call and 
                    "'shadows.quality' must be one of Off, Low, Medium, High, Ultra (got \"Epic\")"));
     CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"fxaa", {{"quality", "Extreme"}}}}}}),
                    "'postProcess.fxaa.quality' must be one of Low, Medium, High, Ultra (got \"Extreme\")"));
+    CHECK(contains(fixture.argError("render_settings_set", {{"postProcess", {{"reflex", {{"mode", "Boost"}}}}}}),
+                   "'postProcess.reflex.mode' must be one of Off, On, OnBoost (got \"Boost\")"));
     CHECK(contains(fixture.argError("render_settings_set", {{"display", {{"msaa", "X16"}}}}),
                    "'display.msaa' must be one of Off, X2, X4, X8 (got \"X16\")"));
     CHECK(contains(fixture.argError("render_settings_set", {{"display", {{"presentMode", 0}}}}),
@@ -585,6 +617,79 @@ TEST_CASE("mcp render settings tools: VK-1661 FXAA is written to both copies and
     engine.undoStack[0]->execute();
     CHECK(engine.scene.postProcess.fxaa.enabled);
     CHECK(engine.live.fxaa.quality == ::postprocess::FXAAQuality::Ultra);
+}
+
+TEST_CASE("mcp render settings tools: VK-1821 Frame Generation follows DLSS and forces Reflex")
+{
+    RenderSettingsToolFixture fixture;
+    FakeRenderEngine& engine = fixture.engine;
+
+    const nlohmann::json on = fixture.callOk("render_settings_set", {
+        {"postProcess", {{"upscale", {{"enabled", true}}}, {"frameGen", {{"enabled", true}, {"numFramesToGenerate", 2}}}}}});
+    checkLog(engine.log, {"SetRenderSettings", "ApplyPostProcessSettings", "RenderSettingsChanged:PostProcess", "PushUndo"});
+    CHECK(on["diff"]["postProcess"]["frameGen"] == nlohmann::json{{"enabled", true}, {"numFramesToGenerate", 2}});
+    CHECK(engine.scene.postProcess.frameGen.enabled);
+    CHECK(engine.live.frameGen.numFramesToGenerate == 2u);
+    const nlohmann::json running = on["effective"]["upscaler"];
+    CHECK(running["active"] == true);
+    CHECK(running["frameGen"]["active"] == true);
+    CHECK(running["frameGen"]["numFramesToGenerate"] == 2);
+    CHECK(running["reflex"]["requestedMode"] == "Off");
+    CHECK(running["reflex"]["mode"] == "On");
+    CHECK(running["reflex"]["forcedByFrameGen"] == true);
+    CHECK(anyContains(on["warnings"], "Reflex runs although postProcess.reflex.enabled is false"));
+    REQUIRE(engine.undoStack.size() == 1);
+    CHECK(batchSize(engine.undoStack[0]) == 1);
+
+    // DLSS off: Frame Generation stops, but stays requested.
+    const nlohmann::json off = fixture.callOk("render_settings_set", {{"postProcess", {{"upscale", {{"enabled", false}}}}}});
+    CHECK(off["effective"]["upscaler"]["frameGen"]["requested"] == true);
+    CHECK(off["effective"]["upscaler"]["frameGen"]["active"] == false);
+    CHECK(off["effective"]["upscaler"]["reflex"]["mode"] == "Off");
+    CHECK(off["effective"]["upscaler"]["reflex"]["forcedByFrameGen"] == false);
+    CHECK(anyContains(off["warnings"], "postProcess.frameGen is on but stays off until DLSS runs"));
+    CHECK(engine.scene.postProcess.frameGen.enabled);
+
+    REQUIRE(engine.undoStack.size() == 2);
+    engine.undoStack[1]->undo();
+    const nlohmann::json back = fixture.callOk("render_settings_get", {{"includeRanges", false}});
+    CHECK(back["effective"]["upscaler"]["frameGen"]["active"] == true);
+
+    engine.undoStack[0]->undo();
+    CHECK_FALSE(engine.scene.postProcess.frameGen.enabled);
+    CHECK_FALSE(engine.live.frameGen.enabled);
+    CHECK(engine.live.frameGen.numFramesToGenerate == 1u);
+}
+
+TEST_CASE("mcp render settings tools: VK-1821 Reflex is set on its own and an echoed {enabled, Off} changes nothing")
+{
+    RenderSettingsToolFixture fixture;
+    FakeRenderEngine& engine = fixture.engine;
+
+    const nlohmann::json boost = fixture.callOk("render_settings_set", {
+        {"postProcess", {{"reflex", {{"enabled", true}, {"mode", "onboost"}}}}}});
+    CHECK(boost["diff"]["postProcess"]["reflex"] == nlohmann::json{{"enabled", true}, {"mode", "OnBoost"}});
+    CHECK(boost["effective"]["upscaler"]["reflex"]["mode"] == "OnBoost");
+    CHECK(boost["effective"]["upscaler"]["reflex"]["forcedByFrameGen"] == false);
+    // Reflex runs with the master switch off, so nothing is said about it.
+    CHECK(boost["warnings"].empty());
+
+    // A scene file can hold it; it runs as On.
+    engine.scene.postProcess.reflex.mode = ::postprocess::ReflexMode::Off;
+    engine.live.reflex.mode = ::postprocess::ReflexMode::Off;
+    engine.log.clear();
+    const nlohmann::json got = fixture.callOk("render_settings_get", {{"includeRanges", false}});
+    CHECK(got["postProcess"]["reflex"] == nlohmann::json{{"enabled", true}, {"mode", "Off"}});
+    CHECK(got["effective"]["upscaler"]["reflex"]["requestedMode"] == "On");
+    CHECK(got["effective"]["upscaler"]["reflex"]["mode"] == "On");
+    CHECK(anyContains(got["warnings"], "Reflex runs as On"));
+    const nlohmann::json echoed = fixture.callOk("render_settings_set", {{"postProcess", got["postProcess"]}});
+    CHECK(echoed["changed"] == false);
+    CHECK(engine.log.empty());
+
+    fixture.callOk("render_settings_set", {{"postProcess", {{"reflex", {{"enabled", false}}}}}});
+    const nlohmann::json unused = fixture.callOk("render_settings_set", {{"postProcess", {{"reflex", {{"mode", "On"}}}}}});
+    CHECK(anyContains(unused["warnings"], "The Reflex mode is saved but not used"));
 }
 
 TEST_CASE("mcp render settings tools: undo and redo of a call that changed several sections")
@@ -756,6 +861,16 @@ TEST_CASE("mcp render settings tools: warnings explain why a change does not sho
         const nlohmann::json set = fixture.callOk("render_settings_set", {{"postProcess", {{"bloom", {{"enabled", true}}}}}});
         CHECK(anyContains(set["warnings"], "postProcess.enabled is false"));
         CHECK(set["effective"]["rendered"]["bloom"] == false);
+
+        // VK-1821: the upscaler, Frame Generation and Reflex are no effects and run without the master switch.
+        for (const char* key : {"upscale", "frameGen", "reflex"})
+        {
+            CAPTURE(key);
+            CHECK_FALSE(set["effective"]["rendered"].contains(key));
+            const nlohmann::json edit = fixture.callOk("render_settings_set", {{"postProcess", {{key, {{"enabled", true}}}}}});
+            CHECK(edit["changed"] == true);
+            CHECK_FALSE(anyContains(edit["warnings"], "postProcess.enabled is false"));
+        }
     }
 
     SUBCASE("exposure with tone mapping off, and with auto exposure on")
@@ -786,6 +901,29 @@ TEST_CASE("mcp render settings tools: warnings explain why a change does not sho
 
         const nlohmann::json dlaa = fixture.callOk("render_settings_set", {{"postProcess", {{"upscale", {{"quality", "Native"}}}}}});
         CHECK(dlaa["effective"]["antiAliasing"] == "DLAA");
+        CHECK(anyContains(dlaa["warnings"], "display.msaa is saved but ignored")); // VK-1821: also for an upscale change
+    }
+
+    SUBCASE("VK-1821: the support query names the cause, and an unrelated change does not repeat it")
+    {
+        engine.frameGenSupported = false;
+        events::EventDispatcher::instance().registerQueryHandler<events::postprocess::GetUpscaleSupportQuery>(
+            [](const events::postprocess::GetUpscaleSupportQuery&)
+            {
+                ::postprocess::UpscaleSupport support;
+                support.frameGeneration = {::postprocess::UpscaleUnsupportedReason::HardwareSchedulingOff,
+                                           "ErrorOSDisabledHWS"};
+                return support;
+            });
+        const nlohmann::json set = fixture.callOk("render_settings_set", {{"postProcess", {{"frameGen", {{"enabled", true}}}}}});
+        CHECK(anyContains(set["warnings"], "hardware-accelerated GPU scheduling is off"));
+        CHECK(set["effective"]["upscaler"]["frameGen"]["supported"] == false);
+        CHECK(contains(set["effective"]["upscaler"]["frameGen"]["unsupportedReason"].get<std::string>(), "ErrorOSDisabledHWS"));
+
+        const nlohmann::json vignette = fixture.callOk("render_settings_set", {{"postProcess", {{"vignette", {{"enabled", true}}}}}});
+        CHECK_FALSE(anyContains(vignette["warnings"], "Frame Generation"));
+        const nlohmann::json got = fixture.callOk("render_settings_get", nlohmann::json::object());
+        CHECK(anyContains(got["warnings"], "Frame Generation is not available"));
     }
 
     SUBCASE("VK-1661: FXAA alone, with MSAA and after the upscaler")

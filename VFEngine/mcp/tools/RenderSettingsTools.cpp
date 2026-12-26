@@ -2,6 +2,7 @@
 #include "RenderSettingsToolSupport.hpp"
 #include "TerrainToolSupport.hpp"
 #include "ToolHelpers.hpp"
+#include "UpscalerReport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/EnvironmentUndo.hpp"
 #include "../undo/McpUndo.hpp"
@@ -12,7 +13,6 @@
 #include "events/scene/ComponentPhysicsLightEvents.hpp"
 #include "types/ShadowPolicy.hpp"
 
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -58,19 +58,6 @@ namespace mcp::tools
             return events::EventDispatcher::instance().query(events::postprocess::GetPostProcessSettingsQuery{});
         }
 
-        // nullopt when no upscale-status handler is registered.
-        std::optional<services::UpscaleStatus> upscaleStatus()
-        {
-            try
-            {
-                return events::EventDispatcher::instance().query(events::postprocess::GetUpscaleStatusQuery{});
-            }
-            catch (const std::runtime_error&)
-            {
-                return std::nullopt;
-            }
-        }
-
         env::PostProcessMasterSettings masterOf(const env::PostProcessSettings& postProcess)
         {
             return env::PostProcessMasterSettings{postProcess.enabled};
@@ -79,13 +66,6 @@ namespace mcp::tools
         env::DisplayAntiAliasingSettings displayOf(const types::RenderSettings& settings)
         {
             return env::DisplayAntiAliasingSettings{settings.display.msaa};
-        }
-
-        template <typename E, std::size_t N>
-        std::string enumText(const std::array<std::string_view, N>& names, E value)
-        {
-            const auto index = static_cast<std::size_t>(value);
-            return index < N ? std::string(names[index]) : std::to_string(index);
         }
 
         // ------------------------------------------------------------------
@@ -161,48 +141,17 @@ namespace mcp::tools
         // What renders
         // ------------------------------------------------------------------
 
-        bool upscalerActive(const env::PostProcessSettings& live, const std::optional<services::UpscaleStatus>& status)
-        {
-            if (status.has_value())
-            {
-                return status->activeMode != ::postprocess::UpscaleMode::Off;
-            }
-            return live.upscale.enabled && live.upscale.mode != ::postprocess::UpscaleMode::Off;
-        }
-
-        nlohmann::json upscalerJson(const env::PostProcessSettings& live, const std::optional<services::UpscaleStatus>& status)
-        {
-            nlohmann::json out{
-                {"requested", live.upscale.enabled && live.upscale.mode != ::postprocess::UpscaleMode::Off},
-                {"quality", enumText(env::upscaleQualityNames, live.upscale.quality)}
-            };
-            if (!status.has_value())
-            {
-                out["status"] = nullptr; // no upscale-status handler
-                return out;
-            }
-            out["active"] = status->activeMode != ::postprocess::UpscaleMode::Off;
-            out["dlssSupported"] = status->dlssSupported;
-            out["rayReconstructionActive"] = status->dlssRRActive;
-            if (status->renderWidth > 0 && status->displayWidth > 0)
-            {
-                out["renderResolution"] = {status->renderWidth, status->renderHeight};
-                out["displayResolution"] = {status->displayWidth, status->displayHeight};
-            }
-            return out;
-        }
-
         std::string antiAliasingText(const types::RenderSettings& settings, const env::PostProcessSettings& live,
-                                     const std::optional<services::UpscaleStatus>& status)
+                                     const env::UpscalerState& upscaler)
         {
             std::string text;
-            if (upscalerActive(live, status))
+            if (env::upscalerActive(live, upscaler))
             {
                 text = live.upscale.quality == ::postprocess::UpscaleQuality::Native ? "DLAA" : "DLSS";
             }
             else if (settings.display.msaa != types::MsaaSamples::Off)
             {
-                text = "MSAA " + enumText(env::msaaNames, settings.display.msaa);
+                text = "MSAA " + env::enumText(settings.display.msaa);
             }
             // FXAA is a built-in effect (it needs the master switch) and still runs after the upscaler.
             if (live.enabled && live.fxaa.enabled)
@@ -226,12 +175,12 @@ namespace mcp::tools
         }
 
         nlohmann::json effectiveJson(const types::RenderSettings& settings, const env::PostProcessSettings& live,
-                                     const std::optional<services::UpscaleStatus>& status)
+                                     const env::UpscalerState& upscaler)
         {
             nlohmann::json rendered = nlohmann::json::object();
             env::forEachPostProcessSection([&](std::string_view key, const auto&, auto member)
             {
-                if (key != "upscale") // the upscaler is not an effect: it runs even with the master switch off
+                if (env::isEffectSection(key))
                 {
                     rendered[std::string(key)] = live.enabled && (live.*member).enabled;
                 }
@@ -240,8 +189,8 @@ namespace mcp::tools
                 {"postProcessEnabled", live.enabled},
                 {"rendered", std::move(rendered)},
                 {"exposure", exposureJson(live)},
-                {"upscaler", upscalerJson(live, status)},
-                {"antiAliasing", antiAliasingText(settings, live, status)},
+                {"upscaler", env::upscalerJson(live, upscaler)},
+                {"antiAliasing", antiAliasingText(settings, live, upscaler)},
                 {"shadowsRendered", types::shadowsRendered(settings.shadows)}
             };
         }
@@ -258,6 +207,9 @@ namespace mcp::tools
                 "any GPU, can be combined with MSAA) or the upscaler (postProcess.upscale; quality Native = DLAA, "
                 "full resolution). MSAA is ignored while the upscaler is active; FXAA still runs after it and only "
                 "softens the image further.",
+                "The upscaler, Frame Generation (postProcess.frameGen) and Reflex (postProcess.reflex) run even while "
+                "postProcess.enabled is false. Frame Generation needs DLSS running and switches Reflex on; "
+                "effective.upscaler says what runs, viewport_screenshot never shows a generated frame.",
                 "Everything here is saved with the scene (scene_save). In an exported game a player's graphics "
                 "preset (Graphics.applyPreset / setMsaa) overrides the shadows and MSAA after each load.",
                 "The volumetric fog is part of the post-process settings but belongs to fog_get / fog_set. Plugin "
@@ -283,8 +235,7 @@ namespace mcp::tools
 
         // Every condition worth knowing about in the current state (render_settings_get).
         std::vector<std::string> stateWarnings(const types::RenderSettings& settings, const env::PostProcessSettings& live,
-                                               const std::optional<services::UpscaleStatus>& status,
-                                               const nlohmann::json& liveDiff)
+                                               const env::UpscalerState& upscaler, const nlohmann::json& liveDiff)
         {
             std::vector<std::string> warnings;
             if (!live.enabled)
@@ -296,17 +247,16 @@ namespace mcp::tools
                 warnings.emplace_back("toneMapping.enabled is false: the HDR scene is shown without tone mapping and "
                                       "exposure, contrast and gamma have no effect");
             }
-            if (status.has_value() && live.upscale.enabled && live.upscale.mode != ::postprocess::UpscaleMode::Off &&
-                !status->dlssSupported)
+            for (std::string& warning : env::upscalerWarnings(live, upscaler))
             {
-                warnings.emplace_back("The upscaler is enabled but DLSS is not supported on this GPU, so it stays off");
+                warnings.push_back(std::move(warning));
             }
-            if (settings.display.msaa != types::MsaaSamples::Off && upscalerActive(live, status))
+            if (settings.display.msaa != types::MsaaSamples::Off && env::upscalerActive(live, upscaler))
             {
                 warnings.emplace_back("display.msaa is ignored while the upscaler is active (DLSS / DLAA anti-alias "
                                       "the image themselves)");
             }
-            if (live.enabled && live.fxaa.enabled && upscalerActive(live, status))
+            if (live.enabled && live.fxaa.enabled && env::upscalerActive(live, upscaler))
             {
                 warnings.emplace_back(fxaaUnderUpscalerWarning);
             }
@@ -333,15 +283,24 @@ namespace mcp::tools
 
         // Warnings about what a render_settings_set changed (`diff` = its nested diff).
         std::vector<std::string> editWarnings(const nlohmann::json& diff, const types::RenderSettings& settings,
-                                              const env::PostProcessSettings& live,
-                                              const std::optional<services::UpscaleStatus>& status)
+                                              const env::PostProcessSettings& live, const env::UpscalerState& upscaler)
         {
             std::vector<std::string> warnings;
             const auto postProcessDiff = diff.find("postProcess");
             const bool postProcessChanged = postProcessDiff != diff.end();
+            const bool upscaleChanged = postProcessChanged && diffHas(*postProcessDiff, "upscale", "");
             if (postProcessChanged && !live.enabled)
             {
-                warnings.emplace_back(masterOffWarning);
+                // The upscaler, Frame Generation and Reflex run whatever the master switch says.
+                bool effectChanged = postProcessDiff->contains("enabled");
+                for (auto it = postProcessDiff->begin(); it != postProcessDiff->end(); ++it)
+                {
+                    effectChanged = effectChanged || env::isEffectSection(it.key());
+                }
+                if (effectChanged)
+                {
+                    warnings.emplace_back(masterOffWarning);
+                }
             }
             else if (postProcessChanged)
             {
@@ -357,20 +316,26 @@ namespace mcp::tools
                 }
                 // This call put FXAA on top of the upscaler when it changed FXAA, the upscaler or the master switch
                 // (a bool, so diffHas - which wants a section object - cannot see it).
-                if ((postProcessDiff->contains("enabled") || diffHas(*postProcessDiff, "fxaa", "") ||
-                     diffHas(*postProcessDiff, "upscale", "")) &&
-                    live.fxaa.enabled && upscalerActive(live, status))
+                if ((postProcessDiff->contains("enabled") || diffHas(*postProcessDiff, "fxaa", "") || upscaleChanged) &&
+                    live.fxaa.enabled && env::upscalerActive(live, upscaler))
                 {
                     warnings.emplace_back(fxaaUnderUpscalerWarning);
                 }
             }
-            if (postProcessChanged && diffHas(*postProcessDiff, "upscale", "") && status.has_value() &&
-                live.upscale.enabled && live.upscale.mode != ::postprocess::UpscaleMode::Off && !status->dlssSupported)
+            if (upscaleChanged || (postProcessChanged && (diffHas(*postProcessDiff, "frameGen", "") ||
+                                                          diffHas(*postProcessDiff, "reflex", ""))))
             {
-                warnings.emplace_back("DLSS is not supported on this GPU: the upscaler stays off");
+                for (std::string& warning : env::upscalerWarnings(live, upscaler))
+                {
+                    warnings.push_back(std::move(warning));
+                }
             }
-            if (diffHas(diff, "display", "msaa") && settings.display.msaa != types::MsaaSamples::Off &&
-                upscalerActive(live, status))
+            if (postProcessChanged && diffHas(*postProcessDiff, "reflex", "mode") && !live.reflex.enabled)
+            {
+                warnings.emplace_back("The Reflex mode is saved but not used while postProcess.reflex.enabled is false");
+            }
+            if ((upscaleChanged || diffHas(diff, "display", "msaa")) &&
+                settings.display.msaa != types::MsaaSamples::Off && env::upscalerActive(live, upscaler))
             {
                 warnings.emplace_back("display.msaa is saved but ignored while the upscaler is active (DLSS / DLAA "
                                       "anti-alias the image themselves); turn postProcess.upscale off to use MSAA");
@@ -528,13 +493,13 @@ namespace mcp::tools
         }
 
         std::string lookSummary(const types::RenderSettings& settings, const env::PostProcessSettings& live,
-                                const std::optional<services::UpscaleStatus>& status)
+                                const env::UpscalerState& upscaler)
         {
             int on = 0;
             int total = 0;
             env::forEachPostProcessSection([&](std::string_view key, const auto&, auto member)
             {
-                if (key != "upscale")
+                if (env::isEffectSection(key))
                 {
                     ++total;
                     on += (live.*member).enabled ? 1 : 0;
@@ -542,11 +507,10 @@ namespace mcp::tools
             });
             std::string summary = live.enabled
                 ? std::format("Post-processing on ({} of {} effects enabled), tone mapping {}", on, total,
-                              live.toneMapping.enabled ? enumText(env::toneMappingModeNames, live.toneMapping.mode)
-                                                       : std::string("off"))
+                              live.toneMapping.enabled ? env::enumText(live.toneMapping.mode) : std::string("off"))
                 : std::string("Post-processing off");
-            summary += ", anti-aliasing " + antiAliasingText(settings, live, status) + ", shadows " +
-                       (types::shadowsRendered(settings.shadows) ? enumText(env::shadowQualityNames, settings.shadows.quality)
+            summary += ", anti-aliasing " + antiAliasingText(settings, live, upscaler) + ", shadows " +
+                       (types::shadowsRendered(settings.shadows) ? env::enumText(settings.shadows.quality)
                                                                  : std::string("off")) + ".";
             return summary;
         }
@@ -563,10 +527,12 @@ namespace mcp::tools
             tool.description =
                 "Read the scene's look: postProcess {enabled (master switch), toneMapping, autoExposure, bloom, "
                 "colorGrading, ssao, vignette, chromaticAberration, filmGrain, depthOfField, edgeDetection, fxaa, "
-                "upscale (DLSS / DLAA)}, shadows (quality and filtering) and display {msaa}, as saved with the scene - "
-                "the same shape render_settings_set takes, so any part can be passed back. Also: live (post-process "
-                "keys whose live value differs from the saved one), effective (what renders now: each effect, the "
-                "exposure source, the active anti-aliasing, the upscaler status), warnings, notes (effect order, "
+                "upscale (DLSS / DLAA), frameGen (DLSS Frame Generation), reflex (NVIDIA Reflex)}, shadows (quality and "
+                "filtering) and display {msaa}, as saved with the scene - the same shape render_settings_set takes, so "
+                "any part can be passed back. Also: live (post-process keys whose live value differs from the saved "
+                "one), effective (what renders now: each effect, the exposure source, the active anti-aliasing and "
+                "effective.upscaler = DLSS, Frame Generation and Reflex: requested, active = accepted by NVIDIA "
+                "Streamline, why one is unsupported, and the last measured latency), warnings, notes (effect order, "
                 "anti-aliasing options) and ranges = every key with its type and range (includeRanges:false omits "
                 "them). Volumetric fog: fog_get. Plugin effects: postprocess_effect_list.";
             tool.inputSchema = closedObject({
@@ -581,20 +547,20 @@ namespace mcp::tools
 
                 const types::RenderSettings settings = authoredSettings();
                 const env::PostProcessSettings live = livePostProcess();
-                const std::optional<services::UpscaleStatus> status = upscaleStatus();
+                const env::UpscalerState upscaler = env::queryUpscalerState();
                 const std::optional<fs::path> root = tryTerrainProjectRoot();
 
                 nlohmann::json out = settingsJson(settings, root);
                 const nlohmann::json liveDiff = liveDiffJson(settings.postProcess, live, root);
                 out["live"] = liveDiff;
-                out["effective"] = effectiveJson(settings, live, status);
-                out["warnings"] = stateWarnings(settings, live, status, liveDiff);
+                out["effective"] = effectiveJson(settings, live, upscaler);
+                out["warnings"] = stateWarnings(settings, live, upscaler, liveDiff);
                 out["notes"] = notesJson();
                 if (includeRanges)
                 {
                     out["ranges"] = rangesJson();
                 }
-                std::string summary = lookSummary(settings, live, status);
+                std::string summary = lookSummary(settings, live, upscaler);
                 if (!out["warnings"].empty())
                 {
                     summary += " " + std::to_string(out["warnings"].size()) + " warning(s).";
@@ -614,7 +580,7 @@ namespace mcp::tools
             });
             nlohmann::json postProcessSchema = closedObject(std::move(postProcess));
             postProcessSchema["description"] =
-                "Post-process settings to change: enabled (the master switch) and/or effect objects (partial).";
+                "Post-process settings to change: enabled (the master switch) and/or section objects (partial).";
             return closedObject({
                 {"postProcess", std::move(postProcessSchema)},
                 {"shadows", env::schemaJson(env::shadowTable(), "Shadow settings to change (partial).")},
@@ -635,7 +601,13 @@ namespace mcp::tools
                 "autoExposure.enabled, change autoExposure.exposureCompensation rather than toneMapping.exposure. "
                 "Anti-aliasing: display.msaa, postProcess.fxaa {enabled:true} (any GPU), or postProcess.upscale "
                 "{enabled:true, quality:\"Native\"} for DLAA (DLSS needs an RTX GPU; MSAA is ignored while it runs, "
-                "FXAA still runs after it). colorGrading LUT paths are .cube files relative to the project (\"\" "
+                "FXAA still runs after it). postProcess.frameGen {enabled, numFramesToGenerate} is DLSS Frame "
+                "Generation: it runs only while DLSS (postProcess.upscale) is active, and it switches Reflex on. "
+                "postProcess.reflex {enabled, mode} is NVIDIA Reflex. The upscaler, Frame Generation and Reflex run even "
+                "while postProcess.enabled is false. effective.upscaler says what Streamline accepted; it takes effect "
+                "from the next rendered frame, and generated frames never appear in viewport_screenshot. A postProcess "
+                "change re-applies the upscaler, Frame Generation and Reflex too, so call this once per change, never "
+                "every frame. colorGrading LUT paths are .cube files relative to the project (\"\" "
                 "clears). A shadows change re-applies the scene's culling and terrain settings too, like the Render "
                 "window's Apply. Saved with the scene on scene_save; one undo step; refused in Play mode. Returns "
                 "{changed, diff, effective, warnings}. Volumetric fog: fog_set.";
@@ -668,16 +640,16 @@ namespace mcp::tools
 
                 const types::RenderSettings settings = authoredSettings();
                 const env::PostProcessSettings live = livePostProcess();
-                const std::optional<services::UpscaleStatus> status = upscaleStatus();
+                const env::UpscalerState upscaler = env::queryUpscalerState();
                 nlohmann::json out{
                     {"changed", !edit.after.empty()},
                     {"diff", edit.diff},
-                    {"effective", effectiveJson(settings, live, status)},
-                    {"warnings", editWarnings(edit.diff, settings, live, status)}
+                    {"effective", effectiveJson(settings, live, upscaler)},
+                    {"warnings", editWarnings(edit.diff, settings, live, upscaler)}
                 };
                 std::string summary = edit.after.empty()
                     ? std::string("Nothing changed.")
-                    : "Changed " + std::to_string(edit.after.size()) + " section(s). " + lookSummary(settings, live, status);
+                    : "Changed " + std::to_string(edit.after.size()) + " section(s). " + lookSummary(settings, live, upscaler);
                 if (!out["warnings"].empty())
                 {
                     summary += " " + std::to_string(out["warnings"].size()) + " warning(s).";

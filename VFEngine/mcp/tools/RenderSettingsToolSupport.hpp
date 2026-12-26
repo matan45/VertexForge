@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -34,6 +35,7 @@ namespace mcp::tools::env
     inline constexpr std::array<std::string_view, 3> upscaleModeNames{"Off", "DLSS", "Auto"};
     inline constexpr std::array<std::string_view, 5> upscaleQualityNames{
         "Native", "Quality", "Balanced", "Performance", "UltraPerformance"};
+    inline constexpr std::array<std::string_view, 3> reflexModeNames{"Off", "On", "OnBoost"};
     inline constexpr std::array<std::string_view, 5> shadowQualityNames{"Off", "Low", "Medium", "High", "Ultra"};
     inline constexpr std::array<std::string_view, 4> msaaNames{"Off", "X2", "X4", "X8"};
 
@@ -74,6 +76,12 @@ namespace mcp::tools::env
     };
 
     template <>
+    struct EnumNames<::postprocess::ReflexMode>
+    {
+        static constexpr std::span<const std::string_view> names{reflexModeNames};
+    };
+
+    template <>
     struct EnumNames<types::ShadowQuality>
     {
         static constexpr std::span<const std::string_view> names{shadowQualityNames};
@@ -84,6 +92,15 @@ namespace mcp::tools::env
     {
         static constexpr std::span<const std::string_view> names{msaaNames};
     };
+
+    // The canonical name of `value` (its number when it is no enumerator). Any thread.
+    template <typename E>
+    std::string enumText(E value)
+    {
+        const std::span<const std::string_view> names = EnumNames<E>::names;
+        const auto index = static_cast<std::size_t>(value);
+        return index < names.size() ? std::string(names[index]) : std::to_string(index);
+    }
 
     // ------------------------------------------------------------------
     // Tables (any thread; function-local statics)
@@ -102,11 +119,14 @@ namespace mcp::tools::env
     const SectionTable<EdgeDetectionSettings>& edgeDetectionTable();
     const SectionTable<FXAASettings>& fxaaTable();
     const SectionTable<UpscaleSettings>& upscaleTable();
+    const SectionTable<FrameGenSettings>& frameGenTable();
+    const SectionTable<ReflexSettings>& reflexTable();
     const SectionTable<ShadowQualitySettings>& shadowTable();
     const SectionTable<DisplayAntiAliasingSettings>& displayTable();
 
-    // The 12 effect sections inside RenderSettings::postProcess, in the order the tools report them:
-    // f(key, table, member) once per section; key = the scene serializer's JSON key. Any thread.
+    // The 14 sections inside RenderSettings::postProcess (11 effects, the upscaler, Frame Generation and Reflex), in
+    // the order the tools report them: f(key, table, member) once per section; key = the scene serializer's JSON
+    // key. Any thread.
     template <typename F>
     void forEachPostProcessSection(F&& f)
     {
@@ -122,6 +142,15 @@ namespace mcp::tools::env
         f(std::string_view("edgeDetection"), edgeDetectionTable(), &PostProcessSettings::edgeDetection);
         f(std::string_view("fxaa"), fxaaTable(), &PostProcessSettings::fxaa);
         f(std::string_view("upscale"), upscaleTable(), &PostProcessSettings::upscale);
+        f(std::string_view("frameGen"), frameGenTable(), &PostProcessSettings::frameGen);
+        f(std::string_view("reflex"), reflexTable(), &PostProcessSettings::reflex);
+    }
+
+    // Whether a forEachPostProcessSection key is an effect, which renders only while postProcess.enabled is true.
+    // The upscaler, Frame Generation and Reflex run whatever the master switch says. Any thread.
+    constexpr bool isEffectSection(std::string_view key)
+    {
+        return key != "upscale" && key != "frameGen" && key != "reflex";
     }
 
     // The RenderSettings::postProcess keys render_settings_set refuses, with why and what to use instead

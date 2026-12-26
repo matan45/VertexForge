@@ -475,17 +475,20 @@ namespace render
             }
         }
 
-        // Re-apply render extent override for upscaling (display size may have changed on resize).
-        // VK-1531: also when dynamic resolution is enabled with the upscaler OFF, so a resize
-        // re-derives the sub-native render extent from the ResolutionManager (which holds the
-        // current dynamicScale) instead of leaving a stale override for the old display size.
+        // The display size may have changed (window resize), so the ResolutionManager always gets the new one and
+        // the render extent is derived from it again.
+        // VK-1531: the upscaler and dynamic resolution (also with the upscaler OFF) render below the display size,
+        // at the size the ResolutionManager derives from the quality and the current dynamicScale.
+        // VK-1821: with neither, the override is cleared. An override that dynamic resolution left behind kept the
+        // scene at the size of the old window after every later resize.
         auto* upscaleManager = device.getUpscaleManager();
-        if (upscaleManager && (upscaleManager->isActive() || drEnabled))
+        if (upscaleManager)
         {
             auto& resMgr = upscaleManager->getResolutionManager();
             auto displayExtent = swapChain.getDisplayExtent();
             resMgr.setDisplayResolution(displayExtent.width, displayExtent.height);
-            swapChain.setRenderExtentOverride(resMgr.getRenderResolution());
+            const bool splitsResolution = upscaleManager->isActive() || drEnabled;
+            swapChain.setRenderExtentOverride(splitsResolution ? resMgr.getRenderResolution() : vk::Extent2D{0, 0});
         }
 
         cleanupOffscreenResources();
@@ -597,8 +600,9 @@ namespace render
         if (after.width == before.width && after.height == before.height)
             return;
 
-        // Set the override explicitly (covers the upscaler-off restore case where recreate()'s
-        // re-apply block is skipped), then reallocate. recreate() waitIdle()s internally.
+        // recreate() derives the override again from the ResolutionManager (VK-1821: it clears it once dynamic
+        // resolution is off and no upscaler runs, which is the same native size), then reallocates. It
+        // waitIdle()s internally.
         swapChain.setRenderExtentOverride(after);
         recreate();
 
