@@ -12,6 +12,7 @@
 #include "../../adapters/render/MaterialPreviewAdapter.hpp"
 #include "../../adapters/render/MeshPreviewAdapter.hpp"
 #include "../../adapters/render/ThumbnailRenderAdapter.hpp"
+#include "../../adapters/render/ValidationDiagnosticsAdapter.hpp"
 #include "../../adapters/animation/AnimationAuthoringAdapter.hpp"
 #include "../../adapters/animation/AnimationPreviewAdapter.hpp"
 #include "../../adapters/render/PrefabRigPreviewAdapter.hpp"
@@ -80,6 +81,7 @@ namespace core
         animationPreviewAdapter.reset();
         thumbnailRenderAdapter.reset();
         animationAuthoringAdapter.reset(); // unregisters its handlers
+        validationDiagnosticsAdapter.reset(); // unregisters its handlers
         meshPreviewAdapter.reset();
         materialPreviewAdapter.reset();
         textureAdapter.reset();

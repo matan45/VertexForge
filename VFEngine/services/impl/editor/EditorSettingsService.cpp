@@ -1,29 +1,39 @@
 #include "EditorSettingsService.hpp"
 #include "../../events/editor/EditorSettingsEvents.hpp"
+#include "../../events/editor/LogLevelEvents.hpp"
 #include "../../events/audio/AudioBusEvents.hpp"
-#include "config/EditorPreferencesSerializer.hpp"
 #include "print/Log.hpp"
-#include <fstream>
-#include <filesystem>
 #include <cstdlib>
+#include <optional>
+#include <utility>
 
 namespace services
 {
-    using json = nlohmann::json;
-
     namespace
     {
-        void applyLogLevel(const std::string& level)
+        std::optional<util::LogLevel> parsePreferenceLevel(const std::string& level)
         {
-            if (level == "Trace") util::minLogLevel = util::LogLevel::Trace;
-            else if (level == "Debug") util::minLogLevel = util::LogLevel::Debug;
-            else if (level == "Info") util::minLogLevel = util::LogLevel::Info;
-            else if (level == "Warning") util::minLogLevel = util::LogLevel::Warning;
-            else if (level == "Error") util::minLogLevel = util::LogLevel::Error;
+            if (level == "Trace") return util::LogLevel::Trace;
+            if (level == "Debug") return util::LogLevel::Debug;
+            if (level == "Info") return util::LogLevel::Info;
+            if (level == "Warning") return util::LogLevel::Warning;
+            if (level == "Error") return util::LogLevel::Error;
+            return std::nullopt;
+        }
+
+        ::events::editor::LogLevelState logLevelState(const SessionLogLevel& logLevel)
+        {
+            ::events::editor::LogLevelState state;
+            state.effective = logLevel.effective();
+            state.preference = logLevel.preferenceLevel();
+            state.sessionOverride = logLevel.hasSessionLevel();
+            state.engineLogsEnabled = util::engineLogsEnabled;
+            return state;
         }
     }
 
     EditorSettingsService::EditorSettingsService()
+        : settingsFile(getSettingsPath())
     {
         currentSettings = config::EditorPreferences::createDefault();
     }
@@ -86,6 +96,8 @@ namespace services
                 std::lock_guard<std::mutex> lock(settingsMutex);
                 const bool wasMuted = currentSettings.audio.globalMuted;
                 currentSettings = config::EditorPreferences::createDefault();
+                // Also when the saved level already was the default: Reset means the default level.
+                logLevel.setSessionLevel(std::nullopt);
                 applyRuntimeSettings();
                 // Same rule as SetEditorSettingsCommand: resetting preferences is not a
                 // statement about a Master mute somebody else owns.
@@ -110,6 +122,25 @@ namespace services
                 return getSettingsPath();
             });
 
+        // VK-1819: neither saves nor notifies, a session level is not a setting.
+        dispatcher.registerCommandHandler<::events::editor::SetSessionLogLevelCommand>(
+            [this](const ::events::editor::SetSessionLogLevelCommand& cmd)
+            {
+                std::lock_guard<std::mutex> lock(settingsMutex);
+                ensureLoaded();
+                logLevel.setSessionLevel(cmd.level);
+                util::minLogLevel = logLevel.effective();
+                return logLevelState(logLevel);
+            });
+
+        dispatcher.registerQueryHandler<::events::editor::GetLogLevelStateQuery>(
+            [this](const ::events::editor::GetLogLevelStateQuery&)
+            {
+                std::lock_guard<std::mutex> lock(settingsMutex);
+                ensureLoaded();
+                return logLevelState(logLevel);
+            });
+
         // Audio handlers are registered before editor settings during bootstrap, so
         // applying persisted runtime preferences here is safe and does not depend on UI.
         std::lock_guard<std::mutex> lock(settingsMutex);
@@ -121,48 +152,43 @@ namespace services
         if (loaded) return;
         loaded = true;
 
-        // Startup is the one place the preference legitimately asserts onto the Master bus:
-        // nothing else has had a chance to speak for it yet, so there is nothing to clobber.
-        const std::string path = getSettingsPath();
-        if (path.empty())
-        {
-            applyRuntimeSettings();
-            applyGlobalMute();
-            return;
-        }
+        using Outcome = EditorSettingsLoad::Outcome;
+        EditorSettingsLoad result = settingsFile.load();
+        currentSettings = std::move(result.settings);
 
-        if (!std::filesystem::exists(path))
+        if (result.outcome == Outcome::Missing)
         {
             save();
-            applyRuntimeSettings();
-            applyGlobalMute();
-            return;
         }
-
-        try
+        else if (result.outcome == Outcome::Unreadable)
         {
-            std::ifstream file(path);
-            if (!file.is_open()) return;
-
-            json j = json::parse(file);
-            file.close();
-
-            if (!j.is_null())
-                currentSettings = j.get<config::EditorPreferences>();
+            vfLogWarning("[EditorSettingsService] {}", result.problem);
         }
-        catch (const std::exception& e)
+        else if (result.outcome == Outcome::Invalid)
         {
-            vfLogWarning("[EditorSettingsService] Failed to load settings: {}", e.what());
-            currentSettings = config::EditorPreferences::createDefault();
+            vfLogError("[EditorSettingsService] {}", result.problem);
         }
 
+        if (result.outcome != Outcome::Missing && settingsFile.savingBlocked())
+        {
+            vfLogError("[EditorSettingsService] Preferences are not saved in this session, so that '{}' stays as it is",
+                       settingsFile.path().string());
+        }
+
+        // Startup is the one place the preference legitimately asserts onto the Master bus:
+        // nothing else has had a chance to speak for it yet, so there is nothing to clobber.
         applyRuntimeSettings();
         applyGlobalMute();
     }
 
     void EditorSettingsService::applyRuntimeSettings()
     {
-        applyLogLevel(currentSettings.debug.logLevel);
+        // An unknown level in the file leaves the level as it is.
+        if (const std::optional<util::LogLevel> level = parsePreferenceLevel(currentSettings.debug.logLevel))
+        {
+            logLevel.setPreference(*level);
+        }
+        util::minLogLevel = logLevel.effective();
     }
 
     void EditorSettingsService::applyGlobalMute()
@@ -175,23 +201,9 @@ namespace services
 
     void EditorSettingsService::save()
     {
-        std::string path = getSettingsPath();
-        if (path.empty()) return;
-
-        try
+        if (const std::string problem = settingsFile.save(currentSettings); !problem.empty())
         {
-            auto parentDir = std::filesystem::path(path).parent_path();
-            if (!std::filesystem::exists(parentDir))
-                std::filesystem::create_directories(parentDir);
-
-            json j = currentSettings;
-            std::ofstream file(path);
-            file << j.dump(2);
-            file.close();
-        }
-        catch (const std::exception& e)
-        {
-            vfLogError("[EditorSettingsService] Failed to save settings: {}", e.what());
+            vfLogError("[EditorSettingsService] Failed to save settings: {}", problem);
         }
     }
 

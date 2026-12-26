@@ -73,6 +73,7 @@ namespace core
     class MeshPreviewAdapter;
     class ThumbnailRenderAdapter;
     class AnimationAuthoringAdapter;
+    class ValidationDiagnosticsAdapter;
     class AnimationPreviewAdapter;
     class PrefabRigPreviewAdapter;
     class UILayerPreviewAdapter;
@@ -124,6 +125,7 @@ namespace core
         std::unique_ptr<MeshPreviewAdapter> meshPreviewAdapter;
         std::unique_ptr<ThumbnailRenderAdapter> thumbnailRenderAdapter;
         std::unique_ptr<AnimationAuthoringAdapter> animationAuthoringAdapter;
+        std::unique_ptr<ValidationDiagnosticsAdapter> validationDiagnosticsAdapter;
         std::unique_ptr<AnimationPreviewAdapter> animationPreviewAdapter;
         std::unique_ptr<PrefabRigPreviewAdapter> prefabRigPreviewAdapter;
         std::unique_ptr<UILayerPreviewAdapter> uiLayerPreviewAdapter;

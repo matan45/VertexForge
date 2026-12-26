@@ -27,6 +27,7 @@ namespace launch
 
         bool seenMcp = false;
         bool seenConsole = false;
+        bool seenStreamlineLog = false;
         bool seenPort = false;
         bool seenToken = false;
         bool seenStatus = false;
@@ -110,6 +111,23 @@ namespace launch
                 isRepeat(seenConsole, arg);
                 args.console = true;
             }
+            else if (arg == "--streamline-log")
+            {
+                const bool repeat = isRepeat(seenStreamlineLog, arg);
+                if (auto value = takeValue(arg))
+                {
+                    const std::optional<StreamlineLogLevel> level = parseStreamlineLogLevel(*value);
+                    if (!level)
+                    {
+                        result.errors.push_back("--streamline-log " + std::string(*value) +
+                                                ": not one of off, default, verbose");
+                    }
+                    else if (!repeat)
+                    {
+                        args.streamlineLog = *level;
+                    }
+                }
+            }
             else if (arg.starts_with("-"))
             {
                 result.errors.push_back("unknown argument " + std::string(arg));
@@ -136,6 +154,7 @@ namespace launch
     std::string_view editorUsage() noexcept
     {
         return "usage: Editor.exe [project.vfproj] [--launch-status <file>] [--mcp] "
-               "[--mcp-port <1024-65535>] [--mcp-token <token>] [--console]";
+               "[--mcp-port <1024-65535>] [--mcp-token <token>] [--console] "
+               "[--streamline-log <off|default|verbose>]";
     }
 }

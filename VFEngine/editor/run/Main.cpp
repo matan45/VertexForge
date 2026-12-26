@@ -7,6 +7,7 @@
 #include "launch/LaunchStatusFile.hpp"
 #include "launch/ProcessCodePage.hpp"
 #include "launch/ProjectLock.hpp"
+#include "launch/StreamlineLog.hpp"
 #include "launch/UserStateLocation.hpp"
 #include "launch/Utf8Path.hpp"
 #include "print/Log.hpp"
@@ -23,6 +24,7 @@
 #include <vector>
 
 // Editor.exe [project.vfproj] [--launch-status <file>] [--mcp] [--mcp-port <n>] [--mcp-token <t>] [--console]
+//            [--streamline-log <off|default|verbose>]
 //
 // The first non-flag argument is the project path; flags may appear in any order. Without
 // arguments the editor starts with no project.
@@ -69,6 +71,13 @@
 // closed); Ctrl+C is ignored. When stdout already is a console the flag does nothing; when the
 // window cannot be opened or cannot show the output, the editor warns and runs on. See
 // launch/EditorConsole.hpp.
+//
+// --streamline-log <off|default|verbose> (VK-1819): how much NVIDIA Streamline (DLSS, Frame Generation,
+// Reflex) logs, off by default. Its lines go to the editor log, marked [streamline]; the level is fixed
+// for the run, because Streamline takes it only when it starts. A Release editor (an installed engine)
+// logs only errors, so only Streamline's errors show there; for the whole log, set Streamline's own
+// environment variables SL_LOG_LEVEL (0, 1 or 2; it also overrides this flag) and SL_LOG_PATH (the folder
+// for its log file). The launcher never passes this flag.
 //
 // Unicode (VK-1684): Editor.exe embeds the UTF-8 code page manifest (launch/Utf8CodePage.manifest), so
 // its arguments, like every narrow string in the process, are UTF-8 and a path may hold any character.
@@ -226,6 +235,9 @@ int main(int argc, char* argv[]) {
         status.write(LaunchState::Failed, launch::toInt(EditorExitCode::BadArguments), message);
         return launch::toInt(EditorExitCode::BadArguments);
     }
+
+    // VK-1819: before EditorHandler, whose constructor starts Streamline.
+    launch::setStreamlineLogLevel(args.streamlineLog);
 
     // Narrow, as the engine takes path strings in the process code page: UTF-8 under the VK-1684
     // manifest, the ANSI code page on Windows older than 10 1903. Messages are always UTF-8.

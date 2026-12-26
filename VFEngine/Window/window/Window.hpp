@@ -3,10 +3,23 @@
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
 #include "GLFW/glfw3.h"
+#include "WindowPlacement.hpp"
 #include <string_view>
 
 
 namespace window {
+	// VK-1819: the window as the window system reports it now. Sizes are the client area in framebuffer pixels.
+	struct WindowState
+	{
+		int width{ 0 }; // 0 while minimized
+		int height{ 0 };
+		float contentScale{ 1.0f };
+		bool maximized{ false };
+		bool minimized{ false };
+		bool focused{ false };
+		placement::SizeLimits limits; // what resizeContent accepts on the monitor the window is on
+	};
+
 	class Window
 	{
 	private:
@@ -23,6 +36,10 @@ namespace window {
 		static void framebufferResizeCallback(GLFWwindow* window, int width, int height);
 		static void windowIconifyCallback(GLFWwindow* window, int iconified);
 		static void windowFocusCallback(GLFWwindow* window, int focused);
+
+		placement::FrameInsets frameInsets() const;
+		// Of the monitor that shows most of the window.
+		placement::Rect currentWorkArea() const;
 
 	public:
 		explicit Window() = default;
@@ -54,6 +71,14 @@ namespace window {
 
 		// Refresh rate (Hz) of the monitor the window is on (0 if unavailable).
 		uint32_t getRefreshRate() const;
+
+		// VK-1819. Main thread only. The two setters send the size callback before they return, so call them only while
+		// the render thread is idle and no frame task runs: before the frame graph executes.
+		WindowState state() const;
+		// Restores a maximized window, sets the client size, then moves the window only as far as its frame needs to
+		// stay on its monitor. False (and nothing changes) when the size is outside state().limits.
+		bool resizeContent(int newWidth, int newHeight);
+		void setMaximized(bool maximized);
 
 		GLFWwindow* getWindowPtr() const { return window; }
 

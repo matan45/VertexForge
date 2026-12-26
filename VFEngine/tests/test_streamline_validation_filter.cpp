@@ -17,9 +17,10 @@
 // "SL_present_semaphore", which no Streamline since 2.12 uses (every object is named "nv." + plugin + "." + detail), so
 // it slipped through after the VK-1831 upgrade. The new filter (graphics/core/StreamlineValidationFilter.hpp) drops
 // the layer's semaphore-signal VUIDs only when the signaled SEMAPHORE carries a DLSS-G name, so an engine semaphore
-// misuse still reports, also on Streamline's queue. The filter is pure and tested here; Device.cpp needs Vulkan, so its
-// call site is pinned as source text. The last case checks the Streamline binaries still build the names the filter
-// expects.
+// misuse still reports, also on Streamline's queue. The filter is pure and tested here. VK-1819: it is one kind of rule
+// in the table of graphics/core/ValidationMessages.hpp (test_validation_messages.cpp), which Device.cpp's debug callback
+// asks; Device.cpp needs Vulkan, so that is pinned as source text. The last case checks the Streamline binaries still
+// build the names the filter expects.
 
 namespace
 {
@@ -37,7 +38,7 @@ namespace
     const slv::ObjectName kPacerPresentSemaphore{kSemaphoreType, "nv.sl.dlss_g.cmdCtx.pacer.present-semaphore"};
     const slv::ObjectName kPacerQueue{kQueueType, "nv.sl.dlss_g.cmdQ.pacer"};
 
-    // Whether debugCallback drops a message with this VUID and these pObjects.
+    // Whether the filter drops a message with this VUID and these pObjects.
     bool dropped(std::string_view vuid, std::initializer_list<slv::ObjectName> objects)
     {
         return slv::isDlssGSemaphoreSignalError(vuid,
@@ -137,42 +138,36 @@ TEST_SUITE("StreamlineValidationFilter")
         CHECK(header.find("#include<vulkan") == std::string::npos);
     }
 
-    TEST_CASE("VK-1843: Device's debug callback drops the pacer's error through the filter; the 2.11.1 names are gone")
+    TEST_CASE("VK-1843: Device's debug callback reaches the filter through the rule table; the 2.11.1 names are gone")
     {
-        const std::string code = compactSource(fs::path("VFEngine") / "graphics" / "core" / "Device.cpp");
-        CHECK(countOccurrences(code, "#include\"StreamlineValidationFilter.hpp\"") == 1);
+        const fs::path folder = fs::path("VFEngine") / "graphics" / "core";
+        const std::string code = compactSource(folder / "Device.cpp");
+        const std::string table = compactSource(folder / "ValidationMessages.hpp");
+        CHECK(countOccurrences(code, "#include\"ValidationMessages.hpp\"") == 1);
         CHECK(countOccurrences(code, "static_assert(core::streamlinevalidation::kSemaphoreObjectType=="
                                      "static_cast<int>(VK_OBJECT_TYPE_SEMAPHORE));") == 1);
 
         const std::string callback = bodyOf(code, "staticVKAPI_ATTRVkBool32VKAPI_CALLdebugCallback(", "namespacecore{");
-        const size_t vuidBlock = callback.find("vuid==\"VUID-VkImageViewCreateInfo-usage-02275\"");
         // Every pObjects entry with its type and name (a null name is an unnamed object).
         const size_t objectsRead =
-            callback.find("conststd::string_viewname=object.pObjectName!=nullptr?std::string_view(object.pObjectName)"
-                          ":std::string_view{};objects.push_back({static_cast<int>(object.objectType),name});");
-        const size_t filterAt = callback.find("if(core::streamlinevalidation::isDlssGSemaphoreSignalError("
-                                              "pCallbackData->pMessageIdName,objects)){returnVK_FALSE;}");
-        const size_t messageBlock = callback.find("if(pCallbackData->pMessage)");
-        REQUIRE(vuidBlock != std::string::npos);
+            callback.find("objects.push_back({static_cast<int>(object.objectType),textOf(object.pObjectName)});");
+        const size_t asked = callback.find("->record(");
         REQUIRE(objectsRead != std::string::npos);
-        REQUIRE(filterAt != std::string::npos);
-        REQUIRE(messageBlock != std::string::npos);
-        CHECK(vuidBlock < objectsRead);
-        CHECK(objectsRead < filterAt);
-        CHECK(filterAt < messageBlock);
-        CHECK(countOccurrences(code, "isDlssGSemaphoreSignalError(") == 1);
+        REQUIRE(asked != std::string::npos);
+        CHECK(objectsRead < asked);
+        CHECK(countOccurrences(code, "isDlssGSemaphoreSignalError(") == 0);
+        CHECK(countOccurrences(table, "isDlssGSemaphoreSignalError(") == 1);
 
         // The filter decides by the semaphore's name, never by the message text.
-        CHECK(callback.find("msg.find(\"nv.sl.") == std::string::npos);
+        CHECK(callback.find("nv.sl.") == std::string::npos);
+        CHECK(table.find("nv.sl.") == std::string::npos);
         // The 2.11.1 names match nothing since Streamline 2.12.
         for (const std::string dead : {"SL_present_semaphore", "sl.tag.", "sl.dlssg.fake-swapchain-buffer"})
         {
             CAPTURE(dead);
             CHECK(code.find(dead) == std::string::npos);
+            CHECK(table.find(dead) == std::string::npos);
         }
-        // The layer's own object-tracking text is still dropped.
-        CHECK(callback.find("msg.find(\"Couldn'tfindVkDescriptorSetObject\")") != std::string::npos);
-        CHECK(callback.find("msg.find(\"ObjectTracking\")") != std::string::npos);
     }
 
     TEST_CASE("VK-1843: the Streamline binaries still build the DLSS-G names the filter expects")

@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "Utilities.hpp"
+#include "ValidationMessages.hpp"
 #include "stats/FrameDrawStats.hpp"
 
 namespace render::upscaling { class UpscaleManager; }
@@ -64,10 +65,21 @@ namespace core
         uint64_t maxPrimitiveCount = 0;
     };
 
+    // VK-1819: what the validation layer reported this session.
+    struct ValidationReport
+    {
+        bool compiledIn = false; // VF_ENABLE_VALIDATION: Debug and Development
+        bool active = false;     // the debug messenger exists
+        validationmessages::Snapshot messages;
+    };
+
     class Device
     {
     private:
         const window::Window* window;
+
+        // The debug callback's user data. Declared before the instance, so it outlives the messenger (VK-1819).
+        validationmessages::MessageLog validationMessages;
 
         vk::UniqueInstance instance{nullptr};
         vk::PhysicalDevice physicalDevice{nullptr};
@@ -148,6 +160,12 @@ namespace core
 
         // VK-1827: whether the validation layer still wraps Vulkan handles (UpscaleManager then disables Reflex).
         bool validationWrapsHandles() const { return validationHandleWrapping; }
+
+        // VK-1819. Both are defined in Device.cpp on purpose: Utilities.hpp's `debug` is true only in translation units
+        // of the Graphics project, so an inline body would answer "not compiled in" to Core and Tests.
+        ValidationReport validationReport() const;
+        // Whether the messages the engine drops are logged too. Returns the previous value.
+        bool setLogSuppressedValidation(bool enabled);
 
         const vk::SurfaceKHR& getSurface() const { return surface; }
         const vk::Instance& getInstance() const { return instance.get(); }

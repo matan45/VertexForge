@@ -4,6 +4,7 @@
 #include "resource/PathResolver.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
+#include <vector>
 
 
 namespace window {
@@ -34,6 +35,9 @@ namespace window {
 		glfwSetWindowIconifyCallback(window, windowIconifyCallback);
 		glfwSetWindowFocusCallback(window, windowFocusCallback);
 
+		// The window was created maximized before the size callback existed, so nobody reported its real size (VK-1819).
+		glfwGetFramebufferSize(window, &width, &height);
+
 		if (loadEditorIcon)
 		{
 			setWindowIcon(resource::PathResolver::resolveEnginePath("../../resources/editor/window-icon.vfImage"));
@@ -48,6 +52,84 @@ namespace window {
 		if (!monitor) return 0u;
 		const GLFWvidmode* mode = glfwGetVideoMode(monitor);
 		return (mode && mode->refreshRate > 0) ? static_cast<uint32_t>(mode->refreshRate) : 0u;
+	}
+
+	placement::FrameInsets Window::frameInsets() const
+	{
+		placement::FrameInsets frame;
+		glfwGetWindowFrameSize(window, &frame.left, &frame.top, &frame.right, &frame.bottom);
+		return frame;
+	}
+
+	placement::Rect Window::currentWorkArea() const
+	{
+		int monitorCount = 0;
+		GLFWmonitor** monitors = glfwGetMonitors(&monitorCount); // the primary one first
+		std::vector<placement::Rect> workAreas(static_cast<std::size_t>(monitorCount));
+		for (int i = 0; i < monitorCount; ++i)
+		{
+			placement::Rect& area = workAreas[static_cast<std::size_t>(i)];
+			glfwGetMonitorWorkarea(monitors[i], &area.x, &area.y, &area.width, &area.height);
+		}
+		if (workAreas.empty()) return {};
+
+		placement::Rect content;
+		glfwGetWindowPos(window, &content.x, &content.y);
+		glfwGetWindowSize(window, &content.width, &content.height);
+		return workAreas[placement::mostOverlapping(content, workAreas)];
+	}
+
+	WindowState Window::state() const
+	{
+		WindowState result;
+		if (!window) return result;
+
+		glfwGetFramebufferSize(window, &result.width, &result.height);
+		glfwGetWindowContentScale(window, &result.contentScale, nullptr);
+		result.maximized = glfwGetWindowAttrib(window, GLFW_MAXIMIZED) == GLFW_TRUE;
+		result.minimized = glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE;
+		result.focused = glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE;
+		result.limits = placement::contentLimits(currentWorkArea(), frameInsets());
+		return result;
+	}
+
+	bool Window::resizeContent(int newWidth, int newHeight)
+	{
+		if (!window) return false;
+
+		// Read before the restore: the window stays on the monitor the user sees it on.
+		const placement::Rect workArea = currentWorkArea();
+		if (!placement::withinLimits(newWidth, newHeight, placement::contentLimits(workArea, frameInsets()))) return false;
+
+		// glfwSetWindowSize alone would leave the window marked maximized.
+		if (glfwGetWindowAttrib(window, GLFW_MAXIMIZED) == GLFW_TRUE)
+		{
+			glfwRestoreWindow(window);
+		}
+		glfwSetWindowSize(window, newWidth, newHeight);
+
+		placement::Rect content;
+		glfwGetWindowPos(window, &content.x, &content.y);
+		glfwGetWindowSize(window, &content.width, &content.height);
+		const placement::Rect inside = placement::keepInside(content, frameInsets(), workArea);
+		if (inside.x != content.x || inside.y != content.y)
+		{
+			glfwSetWindowPos(window, inside.x, inside.y);
+		}
+		return true;
+	}
+
+	void Window::setMaximized(bool maximized)
+	{
+		if (!window) return;
+		if (maximized)
+		{
+			glfwMaximizeWindow(window);
+		}
+		else
+		{
+			glfwRestoreWindow(window);
+		}
 	}
 
 	void Window::framebufferResizeCallback(GLFWwindow* window, int width, int height)

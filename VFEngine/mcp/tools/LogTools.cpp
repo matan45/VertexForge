@@ -1,7 +1,11 @@
 #include "CoreTools.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "ContentHelpers.hpp"
+#include "SettingsTable.hpp"
+#include "ToolHelpers.hpp"
 
+#include "events/EventDispatcher.hpp"
+#include "events/editor/LogLevelEvents.hpp"
 #include "print/Log.hpp"
 
 #include <algorithm>
@@ -11,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mcp::tools
@@ -98,6 +103,59 @@ namespace mcp::tools
                                                               : nlohmann::json(nullptr)},
                     {"truncated", selection.truncated}
                 });
+            };
+            registry.add(std::move(tool));
+        }
+
+        // VK-1819
+        void registerLogsSetLevel(ToolRegistry& registry)
+        {
+            const std::vector<std::string> levels{"trace", "debug", "info", "warning", "error", "preference"};
+
+            ToolDef tool;
+            tool.name = "logs_set_level";
+            tool.title = "Set log level";
+            tool.description =
+                "Set the editor's minimum log level for this session, so logs_read can see Debug and Trace lines "
+                "(default Info). Pass 'preference' to go back to the level saved in Preferences. The value is never "
+                "saved: it ends when the editor closes or when the user changes the level in Preferences. It affects "
+                "Editor.exe only, which is all logs_read shows; subsystem DLLs keep their own level. Only new lines "
+                "are affected. Trace can fill the 50000-entry log quickly: set it back when done. Returns {level, "
+                "previousLevel, preferenceLevel, sessionOverride, warnings}. Not undoable.";
+            tool.inputSchema = closedObject(
+                {{"level", schema::enumString("Lines below this level are not logged", levels)}}, {"level"});
+            tool.handler = [levels](const nlohmann::json& args) -> ToolResult
+            {
+                env::rejectUnknownArgs(args, {"level"}, "logs_set_level");
+                const std::string level = ArgReader(args).requireEnum("level", levels);
+
+                events::editor::SetSessionLogLevelCommand command;
+                if (level != "preference")
+                {
+                    command.level = parseLevel(level);
+                }
+
+                auto& dispatcher = events::EventDispatcher::instance();
+                const events::editor::LogLevelState before = dispatcher.query(events::editor::GetLogLevelStateQuery{});
+                const events::editor::LogLevelState after = dispatcher.execute(command);
+
+                nlohmann::json warnings = nlohmann::json::array();
+                if (!after.engineLogsEnabled)
+                {
+                    warnings.push_back("This is a Release editor: engine lines below error are never logged, whatever "
+                                       "the level; script lines follow it.");
+                }
+
+                std::string summary = std::string("Log level: ") + logLevelName(after.effective) +
+                    (after.sessionOverride ? " for this session" : " (the saved preference)") + ", was " +
+                    logLevelName(before.effective);
+                return reply({
+                    {"level", logLevelName(after.effective)},
+                    {"previousLevel", logLevelName(before.effective)},
+                    {"preferenceLevel", logLevelName(after.preference)},
+                    {"sessionOverride", after.sessionOverride},
+                    {"warnings", std::move(warnings)}
+                }, std::move(summary));
             };
             registry.add(std::move(tool));
         }
@@ -198,5 +256,6 @@ namespace mcp::tools
     void registerLogTools(ToolRegistry& registry, const ToolContext&)
     {
         registerLogsRead(registry);
+        registerLogsSetLevel(registry);
     }
 }

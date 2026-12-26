@@ -9,8 +9,8 @@
 // (SL_COMPOSE_NAME, sl.chi/compute.h), here "nv.sl.dlss_g.cmdCtx.pacer.present-semaphore", and 2.14 submits through
 // vkQueueSubmit2. The filter matches the VUID and the SEMAPHORE's name in the callback's pObjects, never the message
 // text: the text also names Streamline's queue, so an engine semaphore signaled on that queue must still report (the
-// engine names no Vulkan object). Pure and Vulkan-free so Tests includes it; Device.cpp's debugCallback calls it.
-// Remove it once Streamline fixes issue #112.
+// engine names no Vulkan object). Pure and Vulkan-free so Tests includes it; the rule table in ValidationMessages.hpp
+// uses it (VK-1819). Remove it once Streamline fixes issue #112.
 
 #include <array>
 #include <span>

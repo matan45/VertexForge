@@ -180,6 +180,22 @@ TEST_SUITE("StreamlineUpgrade")
         CHECK(countOccurrences(header, "::postprocess::ReflexSettingsrequestedReflexSettings{};") == 1);
     }
 
+    // VK-1819: Streamline reads its preferences only in slInit.
+    TEST_CASE("UpscaleManager gives Streamline the log level and the log callback before slInit")
+    {
+        const std::string code = upscaleManagerSource();
+        const size_t level = code.find("prefs.logLevel=toStreamlineLogLevel(launch::streamlineLogLevel());");
+        const size_t callback = code.find("prefs.logMessageCallback=&onStreamlineLog;");
+        const size_t init = code.find("slInit(prefs)");
+        REQUIRE(level != std::string::npos);
+        REQUIRE(callback != std::string::npos);
+        REQUIRE(init != std::string::npos);
+        CHECK(level < init);
+        CHECK(callback < init);
+        CHECK(countOccurrences(code, "slInit(") == 1);
+        CHECK(countOccurrences(code, "prefs.logLevel=") == 1);
+    }
+
     TEST_CASE("Device::createLogicalDevice enables VK_KHR_present_id for Streamline's VK_NV_low_latency2")
     {
         const std::string code = compactSource(fs::path("VFEngine") / "graphics" / "core" / "Device.cpp");
