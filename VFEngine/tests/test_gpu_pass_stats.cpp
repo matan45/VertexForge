@@ -40,6 +40,20 @@ TEST_CASE("publishFrameTime exposes the frame span lock-free")
     CHECK(sink.emaFrameGpuMs() == doctest::Approx(6.0f));
 }
 
+TEST_CASE("VK-1817: publishedFrames counts every sample")
+{
+    // The times stay the last ones while nothing is drawn; only the count tells an old sample from a new one.
+    auto& sink = GpuPassStats::instance();
+    const uint64_t before = sink.publishedFrames();
+    CHECK(sink.publishedFrames() == before);
+
+    pushRamp(sink, GpuPassStats::kHistorySize + 3); // it goes on after the ring is full
+    CHECK(sink.publishedFrames() == before + GpuPassStats::kHistorySize + 3);
+
+    sink.clear(); // the pass timings only
+    CHECK(sink.publishedFrames() == before + GpuPassStats::kHistorySize + 3);
+}
+
 TEST_CASE("frameMsHistory returns samples oldest-to-newest")
 {
     auto& sink = GpuPassStats::instance();
@@ -130,6 +144,36 @@ TEST_CASE("requestEnabled round-trips")
     sink.requestEnabled(true);
     CHECK(sink.isEnabledRequested());
     sink.requestEnabled(false);
+    CHECK_FALSE(sink.isEnabledRequested());
+}
+
+TEST_CASE("VK-1817: a capture asks for pass timings beside the window's request")
+{
+    auto& sink = GpuPassStats::instance();
+
+    // The window is closed.
+    sink.requestEnabled(false);
+    {
+        const render::GpuPassCapture outer;
+        CHECK(sink.isEnabledRequested());
+        {
+            const render::GpuPassCapture inner;
+        }
+        CHECK(sink.isEnabledRequested());
+    }
+    CHECK_FALSE(sink.isEnabledRequested());
+
+    // The window is open, and stays served after the capture; closing it during a capture does not end the capture.
+    sink.requestEnabled(true);
+    {
+        const render::GpuPassCapture capture;
+    }
+    CHECK(sink.isEnabledRequested());
+    {
+        const render::GpuPassCapture capture;
+        sink.requestEnabled(false);
+        CHECK(sink.isEnabledRequested());
+    }
     CHECK_FALSE(sink.isEnabledRequested());
 }
 

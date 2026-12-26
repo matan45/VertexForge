@@ -8,6 +8,7 @@
 #include <resource/AssetLifecycleManager.hpp>
 #include <resource/AssetTypes.hpp>
 #include <asset/AssetGUID.hpp>
+#include <threading/JobSystem.hpp>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -389,9 +390,9 @@ TEST_SUITE("ResourceLoadEstimate")
 // ============================================================
 // VK-1434: end-to-end gate behavior over the REAL ResourceLoadScheduler.
 //
-// In the test runner the JobSystem is uninitialized, so JobSystem::submit runs
-// the load lambda INLINE (JobSystem.cpp submitTask: "runs inline if the system
-// is not initialized"). Consequences exploited below:
+// Every case shuts the JobSystem down first (another test may have left it running), so
+// JobSystem::submit runs the load lambda INLINE (JobSystem.cpp submitTask: "runs inline
+// if the system is not initialized"). Consequences exploited below:
 //   * A dispatched load's future is ready immediately; the load is finalized and
 //     its reservation released on the NEXT dispatchPending/pollCompletions pass
 //     (dispatchPending() polls completions at the top), i.e. the next update().
@@ -429,9 +430,14 @@ TEST_SUITE("CpuMemoryGateScheduler")
             auto p = ResourceLoadScheduler::instance().findProgress(guid);
             return p != nullptr && p->stage() == LoadStage::Pending;
         }
+
+        struct InlineLoads
+        {
+            InlineLoads() { threading::JobSystem::instance().shutdown(); }
+        };
     }
 
-    TEST_CASE("non-Critical load is deferred over budget then dispatches after headroom frees")
+    TEST_CASE_FIXTURE(InlineLoads, "non-Critical load is deferred over budget then dispatches after headroom frees")
     {
         auto& scheduler = ResourceLoadScheduler::instance();
         auto& cpuMem = memory::CpuMemoryManager::instance();
@@ -504,7 +510,7 @@ TEST_SUITE("CpuMemoryGateScheduler")
         cpuMem.setGateState(memory::GateState::Open, 0);
     }
 
-    TEST_CASE("oversized non-Critical load is admitted via the escape valve when the system is idle")
+    TEST_CASE_FIXTURE(InlineLoads, "oversized non-Critical load is admitted via the escape valve when the system is idle")
     {
         // VK-1434 fix: a non-Critical load whose own estimate alone exceeds the
         // remaining budget would, under the naive gate, return false from reserve()
@@ -552,7 +558,7 @@ TEST_SUITE("CpuMemoryGateScheduler")
         cpuMem.setGateState(memory::GateState::Open, 0);
     }
 
-    TEST_CASE("Critical load bypasses the gate even when over budget")
+    TEST_CASE_FIXTURE(InlineLoads, "Critical load bypasses the gate even when over budget")
     {
         auto& scheduler = ResourceLoadScheduler::instance();
         auto& cpuMem = memory::CpuMemoryManager::instance();
@@ -588,7 +594,7 @@ TEST_SUITE("CpuMemoryGateScheduler")
         cpuMem.setGateState(memory::GateState::Open, 0);
     }
 
-    TEST_CASE("a load cancelled before dispatch leaks no reservation")
+    TEST_CASE_FIXTURE(InlineLoads, "a load cancelled before dispatch leaks no reservation")
     {
         auto& scheduler = ResourceLoadScheduler::instance();
         auto& cpuMem = memory::CpuMemoryManager::instance();
@@ -630,7 +636,7 @@ TEST_SUITE("CpuMemoryGateScheduler")
         cpuMem.setGateState(memory::GateState::Open, 0);
     }
 
-    TEST_CASE("a failed load still releases its reservation")
+    TEST_CASE_FIXTURE(InlineLoads, "a failed load still releases its reservation")
     {
         auto& scheduler = ResourceLoadScheduler::instance();
         auto& cpuMem = memory::CpuMemoryManager::instance();

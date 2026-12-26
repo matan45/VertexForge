@@ -242,7 +242,7 @@ namespace windows
 				maxThreadId = threading::TaskProfiler::instance().getMaxThreadId();
 
 				// Viewport frame totals across the history ring for the plot
-				auto history = threading::TaskProfiler::instance().getHistory();
+				auto history = threading::TaskProfiler::instance().getHistoryChronological();
 				cpuHistoryMs.clear();
 				cpuHistoryMs.reserve(history.size());
 				for (const auto& frame : history)

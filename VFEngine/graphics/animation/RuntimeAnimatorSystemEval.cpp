@@ -334,8 +334,8 @@ namespace animation
         // Measure the gather phase so the Task Graph Profiler shows before/after numbers.
         // Stamp absolute high_resolution_clock epoch ns for both endpoints — the same time
         // base the task-graph worker bars (TaskGraphBuilder) and the render-thread bar
-        // (RenderController) now use. A zero/relative start would drag minStart to 0 in
-        // appendToLatestFrame's maxEnd - minStart recompute and corrupt the frame duration.
+        // (RenderController) now use. A zero/relative start would drag the frame's start to 0
+        // and corrupt its duration. The entry joins the frame that is running now (VK-1817).
         auto& profiler = threading::TaskProfiler::instance();
         if (profiler.isEnabled())
         {

@@ -49,13 +49,20 @@ namespace services
             return body && body->type == components::RigidBodyType::Dynamic;
         }
 
+        // The collector waits for each mesh, so it asks for it as Critical: any other load may stay queued behind the
+        // concurrency limit or the memory gate (ResourceLoadScheduler::dispatchPending).
+        std::shared_ptr<resource::MeshesData> loadMeshNow(const asset::AssetRef& meshRef)
+        {
+            return resource::ResourceManager::loadMeshAsync(
+                meshRef, resource::LoadHint{.importance = resource::LoadImportance::Critical}).get();
+        }
+
         // LOD 0 of the submesh(es) of `meshRef` selected by `submeshIndex` (-1 = all; VK-1716),
         // transformed by `modelMatrix`.
         void appendMeshLod0(const asset::AssetRef& meshRef, int32_t submeshIndex, const glm::mat4& modelMatrix,
                             navigation::NavmeshInputGeometry& outGeometry, int& totalVerts, int& totalTris)
         {
-            auto meshFuture = resource::ResourceManager::loadMeshAsync(meshRef);
-            auto meshesData = meshFuture.get();
+            auto meshesData = loadMeshNow(meshRef);
             if (!meshesData || meshesData->meshes.empty())
                 return;
 
@@ -317,7 +324,7 @@ namespace services
                 auto meshRef = asset::AssetRef::fromPath(meshPath);
                 if (meshRef.isValid())
                 {
-                    auto meshesData = resource::ResourceManager::loadMeshAsync(meshRef).get();
+                    auto meshesData = loadMeshNow(meshRef);
                     if (meshesData)
                     {
                         for (const auto& submesh : meshesData->meshes)

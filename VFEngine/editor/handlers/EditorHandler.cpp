@@ -38,6 +38,7 @@
 #include "launch/UserStateLocation.hpp"
 #include "launch/Utf8Path.hpp"
 #include "resource/PathResolver.hpp"
+#include "resource/ResourceLoadScheduler.hpp"
 #include "time/Timer.hpp"
 #include <algorithm>
 #include <exception>
@@ -274,6 +275,9 @@ namespace handlers
         // VK-1892: waits for the editor's own imports without announcing them. Before Import::shutdown(), which
         // stops the JobSystem their threads use.
         windows::ImportJobRunner::instance().shutdown();
+
+        // VK-1817: a finished load starts the next one, so JobSystem::shutdown() would first run every queued load.
+        resource::ResourceLoadScheduler::instance().shutdown();
 
         // Import shuts down before the plugin DLLs unload: plugin-registered
         // importers (and the pipeline that may reference them) must be torn

@@ -6,6 +6,24 @@
 
 namespace threading {
 
+	namespace {
+
+		// From the earliest start to the latest end of the finished entries.
+		uint64_t spanNs(const std::vector<TaskProfileEntry>& entries)
+		{
+			uint64_t minStart = std::numeric_limits<uint64_t>::max();
+			uint64_t maxEnd = 0;
+			for (const auto& e : entries) {
+				if (e.endTimeNs > 0) {
+					minStart = std::min(minStart, e.startTimeNs);
+					maxEnd = std::max(maxEnd, e.endTimeNs);
+				}
+			}
+			return (maxEnd > minStart) ? (maxEnd - minStart) : 0;
+		}
+
+	}
+
 	TaskProfiler& TaskProfiler::instance()
 	{
 		static TaskProfiler inst;
@@ -16,43 +34,77 @@ namespace threading {
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		enabled = enabledValue;
-		if (!enabled)
-		{
-			history.clear();
-			writeIndex = 0;
-			wrapped = false;
-			maxThreadId = 0;
-		}
+		clearUnlessRecording();
 	}
 
 	bool TaskProfiler::isEnabled() const
 	{
 		std::lock_guard<std::mutex> lock(mutex);
+		return isRecording();
+	}
+
+	bool TaskProfiler::isSwitchedOn() const
+	{
+		std::lock_guard<std::mutex> lock(mutex);
 		return enabled;
+	}
+
+	void TaskProfiler::beginCapture()
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		++captures;
+	}
+
+	void TaskProfiler::endCapture()
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		if (captures > 0) --captures;
+		clearUnlessRecording();
+	}
+
+	bool TaskProfiler::isRecording() const
+	{
+		return enabled || captures > 0;
+	}
+
+	void TaskProfiler::clearUnlessRecording()
+	{
+		if (isRecording()) return;
+
+		history.clear();
+		writeIndex = 0;
+		wrapped = false;
+		maxThreadId = 0;
+		frameEntries.clear();
+		frameOpen = false;
+	}
+
+	void TaskProfiler::beginFrame()
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		frameEntries.clear();
+		frameOpen = isRecording();
 	}
 
 	void TaskProfiler::recordFrame(const std::vector<TaskProfileEntry>& entries)
 	{
-		if (!isEnabled()) return;
-
-		FrameProfileSnapshot snapshot;
-		snapshot.entries = entries;
-
-		// Compute frame duration from earliest start to latest end
-		uint64_t minStart = std::numeric_limits<uint64_t>::max();
-		uint64_t maxEnd = 0;
-		for (auto& e : entries) {
-			if (e.endTimeNs > 0) {
-				minStart = std::min(minStart, e.startTimeNs);
-				maxEnd = std::max(maxEnd, e.endTimeNs);
-			}
-		}
-		snapshot.frameDurationNs = (maxEnd > minStart) ? (maxEnd - minStart) : 0;
-
 		std::lock_guard<std::mutex> lock(mutex);
 
+		// Checked under the lock: a capture that ends on another thread just before this must not find one stray frame
+		// in the history it cleared.
+		if (!isRecording()) return;
+
+		FrameProfileSnapshot snapshot;
+		snapshot.entries.reserve(entries.size() + frameEntries.size());
+		snapshot.entries.insert(snapshot.entries.end(), entries.begin(), entries.end());
+		snapshot.entries.insert(snapshot.entries.end(), frameEntries.begin(), frameEntries.end());
+		frameEntries.clear();
+		frameOpen = false;
+
+		snapshot.frameDurationNs = spanNs(snapshot.entries);
+
 		// Track max thread ID
-		for (auto& e : entries) {
+		for (auto& e : snapshot.entries) {
 			maxThreadId = std::max(maxThreadId, e.threadId);
 		}
 
@@ -146,10 +198,18 @@ namespace threading {
 
 	void TaskProfiler::appendToLatestFrame(const std::vector<TaskProfileEntry>& entries)
 	{
-		if (!isEnabled()) return;
 		if (entries.empty()) return;
 
 		std::lock_guard<std::mutex> lock(mutex);
+		if (!isRecording()) return;
+
+		if (frameOpen)
+		{
+			// Measured while the frame runs: recordFrame() adds it to this frame. The newest snapshot is the previous
+			// frame, whose duration it would stretch into this one.
+			frameEntries.insert(frameEntries.end(), entries.begin(), entries.end());
+			return;
+		}
 		if (history.empty()) return;
 
 		size_t idx = (writeIndex == 0) ? (history.size() - 1) : (writeIndex - 1);
@@ -162,17 +222,7 @@ namespace threading {
 		}
 
 		// Recompute frame duration to include render thread
-		uint64_t minStart = std::numeric_limits<uint64_t>::max();
-		uint64_t maxEnd = 0;
-		for (auto& e : snapshot.entries)
-		{
-			if (e.endTimeNs > 0)
-			{
-				minStart = std::min(minStart, e.startTimeNs);
-				maxEnd = std::max(maxEnd, e.endTimeNs);
-			}
-		}
-		snapshot.frameDurationNs = (maxEnd > minStart) ? (maxEnd - minStart) : 0;
+		snapshot.frameDurationNs = spanNs(snapshot.entries);
 	}
 
 	uint32_t TaskProfiler::getMaxThreadId() const

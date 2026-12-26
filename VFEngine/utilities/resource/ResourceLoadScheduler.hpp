@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <functional>
 #include <future>
+#include <memory>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
@@ -99,8 +100,12 @@ namespace resource {
 		// Submit a load request; returns the assigned request ID
 		uint64_t submit(LoadRequest request);
 
-		// Called each frame to re-prioritize and dispatch pending loads
+		// World streaming: re-prioritize the pending loads by camera distance and dispatch them
 		void update(const glm::vec3& cameraPosition);
+
+		// VK-1817: once per frame on the main thread, World mode or not. Closes the per-frame counters, and starts the
+		// loads that no finishing load starts: those the memory gate held back until something else freed memory.
+		void pump();
 
 		// Cancel a pending or in-flight load by GUID
 		bool cancel(const asset::AssetGUID& guid);
@@ -115,6 +120,7 @@ namespace resource {
 		// Cancel all pending loads
 		void cancelAll();
 
+		// The per-frame counters are those of the last pumped frame.
 		SchedulerStats getStats() const;
 
 		// Profiler UI snapshots
@@ -128,13 +134,24 @@ namespace resource {
 		static float computePriority(const LoadHint& hint, const glm::vec3& cameraPos);
 
 	private:
-		ResourceLoadScheduler() = default;
-		~ResourceLoadScheduler() = default;
+		// VK-1817: how a finished job reaches the scheduler. The jobs share it, so it outlives the scheduler: at exit a
+		// job can end after the statics of this binary are destroyed.
+		struct FinishLink
+		{
+			std::timed_mutex mutex; // locked before the scheduler's mutex, never inside it
+			std::atomic<bool> dispatchWaiting{ false }; // a finished load waits for the mutex and will poll
+			ResourceLoadScheduler* scheduler = nullptr;
+		};
+
+		ResourceLoadScheduler();
+		~ResourceLoadScheduler();
 		ResourceLoadScheduler(const ResourceLoadScheduler&) = delete;
 		ResourceLoadScheduler& operator=(const ResourceLoadScheduler&) = delete;
 
 		void dispatchPending();
 		void pollCompletions();
+		// Runs on the job's thread, which holds no lock of the scheduler
+		void onLoadFinished();
 		void recordCompletion(CompletedLoadRecord record);
 
 		ResourceSchedulerConfig config;
@@ -153,10 +170,16 @@ namespace resource {
 		std::atomic<uint64_t> nextRequestId{ 1 };
 		glm::vec3 lastCameraPosition{ 0.0f };
 
-		// Per-frame stats
+		// Per-frame stats: counted since the last pump(), and those pump() closed
 		uint32_t completedThisFrame = 0;
 		uint32_t cancelledThisFrame = 0;
+		uint32_t completedLastFrame = 0;
+		uint32_t cancelledLastFrame = 0;
 		std::atomic<bool> initialized{ false };
+		// From shutdown() to the next init(). Not the same as !initialized: a DLL's private scheduler is never
+		// initialized, and its loads must start each other too.
+		std::atomic<bool> stopping{ false };
+		std::shared_ptr<FinishLink> finishLink;
 	};
 
 }

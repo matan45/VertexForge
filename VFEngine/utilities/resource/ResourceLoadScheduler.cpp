@@ -5,6 +5,8 @@
 #include "../print/Log.hpp"
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <limits>
 
 namespace resource {
 
@@ -16,16 +18,53 @@ namespace resource {
 		return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 	}
 
+	namespace
+	{
+		// True while this thread hands a load to the JobSystem. The JobSystem runs a job on the submitting thread when it
+		// is not initialized or its pool is full, and that thread already holds the scheduler's mutex.
+		thread_local bool handingOverLoad = false;
+
+		// Set by a load that ran during such a hand-over: it is finished, but it has started no other one.
+		thread_local bool loadRanInHandOver = false;
+
+		struct HandOverScope
+		{
+			HandOverScope() { handingOverLoad = true; }
+			~HandOverScope() { handingOverLoad = false; }
+			HandOverScope(const HandOverScope&) = delete;
+			HandOverScope& operator=(const HandOverScope&) = delete;
+		};
+	}
+
 	ResourceLoadScheduler& ResourceLoadScheduler::instance()
 	{
 		static ResourceLoadScheduler inst;
 		return inst;
 	}
 
+	ResourceLoadScheduler::ResourceLoadScheduler() : finishLink(std::make_shared<FinishLink>())
+	{
+		finishLink->scheduler = this;
+
+		// Statics are destroyed in the reverse order: this one must still be there while a finishing load dispatches.
+		AssetLifecycleManager::instance();
+	}
+
+	ResourceLoadScheduler::~ResourceLoadScheduler()
+	{
+		stopping.store(true, std::memory_order_release);
+
+		// Waits for a load that is dispatching right now. Not forever: Windows ends the worker threads before it
+		// destroys a DLL's statics, and one of them may have held the lock.
+		std::unique_lock lock(finishLink->mutex, std::chrono::seconds(5));
+		finishLink->scheduler = nullptr;
+	}
+
 	void ResourceLoadScheduler::init(const ResourceSchedulerConfig& cfg)
 	{
 		std::scoped_lock lock(mutex);
 		config = cfg;
+		stopping.store(false, std::memory_order_release);
 		initialized.store(true, std::memory_order_release);
 		vfLogInfo("ResourceLoadScheduler initialized (maxConcurrent={}, maxQueue={})",
 			config.maxConcurrentLoads, config.maxQueueSize);
@@ -34,6 +73,7 @@ namespace resource {
 	void ResourceLoadScheduler::shutdown()
 	{
 		initialized.store(false, std::memory_order_release);
+		stopping.store(true, std::memory_order_release);
 
 		std::unique_lock lock(mutex);
 
@@ -68,9 +108,13 @@ namespace resource {
 			if (load.cancellation)
 				load.cancellation->cancel();
 		}
+		std::vector<InFlightLoad> runningLoads = std::move(inFlightLoads);
+		inFlightLoads.clear();
 
-		// Wait for in-flight to complete (they check cancellation internally)
-		for (auto& load : inFlightLoads)
+		// Wait for in-flight to complete (they check cancellation internally). Unlocked: a load may itself need the
+		// scheduler before it ends.
+		lock.unlock();
+		for (auto& load : runningLoads)
 		{
 			if (load.future.valid())
 			{
@@ -78,9 +122,8 @@ namespace resource {
 			}
 		}
 		// VK-1434: drop any outstanding CPU memory reservations for in-flight loads.
-		for (auto& load : inFlightLoads)
+		for (auto& load : runningLoads)
 			memory::CpuMemoryManager::instance().releaseReservation(load.requestId);
-		inFlightLoads.clear();
 
 		vfLogInfo("ResourceLoadScheduler shut down");
 	}
@@ -156,8 +199,6 @@ namespace resource {
 
 		std::scoped_lock lock(mutex);
 		lastCameraPosition = cameraPosition;
-		completedThisFrame = 0;
-		cancelledThisFrame = 0;
 
 		// 1. Poll completions of in-flight loads
 		pollCompletions();
@@ -179,7 +220,6 @@ namespace resource {
 					LoadStage::Cancelled, msSince(it->second.submitTime), 0.0f, 0,
 					it->second.assetType});
 				it = pendingRequests.erase(it);
-				++cancelledThisFrame;
 			}
 			else
 			{
@@ -189,6 +229,22 @@ namespace resource {
 
 		// 4. Dispatch highest-priority pending loads up to concurrency limit
 		dispatchPending();
+	}
+
+	void ResourceLoadScheduler::pump()
+	{
+		if (!initialized.load(std::memory_order_acquire))
+			return;
+
+		std::scoped_lock lock(mutex);
+
+		// Polls the completions first, so a slot freed this frame is used this frame
+		dispatchPending();
+
+		completedLastFrame = completedThisFrame;
+		cancelledLastFrame = cancelledThisFrame;
+		completedThisFrame = 0;
+		cancelledThisFrame = 0;
 	}
 
 	bool ResourceLoadScheduler::cancel(const asset::AssetGUID& guid)
@@ -272,8 +328,8 @@ namespace resource {
 		return {
 			static_cast<uint32_t>(pendingRequests.size()),
 			static_cast<uint32_t>(inFlightLoads.size()),
-			completedThisFrame,
-			cancelledThisFrame
+			completedLastFrame,
+			cancelledLastFrame
 		};
 	}
 
@@ -405,8 +461,8 @@ namespace resource {
 			queue.pop();
 
 			// Critical loads (shaders, UI-blocking) bypass the concurrency cap:
-			// callers may block on them from the main thread, and a full queue
-			// with no update() pump would otherwise never dispatch them
+			// callers may block on them from the main thread, which must not wait
+			// for the loads queued before them
 			bool atCapacity = inFlightLoads.size() >= config.maxConcurrentLoads;
 			if (atCapacity && request.hint.importance != LoadImportance::Critical)
 				continue;
@@ -425,20 +481,19 @@ namespace resource {
 					LoadStage::Cancelled, msSince(it->second.submitTime), 0.0f, 0,
 					it->second.assetType});
 				pendingRequests.erase(it);
-				++cancelledThisFrame;
 				continue;
 			}
 
 			// --- VK-1434 CPU memory pre-load gate ---
 			// Reserve the estimated RAM for this load. Critical loads bypass the
-			// gate (callers may block on them from the main thread with no update()
-			// pump, so deferring would deadlock) but still record their reservation
-			// for truthful accounting. A non-Critical load whose admission would
+			// gate (callers may block on them from the main thread, and nothing starts
+			// a load deferred for another module's reservation while it waits) but still
+			// record their reservation for truthful accounting. A non-Critical load whose admission would
 			// push the projected total (decoded truth + outstanding reservations +
 			// this estimate) over budget is DEFERRED: left in pendingRequests and
 			// retried next dispatch — never dropped (except the escape valve below).
 			// The reservation is released by requestId the moment the worker's exec()
-			// returns (see the ReservationGuard below), with pollCompletions as backstop.
+			// returns (see the job below), with pollCompletions as backstop.
 			if (request.estimatedBytes > 0)
 			{
 				if (request.hint.importance == LoadImportance::Critical)
@@ -482,26 +537,55 @@ namespace resource {
 			if (progress)
 				progress->setStage(LoadStage::Loading);
 
-			// Submit to JobSystem with LOW priority to avoid starving frame-critical work
-			auto future = jobSystem.submit(
-				[exec = std::move(executeLoad), cancel = cancellation, reqId]() {
-					// VK-1434 fix: release this load's CPU-memory reservation the moment
-					// exec() returns. By then loader() has decoded and acquire() has
-					// registered the real bytes in AssetLifecycleManager (decodedTotal),
-					// so holding the reservation any longer double-counts the realized load
-					// against the gate budget. RAII also covers the cancelled early-return.
-					// The pollCompletions release stays as an idempotent backstop.
-					struct ReservationGuard {
-						uint64_t id;
-						~ReservationGuard() { memory::CpuMemoryManager::instance().releaseReservation(id); }
-					} resvGuard{reqId};
+			auto done = std::make_shared<std::promise<void>>();
+			std::future<void> future = done->get_future();
+			auto job = [exec = std::move(executeLoad), cancel = cancellation, reqId, done, link = finishLink]() {
+				std::exception_ptr error;
+				try
+				{
+					if (!cancel || !cancel->isCancelled())
+						exec();
+				}
+				catch (...)
+				{
+					error = std::current_exception(); // pollCompletions reports it
+				}
 
-					if (cancel && cancel->isCancelled())
-						return;
-					exec();
-				},
-				threading::JobPriority::LOW
-			);
+				// VK-1434 fix: release this load's CPU-memory reservation the moment
+				// exec() returns. By then loader() has decoded and acquire() has
+				// registered the real bytes in AssetLifecycleManager (decodedTotal),
+				// so holding the reservation any longer double-counts the realized load
+				// against the gate budget. The pollCompletions release stays as an
+				// idempotent backstop.
+				memory::CpuMemoryManager::instance().releaseReservation(reqId);
+
+				if (error)
+					done->set_exception(error);
+				else
+					done->set_value();
+
+				// VK-1817: a finished load starts the next one itself. The main thread may be blocked on a queued load,
+				// and then nothing pumps. Last, so the poll in there finds this load done and frees its slot.
+				if (handingOverLoad)
+				{
+					loadRanInHandOver = true;
+					return;
+				}
+				// One waiting thread dispatches for every load that ends before it polls. If each of them waited, a main
+				// thread that keeps the scheduler busy could hold up all workers here.
+				if (link->dispatchWaiting.exchange(true, std::memory_order_acq_rel))
+					return;
+				std::scoped_lock linkLock(link->mutex);
+				link->dispatchWaiting.exchange(false, std::memory_order_acq_rel); // before the poll, which may miss a later load
+				if (link->scheduler)
+					link->scheduler->onLoadFinished();
+			};
+
+			// LOW priority to avoid starving frame-critical work
+			{
+				HandOverScope handOver;
+				jobSystem.enqueue(std::move(job), threading::JobPriority::LOW);
+			}
 
 			InFlightLoad load;
 			load.requestId = reqId;
@@ -546,6 +630,12 @@ namespace resource {
 						if (it->progress)
 							it->progress->setStage(LoadStage::Failed);
 					}
+					catch (...) {
+						// pump() runs in an exclusive frame stage, which nothing may throw out of
+						vfLogError("ResourceLoadScheduler: load failed with an unknown exception");
+						if (it->progress)
+							it->progress->setStage(LoadStage::Failed);
+					}
 				}
 
 				bool cancelled = it->cancellation && it->cancellation->isCancelled();
@@ -553,7 +643,6 @@ namespace resource {
 				if (cancelled)
 				{
 					finalStage = LoadStage::Cancelled;
-					++cancelledThisFrame;
 				}
 				else
 				{
@@ -562,7 +651,6 @@ namespace resource {
 					finalStage = (it->progress && it->progress->stage() == LoadStage::Failed)
 						? LoadStage::Failed
 						: LoadStage::Completed;
-					++completedThisFrame;
 				}
 
 				if (it->progress)
@@ -598,9 +686,32 @@ namespace resource {
 		}
 	}
 
+	void ResourceLoadScheduler::onLoadFinished()
+	{
+		// Checked on both sides of the lock: shutdown() has emptied the queue and only waits for the loads to end
+		if (stopping.load(std::memory_order_acquire))
+			return;
+
+		std::scoped_lock lock(mutex);
+		if (stopping.load(std::memory_order_acquire))
+			return;
+
+		// Again after a load that ran right here: it holds its slot until the next poll, and nothing else may poll
+		do
+		{
+			loadRanInHandOver = false;
+			dispatchPending();
+		} while (loadRanInHandOver && !stopping.load(std::memory_order_acquire));
+	}
+
 	void ResourceLoadScheduler::recordCompletion(CompletedLoadRecord record)
 	{
-		// Caller holds the scheduler mutex
+		// Caller holds the scheduler mutex. Every load ends here, however it ended, so the counters belong here.
+		if (record.finalStage == LoadStage::Cancelled)
+			++cancelledThisFrame;
+		else
+			++completedThisFrame;
+
 		if (completionHistory.size() < kCompletionHistory)
 		{
 			completionHistory.push_back(std::move(record));

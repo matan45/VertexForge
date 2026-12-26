@@ -2,10 +2,14 @@
 #include <resource/ResourceLoadScheduler.hpp>
 #include <resource/ResourceLoadTypes.hpp>
 #include <loading/LoadingProgress.hpp>
+#include <threading/JobSystem.hpp>
 #include <asset/AssetGUID.hpp>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <string>
+#include <thread>
 
 // ============================================================
 // ResourceLoadScheduler progress + timing capture. JobSystem is
@@ -27,6 +31,25 @@ namespace
             [&](const auto& r) { return r.requestId == requestId; });
         REQUIRE(it != records.end());
         return *it;
+    }
+
+    // Pumps until nothing is queued or running; returns how many loads completed. Another test may have left the
+    // JobSystem running, so it waits for running loads. One that ends between a pump and the look at the stats is
+    // counted by the next pump, so it takes two quiet ones.
+    uint32_t finishLoads(resource::ResourceLoadScheduler& scheduler)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        uint32_t completed = 0;
+        for (int quiet = 0; quiet < 2 && std::chrono::steady_clock::now() < deadline;)
+        {
+            scheduler.pump();
+            const resource::SchedulerStats stats = scheduler.getStats();
+            completed += stats.completedThisFrame;
+            const bool idle = stats.pendingCount == 0 && stats.inFlightCount == 0 && stats.completedThisFrame == 0;
+            quiet = idle ? quiet + 1 : 0;
+            std::this_thread::yield();
+        }
+        return completed;
     }
 }
 
@@ -178,6 +201,113 @@ TEST_CASE("findProgress sees pending loads and goes null after completion")
 
     CHECK(scheduler.findProgress(guid) == nullptr);
     CHECK(pendingProgress->stage() == LoadStage::Completed);
+}
+
+TEST_CASE("VK-1817: pump reaps a finished load and closes the frame's counters")
+{
+    auto& scheduler = resource::ResourceLoadScheduler::instance();
+    scheduler.init({});
+    finishLoads(scheduler); // whatever the other cases left behind
+    threading::JobSystem::instance().shutdown(); // a load that ran on a worker reaps itself
+    REQUIRE(scheduler.getStats().inFlightCount == 0);
+    REQUIRE(scheduler.getStats().completedThisFrame == 0);
+
+    resource::LoadRequest request;
+    request.guid = asset::AssetGUID::generate();
+    request.executeLoad = []() {};
+    scheduler.submit(request);
+
+    // It ran inside submit(), and nothing has looked at it since. Without a pump it stayed "in flight" until the next
+    // submit, and a loading screen that waits for the count never ended.
+    CHECK(scheduler.getStats().inFlightCount == 1);
+
+    CHECK(finishLoads(scheduler) == 1);
+    CHECK(scheduler.getStats().inFlightCount == 0);
+    CHECK(scheduler.getStats().completedThisFrame == 0); // a frame later
+}
+
+TEST_CASE("VK-1817: pump starts a load that waited for a slot")
+{
+    auto& scheduler = resource::ResourceLoadScheduler::instance();
+    scheduler.init({});
+    finishLoads(scheduler); // whatever the other cases left behind
+
+    resource::ResourceSchedulerConfig config;
+    config.maxConcurrentLoads = 0;
+    scheduler.init(config);
+
+    std::atomic<bool> ran{false};
+    resource::LoadRequest request;
+    request.guid = asset::AssetGUID::generate();
+    request.executeLoad = [&ran]() { ran.store(true); };
+    scheduler.submit(request);
+    CHECK_FALSE(ran.load());
+    CHECK(scheduler.getStats().pendingCount == 1);
+
+    config.maxConcurrentLoads = 1; // a slot becomes free, and nothing else is submitted
+    scheduler.init(config);
+    CHECK(finishLoads(scheduler) == 1);
+    CHECK(ran.load());
+
+    scheduler.init({});
+}
+
+TEST_CASE("VK-1817: every way a load is dropped counts as cancelled")
+{
+    auto& scheduler = resource::ResourceLoadScheduler::instance();
+    scheduler.init({});
+    finishLoads(scheduler);
+
+    resource::ResourceSchedulerConfig config;
+    config.maxConcurrentLoads = 0; // nothing leaves the queue
+    scheduler.init(config);
+    scheduler.pump();
+    REQUIRE(scheduler.getStats().cancelledThisFrame == 0);
+
+    auto submitLoad = [&scheduler](float computedPriority)
+    {
+        resource::LoadRequest request;
+        request.guid = asset::AssetGUID::generate();
+        request.computedPriority = computedPriority; // what a full queue compares
+        request.executeLoad = []() {};
+        const asset::AssetGUID guid = request.guid;
+        scheduler.submit(std::move(request));
+        return guid;
+    };
+
+    SUBCASE("cancel and cancelAll")
+    {
+        const asset::AssetGUID first = submitLoad(0.0f);
+        submitLoad(0.0f);
+        submitLoad(0.0f);
+        CHECK(scheduler.cancel(first));
+        scheduler.pump();
+        CHECK(scheduler.getStats().cancelledThisFrame == 1);
+
+        scheduler.cancelAll();
+        scheduler.pump();
+        CHECK(scheduler.getStats().cancelledThisFrame == 2);
+    }
+    SUBCASE("a full queue")
+    {
+        config.maxQueueSize = 1;
+        scheduler.init(config);
+        submitLoad(0.0f);  // queued, scores 1.5 like every load with the default hint
+        submitLoad(0.0f);  // scores below it: refused
+        submitLoad(10.0f); // scores above it: takes its place
+        CHECK(scheduler.getStats().pendingCount == 1);
+        scheduler.pump();
+        CHECK(scheduler.getStats().cancelledThisFrame == 2);
+
+        scheduler.cancelAll();
+        scheduler.pump();
+        CHECK(scheduler.getStats().cancelledThisFrame == 1);
+    }
+
+    CHECK(scheduler.getStats().pendingCount == 0);
+    scheduler.pump();
+    CHECK(scheduler.getStats().cancelledThisFrame == 0);
+    scheduler.init({});
 }
 
 }

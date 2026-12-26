@@ -22,7 +22,11 @@ namespace core::audio
             return existingBuffer.value();
         }
 
-        auto audioFuture = resource::ResourceManager::loadAudioAsync(asset::AssetRef::fromPath(std::string(path)));
+        // Critical because this thread waits for it: any other load may stay queued behind the concurrency limit or
+        // the memory gate (ResourceLoadScheduler::dispatchPending).
+        auto audioFuture = resource::ResourceManager::loadAudioAsync(
+            asset::AssetRef::fromPath(std::string(path)),
+            resource::LoadHint{.importance = resource::LoadImportance::Critical});
         auto audioData = audioFuture.get();
 
         if (!audioData || audioData->data.empty())

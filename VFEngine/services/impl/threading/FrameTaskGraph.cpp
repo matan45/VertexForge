@@ -118,6 +118,9 @@ namespace services {
 		if (!graph) return;
 
 		const bool profilingEnabled = threading::TaskProfiler::instance().isEnabled();
+		if (profilingEnabled) {
+			threading::TaskProfiler::instance().beginFrame();
+		}
 
 		// VK-1820: the exclusive stages first, inline on this (main) thread. No task of the graph has started
 		// yet and none can start before they return, and the render thread stays idle until the graph's
@@ -153,12 +156,11 @@ namespace services {
 		const auto& graphProfile = graph->getProfileData();
 		frameProfile.insert(frameProfile.end(), graphProfile.begin(), graphProfile.end());
 		threading::TaskProfiler::instance().recordFrame(frameProfile);
-		latestProfile = threading::TaskProfiler::instance().getLatestFrame();
 	}
 
-	const threading::FrameProfileSnapshot& FrameTaskGraph::getLatestProfile() const
+	threading::FrameProfileSnapshot FrameTaskGraph::getLatestProfile() const
 	{
-		return latestProfile;
+		return threading::TaskProfiler::instance().getLatestFrame();
 	}
 
 	const std::vector<std::string>& FrameTaskGraph::getTaskNames() const
@@ -176,8 +178,9 @@ namespace services {
 		auto& dispatcher = events::EventDispatcher::instance();
 
 		dispatcher.registerQueryHandler<events::threading::GetTaskGraphProfileQuery>(
-			[this](const events::threading::GetTaskGraphProfileQuery&) {
-				return latestProfile;
+			[](const events::threading::GetTaskGraphProfileQuery&) {
+				// Read at query time: the render thread adds its entry after recordFrame().
+				return threading::TaskProfiler::instance().getLatestFrame();
 			}
 		);
 
@@ -204,7 +207,7 @@ namespace services {
 
 		dispatcher.registerQueryHandler<events::threading::IsTaskGraphProfilingEnabledQuery>(
 			[](const events::threading::IsTaskGraphProfilingEnabledQuery&) {
-				return threading::TaskProfiler::instance().isEnabled();
+				return threading::TaskProfiler::instance().isSwitchedOn();
 			}
 		);
 	}

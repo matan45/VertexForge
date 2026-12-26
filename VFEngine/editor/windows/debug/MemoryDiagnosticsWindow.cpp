@@ -1,7 +1,7 @@
 #include "MemoryDiagnosticsWindow.hpp"
-#include "ProcessMemoryProbe.hpp"
 #include "memory/MemoryDiagnostics.hpp"
 #include "memory/GpuAllocationStats.hpp"
+#include "stats/ProcessMemoryProbe.hpp"
 #include "cpumem/CpuMemoryManager.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/lifecycle/AssetLifecycleEvents.hpp"
@@ -43,6 +43,28 @@ namespace
     }
 
     float toMB(uint64_t bytes) { return static_cast<float>(bytes) / MB; }
+
+    // Budget slider (in MB) — fires SetCpuMemoryBudgetCommand which sets + persists. Drawn without a budget too:
+    // 0 is a value of the slider, and it must be possible to leave it again.
+    void drawCpuBudgetSlider(uint64_t budgetBytes)
+    {
+        ImGui::Spacing();
+        static int budgetMB = 0;
+        // Sync the slider to the live budget value on the first draw and whenever it
+        // changes from outside (e.g. settings reload).
+        int liveMB = static_cast<int>(budgetBytes / (1024 * 1024));
+        if (budgetMB != liveMB) budgetMB = liveMB;
+
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 80.0f);
+        if (ImGui::SliderInt("Budget (MB)", &budgetMB, 0, 65536))
+        {
+            events::memory::SetCpuMemoryBudgetCommand cmd;
+            cmd.budgetBytes = static_cast<uint64_t>(budgetMB) * 1024 * 1024;
+            try { events::EventDispatcher::instance().execute(cmd); }
+            catch (const std::exception&) {}
+        }
+        ImGui::SetItemTooltip("0 = advisory (gate disabled). Default = 8192 MB (8 GiB).");
+    }
 
     // Frag color thresholds shared by the blocks table and the fragmentation map.
     ImVec4 fragColor(float fragPercent)
@@ -631,7 +653,7 @@ namespace windows
         if (!ImGui::CollapsingHeader("Process Memory (OS)", ImGuiTreeNodeFlags_DefaultOpen))
             return;
 
-        const ProcessMemoryInfo os = queryProcessMemory();
+        const memory::ProcessMemoryInfo os = memory::queryProcessMemory();
 
         // Tracked = authoritative decoded assets (AssetLifecycleManager) + CpuMemory's
         // own categories (transient + staging). Reservations are pre-decode estimates,
@@ -694,6 +716,7 @@ namespace windows
                 static_cast<float>(decodedBytes) / GB,
                 static_cast<float>(reservedBytes) / MB);
             ImGui::TextDisabled("%s", info);
+            drawCpuBudgetSlider(budgetBytes);
             return;
         }
 
@@ -726,23 +749,7 @@ namespace windows
             static_cast<float>(decodedBytes) / GB,
             static_cast<float>(reservedBytes) / MB);
 
-        // Budget slider (in MB) — fires SetCpuMemoryBudgetCommand which sets + persists.
-        ImGui::Spacing();
-        static int budgetMB = 0;
-        // Sync the slider to the live budget value on the first draw and whenever it
-        // changes from outside (e.g. settings reload).
-        int liveMB = static_cast<int>(budgetBytes / (1024 * 1024));
-        if (budgetMB != liveMB) budgetMB = liveMB;
-
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 80.0f);
-        if (ImGui::SliderInt("Budget (MB)", &budgetMB, 0, 65536))
-        {
-            events::memory::SetCpuMemoryBudgetCommand cmd;
-            cmd.budgetBytes = static_cast<uint64_t>(budgetMB) * 1024 * 1024;
-            try { events::EventDispatcher::instance().execute(cmd); }
-            catch (const std::exception&) {}
-        }
-        ImGui::SetItemTooltip("0 = advisory (gate disabled). Default = 8192 MB (8 GiB).");
+        drawCpuBudgetSlider(budgetBytes);
     }
 
     void MemoryDiagnosticsWindow::drawCpuCategoryTable()

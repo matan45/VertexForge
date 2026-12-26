@@ -147,7 +147,7 @@ namespace resource {
 		}
 	}
 
-	void AssetLifecycleManager::forceRelease(const asset::AssetGUID& guid)
+	bool AssetLifecycleManager::forceRelease(const asset::AssetGUID& guid)
 	{
 		asset::AssetGUID releaseGuid;
 		AssetType releaseType{};
@@ -156,8 +156,8 @@ namespace resource {
 			std::scoped_lock lock(registryMutex);
 
 			auto it = registry.find(guid);
-			if (it == registry.end()) {
-				return;
+			if (it == registry.end() || it->second.refCount > 0) {
+				return false;
 			}
 
 			releaseGuid = guid;
@@ -170,6 +170,13 @@ namespace resource {
 			releaseCallback(releaseGuid, releaseType);
 		}
 		removeDependencies(releaseGuid);
+		return true;
+	}
+
+	float AssetLifecycleManager::getGracePeriodSeconds() const
+	{
+		std::scoped_lock lock(registryMutex);
+		return gracePeriodSeconds;
 	}
 
 	void AssetLifecycleManager::addDependency(const asset::AssetGUID& parent, const asset::AssetGUID& child, AssetType childType)

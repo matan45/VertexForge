@@ -12,7 +12,7 @@
 #pragma comment(lib, "psapi.lib")
 #endif
 
-namespace windows
+namespace memory
 {
     ProcessMemoryInfo queryProcessMemory()
     {
