@@ -24,5 +24,7 @@ namespace core::adapters
         render::lighting::LightStreamingStats getLightStreamingStats() const override;
         void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds) override;
         void unregisterSectorLights(uint64_t sectorId) override;
+        ::events::render::lightstreaming::ShadowStreamingStats getShadowStreamingStats() const override;
+        bool isLightStreamingRunning() const override;
     };
 }

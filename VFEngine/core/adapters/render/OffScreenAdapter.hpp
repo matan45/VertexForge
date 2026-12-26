@@ -150,5 +150,7 @@ namespace core
 
         void setSnowAccumulation(float value) override;
         void setWetness(float value) override;
+
+        services::TerrainDrawHealth getTerrainDrawHealth() const override;
     };
 }

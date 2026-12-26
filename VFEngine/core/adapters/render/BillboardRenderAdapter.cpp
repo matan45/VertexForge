@@ -31,7 +31,10 @@ namespace core::adapters
 
     services::BillboardRenderStats BillboardRenderAdapter::getBillboardStats() const
     {
-        services::BillboardRenderStats stats;
+        // VK-1816: the renderer's counters. renderingEnabled stays this service's own switch, because the
+        // renderer turns its flag off by itself in every frame without a billboard.
+        services::BillboardRenderStats stats = offScreen ? offScreen->getBillboardStats()
+                                                         : services::BillboardRenderStats{};
         stats.renderingEnabled = billboardEnabled;
         return stats;
     }

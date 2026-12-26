@@ -487,6 +487,8 @@ namespace render::gpudriven
         // CPU reads only the VK-1807 heartbeat from it (dispatch), never the counters.
         vk::Buffer getStatsBuffer() const { return statsBuffer; }
 
+        const TerrainDrawCanary& getDrawCanary() const { return drawCanary; }
+
         vk::DescriptorSetLayout getTerrainDataLayout() const { return terrainDataLayout; }
         vk::DescriptorSet getTerrainDataDescriptorSet() const { return terrainDataDescriptorSet; }
         // VK-1209: exposed for the RVT baker (set 0 = weightmap+layers).

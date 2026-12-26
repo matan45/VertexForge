@@ -590,6 +590,8 @@ namespace render::gpudriven
         void onCullingStatsFenceWaited(uint32_t slot);
         // The counters of the most recent completed main-view frame. No GPU access, any thread.
         CullingStatsSnapshot getCullingStatsSnapshot() const;
+        // VK-1816: the VK-1807 draw canary; nullptr without a terrain pipeline.
+        const TerrainDrawCanary* getTerrainDrawCanary() const;
 
         void setMaterialTextureCache(mesh::MaterialTextureCache* cache) { materials.textureCache = cache; }
 

@@ -110,6 +110,11 @@ namespace render::gpudriven
         return cullingStatsReadback ? cullingStatsReadback->latest() : CullingStatsSnapshot{};
     }
 
+    const TerrainDrawCanary* GPUDrivenRenderer::getTerrainDrawCanary() const
+    {
+        return terrain.pipeline ? &terrain.pipeline->getDrawCanary() : nullptr;
+    }
+
     void GPUDrivenRenderer::setVisibleLightsFromBVH(const std::vector<uint32_t>& visibleLights)
     {
         lightCulling.visibleLightIds.clear();

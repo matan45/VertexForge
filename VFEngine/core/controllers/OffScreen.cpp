@@ -1,5 +1,6 @@
 #include "OffScreen.hpp"
 #include "OffScreenController.hpp"
+#include "providers/render/IBillboardRenderProvider.hpp"
 
 namespace controllers {
 	OffScreen::OffScreen()
@@ -208,6 +209,11 @@ namespace controllers {
 	services::CullingDebugStats OffScreen::getCullingStats() const
 	{
 		return offScreenController->getCullingStats();
+	}
+
+	services::TerrainDrawHealth OffScreen::getTerrainDrawHealth() const
+	{
+		return offScreenController->getTerrainDrawHealth();
 	}
 
 	void OffScreen::applyShadowSettings(const types::RenderSettings& settings)
@@ -464,6 +470,11 @@ namespace controllers {
 	void OffScreen::setBillboardRenderingEnabled(bool enabled)
 	{
 		offScreenController->setBillboardRenderingEnabled(enabled);
+	}
+
+	services::BillboardRenderStats OffScreen::getBillboardStats() const
+	{
+		return offScreenController->getBillboardStats();
 	}
 
 	void OffScreen::setDecalRenderingEnabled(bool enabled)

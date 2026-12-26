@@ -1,5 +1,6 @@
 #include "OffScreen.hpp"
 #include "OffScreenController.hpp"
+#include "events/render/LightStreamingEvents.hpp"
 
 namespace controllers {
 
@@ -189,6 +190,16 @@ namespace controllers {
 	render::lighting::LightStreamingStats OffScreen::getLightStreamingStats() const
 	{
 		return offScreenController->getLightStreamingStats();
+	}
+
+	events::render::lightstreaming::ShadowStreamingStats OffScreen::getShadowStreamingStats() const
+	{
+		return offScreenController->getShadowStreamingStats();
+	}
+
+	bool OffScreen::isLightStreamingRunning() const
+	{
+		return offScreenController->isLightStreamingRunning();
 	}
 
 	void OffScreen::registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds)

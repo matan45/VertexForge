@@ -18,12 +18,30 @@
 #include "offscreen/LightBVHManager.hpp"
 #include "types/RenderSettings.hpp"
 #include "print/Log.hpp"
+#include "../../services/providers/render/IBillboardRenderProvider.hpp"
 
 namespace controllers
 {
     services::CullingDebugStats OffScreenController::getCullingStats() const
     {
         return statsCollector->collect(offScreen->getRenderPassHandler(), bvhManager.get(), lightBvhManager.get());
+    }
+
+    services::TerrainDrawHealth OffScreenController::getTerrainDrawHealth() const
+    {
+        services::TerrainDrawHealth health;
+        health.silentDispatchLimit = render::gpudriven::TerrainDrawCanary::kSilentDispatchLimit;
+
+        auto* renderHandler = offScreen->getRenderPassHandler();
+        auto* gpuDriven = renderHandler ? renderHandler->getGPUDrivenRenderer() : nullptr;
+        const auto* canary = gpuDriven ? gpuDriven->getTerrainDrawCanary() : nullptr;
+        if (!canary) return health;
+
+        health.available = true;
+        health.mainViewHeartbeat = canary->getLastHeartbeat();
+        health.silentDispatches = canary->getSilentDispatches();
+        health.alarm = canary->isAlarmRaised();
+        return health;
     }
 
     void OffScreenController::applyShadowSettings(const types::RenderSettings& settings)
@@ -574,6 +592,24 @@ namespace controllers
     {
         auto* rh = offScreen->getRenderPassHandler();
         if (rh) rh->setBillboardRenderingEnabled(enabled);
+    }
+
+    services::BillboardRenderStats OffScreenController::getBillboardStats() const
+    {
+        services::BillboardRenderStats stats;
+        stats.renderingEnabled = false;
+
+        auto* rh = offScreen->getRenderPassHandler();
+        auto* gpuDriven = rh ? rh->getGPUDrivenRenderer() : nullptr;
+        if (!gpuDriven || !gpuDriven->isBillboardRenderingEnabled()) return stats;
+
+        const auto& gpuStats = gpuDriven->getBillboardStats();
+        stats.renderingEnabled = true;
+        stats.totalInstances = gpuStats.totalInstances;
+        stats.visibleInstances = gpuStats.visibleInstances;
+        stats.culledByFrustum = gpuStats.culledByFrustum;
+        stats.culledByDistance = gpuStats.culledByDistance;
+        return stats;
     }
 
     void OffScreenController::setDecalRenderingEnabled(bool enabled)

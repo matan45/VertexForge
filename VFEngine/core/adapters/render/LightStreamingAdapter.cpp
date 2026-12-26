@@ -44,4 +44,18 @@ namespace core::adapters
             offScreen->unregisterSectorLights(sectorId);
         }
     }
+
+    ::events::render::lightstreaming::ShadowStreamingStats LightStreamingAdapter::getShadowStreamingStats() const
+    {
+        if (offScreen)
+        {
+            return offScreen->getShadowStreamingStats();
+        }
+        return {};
+    }
+
+    bool LightStreamingAdapter::isLightStreamingRunning() const
+    {
+        return offScreen && offScreen->isLightStreamingRunning();
+    }
 }

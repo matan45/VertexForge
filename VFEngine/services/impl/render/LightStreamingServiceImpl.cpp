@@ -52,5 +52,19 @@ namespace services
                 return provider->getLightStreamingConfig();
             }
         );
+
+        dispatcher.registerQueryHandler<events::render::lightstreaming::IsLightStreamingRunningQuery>(
+            [this](const events::render::lightstreaming::IsLightStreamingRunningQuery&)
+            {
+                return provider->isLightStreamingRunning();
+            }
+        );
+
+        dispatcher.registerQueryHandler<events::render::lightstreaming::GetShadowStreamingStatsQuery>(
+            [this](const events::render::lightstreaming::GetShadowStreamingStatsQuery&)
+            {
+                return provider->getShadowStreamingStats();
+            }
+        );
     }
 }

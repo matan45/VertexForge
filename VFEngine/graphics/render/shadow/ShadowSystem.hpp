@@ -40,6 +40,8 @@ namespace render
             // Shadow streaming: per-frame tile allocation budget
             static constexpr uint32_t MAX_NEW_PAGES_PER_FRAME = 32;
             uint32_t newPagesAllocatedThisFrame = 0;
+            uint32_t pagesEvictedThisFrame = 0;
+            uint32_t pagesPendingThisFrame = 0;
 
             std::unique_ptr<VSMPhysicalTilePool> tilePool;
             std::unique_ptr<VSMPageTable> pageTable;
@@ -262,6 +264,19 @@ namespace render
             [[nodiscard]] uint32_t getActiveShadowCasterCount() const;
             [[nodiscard]] uint32_t getActiveShadowViewCount() const;
             [[nodiscard]] float getPoolUtilization() const;
+
+            // VK-1816: tile streaming since the last beginFrame, which runs per view. Tiles handed out by
+            // registerLight are not in `allocated`: they bypass the per-frame budget.
+            struct PageStreamingStats
+            {
+                uint32_t allocated = 0;
+                uint32_t evicted = 0;
+                uint32_t pending = 0; // wanted pages still without a tile
+            };
+            [[nodiscard]] PageStreamingStats getPageStreamingStats() const
+            {
+                return {newPagesAllocatedThisFrame, pagesEvictedThisFrame, pagesPendingThisFrame};
+            }
 
             [[nodiscard]] VSMPhysicalTilePool* getTilePool() const { return tilePool.get(); }
             [[nodiscard]] bool isInitialized() const { return initialized; }

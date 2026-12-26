@@ -43,6 +43,13 @@ namespace services
     class IOceanRenderProvider;
     class IGrassRenderProvider;
     class IVegetationRenderProvider;
+    struct BillboardRenderStats;
+}
+
+// VK-1816: returned by value, so the definition stays in the .cpp
+namespace events::render::lightstreaming
+{
+    struct ShadowStreamingStats;
 }
 
 namespace controllers
@@ -115,6 +122,7 @@ namespace controllers
         bool loadBillboardAtlas(const std::string& atlasPath);
 
         services::CullingDebugStats getCullingStats() const;
+        services::TerrainDrawHealth getTerrainDrawHealth() const;
 
         void applyShadowSettings(const types::RenderSettings& settings);
         services::ShadowStats getShadowStats() const;
@@ -189,6 +197,7 @@ namespace controllers
         void setTerrainTextureScale(float scale);
 
         void setBillboardRenderingEnabled(bool enabled);
+        services::BillboardRenderStats getBillboardStats() const;
 
         void setDecalRenderingEnabled(bool enabled);
         void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
@@ -223,6 +232,8 @@ namespace controllers
         void setLightStreamingConfig(const render::lighting::LightStreamingConfig& config);
         render::lighting::LightStreamingConfig getLightStreamingConfig() const;
         render::lighting::LightStreamingStats getLightStreamingStats() const;
+        events::render::lightstreaming::ShadowStreamingStats getShadowStreamingStats() const;
+        bool isLightStreamingRunning() const;
         void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
         void unregisterSectorLights(uint64_t sectorId);
 

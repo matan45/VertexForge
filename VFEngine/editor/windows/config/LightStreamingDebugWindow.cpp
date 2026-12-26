@@ -10,7 +10,8 @@ namespace windows
     {
         if (!visible) return;
 
-        if (!configLoaded)
+        // VK-1816: follow the engine until the user edits something here; the MCP tool writes the config too.
+        if (!configLoaded || !configDirty)
         {
             loadConfig();
         }
@@ -59,7 +60,7 @@ namespace windows
                                                  : ImVec4(0.3f, 1, 0.3f, 1);
             ImGui::TextColored(pointColor, "  Pool: %.1f%%", pointUtil * 100.0f);
             ImGui::SameLine();
-            ImGui::Text("  Frag: %.1f%%", stats.pointFragmentation * 100.0f);
+            ImGui::Text("  Frag: %.1f%%", stats.pointFragmentation);
 
             ImGui::Spacing();
 
@@ -74,7 +75,7 @@ namespace windows
                                                : ImVec4(0.3f, 1, 0.3f, 1);
             ImGui::TextColored(spotColor, "  Pool: %.1f%%", spotUtil * 100.0f);
             ImGui::SameLine();
-            ImGui::Text("  Frag: %.1f%%", stats.spotFragmentation * 100.0f);
+            ImGui::Text("  Frag: %.1f%%", stats.spotFragmentation);
         }
     }
 
