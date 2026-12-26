@@ -10,6 +10,7 @@
 #include "../../render/mesh/SkinnedMeshPipeline.hpp"
 #include "../../render/ClearColor.hpp"
 #include "../../render/preview/PreviewBackgroundRenderer.hpp"
+#include "../../render/preview/PreviewFrameSlot.hpp"
 #include "../../render/preview/PreviewGridRenderer.hpp"
 #include "resource/AnimationResource.hpp"
 #include "resource/MeshStreamHandle.hpp"
@@ -501,11 +502,11 @@ namespace controllers
             return nullptr;
         }
 
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
+        const uint32_t imageIndex = render::preview::frameSlot(core::RenderManager::getImageIndex(),
+                                                               inFlightFences.size(), offscreenResources->colorImages.size());
 
         vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
-        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
         (void)result;
 
         vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
@@ -559,6 +560,9 @@ namespace controllers
             0, nullptr
         );
 
+        // Only now: a throw while recording must not leave a fence nobody will ever signal.
+        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
+        (void)result;
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
 
         return static_cast<void*>(offscreenResources->colorImages[imageIndex].descriptorSet);

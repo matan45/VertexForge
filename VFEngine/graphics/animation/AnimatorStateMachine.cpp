@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "AnimatorStateMachine.hpp"
+#include "PlayheadMath.hpp"
 #include <algorithm>
 
 namespace animation
@@ -25,6 +26,9 @@ namespace animation
 
         loadedAnimations.clear();
         loadedBlendTreeStates.clear();
+        // VK-1852: the evaluators compare addresses, and a second initialize may bring other data at the same ones.
+        currentEvaluators.clear();
+        previousEvaluators.clear();
 
         loadAnimationForState(state.currentStateId);
 
@@ -59,6 +63,9 @@ namespace animation
 
         loadedAnimations.clear();
         loadedBlendTreeStates.clear();
+        // VK-1852: the evaluators compare addresses, and a second initialize may bring other data at the same ones.
+        currentEvaluators.clear();
+        previousEvaluators.clear();
 
         loadAnimationForState(state.currentStateId);
 
@@ -67,53 +74,51 @@ namespace animation
         evaluateCurrentPose();
     }
 
+    AnimatorStateMachine::PlayheadStep AnimatorStateMachine::advancePlayhead(uint32_t stateId, float time, float deltaTime) const
+    {
+        PlayheadStep step{stateId, time, time, 0};
+        const animator::AnimatorState* animState = activeGraph->findStateById(stateId);
+        if (!animState)
+            return step;
+
+        float advance = deltaTime * animState->playbackSpeed;
+        if (animState->blendTree.has_value())
+        {
+            // VK-1875: a tree's clock counts cycles, at the rate of the clips that contribute now. All its clips share
+            // the phase, so walk and run stay in step and none is cut at another's length.
+            const float seconds = getStateDurationSeconds(stateId);
+            advance = seconds > 0.0f ? advance / seconds : 0.0f;
+        }
+
+        step.to += advance;
+        step.wraps = foldPlayhead(step.to, statePeriod(stateId), animState->loop);
+        return step;
+    }
+
     void AnimatorStateMachine::advanceStateTime(float deltaTime)
     {
-        const animator::AnimatorState* currentState = getCurrentAnimatorState();
-        if (!currentState)
-            return;
-
-        float duration = getAnimationDuration(state.currentStateId);
-        if (duration > 0.0f)
-        {
-            state.previousNormalizedTime = std::fmod(state.stateTime / duration, 1.0f);
-        }
-
-        state.stateTime += deltaTime * currentState->playbackSpeed;
-
-        if (duration > 0.0f && !state.isBlending && currentState->loop)
-        {
-            while (state.stateTime >= duration)
-            {
-                state.stateTime -= duration;
-                state.currentLoopCount++;
-            }
-        }
+        currentStep = advancePlayhead(state.currentStateId, state.stateTime, deltaTime);
+        state.previousNormalizedTime = normalizedPlayhead(currentStep.from, statePeriod(state.currentStateId));
+        state.stateTime = currentStep.to;
+        state.currentLoopCount += currentStep.wraps;
     }
 
     void AnimatorStateMachine::advancePreviousStateTime(float deltaTime)
     {
-        const animator::AnimatorState* prevState = getPreviousAnimatorState();
-        if (!prevState)
-            return;
-
-        state.previousStateTime += deltaTime * prevState->playbackSpeed;
-
-        float prevDuration = getAnimationDuration(state.previousStateId);
-        if (prevDuration > 0.0f && prevState->loop)
-        {
-            while (state.previousStateTime >= prevDuration)
-            {
-                state.previousStateTime -= prevDuration;
-            }
-        }
+        previousStep = advancePlayhead(state.previousStateId, state.previousStateTime, deltaTime);
+        state.previousStateTime = previousStep.to;
     }
 
-    void AnimatorStateMachine::update(float deltaTime)
+    bool AnimatorStateMachine::stepPlayhead(float deltaTime)
     {
+        // VK-1829: a paused machine reports no events, not the ones of the frame it last ran.
+        firedEventsThisFrame.clear();
+        firedEventsState = nullptr;
         if (!initialized || !activeGraph || !state.isPlaying)
-            return;
+            return false;
 
+        leftInstantly = false;
+        previousStep = PlayheadStep{};
         advanceStateTime(deltaTime);
 
         if (state.isBlending)
@@ -121,17 +126,46 @@ namespace animation
 
         updateBlending(deltaTime);
 
+        // VK-1872: before the transitions, which replace the current state: the events it crossed this frame are its own.
+        fireTriggeredEvents();
+
         if (!state.isBlending)
             evaluateTransitions();
 
-        fireTriggeredEvents();
+        return true;
+    }
+
+    void AnimatorStateMachine::update(float deltaTime)
+    {
+        if (!stepPlayhead(deltaTime))
+            return;
+
         evaluateCurrentPose();
+        if (rootMotionEnabled && skeletonData)
+            rootMotionDelta = computeRootMotionDelta();
+    }
+
+    void AnimatorStateMachine::advanceWithoutPose(float deltaTime)
+    {
+        // VK-1838: an instance-group follower copies its leader's palette, but its own playhead must keep moving:
+        // before, a follower never ran update(), so its time, events and root motion froze while it followed.
+        if (!stepPlayhead(deltaTime))
+            return;
+
+        // currentBoneMatrices is left alone: a follower shows its leader's palette. Without a skeleton the root motion
+        // stays untouched, as in update().
+        if (rootMotionEnabled && skeletonData)
+            rootMotionDelta = computeRootMotionDelta();
+    }
+
+    void AnimatorStateMachine::evaluatePoseNow()
+    {
+        if (initialized && activeGraph && skeletonData)
+            evaluateCurrentPose();
     }
 
     void AnimatorStateMachine::fireTriggeredEvents()
     {
-        firedEventsThisFrame.clear();
-
         if (!activeGraph)
             return;
 
@@ -139,14 +173,18 @@ namespace animation
         if (!currentState)
             return;
 
-        float duration = getAnimationDuration(state.currentStateId);
-        if (duration <= 0.0f)
+        const float period = statePeriod(state.currentStateId);
+        if (period <= 0.0f)
             return;
 
-        const float currentNormalized = std::fmod(state.stateTime / duration, 1.0f);
+        firedEventsState = currentState;
+
+        const float currentNormalized = normalizedPlayhead(currentStep.to, period);
         const float prevNormalized = state.previousNormalizedTime;
 
-        const bool looped = (state.currentLoopCount != eventLastLoopCount) || (currentNormalized < prevNormalized);
+        const bool looped = currentStep.wraps > 0 || currentNormalized < prevNormalized;
+        // An event at 0.0 fires when the state starts to play. A one-shot has no wrap to fire it (VK-1879).
+        const bool entering = currentStep.from == 0.0f && state.currentLoopCount == 0 && currentNormalized > prevNormalized;
 
         // Shared crossing test: fires an event when the playhead crosses its normalizedTime this
         // frame, with loop-wrap handling identical for both event sources below.
@@ -154,11 +192,13 @@ namespace animation
         {
             if (looped)
             {
-                return (event.normalizedTime > prevNormalized) ||
+                return currentStep.wraps > 1 ||
+                       (event.normalizedTime > prevNormalized) ||
                        (event.normalizedTime <= currentNormalized);
             }
-            return (event.normalizedTime > prevNormalized) &&
-                   (event.normalizedTime <= currentNormalized);
+            const bool afterStart = event.normalizedTime > prevNormalized ||
+                                    (entering && event.normalizedTime == prevNormalized);
+            return afterStart && event.normalizedTime <= currentNormalized;
         };
 
         // Source A: state-level events authored directly on the animator state.
@@ -183,8 +223,6 @@ namespace animation
                 }
             }
         }
-
-        eventLastLoopCount = state.currentLoopCount;
     }
 
     bool AnimatorStateMachine::shouldEvaluateExitTime(const animator::AnimatorTransition& transition,
@@ -216,7 +254,7 @@ namespace animation
             return true;
         }
 
-        bool loopOccurred = normalizedTime < prevTime;
+        bool loopOccurred = currentStep.wraps > 0 || normalizedTime < prevTime;
         bool wasBeforeExitTime = prevTime < exitTime;
         if (loopOccurred && wasBeforeExitTime)
         {
@@ -235,10 +273,10 @@ namespace animation
 
         if (transition.hasExitTime)
         {
-            float duration = getAnimationDuration(state.currentStateId);
-            if (duration > 0.0f)
+            // A state without a length (no clip loads) never reaches an exit time, so it does not wait for one.
+            if (getStateDurationSeconds(state.currentStateId) > 0.0f)
             {
-                float normalizedTime = std::fmod(state.stateTime / duration, 1.0f);
+                const float normalizedTime = normalizedPlayhead(state.stateTime, statePeriod(state.currentStateId));
                 const animator::AnimatorState* animState = getCurrentAnimatorState();
                 bool isLooping = animState && animState->loop;
 
@@ -305,10 +343,11 @@ namespace animation
         state.currentLoopCount = 0;
         state.exitTimeEvaluatedAtLoop = 0;
         state.previousNormalizedTime = 0.0f;
-        // Keep the event loop-tracking in step with the reset loop count, otherwise the first frame
-        // of the new state sees currentLoopCount(0) != eventLastLoopCount(>0) and spuriously treats
-        // it as a wrap, firing every event with normalizedTime > 0 (VK-1425).
-        eventLastLoopCount = 0;
+
+        // VK-1869: this frame's motion was the source's; the target has not moved yet.
+        previousStep = currentStep;
+        currentStep = PlayheadStep{state.currentStateId, 0.0f, 0.0f, 0};
+        leftInstantly = transition.blendDuration <= 0.0f;
 
         loadAnimationForState(state.currentStateId);
 
@@ -346,22 +385,24 @@ namespace animation
     }
 
     std::vector<glm::mat4> AnimatorStateMachine::evaluateStatePose(
-        uint32_t stateId, float time, AnimationEvaluator& evaluator, glm::vec3* outRootPos) const
+        uint32_t stateId, float time, StateEvaluators& evaluators, glm::vec3* outRootPos) const
     {
         const animator::AnimatorState* animState = activeGraph->findStateById(stateId);
 
         if (animState && hasBlendTree(stateId))
         {
             if (outRootPos)
-                return evaluateBlendTreePose(*animState, time, *outRootPos);
-            return evaluateBlendTreePose(*animState, time);
+                return evaluateBlendTreePose(*animState, time, evaluators.tree, *outRootPos);
+            return evaluateBlendTreePose(*animState, time, evaluators.tree);
         }
 
         auto it = loadedAnimations.find(stateId);
         if (it == loadedAnimations.end() || !it->second)
             return {};
 
-        evaluator.loadAnimation(*it->second, *skeletonData, retargetContext);
+        evaluators.tree.clear();
+        AnimationEvaluator& evaluator = evaluators.clip;
+        evaluator.ensureLoaded(*it->second, *skeletonData, retargetContext);
         float timeInTicks = evaluator.secondsToTicks(time);
 
         if (outRootPos)
@@ -370,7 +411,7 @@ namespace animation
     }
 
     bool AnimatorStateMachine::evaluateStateLocalPose(
-        uint32_t stateId, float time, AnimationEvaluator& evaluator, glm::vec3* outRootPos) const
+        uint32_t stateId, float time, StateEvaluators& evaluators, glm::vec3* outRootPos) const
     {
         if (!activeGraph || !skeletonData || hasBlendTree(stateId))
             return false;
@@ -379,7 +420,9 @@ namespace animation
         if (it == loadedAnimations.end() || !it->second)
             return false;
 
-        evaluator.loadAnimation(*it->second, *skeletonData, retargetContext);
+        evaluators.tree.clear();
+        AnimationEvaluator& evaluator = evaluators.clip;
+        evaluator.ensureLoaded(*it->second, *skeletonData, retargetContext);
         float timeInTicks = evaluator.secondsToTicks(time);
 
         if (outRootPos)
@@ -390,28 +433,10 @@ namespace animation
         return !evaluator.getEvaluatedBones().empty();
     }
 
-    void AnimatorStateMachine::updateRootMotionDelta(const glm::vec3& currentRootPosition)
+    void AnimatorStateMachine::evaluateBlendingPose()
     {
-        if (rootMotionFirstFrame)
-        {
-            rootMotionDelta = glm::vec3(0.0f);
-            rootMotionFirstFrame = false;
-        }
-        else if (state.currentLoopCount != rootMotionLastLoopCount)
-        {
-            rootMotionDelta = glm::vec3(0.0f);
-        }
-        else
-        {
-            rootMotionDelta = currentRootPosition - previousRootPosition;
-        }
-
-        previousRootPosition = currentRootPosition;
-        rootMotionLastLoopCount = state.currentLoopCount;
-    }
-
-    void AnimatorStateMachine::evaluateBlendingPose(glm::vec3& outRootPosition)
-    {
+        // With root motion on, asking for the root position makes the evaluator pin the root bone in place. The motion
+        // itself comes from computeRootMotionDelta() (VK-1869).
         glm::vec3 prevRoot{0.0f}, currRoot{0.0f};
         glm::vec3* prevRootPtr = rootMotionEnabled ? &prevRoot : nullptr;
         glm::vec3* currRootPtr = rootMotionEnabled ? &currRoot : nullptr;
@@ -424,51 +449,43 @@ namespace animation
         if (!prevIsTree && !currIsTree && skeletonData)
         {
             const bool prevOk = evaluateStateLocalPose(state.previousStateId, state.previousStateTime,
-                                                       previousEvaluator, prevRootPtr);
+                                                       previousEvaluators, prevRootPtr);
             const bool currOk = evaluateStateLocalPose(state.currentStateId, state.stateTime,
-                                                       currentEvaluator, currRootPtr);
+                                                       currentEvaluators, currRootPtr);
 
             if (prevOk && currOk)
             {
                 currentBoneMatrices = AnimationBlender::blendLocalPoses(
-                    previousEvaluator.getEvaluatedBones(),
-                    currentEvaluator.getEvaluatedBones(),
+                    previousEvaluators.clip.getEvaluatedBones(),
+                    currentEvaluators.clip.getEvaluatedBones(),
                     state.blendWeight, *skeletonData);
-                if (rootMotionEnabled)
-                    outRootPosition = glm::mix(prevRoot, currRoot, state.blendWeight);
             }
             else if (currOk)
             {
                 std::vector<glm::mat4> locals;
-                const auto& bones = currentEvaluator.getEvaluatedBones();
+                const auto& bones = currentEvaluators.clip.getEvaluatedBones();
                 locals.reserve(bones.size());
                 for (const auto& bone : bones)
                     locals.push_back(bone.localTransform);
                 currentBoneMatrices = composeSkinningPalette(locals, *skeletonData);
-                if (rootMotionEnabled)
-                    outRootPosition = currRoot;
             }
             return;
         }
 
         auto prevPose = evaluateStatePose(state.previousStateId, state.previousStateTime,
-                                           previousEvaluator, prevRootPtr);
+                                           previousEvaluators, prevRootPtr);
         auto currPose = evaluateStatePose(state.currentStateId, state.stateTime,
-                                           currentEvaluator, currRootPtr);
+                                           currentEvaluators, currRootPtr);
 
         if (!prevPose.empty() && !currPose.empty())
         {
             // Blend-tree endpoints still have no single source evaluator, so keep their legacy
             // palette blend fallback.
             currentBoneMatrices = AnimationBlender::blendPoses(prevPose, currPose, state.blendWeight);
-            if (rootMotionEnabled)
-                outRootPosition = glm::mix(prevRoot, currRoot, state.blendWeight);
         }
         else if (!currPose.empty())
         {
             currentBoneMatrices = currPose;
-            if (rootMotionEnabled)
-                outRootPosition = currRoot;
         }
     }
 
@@ -482,17 +499,17 @@ namespace animation
             return;
         }
 
-        glm::vec3 currentRootPosition{0.0f};
-
         if (state.isBlending)
         {
-            evaluateBlendingPose(currentRootPosition);
+            evaluateBlendingPose();
         }
         else
         {
-            glm::vec3* rootPtr = rootMotionEnabled ? &currentRootPosition : nullptr;
+            previousEvaluators.tree.clear(); // no blend: only the current state's tree clips stay in memory
+            glm::vec3 rootPosition{0.0f};
+            glm::vec3* rootPtr = rootMotionEnabled ? &rootPosition : nullptr; // pins the root bone
             auto pose = evaluateStatePose(state.currentStateId, state.stateTime,
-                                           currentEvaluator, rootPtr);
+                                           currentEvaluators, rootPtr);
             if (!pose.empty())
             {
                 currentBoneMatrices = std::move(pose);
@@ -503,9 +520,85 @@ namespace animation
                              state.currentStateId);
             }
         }
-
-        if (rootMotionEnabled)
-            updateRootMotionDelta(currentRootPosition);
     }
 
+    bool AnimatorStateMachine::sampleStateRootPosition(uint32_t stateId, float time, StateEvaluators& evaluators,
+                                                       glm::vec3& outRootPosition) const
+    {
+        // VK-1838: the root half of evaluateStatePose() / evaluateStateLocalPose(). True exactly when they would
+        // produce a pose for the state, with outRootPosition the root position they report. On false
+        // outRootPosition is zero or untouched. For a blend tree `time` is the phase, as in the pose.
+        const animator::AnimatorState* animState = activeGraph->findStateById(stateId);
+        if (animState && hasBlendTree(stateId))
+        {
+            // evaluateBlendTreePose()'s guards (hasBlendTree() already implies blendTree.has_value()).
+            if (!skeletonData || !animationLoadCallback)
+                return false;
+            return blendTreeEvaluator.sampleRootPosition(animState->blendTree.value(), *parameters, *skeletonData,
+                                                         time, animationLoadCallback, outRootPosition, retargetContext,
+                                                         &evaluators.tree);
+        }
+
+        auto it = loadedAnimations.find(stateId);
+        if (it == loadedAnimations.end() || !it->second)
+            return false;
+
+        evaluators.tree.clear();
+        AnimationEvaluator& evaluator = evaluators.clip;
+        evaluator.ensureLoaded(*it->second, *skeletonData, retargetContext);
+
+        if (!evaluator.sampleRootPosition(evaluator.secondsToTicks(time), outRootPosition))
+        {
+            outRootPosition = glm::vec3(0.0f); // what evaluatePose() / evaluateLocalPose() report on failure
+            return false;
+        }
+        return true;
+    }
+
+    bool AnimatorStateMachine::stepRootDelta(const PlayheadStep& step, StateEvaluators& evaluators, glm::vec3& outDelta) const
+    {
+        outDelta = glm::vec3(0.0f);
+
+        glm::vec3 from{0.0f}, to{0.0f};
+        if (!sampleStateRootPosition(step.stateId, step.from, evaluators, from) ||
+            !sampleStateRootPosition(step.stateId, step.to, evaluators, to))
+            return false;
+        outDelta = to - from;
+
+        // Each wrap played on to the end of the cycle and went back to its start.
+        if (step.wraps > 0)
+        {
+            glm::vec3 start{0.0f}, end{0.0f};
+            if (sampleStateRootPosition(step.stateId, 0.0f, evaluators, start) &&
+                sampleStateRootPosition(step.stateId, statePeriod(step.stateId), evaluators, end))
+                outDelta += static_cast<float>(step.wraps) * (end - start);
+        }
+        return true;
+    }
+
+    glm::vec3 AnimatorStateMachine::computeRootMotionDelta()
+    {
+        glm::vec3 delta{0.0f};
+
+        if (state.isBlending)
+        {
+            // Blend the motions, not the root positions: the two clips' roots may be far apart, and the changing
+            // weight would carry the entity from one to the other.
+            glm::vec3 previousDelta{0.0f};
+            const bool previousOk = stepRootDelta(previousStep, previousEvaluators, previousDelta);
+            if (!stepRootDelta(currentStep, currentEvaluators, delta))
+                return glm::vec3(0.0f);
+            return previousOk ? glm::mix(previousDelta, delta, state.blendWeight) : delta;
+        }
+
+        if (leftInstantly)
+        {
+            static_cast<void>(stepRootDelta(previousStep, previousEvaluators, delta));
+            return delta;
+        }
+
+        previousEvaluators.tree.clear(); // as evaluateCurrentPose() does
+        static_cast<void>(stepRootDelta(currentStep, currentEvaluators, delta));
+        return delta;
+    }
 }

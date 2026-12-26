@@ -197,7 +197,7 @@ namespace render::vfx
 
         cachedParticleBuffer = nullptr;
         cachedParticleBufferSize = 0;
-        cachedConfigBuffer = nullptr;
+        cachedConfigBuffer = {};
         cachedConfigBufferSize = 0;
         cachedRibbonRingBuffer = nullptr;
         cachedRibbonRingBufferSize = 0;
@@ -228,9 +228,9 @@ namespace render::vfx
         // ring/head/LUT SSBOs (bindings 5/6/7) are preserved.
         std::array<vk::DescriptorSetLayoutBinding, 8> bindings{};
 
-        // Binding 0: Camera UBO
+        // Binding 0: Camera UBO (DYNAMIC: one copy per frame in flight)
         bindings[0].binding = 0;
-        bindings[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        bindings[0].descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         bindings[0].descriptorCount = 1;
         bindings[0].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 
@@ -240,9 +240,9 @@ namespace render::vfx
         bindings[1].descriptorCount = 1;
         bindings[1].stageFlags = vk::ShaderStageFlagBits::eVertex;
 
-        // Binding 3: Emitter config SSBO
+        // Binding 3: Emitter config SSBO (DYNAMIC: one copy per frame in flight)
         bindings[2].binding = 3;
-        bindings[2].descriptorType = vk::DescriptorType::eStorageBuffer;
+        bindings[2].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         bindings[2].descriptorCount = 1;
         bindings[2].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 
@@ -264,9 +264,9 @@ namespace render::vfx
         bindings[5].descriptorCount = 1;
         bindings[5].stageFlags = vk::ShaderStageFlagBits::eVertex;
 
-        // Binding 7: baked LUT SSBO (VK-1474: ribbon width curve ch7 / tail gradient ch8)
+        // Binding 7: baked LUT SSBO (VK-1474: ribbon width curve ch7 / tail gradient ch8). DYNAMIC, like binding 3.
         bindings[6].binding = 7;
-        bindings[6].descriptorType = vk::DescriptorType::eStorageBuffer;
+        bindings[6].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         bindings[6].descriptorCount = 1;
         bindings[6].stageFlags = vk::ShaderStageFlagBits::eVertex;
 
@@ -294,14 +294,14 @@ namespace render::vfx
         // (the per-emitter texture binding is gone). Storage buffers in set 0: particle + config +
         // ribbon ring + ribbon head + baked LUT + render-data.
         std::array<vk::DescriptorPoolSize, 4> poolSizes{};
-        poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[0].descriptorCount = 1;                      // camera UBO
+        poolSizes[0].type = vk::DescriptorType::eUniformBufferDynamic;
+        poolSizes[0].descriptorCount = 1;                      // camera UBO (per-frame)
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         poolSizes[1].descriptorCount = 1;                      // scene depth
         poolSizes[2].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[2].descriptorCount = 5;                      // particle + config + ring + head + LUT
+        poolSizes[2].descriptorCount = 3;                      // particle + ring + head
         poolSizes[3].type = vk::DescriptorType::eStorageBufferDynamic;
-        poolSizes[3].descriptorCount = 1;                      // render-data SSBO (per-frame)
+        poolSizes[3].descriptorCount = 3;                      // config + LUT + render-data SSBO (per-frame)
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
@@ -398,7 +398,7 @@ namespace render::vfx
         uboRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
         uboRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
                                 vk::MemoryPropertyFlagBits::eHostCoherent;
-        uboRequest.size = sizeof(GPUVFXCameraUBO);
+        uboRequest.size = CAMERA_COPY_SIZE * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(uboRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
         cameraUBOMapped = cameraUBOAllocation.mappedPtr;
 

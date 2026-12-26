@@ -4,6 +4,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <algorithm>
+#include <utility>
 
 namespace animation
 {
@@ -22,25 +23,41 @@ namespace animation
         return AnimationLODLevel::LOD3;
     }
 
-    bool AnimationLODManager::shouldEvaluateThisFrame(const EntityAnimationLODState& state) const
+    AnimationLODStep AnimationLODManager::planStep(EntityAnimationLODState& state, float distanceSquared,
+                                                   bool visible, bool pinToLOD0) const
     {
-        uint8_t lodIdx = static_cast<uint8_t>(state.currentLOD);
-        uint32_t interval = config.updateIntervals[lodIdx];
+        if (!visible)
+        {
+            state.clearPoseCache();
+            state.needsPose = true;
+            return AnimationLODStep::AdvanceOnly;
+        }
 
-        if (interval == 0)
-            return false;
-
-        return state.framesSinceLastEval >= interval;
-    }
-
-    void AnimationLODManager::updateEntityLOD(EntityAnimationLODState& state, float distanceSquared)
-    {
+        const AnimationLODLevel previousLOD = state.currentLOD;
         state.distanceSquared = distanceSquared;
-        AnimationLODLevel newLOD = computeLODLevel(distanceSquared);
+        state.currentLOD = pinToLOD0 ? AnimationLODLevel::LOD0 : computeLODLevel(distanceSquared);
+        ++state.framesSinceLastEval;
 
-        state.currentLOD = newLOD;
+        if (state.currentLOD != previousLOD)
+        {
+            state.clearPoseCache();
+            if (state.currentLOD < previousLOD)
+                state.needsPose = true;
+        }
 
-        state.framesSinceLastEval++;
+        const uint32_t interval = config.updateIntervals[static_cast<uint8_t>(state.currentLOD)];
+        if (state.needsPose || (interval > 0 && state.framesSinceLastEval >= interval))
+        {
+            state.needsPose = false;
+            state.framesSinceLastEval = 0;
+            return AnimationLODStep::Evaluate;
+        }
+
+        if (state.currentLOD == AnimationLODLevel::LOD1 && interval > 0 &&
+            state.hasCachedPoseA && state.hasCachedPoseB)
+            return AnimationLODStep::Interpolate;
+
+        return AnimationLODStep::AdvanceOnly;
     }
 
     void AnimationLODManager::interpolateCachedPoses(const EntityAnimationLODState& state,
@@ -81,12 +98,16 @@ namespace animation
         }
     }
 
-    void AnimationLODManager::cachePose(EntityAnimationLODState& state, const std::vector<glm::mat4>& pose)
+    void AnimationLODManager::cacheEvaluatedPose(EntityAnimationLODState& state, std::vector<glm::mat4>& pose) const
     {
-        state.cachedPoseA = state.cachedPoseB;
+        std::swap(state.cachedPoseA, state.cachedPoseB);
         state.hasCachedPoseA = state.hasCachedPoseB;
 
         state.cachedPoseB = pose;
         state.hasCachedPoseB = true;
+
+        const uint32_t interval = config.updateIntervals[static_cast<uint8_t>(state.currentLOD)];
+        if (interval > 1 && state.hasCachedPoseA)
+            pose = state.cachedPoseA;
     }
 }

@@ -44,6 +44,10 @@ namespace windows
         bool previewPlaying = true;             // auto-play the composited combo on open
         bool previewLoop = true;
         bool previewDirty = true;               // rebuild + re-send the sequence desc
+        // VK-1779: every input of buildSequenceDesc, hashed (SequencePreviewSignature.hpp). A change
+        // rebuilds the preview, so no step widget has to remember to set previewDirty.
+        uint64_t previewSignature = 0;
+        bool hasPreviewSignature = false;
         uint32_t previewSeed = 0;               // 0 => auto (asset seed, then random)
         float previewRate = 1.0f;
         float previewPrewarm = 0.0f;

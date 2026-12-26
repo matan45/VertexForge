@@ -10,9 +10,8 @@
 // ============================================================
 // VK-1594: multi-sector HLOD cell enumeration.
 //
-// This is the only layer of the tier 1/2 bake that is unit-testable -
-// WorldSectorServiceImpl needs a SceneGraphSystem and drives EventDispatcher
-// throughout, so it is never constructed by a test.
+// The pure layer of the tier 1/2 bake. Tests that need the real
+// WorldSectorServiceImpl use test_world_service_fixture.hpp (VK-1846).
 // ============================================================
 
 namespace

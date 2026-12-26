@@ -233,7 +233,7 @@ namespace render::volumetric
         uint32_t frameIndex)
     {
         // The shader statically uses the shadow sets (sun light shafts), so never dispatch without them.
-        if (!initialized || !computePipeline || !shadowDataDescSet || !shadowTextureDescSet)
+        if (!canDispatch(shadowDataDescSet, shadowTextureDescSet))
             return;
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, computePipeline);

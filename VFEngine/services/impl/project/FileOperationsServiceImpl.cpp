@@ -1,10 +1,12 @@
 #include "FileOperationsServiceImpl.hpp"
+#include "AssetSidecars.hpp"
 #include "../../data/UndoTypes.hpp"
 #include "asset/AssetReferenceScanner.hpp"
 #include "asset/AssetGUID.hpp"
 #include "asset/AssetDatabase.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/DependencyScanner.hpp"
+#include "resource/ConvexDecompositionSidecar.hpp"
 #include "resource/ResourceManager.hpp"
 #include "terrain/TerrainLayerSidecar.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -14,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
+#include <map>
 #include <sstream>
 #include <vector>
 
@@ -38,6 +41,22 @@ namespace
         }
     }
 
+    bool isAssetSidecar(const fs::path& path)
+    {
+        const auto sidecars = services::assetSidecars(fs::path(path).replace_extension());
+        return std::ranges::find(sidecars, path) != sidecars.end();
+    }
+
+    // Takes a sidecar to the trash or back. Its asset has already gone there, so a failure is only reported.
+    bool renameSidecar(const fs::path& from, const fs::path& to)
+    {
+        std::error_code ec;
+        fs::rename(from, to, ec);
+        if (ec)
+            vfLogWarning("Could not move the sidecar {} to {}: {}", from.string(), to.string(), ec.message());
+        return !ec;
+    }
+
     // VK-1648. An asset's sidecars have to travel with it on EVERY path that moves it -- the
     // original move, its redo, and its undo. Splitting them is silent and expensive: a terrain
     // whose header still has HAS_EDIT_LAYER_SIDECAR set but no `.vfterrainlayers` beside it opens
@@ -49,14 +68,13 @@ namespace
     // failing the whole operation over a sidecar would leave a worse mess than warning about it.
     void moveAssetSidecars(const fs::path& from, const fs::path& to)
     {
-        const std::pair<fs::path, fs::path> sidecars[] = {
-            {asset::AssetMetadataSerializer::getMetaPath(from),
-             asset::AssetMetadataSerializer::getMetaPath(to)},
-            {terrain::terrainLayerSidecarPath(from), terrain::terrainLayerSidecarPath(to)},
-        };
+        const auto sidecarsFrom = services::assetSidecars(from);
+        const auto sidecarsTo = services::assetSidecars(to);
 
-        for (const auto& [sidecarFrom, sidecarTo] : sidecars)
+        for (size_t i = 0; i < sidecarsFrom.size(); ++i)
         {
+            const fs::path& sidecarFrom = sidecarsFrom[i];
+            const fs::path& sidecarTo = sidecarsTo[i];
             std::error_code ec;
             if (!fs::exists(sidecarFrom, ec) || ec)
                 continue;
@@ -68,12 +86,124 @@ namespace
                              from.string(), sidecarFrom.string(), ec.message());
         }
     }
+
+    // A copied edit-layer sidecar still names the original terrain: re-stamps it with the copy's GUID.
+    void rebindTerrainLayers(const fs::path& layersPath, const asset::AssetGUID& guid)
+    {
+        terrain::TerrainLayerSidecarMeta layerMeta;
+        if (terrain::peekTerrainLayerSidecar(layersPath, layerMeta) == terrain::TerrainLayerSidecarStatus::Ok &&
+            !terrain::rebindTerrainLayerSidecar(layersPath, guid.getValue(), layerMeta.generationId))
+        {
+            vfLogWarning("Could not re-point the copied edit-layer sidecar {} at the copy's GUID; the copy will "
+                         "treat it as an orphan.", layersPath.string());
+        }
+    }
+
+    // Gives a copied asset sidecars of its own. A copy is a distinct asset, so its .vfmeta gets a new GUID, or copyGuid
+    // when a redo makes the same copy again: later commands may refer to it. Returns that GUID, an invalid one when the
+    // source has no .vfmeta. `created` gets every file written here, for the undo.
+    asset::AssetGUID copyAssetSidecars(const fs::path& source, const fs::path& dest,
+                                       const asset::AssetGUID& copyGuid, std::vector<std::string>& created)
+    {
+        std::error_code ec;
+        asset::AssetGUID writtenGuid;
+        const auto sourceMeta = asset::AssetMetadataSerializer::getMetaPath(source);
+        if (fs::exists(sourceMeta, ec))
+        {
+            if (const auto originalMeta = asset::AssetMetadataSerializer::load(sourceMeta))
+            {
+                asset::AssetMetadata newMeta = *originalMeta;
+                newMeta.guid = copyGuid.isValid() ? copyGuid : asset::AssetGUID::generate();
+                writtenGuid = newMeta.guid;
+                const auto destMeta = asset::AssetMetadataSerializer::getMetaPath(dest);
+                if (asset::AssetMetadataSerializer::save(newMeta, destMeta))
+                    created.push_back(destMeta.string());
+                else
+                    vfLogWarning("Copied {} but could not write the copy's {}.", source.string(), destMeta.string());
+            }
+        }
+
+        // VK-1646: duplicate a terrain and its authoring state comes along, otherwise the copy
+        // opens with layer editing disabled and the artist quietly loses the stack.
+        //
+        // The bytes cannot just be copied, though: the copy has a GUID of its own, so a verbatim
+        // sidecar would name the original and read as an orphan. Its generation id still holds —
+        // fs::copy_file reproduced the terrain byte for byte — so only the identity is re-stamped.
+        const auto sourceLayers = terrain::terrainLayerSidecarPath(source);
+        if (fs::exists(sourceLayers, ec))
+        {
+            const auto destLayers = terrain::terrainLayerSidecarPath(dest);
+            // Never over a file already there: it may be the only copy of another terrain's layers.
+            fs::copy_file(sourceLayers, destLayers, ec);
+            if (ec)
+            {
+                vfLogWarning("Copied {} but its edit-layer sidecar did not: {}. The copy will open "
+                             "with layer editing disabled.", source.string(), ec.message());
+            }
+            else
+            {
+                created.push_back(destLayers.string());
+                rebindTerrainLayers(destLayers, writtenGuid);
+            }
+        }
+
+        // A mesh's convex hulls name no asset, so their bytes are copied as they are. A file already there belongs to
+        // a mesh that is gone, and hulls can be generated again, so it is replaced.
+        const auto sourceCollider = resource::ConvexDecompositionSidecar::sidecarPathForMesh(source.string());
+        if (fs::exists(sourceCollider, ec))
+        {
+            const auto destCollider = resource::ConvexDecompositionSidecar::sidecarPathForMesh(dest.string());
+            fs::copy_file(sourceCollider, destCollider, fs::copy_options::overwrite_existing, ec);
+            if (ec)
+                vfLogWarning("Copied {} but its convex collider did not follow: {}.", source.string(), ec.message());
+            else
+                created.push_back(destCollider.string());
+        }
+
+        return writtenGuid;
+    }
+
+    // A copied folder holds the .vfmeta files of its originals byte for byte, and two assets with one GUID make every
+    // reference to it ambiguous. Each copy gets a GUID of its own, the one in `guids` (by .vfmeta path) on a redo.
+    void renewFolderGuids(const fs::path& folder, std::map<std::string, uint64_t>& guids)
+    {
+        // Collected first: saving replaces files in the folder being listed.
+        std::vector<fs::path> metaPaths;
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        {
+            if (it->path().extension() == ".vfmeta")
+                metaPaths.push_back(it->path());
+        }
+        if (ec)
+            vfLogWarning("Could not list all of the copied folder {}: {}", folder.string(), ec.message());
+
+        for (const fs::path& metaPath : metaPaths)
+        {
+            auto meta = asset::AssetMetadataSerializer::load(metaPath);
+            if (!meta)
+                continue;
+
+            uint64_t& guid = guids[metaPath.string()];
+            if (guid == 0)
+                guid = asset::AssetGUID::generate().getValue();
+            meta->guid = asset::AssetGUID::fromValue(guid);
+
+            const fs::path file = fs::path(metaPath).replace_extension();
+            if (asset::AssetMetadataSerializer::save(*meta, metaPath))
+                rebindTerrainLayers(terrain::terrainLayerSidecarPath(file), meta->guid);
+            else
+                vfLogWarning("The copy's {} still has the GUID of its original.", metaPath.string());
+        }
+    }
 }
 
 namespace services
 {
-    FileOperationsServiceImpl::FileOperationsServiceImpl(std::shared_ptr<IUndoRedoService> undoRedoService)
+    FileOperationsServiceImpl::FileOperationsServiceImpl(std::shared_ptr<IUndoRedoService> undoRedoService,
+                                                         fs::path trashFolder)
         : undoRedoService(std::move(undoRedoService))
+        , trashFolder(std::move(trashFolder))
     {
     }
 
@@ -329,59 +459,21 @@ namespace services
             return result;
         }
 
-        // Create new .vfmeta with new GUID for the copy (copies are distinct assets)
-        asset::AssetGUID copyGuid;
-        auto sourceMeta = asset::AssetMetadataSerializer::getMetaPath(source);
-        if (fs::exists(sourceMeta, ec))
-        {
-            auto originalMeta = asset::AssetMetadataSerializer::load(sourceMeta);
-            if (originalMeta)
-            {
-                asset::AssetMetadata newMeta = *originalMeta;
-                newMeta.guid = asset::AssetGUID::generate();
-                copyGuid = newMeta.guid;
-                auto destMeta = asset::AssetMetadataSerializer::getMetaPath(dest);
-                asset::AssetMetadataSerializer::save(newMeta, destMeta);
-            }
-        }
+        std::vector<std::string> createdSidecars;
+        const asset::AssetGUID copyGuid = copyAssetSidecars(source, dest, {}, createdSidecars);
 
-        // VK-1646: duplicate a terrain and its authoring state comes along, otherwise the copy
-        // opens with layer editing disabled and the artist quietly loses the stack.
-        //
-        // The bytes cannot just be copied, though: the line above minted a NEW GUID for the copy,
-        // so a verbatim sidecar would name the original and read as an orphan. Its generation id
-        // still holds — fs::copy_file reproduced the terrain byte for byte — so only the identity
-        // is re-stamped.
-        auto sourceLayers = terrain::terrainLayerSidecarPath(source);
-        if (fs::exists(sourceLayers, ec))
-        {
-            const auto destLayers = terrain::terrainLayerSidecarPath(dest);
-            fs::copy_file(sourceLayers, destLayers, ec);
-            if (ec)
-            {
-                vfLogWarning("Copied {} but its edit-layer sidecar did not: {}. The copy will open "
-                             "with layer editing disabled.", sourcePath, ec.message());
-                ec.clear();
-            }
-            else
-            {
-                terrain::TerrainLayerSidecarMeta layerMeta;
-                if (terrain::peekTerrainLayerSidecar(destLayers, layerMeta) ==
-                        terrain::TerrainLayerSidecarStatus::Ok &&
-                    !terrain::rebindTerrainLayerSidecar(destLayers, copyGuid.getValue(),
-                                                        layerMeta.generationId))
-                {
-                    vfLogWarning("Copied {} but could not re-point its edit-layer sidecar at the "
-                                 "copy's GUID; the copy will treat it as an orphan.", sourcePath);
-                }
-            }
-        }
+        std::map<std::string, uint64_t> folderGuids;
+        if (fs::is_directory(dest, ec))
+            renewFolderGuids(dest, folderGuids);
 
         if (undoRedoService)
         {
             try
             {
                 auto undoCmd = std::make_unique<CopyFileUndoCommand>(sourcePath, dest.string());
+                undoCmd->copyGuid = copyGuid.getValue();
+                undoCmd->createdSidecars = std::move(createdSidecars);
+                undoCmd->folderGuids = std::move(folderGuids);
                 undoRedoService->pushCommand(std::move(undoCmd));
             }
             catch (const std::exception& e)
@@ -403,6 +495,13 @@ namespace services
 
         if (!fs::exists(filePath))
         {
+            // Its asset, deleted just before it in the same selection, took it to the trash.
+            if (isAssetSidecar(filePath) && !fs::exists(fs::path(filePath).replace_extension()))
+            {
+                result.success = true;
+                return result;
+            }
+
             result.success = false;
             result.errorMessage = "File does not exist: " + path;
             return result;
@@ -470,8 +569,7 @@ namespace services
         if (fs::exists(metaPath, ec))
         {
             std::string metaTrashPath = generateTrashPath(metaPath.string());
-            fs::rename(metaPath, metaTrashPath, ec);
-            if (!ec)
+            if (renameSidecar(metaPath, metaTrashPath))
             {
                 metaOriginalPath = metaPath.string();
                 metaBackupPath = metaTrashPath;
@@ -486,11 +584,24 @@ namespace services
         if (fs::exists(layersPath, ec))
         {
             std::string layersTrashPath = generateTrashPath(layersPath.string());
-            fs::rename(layersPath, layersTrashPath, ec);
-            if (!ec)
+            if (renameSidecar(layersPath, layersTrashPath))
             {
                 layersOriginalPath = layersPath.string();
                 layersBackupPath = layersTrashPath;
+            }
+        }
+
+        // The convex hulls of a mesh go with it, or the next mesh of that name would find them.
+        std::string colliderOriginalPath;
+        std::string colliderBackupPath;
+        const auto colliderPath = resource::ConvexDecompositionSidecar::sidecarPathForMesh(path);
+        if (fs::exists(colliderPath, ec))
+        {
+            std::string colliderTrashPath = generateTrashPath(colliderPath.string());
+            if (renameSidecar(colliderPath, colliderTrashPath))
+            {
+                colliderOriginalPath = colliderPath.string();
+                colliderBackupPath = colliderTrashPath;
             }
         }
         ec.clear();
@@ -507,6 +618,8 @@ namespace services
                 undoCmd->metaBackupPath = metaBackupPath;
                 undoCmd->layersOriginalPath = layersOriginalPath;
                 undoCmd->layersBackupPath = layersBackupPath;
+                undoCmd->colliderOriginalPath = colliderOriginalPath;
+                undoCmd->colliderBackupPath = colliderBackupPath;
                 undoCmd->dependentPaths = std::move(dependentPaths);
                 undoCmd->projectRoot = projRoot;
                 undoRedoService->pushCommand(std::move(undoCmd));
@@ -572,6 +685,11 @@ namespace services
     void MoveFileUndoCommand::undo()
     {
         std::error_code ec;
+
+        // A sidecar that was moved before its asset: undoing the asset's move has already brought it back.
+        if (isAssetSidecar(destPath) && !fs::exists(destPath, ec) && fs::exists(sourcePath, ec))
+            return;
+
         fs::rename(destPath, sourcePath, ec);
         if (ec)
         {
@@ -619,6 +737,12 @@ namespace services
         {
             throw std::runtime_error("Failed to redo copy: " + ec.message());
         }
+
+        createdSidecars.clear();
+        const auto redoneGuid = asset::AssetGUID::fromValue(copyGuid);
+        copyGuid = copyAssetSidecars(source, destPath, redoneGuid, createdSidecars).getValue();
+        if (fs::is_directory(destPath, ec))
+            renewFolderGuids(destPath, folderGuids);
     }
 
     void CopyFileUndoCommand::undo()
@@ -628,6 +752,13 @@ namespace services
         if (ec)
         {
             throw std::runtime_error("Failed to undo copy: " + ec.message());
+        }
+
+        for (const std::string& sidecar : createdSidecars)
+        {
+            fs::remove(sidecar, ec);
+            if (ec)
+                vfLogWarning("The copy {} is gone but its sidecar {} is not: {}", destPath, sidecar, ec.message());
         }
 
         // Notify UI to refresh
@@ -669,13 +800,18 @@ namespace services
         // Re-trash the .vfmeta sidecar as the original delete did
         if (!metaOriginalPath.empty())
         {
-            fs::rename(metaOriginalPath, metaBackupPath, ec);
+            renameSidecar(metaOriginalPath, metaBackupPath);
         }
 
         // ...and the edit-layer sidecar with it (VK-1646)
         if (!layersOriginalPath.empty())
         {
-            fs::rename(layersOriginalPath, layersBackupPath, ec);
+            renameSidecar(layersOriginalPath, layersBackupPath);
+        }
+
+        if (!colliderOriginalPath.empty())
+        {
+            renameSidecar(colliderOriginalPath, colliderBackupPath);
         }
 
         // Unregister from the AssetDatabase, as the original delete did
@@ -709,13 +845,18 @@ namespace services
         // Restore the .vfmeta sidecar so the asset keeps its GUID
         if (!metaBackupPath.empty())
         {
-            fs::rename(metaBackupPath, metaOriginalPath, ec);
+            renameSidecar(metaBackupPath, metaOriginalPath);
         }
 
         // ...and the edit-layer sidecar, so the restored terrain keeps its layer stack (VK-1646)
         if (!layersBackupPath.empty())
         {
-            fs::rename(layersBackupPath, layersOriginalPath, ec);
+            renameSidecar(layersBackupPath, layersOriginalPath);
+        }
+
+        if (!colliderBackupPath.empty())
+        {
+            renameSidecar(colliderBackupPath, colliderOriginalPath);
         }
 
         // Re-register the asset (reuses the GUID from the restored .vfmeta)

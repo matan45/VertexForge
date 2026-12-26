@@ -104,5 +104,6 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    return 0;
+    // VK-1834: the code a script passed to App::quit, else 0.
+    return runtime.getExitCode();
 }

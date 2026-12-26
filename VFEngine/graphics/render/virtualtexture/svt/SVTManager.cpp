@@ -2,6 +2,7 @@
 #include "SVTReadBatch.hpp"
 #include "../VTPageExtract.hpp"
 #include "../VTFeedbackWords.hpp"
+#include "../../gpudriven/scene/TextureMipCheck.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
 #include "resource/TextureStreamHandle.hpp"
@@ -397,6 +398,12 @@ namespace render::gpudriven
         imageInfoBufferResized = true;  // renderer re-wires the pipelines' binding 5 to the new handle
     }
 
+    bool SVTManager::isSrgbImage(uint32_t taggedIndex) const
+    {
+        const uint32_t imageId = taggedIndex & ~SVT_TAG_BIT;
+        return svtIsTaggedIndex(taggedIndex) && imageId < images.size() && images[imageId].poolId == 0u;
+    }
+
     void SVTManager::setFallbackIndex(uint32_t imageId, uint32_t bindlessSlot)
     {
         if (imageId >= images.size())
@@ -685,7 +692,7 @@ namespace render::gpudriven
                         try
                         {
                             resource::MipLevelData mipData;
-                            if (handle->readMipLevel(mip, mipData))
+                            if (handle->readMipLevel(mip, mipData) && isMipOfHeader(handle->getHeader(), mip, mipData))
                             {
                                 for (const auto& key : pages)
                                 {

@@ -11,7 +11,6 @@ namespace render::billboard
     {
         createCameraUBO();
         createQuadBuffers(QUAD_VERTICES, QUAD_INDICES);
-        createInstanceBuffer();
     }
 
     void BillboardBufferManager::cleanUp()
@@ -58,25 +57,11 @@ namespace render::billboard
         }
     }
 
-    void BillboardBufferManager::updateInstanceBuffer(const std::vector<BillboardRenderData>& billboards)
+    std::vector<BillboardInstanceData> BillboardBufferManager::toInstances(
+        const std::vector<BillboardRenderData>& billboards)
     {
-        if (billboards.empty())
-        {
-            currentInstanceCount = 0;
-            return;
-        }
-
-        uint32_t count = static_cast<uint32_t>(billboards.size());
-
-        if (count > maxInstances)
-        {
-            resizeInstanceBuffer(count);
-        }
-
-        currentInstanceCount = count;
-
-        std::vector<BillboardInstanceData> instanceData(currentInstanceCount);
-        for (uint32_t i = 0; i < currentInstanceCount; ++i)
+        std::vector<BillboardInstanceData> instanceData(billboards.size());
+        for (size_t i = 0; i < billboards.size(); ++i)
         {
             const auto& src = billboards[i];
             instanceData[i].worldPosition = src.worldPosition;
@@ -94,10 +79,6 @@ namespace render::billboard
             instanceData[i].loopAnim = src.loopAnimation ? 1.0f : 0.0f;
         }
 
-        vk::DeviceSize bufferSize = sizeof(BillboardInstanceData) * currentInstanceCount;
-        if (instanceBufferAllocation.mappedPtr)
-        {
-            std::memcpy(instanceBufferAllocation.mappedPtr, instanceData.data(), bufferSize);
-        }
+        return instanceData;
     }
 }

@@ -4,12 +4,14 @@
 #include "AnimatorStateMachine.hpp"
 #include "AnimationEvaluator.hpp"
 #include "AnimationBlender.hpp"
+#include "AnimationPoseKey.hpp"
 #include "animator/AnimationLayerTypes.hpp"
 #include "animator/AnimatorTypes.hpp"
 #include "resource/Types.hpp"
 #include <glm/glm.hpp>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -45,6 +47,15 @@ namespace animation
         AnimationLayerRuntime& operator=(const AnimationLayerRuntime&) = delete;
     };
 
+    // An event a layer's state machine fired in the last update() (VK-1829). `event` points into
+    // cached animator or clip data that a reload frees: copy what must outlive the frame.
+    struct FiredLayerEvent
+    {
+        const animator::AnimationEvent* event = nullptr;
+        uint32_t layerIndex = 0;
+        const animator::AnimatorState* state = nullptr; // the state that fired it, also when a transition left it since
+    };
+
 #pragma warning(push)
 #pragma warning(disable: 4251)
     class VF_ANIMATION_API AnimationLayerStack
@@ -62,6 +73,15 @@ namespace animation
 
         void update(float deltaTime);
 
+        // VK-1838: update() without the pose, for an instance-group follower whose palette is its leader's copy.
+        // Every layer advances (time, transitions, events, the base layer's root motion) exactly as update()
+        // advances it; no pose is evaluated and getBoneMatrices() is left as it was.
+        void advanceWithoutPose(float deltaTime);
+
+        // VK-1882: composes the pose of the current playheads without advancing anything (time, transitions, events, root
+        // motion). For a stack whose palette is old, because advanceWithoutPose() moved it on. IK is not included.
+        void evaluatePoseNow();
+
         // Evaluate the current (frame-0 / rest) pose into finalBoneMatrices WITHOUT
         // advancing time, firing transitions, or collecting events. For the edit-mode
         // socket-attachment preview (VK-1407). Idempotent.
@@ -69,6 +89,16 @@ namespace animation
 
         const std::vector<glm::mat4>& getBoneMatrices() const { return finalBoneMatrices; }
         std::vector<glm::mat4>& getMutableBoneMatrices() { return finalBoneMatrices; }
+
+        // VK-1851: the palette the renderer draws: the composed one (layers, IK, LOD interpolation, a leader's copy),
+        // or the base machine's initial pose while this stack was never evaluated. May be empty. Outside the animation
+        // module use RuntimeAnimatorSystem::findDrawnPalette().
+        [[nodiscard]] const std::vector<glm::mat4>& getDrawnBoneMatrices() const;
+
+        // VK-1853: what the next composed pose depends on; stacks with equal keys may share one palette. nullopt when
+        // the pose is this stack's own: a contributing machine blends, is paused or has no clip, the base layer has no
+        // state machine, the skeleton is retargeted, or there are too many inputs for a key.
+        [[nodiscard]] std::optional<AnimationPoseKey> makePoseKey() const;
 
         // Layer management
         void setLayerWeight(uint32_t layerIndex, float weight);
@@ -126,11 +156,15 @@ namespace animation
         void setRootMotionEnabled(bool enabled);
         glm::vec3 consumeRootMotionDelta();
 
-        // Events (aggregated from all layers)
-        const std::vector<const animator::AnimationEvent*>& getFiredEvents() const;
+        // Events of the layers that advanced in the last update(), each with its layer (VK-1829)
+        const std::vector<FiredLayerEvent>& getFiredEvents() const;
 
         // Socket computation
         void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
+                                      std::vector<glm::mat4>& outSocketModelTransforms) const;
+        // VK-1880: on another palette than this stack's own: the one a ragdoll is drawn with.
+        void computeSocketTransforms(const std::vector<animator::SocketDefinition>& sockets,
+                                      const std::vector<glm::mat4>& palette,
                                       std::vector<glm::mat4>& outSocketModelTransforms) const;
 
         // Snapshot/restore support
@@ -152,7 +186,10 @@ namespace animation
         AnimationLoadCallback animationLoadCallback;
         animator::AnimatorRuntimeParameters sharedParameters;
         bool initialized = false;
-        mutable std::vector<const animator::AnimationEvent*> cachedFiredEvents;
+        std::vector<FiredLayerEvent> firedEvents;
+
+        // The layer walk of update() and advanceWithoutPose() (VK-1838): false when the stack is not initialized.
+        bool advanceLayers(float deltaTime, bool evaluatePose);
 
         void blendLayers();
         void evaluateBaseLayerPose();
@@ -170,7 +207,6 @@ namespace animation
         void computeReferencePose(AnimationLayerRuntime& layer);
         const resource::AnimationData* findReferencePoseClip(const AnimationLayerRuntime& layer) const;
         void updateDirectClipPlayback(AnimationLayerRuntime& layer, float deltaTime);
-        void collectFiredEvents();
     };
 #pragma warning(pop)
 }

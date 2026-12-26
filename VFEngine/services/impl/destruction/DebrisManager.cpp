@@ -8,6 +8,7 @@
 #include <scene/EntityRegistry.hpp>
 #include <scene/Entity.hpp>
 #include <components/Components.hpp>
+#include <math/TransformUtils.hpp>
 #include "DestructionHelpers.hpp"
 #include <print/Log.hpp>
 #include <algorithm>
@@ -41,10 +42,10 @@ namespace services
         }
     }
 
-    void DebrisManager::update(float deltaTime, uint32_t frameNumber)
+    void DebrisManager::update(float deltaTime, uint32_t frameNumber, const std::optional<glm::vec3>& cameraPosition)
     {
         processPendingSpawns(frameNumber);
-        updateLifecycles(deltaTime);
+        updateLifecycles(deltaTime, cameraPosition);
         enforceBudget();
         updateFadeOuts(deltaTime);
     }
@@ -82,6 +83,13 @@ namespace services
         activeCount = 0;
     }
 
+    void DebrisManager::forgetSceneEntities()
+    {
+        pool.clear();
+        spawnQueue.clear();
+        activeCount = 0;
+    }
+
     uint32_t DebrisManager::getActiveCount() const
     {
         return activeCount;
@@ -104,6 +112,27 @@ namespace services
             spawnSingleFragment(request, frameNumber);
             ++spawned;
         }
+    }
+
+    void DebrisManager::initFragmentComponent(components::FragmentComponent& fragment,
+                                              const FragmentSpawnRequest& request, uint32_t frameNumber) const
+    {
+        // VK-1833: the reuse path missed collisionAudioRef (a fragment reused for another destructible sharing the
+        // fracture asset played the first one's sound) and fadeOutDuration; one initializer keeps both paths
+        // identical. It starts from a default component, so what it does not name (distanceToCamera, which
+        // updateLifecycles recomputes before anything reads it) is reset as for a new entity too.
+        fragment = components::FragmentComponent{};
+        fragment.sourceEntityId = request.sourceEntityId;
+        fragment.fragmentIndex = request.fragmentIndex;
+        fragment.lifetime = request.lifetime;
+        fragment.elapsed = 0.0f;
+        fragment.state = components::FragmentState::Active;
+        fragment.sleepTime = 0.0f;
+        fragment.fadeOutDuration = config.fadeOutDuration;
+        fragment.fadeProgress = 0.0f;
+        fragment.spawnFrame = frameNumber;
+        fragment.spawnScale = request.scale;
+        fragment.collisionAudioRef = request.collisionAudioRef;
     }
 
     EntityHandle DebrisManager::createFragmentEntity(const FragmentSpawnRequest& request, uint32_t frameNumber)
@@ -147,17 +176,7 @@ namespace services
         dispatcher.execute(matCmd);
 
         scene::Entity fragEntity(fromHandle(fragmentHandle));
-        auto& fragComp = fragEntity.addComponent<components::FragmentComponent>();
-        fragComp.sourceEntityId = request.sourceEntityId;
-        fragComp.fragmentIndex = request.fragmentIndex;
-        fragComp.lifetime = request.lifetime;
-        fragComp.elapsed = 0.0f;
-        fragComp.state = components::FragmentState::Active;
-        fragComp.sleepTime = 0.0f;
-        fragComp.fadeOutDuration = config.fadeOutDuration;
-        fragComp.fadeProgress = 0.0f;
-        fragComp.spawnFrame = frameNumber;
-        fragComp.collisionAudioRef = request.collisionAudioRef;
+        initFragmentComponent(fragEntity.addComponent<components::FragmentComponent>(), request, frameNumber);
 
         return fragmentHandle;
     }
@@ -166,6 +185,23 @@ namespace services
     {
         uint64_t assetKey = std::hash<std::string>{}(request.fractureAssetRef.resolve());
         uint64_t pooledId = pool.acquire(assetKey);
+
+        // VK-1828: a pooled id outlives its entity when something else destroys it (a sector unload). Skip such ids,
+        // and ids whose entity lost its FragmentComponent, instead of reading a dead entity; with none left, a new
+        // fragment is created below.
+        auto& registry = scene::EntityRegistry::getRegistry();
+        while (pooledId != ~0ULL)
+        {
+            EntityHandle candidate;
+            candidate.id = pooledId;
+            if (isValidHandle(candidate, registry) &&
+                registry.all_of<components::FragmentComponent>(fromHandle(candidate)))
+            {
+                break;
+            }
+            pooledId = pool.acquire(assetKey);
+        }
+
         EntityHandle fragmentHandle;
 
         if (pooledId != ~0ULL)
@@ -185,16 +221,22 @@ namespace services
             activateCmd.isActive = true;
             dispatcher.execute(activateCmd);
 
+            // VK-1828: the pool is keyed by the fracture asset only, so a reused entity still draws the piece and the
+            // material of its first spawn; give it this request's piece (the collider below uses it too) and material,
+            // as createFragmentEntity does for a new one.
+            ::events::scene::SetMeshDataCommand meshDataCmd;
+            meshDataCmd.entity = fragmentHandle;
+            meshDataCmd.meshData.meshRef = request.fractureAssetRef;
+            meshDataCmd.meshData.submeshIndex = static_cast<int32_t>(request.fragmentIndex);
+            dispatcher.execute(meshDataCmd);
+
+            ::events::material::SetMaterialDataCommand matCmd;
+            matCmd.entity = fragmentHandle;
+            matCmd.materialData = request.sourceMaterial;
+            dispatcher.execute(matCmd);
+
             scene::Entity fragEntity(fromHandle(fragmentHandle));
-            auto& fragComp = fragEntity.getComponent<components::FragmentComponent>();
-            fragComp.sourceEntityId = request.sourceEntityId;
-            fragComp.fragmentIndex = request.fragmentIndex;
-            fragComp.lifetime = request.lifetime;
-            fragComp.elapsed = 0.0f;
-            fragComp.state = components::FragmentState::Active;
-            fragComp.sleepTime = 0.0f;
-            fragComp.fadeProgress = 0.0f;
-            fragComp.spawnFrame = frameNumber;
+            initFragmentComponent(fragEntity.getComponent<components::FragmentComponent>(), request, frameNumber);
         }
         else
         {
@@ -209,13 +251,14 @@ namespace services
 
         scene::Entity fragEntity(fromHandle(fragmentHandle));
 
-        auto& colliderComp = fragEntity.addComponent<components::ColliderComponent>();
+        // VK-1833: a reused pooled fragment still has the collider and body of its first spawn.
+        auto& colliderComp = fragEntity.addOrReplaceComponent<components::ColliderComponent>();
         colliderComp.shape = components::ColliderShape::ConvexMesh;
         colliderComp.meshRef = request.fractureAssetRef;
         colliderComp.submeshIndex = static_cast<int32_t>(request.fragmentIndex);
         colliderComp.collisionLayer = 1;
 
-        auto& rbComp = fragEntity.addComponent<components::RigidBodyComponent>();
+        auto& rbComp = fragEntity.addOrReplaceComponent<components::RigidBodyComponent>();
         rbComp.type = components::RigidBodyType::Dynamic;
         rbComp.mass = request.mass;
         rbComp.linearDamping = 0.5f;
@@ -242,7 +285,7 @@ namespace services
 
         ::events::physics::SetPhysicsRotationCommand rotCmd;
         rotCmd.entity = fragmentHandle;
-        rotCmd.rotation = glm::quat(glm::radians(request.rotation));
+        rotCmd.rotation = math::quatFromEulerDegrees(request.rotation);
         dispatcher.execute(rotCmd);
 
         if (glm::length(request.impulse) > 0.001f)
@@ -256,7 +299,7 @@ namespace services
         ++activeCount;
     }
 
-    void DebrisManager::updateLifecycles(float deltaTime)
+    void DebrisManager::updateLifecycles(float deltaTime, const std::optional<glm::vec3>& cameraPosition)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
@@ -275,9 +318,11 @@ namespace services
 
             ++activeCount;
 
-            auto* transform = registry.try_get<components::TransformComponent>(entity);
-            if (transform)
-                fragment.distanceToCamera = glm::length(transform->position);
+            // VK-1849: from the camera; it was the distance from the world origin. A fragment is a root child whose
+            // position physics writes, so its local position is its world position.
+            const auto* transform = registry.try_get<components::TransformComponent>(entity);
+            fragment.distanceToCamera =
+                transform && cameraPosition ? glm::distance(transform->position, *cameraPosition) : 0.0f;
 
             fragment.elapsed += deltaTime;
 
@@ -339,25 +384,49 @@ namespace services
 
     void DebrisManager::enforceBudget()
     {
-        if (activeCount <= config.maxActiveFragments)
+        // VK-1849: queued spawns count too. processPendingSpawns() stops at the budget, so the active count alone never
+        // passes it: nothing was ever evicted, and new debris waited until old debris expired by itself.
+        const size_t wanted = activeCount + spawnQueue.size();
+        if (wanted <= config.maxActiveFragments)
         {
             return;
         }
 
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
-        auto candidates = collectEvictionCandidates();
 
-        uint32_t excess = activeCount - config.maxActiveFragments;
-        uint32_t removed = 0;
+        // A fading fragment still counts as active but frees its slot soon: without this, every frame of a fade would
+        // evict another batch.
+        size_t fading = 0;
+        auto view = registry.view<components::FragmentComponent>();
+        for (auto entity : view)
+        {
+            if (view.get<components::FragmentComponent>(entity).state == components::FragmentState::FadingOut)
+                ++fading;
+        }
+
+        const size_t excess = wanted - config.maxActiveFragments;
+        if (excess <= fading)
+        {
+            return;
+        }
+        const size_t toEvict = excess - fading;
+
+        // Only a real overflow is cut at once; making room for queued spawns always fades.
+        const uint32_t overflow =
+            activeCount > config.maxActiveFragments ? activeCount - config.maxActiveFragments : 0;
+        const bool deleteAtOnce = overflow > config.maxActiveFragments / 10;
+
+        const auto candidates = collectEvictionCandidates();
+        size_t removed = 0;
 
         for (const auto& candidate : candidates)
         {
-            if (removed >= excess) break;
+            if (removed >= toEvict) break;
 
             auto& fragment = registry.get<components::FragmentComponent>(candidate.entity);
 
-            if (excess > config.maxActiveFragments / 10)
+            if (deleteAtOnce && removed < overflow)
             {
                 EntityHandle handle;
                 handle.id = static_cast<uint64_t>(static_cast<uint32_t>(candidate.entity));
@@ -401,9 +470,8 @@ namespace services
                 continue;
             }
 
-            // Scale down as fade effect
+            // Scale down as fade effect, from the scale it spawned with (VK-1873)
             auto& transform = view.get<components::TransformComponent>(entity);
-            float scale = 1.0f - fragment.fadeProgress;
             EntityHandle handle;
             handle.id = static_cast<uint64_t>(static_cast<uint32_t>(entity));
 
@@ -411,7 +479,7 @@ namespace services
             transformCmd.entity = handle;
             transformCmd.transform.position = transform.position;
             transformCmd.transform.rotation = transform.rotation;
-            transformCmd.transform.scale = glm::vec3(scale);
+            transformCmd.transform.scale = fragment.spawnScale * (1.0f - fragment.fadeProgress);
             dispatcher.execute(transformCmd);
         }
 
@@ -436,6 +504,9 @@ namespace services
 
                 if (pool.release(handle.id, assetKey))
                 {
+                    // VK-1828: left FadingOut, a pooled fragment was released again every frame (the pool does not
+                    // dedupe) until it filled with copies of its id. Reuse sets it Active again.
+                    registry.get<components::FragmentComponent>(entity).state = components::FragmentState::Pooled;
                     --activeCount;
                     continue;
                 }

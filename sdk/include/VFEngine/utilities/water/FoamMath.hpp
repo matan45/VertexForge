@@ -29,6 +29,17 @@ namespace water
         return glm::fract(glm::fract(uv) + glm::vec2(1.0f));
     }
 
+    // What OceanFFT::dispatch pushes as the persistence of the blend below (VK-1904). The blend runs once per
+    // dispatch, not per second, so while the time stands still (paused, frozen) it must keep the whole history, or
+    // the trails fade in a still picture. But when the sea itself changed since the last dispatch, the history shows
+    // waves that are gone, and without time it would never decay: only the foam of the new sea is drawn.
+    inline float foamPersistenceFor(float persistence, float deltaTime, bool seaChanged)
+    {
+        if (deltaTime > 0.0f)
+            return persistence;
+        return seaChanged ? 0.0f : 1.0f;
+    }
+
     // Blend instantaneous Jacobian foam with the surviving history. persistence = 0 reduces
     // to pure instantaneous foam; fresh foam is never dimmer than the instantaneous value.
     inline float combineFoam(float instantFoam, float previousFoam, float persistence)

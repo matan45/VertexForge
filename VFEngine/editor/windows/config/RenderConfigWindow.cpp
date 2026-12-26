@@ -228,12 +228,12 @@ namespace windows
 
         events::scene::SaveSceneCommand saveCmd;
         saveCmd.filePath = path;
-        dispatcher.execute(saveCmd);
+        const bool saved = dispatcher.execute(saveCmd); // refused in Play mode; it logs why
 
         // Also apply display settings (VSync/MSAA) live when saving to scene.
         publishDisplaySettings();
 
-        isDirty = false;
+        isDirty = !saved;
     }
 
     void RenderConfigWindow::resetToDefaults()
@@ -295,7 +295,6 @@ namespace windows
         cmd.lod0Interval = settings.animationLOD.lod0Interval;
         cmd.lod1Interval = settings.animationLOD.lod1Interval;
         cmd.lod2Interval = settings.animationLOD.lod2Interval;
-        cmd.maxStreamingInitPerFrame = settings.animationLOD.maxStreamingInitPerFrame;
         events::EventDispatcher::instance().execute(cmd);
     }
 

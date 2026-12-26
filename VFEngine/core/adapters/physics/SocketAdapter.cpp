@@ -5,6 +5,8 @@
 #include "../../graphics/animation/RuntimeAnimatorSystem.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "components/PhysicsAnimationComponent.hpp"
+#include "animator/SocketMath.hpp"
 
 #include "print/Log.hpp"
 namespace core
@@ -101,29 +103,8 @@ namespace core
 
         if (registry.all_of<components::TransformComponent>(child))
         {
-            auto& transform = registry.get<components::TransformComponent>(child);
-
-            const auto& socket = (*sockets)[socketIdx];
-            glm::mat4 socketModel = socket.getLocalOffsetMatrix();
-            // Skinned socket: pre-multiply by the bone's bind pose. Static sockets have
-            // boneIndex == -1, so the offset matrix alone is the model-space transform.
-            if (socket.boneIndex >= 0)
-            {
-                if (const auto* skeleton = getSkeletonForEntity(parent);
-                    skeleton && socket.boneIndex < static_cast<int32_t>(skeleton->bindPoses.size()))
-                {
-                    socketModel = skeleton->bindPoses[socket.boneIndex] * socketModel;
-                }
-            }
-
-            glm::mat4 parentWorld = glm::mat4(1.0f);
-            if (registry.all_of<components::WorldTransformComponent>(parent))
-            {
-                parentWorld = registry.get<components::WorldTransformComponent>(parent).worldMatrix;
-            }
-
-            transform.position = glm::vec3(parentWorld * socketModel * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            transform.isDirty = true;
+            // On the socket now, the way the updater places it from the next frame on.
+            animation::SocketAttachmentUpdater::placeOnSocket(child, getSocketWorldTransform(parentEntity, socketName));
         }
 
         events::socket::SocketAttachmentChangedNotification notif;
@@ -150,6 +131,7 @@ namespace core
         auto parentHandle = services::internal::toHandle(attachment.parentEntity);
         std::string socketName = attachment.socketName;
 
+        animation::SocketAttachmentUpdater::releaseInPlace(child);
         registry.remove<components::SocketAttachmentComponent>(child);
 
         if (registry.all_of<components::TransformComponent>(child))
@@ -245,6 +227,7 @@ namespace core
         const auto& attachment = registry.get<components::SocketAttachmentComponent>(e);
         auto parentHandle = services::internal::toHandle(attachment.parentEntity);
 
+        animation::SocketAttachmentUpdater::releaseInPlace(e);
         registry.remove<components::SocketAttachmentComponent>(e);
 
         if (registry.all_of<components::TransformComponent>(e))
@@ -363,19 +346,28 @@ namespace core
             if (socketIdx < 0)
                 return glm::mat4(1.0f);
 
-            const std::vector<glm::mat4>* socketTransforms = animSystem.getCachedSocketTransforms(parent);
-            std::vector<glm::mat4> computedTransforms;
-            if (!socketTransforms)
+            glm::mat4 socketModel(1.0f);
+            const std::vector<glm::mat4>* cached = animSystem.getCachedSocketTransforms(parent);
+            if (cached && socketIdx < static_cast<int32_t>(cached->size()))
             {
-                auto* animator = animSystem.getAnimator(parent);
-                if (!animator || !animator->isInitialized())
-                    return glm::mat4(1.0f);
-                animator->computeSocketTransforms(skeleton->sockets, computedTransforms);
-                socketTransforms = &computedTransforms;
+                socketModel = (*cached)[socketIdx];
             }
-
-            if (socketIdx >= static_cast<int32_t>(socketTransforms->size()))
-                return glm::mat4(1.0f);
+            else
+            {
+                // VK-1893: the updater has not run since this animator appeared, so place the socket on the palette the
+                // parent is drawn with. This used the base layer alone: no bone or socket rotation, no IK, no ragdoll.
+                const auto* physicsAnim = registry.try_get<components::PhysicsAnimationComponent>(parent);
+                const std::vector<glm::mat4>* palette = physicsAnim && !physicsAnim->overrideBoneMatrices.empty()
+                    ? &physicsAnim->overrideBoneMatrices
+                    : animSystem.findDrawnPalette(parent);
+                // Without an animator the mesh is drawn in its bind pose, so its sockets are there too (this answered
+                // identity).
+                static const std::vector<glm::mat4> noPalette;
+                if (!palette)
+                    palette = &noPalette;
+                socketModel = animator::skinnedSocketModelTransform(*palette, skeleton->bindPoses,
+                                                                    skeleton->sockets[socketIdx]);
+            }
 
             glm::mat4 parentWorld = glm::mat4(1.0f);
             if (registry.all_of<components::WorldTransformComponent>(parent))
@@ -383,7 +375,7 @@ namespace core
                 parentWorld = registry.get<components::WorldTransformComponent>(parent).worldMatrix;
             }
 
-            return parentWorld * (*socketTransforms)[socketIdx];
+            return parentWorld * socketModel;
         }
 
         // Static mesh: model-space socket transform is the local offset matrix.

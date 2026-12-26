@@ -1,9 +1,11 @@
 #include "AccelerationStructureManager.hpp"
+#include "TerrainBlasPolicy.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/RenderManager.hpp"
 #include "../gpudriven/scene/MergedMeshBuffer.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 
 // Windows defines MemoryBarrier as a macro - undefine it to use vk::MemoryBarrier
 #ifdef MemoryBarrier
@@ -45,8 +47,6 @@ namespace render::raytracing
         }
 
         createDescriptorLayout();
-        createDescriptorPool();
-        allocateDescriptorSet();
 
         initialized = true;
         vfLogInfo("AccelerationStructureManager: Initialized (per-submesh BLAS)");
@@ -97,6 +97,12 @@ namespace render::raytracing
             tlas = nullptr;
         }
         core::BufferUtilities::destroyBuffer(vkDevice, tlasBuffer, tlasAllocation, device.getMemoryManager());
+        if (tlasDescriptorPool)
+        {
+            vkDevice.destroyDescriptorPool(tlasDescriptorPool);
+            tlasDescriptorPool = nullptr;
+            tlasDescriptorSet = nullptr;
+        }
         core::BufferUtilities::destroyBuffer(vkDevice, tlasScratchBuffer, tlasScratchAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(vkDevice, instanceBuffer, instanceAllocation, device.getMemoryManager());
 
@@ -110,12 +116,6 @@ namespace render::raytracing
         // Destroy scratch pool
         blasScratchPool.cleanup(device);
 
-        // Destroy descriptor resources
-        if (descriptorPool)
-        {
-            vkDevice.destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
-        }
         if (tlasDescriptorLayout)
         {
             vkDevice.destroyDescriptorSetLayout(tlasDescriptorLayout);
@@ -188,13 +188,15 @@ namespace render::raytracing
     }
 
     void AccelerationStructureManager::deferTLASDestruction(vk::AccelerationStructureKHR oldTlas,
-                                                             vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc)
+                                                             vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc,
+                                                             vk::DescriptorPool oldDescriptorPool)
     {
         auto* dq = deletionQueue ? deletionQueue : core::RenderManager::getGlobalDeletionQueue();
         if (dq)
         {
             core::VulkanMemoryManager* memMgr = &device.getMemoryManager();
-            dq->queueCustom([oldTlas, oldBuffer, oldAlloc, memMgr](vk::Device dev) mutable {
+            dq->queueCustom([oldTlas, oldBuffer, oldAlloc, oldDescriptorPool, memMgr](vk::Device dev) mutable {
+                if (oldDescriptorPool) dev.destroyDescriptorPool(oldDescriptorPool);
                 if (oldTlas) dev.destroyAccelerationStructureKHR(oldTlas);
                 if (oldBuffer) core::BufferUtilities::destroyBuffer(dev, oldBuffer, oldAlloc, *memMgr);
             });
@@ -202,6 +204,7 @@ namespace render::raytracing
         else
         {
             vk::Device vkDevice = device.getLogicalDevice();
+            if (oldDescriptorPool) vkDevice.destroyDescriptorPool(oldDescriptorPool);
             if (oldTlas) vkDevice.destroyAccelerationStructureKHR(oldTlas);
             if (oldBuffer) core::BufferUtilities::destroyBuffer(vkDevice, oldBuffer, oldAlloc, device.getMemoryManager());
         }
@@ -246,6 +249,18 @@ namespace render::raytracing
         std::lock_guard<std::mutex> lock(pendingMutex);
 
         std::string key = makeSubmeshKey(meshPath, submeshName, submeshIndex);
+
+        // VK-1867: first the queued builds. A mesh removed before its first build has no cache entry, and its
+        // build would then read freed geometry.
+        std::erase_if(pendingBLASBuilds, [&](const PendingBLAS& p)
+        {
+            if (p.key != key) return false;
+            auto mapped = geometryOffsetToSubmeshKey.find(makeGeometryOffsetKey(p.vertexOffset, p.indexOffset));
+            if (mapped != geometryOffsetToSubmeshKey.end() && mapped->second == key)
+                geometryOffsetToSubmeshKey.erase(mapped);
+            return true;
+        });
+
         auto it = blasCache.find(key);
         if (it == blasCache.end()) return;
 
@@ -256,12 +271,6 @@ namespace render::raytracing
         invalidatePendingCompaction(it->second.blas);
         destroyBLASEntry(it->second);
         blasCache.erase(it);
-
-        // Also remove from pending builds
-        pendingBLASBuilds.erase(
-            std::remove_if(pendingBLASBuilds.begin(), pendingBLASBuilds.end(),
-                [&key](const PendingBLAS& p) { return p.key == key; }),
-            pendingBLASBuilds.end());
     }
 
     void AccelerationStructureManager::buildPendingBLAS(vk::CommandBuffer cmd,
@@ -856,21 +865,43 @@ namespace render::raytracing
 
     void AccelerationStructureManager::notifyTerrainTileReady(const std::string& tileKey,
                                                                uint32_t vertexOffset, uint32_t vertexCount,
-                                                               uint32_t indexOffset, uint32_t indexCount)
+                                                               uint32_t indexOffset, uint32_t indexCount,
+                                                               uint64_t geometryRevision)
     {
         if (!initialized) return;
         if (vertexCount == 0 || indexCount == 0) return;
 
         std::lock_guard<std::mutex> lock(pendingMutex);
 
-        // If tile already has a BLAS (LOD change), destroy old one first
-        auto it = terrainBlasCache.find(tileKey);
-        if (it != terrainBlasCache.end() && it->second.deviceAddress != 0)
-        {
-            // Check if geometry actually changed
-            if (it->second.lod0VertexOffset == vertexOffset && it->second.lod0IndexOffset == indexOffset)
-                return; // Same geometry, skip
+        const TerrainBlasGeometry incoming{vertexOffset, vertexCount, indexOffset, indexCount, geometryRevision};
 
+        // VK-1742: compare with the newest geometry the tile already has: a build still queued for
+        // it, else its built BLAS. Offsets alone missed an edited LOD re-uploaded at the same place.
+        auto pendingIt = std::find_if(pendingTerrainBLASBuilds.begin(), pendingTerrainBLASBuilds.end(),
+            [&tileKey](const PendingBLAS& p) { return p.key == tileKey; });
+        auto it = terrainBlasCache.find(tileKey);
+        const bool hasBuilt = it != terrainBlasCache.end() && it->second.deviceAddress != 0;
+
+        TerrainBlasGeometry current{};
+        const TerrainBlasGeometry* currentPtr = nullptr;
+        if (pendingIt != pendingTerrainBLASBuilds.end())
+        {
+            current = {pendingIt->vertexOffset, pendingIt->vertexCount,
+                       pendingIt->indexOffset, pendingIt->indexCount, pendingIt->geometryRevision};
+            currentPtr = &current;
+        }
+        else if (hasBuilt)
+        {
+            current = {it->second.lod0VertexOffset, it->second.lod0VertexCount,
+                       it->second.lod0IndexOffset, it->second.lod0IndexCount, it->second.geometryRevision};
+            currentPtr = &current;
+        }
+        if (!terrainBlasNeedsRebuild(currentPtr, incoming))
+            return; // Same geometry, skip
+
+        // The tile's BLAS (LOD change or edited content) is replaced: destroy the old one first
+        if (hasBuilt)
+        {
             // Remove old reverse mapping
             uint64_t oldKey = makeGeometryOffsetKey(it->second.lod0VertexOffset, it->second.lod0IndexOffset);
             terrainOffsetToTileKey.erase(oldKey);
@@ -885,7 +916,17 @@ namespace render::raytracing
         pending.vertexCount = vertexCount;
         pending.indexOffset = indexOffset;
         pending.indexCount = indexCount;
-        pendingTerrainBLASBuilds.push_back(std::move(pending));
+        pending.geometryRevision = geometryRevision;
+        if (pendingIt != pendingTerrainBLASBuilds.end())
+        {
+            // One queued build per tile: the newer geometry replaces the one not built yet.
+            terrainOffsetToTileKey.erase(makeGeometryOffsetKey(pendingIt->vertexOffset, pendingIt->indexOffset));
+            *pendingIt = std::move(pending);
+        }
+        else
+        {
+            pendingTerrainBLASBuilds.push_back(std::move(pending));
+        }
 
         uint64_t offsetKey = makeGeometryOffsetKey(vertexOffset, indexOffset);
         terrainOffsetToTileKey[offsetKey] = tileKey;
@@ -897,6 +938,16 @@ namespace render::raytracing
 
         std::lock_guard<std::mutex> lock(pendingMutex);
 
+        // VK-1867: as in notifyMeshRemoved, a tile may leave before its first build.
+        std::erase_if(pendingTerrainBLASBuilds, [&](const PendingBLAS& p)
+        {
+            if (p.key != tileKey) return false;
+            auto mapped = terrainOffsetToTileKey.find(makeGeometryOffsetKey(p.vertexOffset, p.indexOffset));
+            if (mapped != terrainOffsetToTileKey.end() && mapped->second == tileKey)
+                terrainOffsetToTileKey.erase(mapped);
+            return true;
+        });
+
         auto it = terrainBlasCache.find(tileKey);
         if (it == terrainBlasCache.end()) return;
 
@@ -905,11 +956,6 @@ namespace render::raytracing
         invalidatePendingCompaction(it->second.blas);
         destroyBLASEntry(it->second);
         terrainBlasCache.erase(it);
-
-        pendingTerrainBLASBuilds.erase(
-            std::remove_if(pendingTerrainBLASBuilds.begin(), pendingTerrainBLASBuilds.end(),
-                [&tileKey](const PendingBLAS& p) { return p.key == tileKey; }),
-            pendingTerrainBLASBuilds.end());
     }
 
     void AccelerationStructureManager::buildPendingTerrainBLAS(vk::CommandBuffer cmd,
@@ -1012,6 +1058,7 @@ namespace render::raytracing
             entry.lod0IndexOffset = pending.indexOffset;
             entry.lod0VertexCount = pending.vertexCount;
             entry.lod0IndexCount = pending.indexCount;
+            entry.geometryRevision = pending.geometryRevision;
 
             {
                 core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
@@ -1267,10 +1314,12 @@ namespace render::raytracing
         if (!canUpdate)
         {
             if (tlas)
-                deferTLASDestruction(tlas, tlasBuffer, tlasAllocation);
+                deferTLASDestruction(tlas, tlasBuffer, tlasAllocation, tlasDescriptorPool);
             tlas = nullptr;
             tlasBuffer = nullptr;
             tlasAllocation = {};
+            tlasDescriptorPool = nullptr;
+            tlasDescriptorSet = nullptr;
 
             {
                 core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
@@ -1286,6 +1335,7 @@ namespace render::raytracing
             tlasCreateInfo.size = sizeInfo.accelerationStructureSize;
             tlasCreateInfo.type = vk::AccelerationStructureTypeKHR::eTopLevel;
             tlas = vkDevice.createAccelerationStructureKHR(tlasCreateInfo);
+            createTLASDescriptorSet();
 
             buildInfo.mode = vk::BuildAccelerationStructureModeKHR::eBuild;
             memoryBudget.tlasTotalBytes = sizeInfo.accelerationStructureSize;
@@ -1327,8 +1377,6 @@ namespace render::raytracing
         forceNextTlasRebuild = false;
 
         currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT;
-
-        updateDescriptor();
     }
 
     void AccelerationStructureManager::createDescriptorLayout()
@@ -1341,21 +1389,15 @@ namespace render::raytracing
         tlasBinding.descriptorCount = 1;
         tlasBinding.stageFlags = vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eFragment;
 
-        vk::DescriptorBindingFlags bindingFlags = vk::DescriptorBindingFlagBits::eUpdateAfterBind;
-        vk::DescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{};
-        flagsInfo.bindingCount = 1;
-        flagsInfo.pBindingFlags = &bindingFlags;
-
+        // No update-after-bind: the set is never written again, and the validation layer would report it.
         vk::DescriptorSetLayoutCreateInfo layoutInfo{};
-        layoutInfo.pNext = &flagsInfo;
-        layoutInfo.flags = vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool;
         layoutInfo.bindingCount = 1;
         layoutInfo.pBindings = &tlasBinding;
 
         tlasDescriptorLayout = vkDevice.createDescriptorSetLayout(layoutInfo);
     }
 
-    void AccelerationStructureManager::createDescriptorPool()
+    void AccelerationStructureManager::createTLASDescriptorSet()
     {
         vk::Device vkDevice = device.getLogicalDevice();
 
@@ -1364,31 +1406,16 @@ namespace render::raytracing
         poolSize.descriptorCount = 1;
 
         vk::DescriptorPoolCreateInfo poolInfo{};
-        poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind;
         poolInfo.maxSets = 1;
         poolInfo.poolSizeCount = 1;
         poolInfo.pPoolSizes = &poolSize;
-
-        descriptorPool = vkDevice.createDescriptorPool(poolInfo);
-    }
-
-    void AccelerationStructureManager::allocateDescriptorSet()
-    {
-        vk::Device vkDevice = device.getLogicalDevice();
+        tlasDescriptorPool = vkDevice.createDescriptorPool(poolInfo);
 
         vk::DescriptorSetAllocateInfo allocInfo{};
-        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorPool = tlasDescriptorPool;
         allocInfo.descriptorSetCount = 1;
         allocInfo.pSetLayouts = &tlasDescriptorLayout;
-
         tlasDescriptorSet = vkDevice.allocateDescriptorSets(allocInfo)[0];
-    }
-
-    void AccelerationStructureManager::updateDescriptor()
-    {
-        if (!tlas) return;
-
-        vk::Device vkDevice = device.getLogicalDevice();
 
         vk::WriteDescriptorSetAccelerationStructureKHR asWrite{};
         asWrite.accelerationStructureCount = 1;

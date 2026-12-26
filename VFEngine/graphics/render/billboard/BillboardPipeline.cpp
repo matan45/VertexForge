@@ -3,14 +3,17 @@
 #include "../../core/SwapChain.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/PipelineUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "../../core/ImageUtilities.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <cassert>
+#include <utility>
 
 namespace render::billboard
 {
@@ -65,6 +68,7 @@ namespace render::billboard
         customTextureCache.clear();
         externalTextureCache.clear();
         customBatches.clear();
+        preparedInstances.clear();
         atlasInstanceCount = 0;
 
         if (descriptorPool)
@@ -111,7 +115,8 @@ namespace render::billboard
 
     void BillboardPipeline::createDescriptorPool()
     {
-        uint32_t totalSets = 1 + MAX_CUSTOM_TEXTURES + (MAX_EXTERNAL_TEXTURES * swapChain.getImageCount());
+        poolImageCount = std::max(MIN_POOL_IMAGES, swapChain.getImageCount());
+        uint32_t totalSets = 1 + MAX_CUSTOM_TEXTURES + (MAX_EXTERNAL_TEXTURES * poolImageCount);
 
         std::vector<vk::DescriptorPoolSize> poolSizes(2);
         poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
@@ -264,12 +269,34 @@ namespace render::billboard
         return true;
     }
 
+    bool BillboardPipeline::usesTexture(const std::string& path) const
+    {
+        return std::any_of(customTextureCache.begin(), customTextureCache.end(),
+            [&path](const auto& entry) { return asset::isSameAsset(entry.first, path); });
+    }
+
+    bool BillboardPipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        bool reloaded = false;
+        for (auto& [path, entry] : customTextureCache)
+        {
+            if (!source.matches(path)) continue;
+            auto fresh = source.create(entry.texture->getRequestedFormat());
+            if (!fresh) continue;
+
+            updateDescriptorSet(entry.descriptorSet, fresh->getImageView(), fresh->getSampler());
+            entry.texture = std::move(fresh);
+            reloaded = true;
+        }
+        return reloaded;
+    }
+
     void BillboardPipeline::registerExternalTexture(const std::string& key, uint32_t imageIndex,
                                                        vk::ImageView imageView, vk::Sampler externalSampler)
     {
         if (!initialized || !imageView || !externalSampler)
             return;
-        if (imageIndex >= swapChain.getImageCount())
+        if (imageIndex >= swapChain.getImageCount() || imageIndex >= poolImageCount)
             return;
 
         auto it = externalTextureCache.find(key);
@@ -277,7 +304,12 @@ namespace render::billboard
         {
             auto& entry = it->second;
             if (imageIndex >= entry.descriptorSets.size())
-                return;
+            {
+                // The swapchain was recreated with more images than when this texture was registered.
+                entry.descriptorSets.resize(swapChain.getImageCount());
+                entry.imageViews.resize(swapChain.getImageCount());
+                entry.samplers.resize(swapChain.getImageCount());
+            }
 
             if (!entry.descriptorSets[imageIndex])
             {
@@ -354,11 +386,11 @@ namespace render::billboard
     void BillboardPipeline::setBillboardList(const std::vector<BillboardRenderData>& billboards)
     {
         customBatches.clear();
+        preparedInstances.clear();
         atlasInstanceCount = 0;
 
         if (billboards.empty())
         {
-            bufferManager.updateInstanceBuffer({});
             return;
         }
 
@@ -418,7 +450,12 @@ namespace render::billboard
             }
         }
 
-        bufferManager.updateInstanceBuffer(orderedBillboards);
+        preparedInstances = BillboardBufferManager::toInstances(orderedBillboards);
+    }
+
+    void BillboardPipeline::uploadInstances(uint32_t imageIndex)
+    {
+        if (initialized) bufferManager.updateInstanceBuffer(imageIndex, preparedInstances);
     }
 
     void BillboardPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer,
@@ -430,7 +467,8 @@ namespace render::billboard
             totalInstances += batch.instanceCount;
         }
 
-        if (!initialized || totalInstances == 0)
+        const vk::Buffer instanceBuffer = bufferManager.getInstanceBuffer(imageIndex);
+        if (!initialized || totalInstances == 0 || !instanceBuffer)
         {
             return;
         }
@@ -453,7 +491,7 @@ namespace render::billboard
 
         commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
 
-        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), bufferManager.getInstanceBuffer()};
+        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
         commandBuffer.bindIndexBuffer(bufferManager.getQuadIndexBuffer(), 0, vk::IndexType::eUint16);
@@ -534,7 +572,8 @@ namespace render::billboard
             totalInstances += batch.instanceCount;
         }
 
-        if (!initialized || totalInstances == 0)
+        const vk::Buffer instanceBuffer = bufferManager.getInstanceBuffer(imageIndex);
+        if (!initialized || totalInstances == 0 || !instanceBuffer)
         {
             return;
         }
@@ -551,7 +590,7 @@ namespace render::billboard
 
         commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
 
-        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), bufferManager.getInstanceBuffer()};
+        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
         commandBuffer.bindIndexBuffer(bufferManager.getQuadIndexBuffer(), 0, vk::IndexType::eUint16);

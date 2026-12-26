@@ -269,9 +269,9 @@ namespace services
 
         // VK-1657 — Play->Edit: drop every combo (and queued teardowns / particle events) WITHOUT
         // dispatching child destroys. The children are transient renderer instances that the
-        // runtime service purges on the next edit-mode VFX tick; destroying them here would touch
-        // the renderer while a fatal-script Stop has the render thread busy. Combo ids are not
-        // reused, so a later destroy/stop of a forgotten id stays a no-op.
+        // runtime service purges on the next edit-mode VFX tick, the one place transient instances
+        // are destroyed (a fatal-script Stop used to publish Play->Edit while the render thread was
+        // busy). Combo ids are not reused, so a later destroy/stop of a forgotten id stays a no-op.
         void forgetAllCombos();
     };
 }

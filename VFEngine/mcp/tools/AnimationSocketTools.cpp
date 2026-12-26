@@ -125,8 +125,8 @@ namespace mcp::tools
                    "an empty SocketAttachment component instead of that link.";
         }
 
-        // GetSocketWorldTransformQuery answers identity when it cannot place the socket (e.g. a skinned
-        // parent whose animator has not run yet): reported as null.
+        // GetSocketWorldTransformQuery answers identity when it cannot place the socket (the entity's mesh has none of
+        // that name): reported as null.
         nlohmann::json socketWorldJson(const glm::mat4& world)
         {
             if (world == glm::mat4(1.0f))
@@ -203,7 +203,7 @@ namespace mcp::tools
                                                                    : nlohmann::json(nullptr)},
                 {"boneResolved", skinned ? nlohmann::json(socket.boneIndex >= 0) : nlohmann::json(nullptr)},
                 {"position", env::vec3Json(socket.localPosition)},
-                {"rotationEuler", rig::degreesJson(rig::eulerDegrees(socket.localRotation))}
+                {"rotationEuler", rig::degreesJson(math::eulerDegreesFromQuat(socket.localRotation, glm::vec3(0.0f)))}
             };
         }
 
@@ -219,10 +219,11 @@ namespace mcp::tools
             tool.description =
                 "List the sockets of an entity's mesh, read fresh from the .vfMesh: [{name, bone (skinned meshes; "
                 "null for a static mesh), boneResolved, position, rotationEuler (DEGREES)}] - offsets from the bone "
-                "(skinned) or from the mesh origin (static). Also returns attachedChildren, the entities attached to "
-                "these sockets [{entity, name, socket, active, socketFound}], and this entity's own attachment "
-                "{state none|empty|attached, parent (null while unresolved), parentName, parentResolved, socket, "
-                "active}. Sockets are authored in the Mesh / Animation preview window. Works in Play mode.";
+                "in its own axes, without its scale (skinned), or from the mesh origin (static). Also returns "
+                "attachedChildren, the entities attached to these sockets [{entity, name, socket, active, "
+                "socketFound}], and this entity's own attachment {state none|empty|attached, parent (null while "
+                "unresolved), parentName, parentResolved, socket, active}. Sockets are authored in the Mesh / Animation "
+                "preview window. Works in Play mode.";
             tool.inputSchema = closedObject({{"entity", schema::entity()}}, {"entity"});
             tool.readOnly = true;
             tool.handler = [](const nlohmann::json& args) -> ToolResult
@@ -355,7 +356,7 @@ namespace mcp::tools
                 "Attach 'child' to socket 'socket' of 'parent' (an entity with a mesh; animation_list_sockets lists "
                 "its sockets). The child is NOT reparented: the socket drives its WORLD pose every frame, in edit "
                 "and Play mode, its position is overwritten, and its local rotation and scale become offsets from "
-                "the socket. A skinned parent's socket follows its bone while the parent's Animator runs. "
+                "the socket. A skinned parent's socket follows its bone, which is in the bind pose without an Animator. "
                 "active=false stores the link switched off: attaching still moves the child onto the socket once, "
                 "and it stays there until the link is switched on (animation_set_socket_active). "
                 "Refused when the parent already follows the child (it is below the child in the hierarchy, or a "
@@ -363,7 +364,7 @@ namespace mcp::tools
                 "prefab / JSON round trip (an undone entity_delete, entity_instantiate_json), re-resolved by the "
                 "parent's NAME: keep parent names unique. One undo step (restores the previous attachment and the "
                 "child's transform). Returns {changed, previous, socketWorld {position, rotationEuler} (null when "
-                "not known yet, e.g. before the parent's animator has run), warnings}.";
+                "the socket cannot be placed), warnings}.";
             tool.inputSchema = closedObject({
                 {"child", schema::entity("The entity to attach")},
                 {"parent", schema::entity("The entity whose mesh has the socket")},
@@ -500,10 +501,10 @@ namespace mcp::tools
             tool.title = "Detach from socket";
             tool.description =
                 "Detach an entity from its socket (removes its SocketAttachment component). keepWorldPose=true "
-                "(default) leaves it where it is in the world; false keeps the transform the engine leaves behind (the "
-                "local position then holds the last socket WORLD position, which is wrong under a moved hierarchy "
-                "parent). One undo step (re-attaches it and restores its transform). Returns {detached, transform "
-                "(local, after), warnings}.";
+                "(default) leaves it where it is in the world, so its local rotation and scale are no longer the "
+                "offsets from the socket; false leaves it at that place with those offsets as its local rotation and "
+                "scale, ready to be attached again. One undo step (re-attaches it and restores its transform). "
+                "Returns {detached, transform (local, after), warnings}.";
             tool.inputSchema = closedObject({
                 {"child", schema::entity("The attached entity")},
                 {"keepWorldPose", schema::boolean("Keep the world pose it had on the socket. Default true.")}
@@ -549,11 +550,27 @@ namespace mcp::tools
                 dispatcher.execute(detach);
                 if (world.has_value())
                 {
-                    // The updater wrote the socket's WORLD position into the local position; convert back.
+                    // Detaching keeps an entity that its socket has placed. This also keeps one whose socket was
+                    // never found, which the engine leaves to its local transform.
                     events::scene::SetWorldTransformCommand restore;
                     restore.entity = child.handle;
                     restore.worldTransform = *world;
                     dispatcher.execute(restore);
+                }
+                else if (!keepWorldPose && before.transform.has_value())
+                {
+                    // Detaching turned the offsets into the drawn rotation and scale: give the entity its own back.
+                    std::optional<services::TransformData> own = rig::localTransform(child.handle);
+                    if (own.has_value() &&
+                        (own->rotation != before.transform->rotation || own->scale != before.transform->scale))
+                    {
+                        own->rotation = before.transform->rotation;
+                        own->scale = before.transform->scale;
+                        events::scene::SetTransformCommand restore;
+                        restore.entity = child.handle;
+                        restore.transform = *own;
+                        dispatcher.execute(restore);
+                    }
                 }
 
                 SocketState after;
@@ -587,8 +604,9 @@ namespace mcp::tools
             tool.name = "animation_set_socket_active";
             tool.title = "Set socket attachment active";
             tool.description =
-                "Switch an entity's socket attachment on or off without detaching it: while off, the entity stays "
-                "where it is and no longer follows the socket. One undo step. Returns {changed, attachment}.";
+                "Switch an entity's socket attachment on or off without detaching it: while off, the entity no longer "
+                "follows the socket. It keeps its place, but its local rotation and scale (the offsets from the "
+                "socket) are then relative to its hierarchy parent. One undo step. Returns {changed, attachment}.";
             tool.inputSchema = closedObject({
                 {"child", schema::entity("The attached entity")},
                 {"active", schema::boolean("true = follow the socket")}

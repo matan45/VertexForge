@@ -29,10 +29,10 @@ namespace render::cloud
         core::VulkanAllocation historyAllocation;
         vk::ImageView historyView;
 
-        // UBO
+        // UBO. dispatch() records the new values (VK-1905).
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
+        CloudTemporalUBO params{};
 
         // Compute pipeline
         vk::DescriptorSetLayout dsLayout;
@@ -56,7 +56,7 @@ namespace render::cloud
         void cleanup();
         void recreate(vk::ImageView currentResultView, vk::Image currentResultImage);
 
-        void updateParams(const CloudTemporalUBO& params);
+        void updateParams(const CloudTemporalUBO& newParams) { params = newParams; }
         void dispatch(const vk::CommandBuffer& cmd);
 
         [[nodiscard]] bool isInitialized() const { return initialized; }

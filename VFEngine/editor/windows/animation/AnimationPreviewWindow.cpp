@@ -3,9 +3,11 @@
 #include "imgui.h"
 #include "resource/ResourceManager.hpp"
 #include "resource/MeshStreamHandle.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/animation/AnimationPreviewEvents.hpp"
+#include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include <filesystem>
 #include <cmath>
 
@@ -19,10 +21,24 @@ namespace windows
         windowTitle = "Animation Preview: " + path.filename().string();
 
         panelState.animationPath = animationPath;
+
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Animation &&
+                    asset::isSameAsset(notification.path, animationPath))
+                    clipReloadRequested = true;
+                else if (notification.type == resource::AssetType::Mesh &&
+                         asset::isSameAsset(notification.path, panelState.meshPath))
+                    meshReloadRequested = true;
+            });
     }
 
     AnimationPreviewWindow::~AnimationPreviewWindow()
     {
+        if (assetReloadToken.isValid())
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+
         if (loadFuture.valid())
         {
             loadFuture.wait();
@@ -48,13 +64,28 @@ namespace windows
             needsInit = false;
         }
 
+        // A load still running may have read the old file, so it ends first.
+        if (clipReloadRequested && !loadingInProgress.load())
+        {
+            panelState.animationLoaded = false;
+            panelState.animationLoadedInPreview = false;
+            panelState.loadFailed = false;
+            selectedChannel = -1; // the new clip may have fewer channels and frames
+            currentFrame = 0;
+            firstFrame = 0;
+            startAsyncLoad();
+        }
+        if (meshReloadRequested)
+        {
+            reloadMeshForPreview();
+        }
+
         updateAsyncLoading();
 
         // Load sockets and IK chains from mesh when mesh path changes
         if (!panelState.meshPath.empty() && panelState.meshPath != lastLoadedMeshPath)
         {
-            loadSocketsFromMesh();
-            loadIKChainsFromMesh();
+            loadAuthoredDataFromMesh(false);
             lastLoadedMeshPath = panelState.meshPath;
         }
 
@@ -134,7 +165,8 @@ namespace windows
                                    &physicsConfig,
                                    &boneNameToIndex,
                                    showSocketPanel && showSocketVisualization,
-                                   &socketDefinitions});
+                                   &socketDefinitions,
+                                   globalInverseTransform});
                     updateBoneTransformsFromService();
                     ImGui::EndChild();
 
@@ -149,8 +181,8 @@ namespace windows
 
                     ImGui::BeginChild("TimelinePanel", ImVec2(middleWidth - 5, 0), true);
                     timelinePanel.draw({currentFrame, selectedChannel, sequencerExpanded, firstFrame,
-                                       &animationData, getPreviewInstanceId(), &animationEvents,
-                                       animationPath});
+                                       &animationData, getPreviewInstanceId(), animationEvents,
+                                       savedEvents, animationPath});
                     ImGui::EndChild();
                 }
 
@@ -187,7 +219,8 @@ namespace windows
                     float physicsHeight = showSocketPanel ? contentSize.y * 0.33f : 0;
                     ImGui::BeginChild("PhysicsPanel", ImVec2(rightPanelWidth, physicsHeight), true);
                     if (physicsPanel.draw(physicsConfig, selectedChannel, evaluatedBones,
-                                          boneNameToIndex, showColliderOverlay, physicsConfigPath))
+                                          boneNameToIndex, globalInverseTransform, showColliderOverlay,
+                                          physicsConfigPath))
                     {
                         buildMappedBoneNames();
                     }
@@ -200,7 +233,7 @@ namespace windows
                     ImGui::BeginChild("SocketPanel", ImVec2(rightPanelWidth, socketHeight), true);
                     if (panelState.animationLoaded)
                     {
-                        socketPanel.draw(socketDefinitions, selectedChannel, evaluatedBones,
+                        socketPanel.draw(socketDefinitions, savedSockets, selectedChannel, evaluatedBones,
                                          boneNameToIndex, showSocketVisualization,
                                          panelState.meshPath);
                     }
@@ -216,7 +249,7 @@ namespace windows
                     ImGui::BeginChild("IKChainPanel", ImVec2(rightPanelWidth, 0), true);
                     if (panelState.animationLoaded)
                     {
-                        ikChainPanel.draw(ikChainConfigs, selectedChannel, evaluatedBones,
+                        ikChainPanel.draw(ikChainConfigs, savedIKChains, selectedChannel, evaluatedBones,
                                           boneNameToIndex, boneChildrenMap, showIKChainVisualization,
                                           panelState.meshPath);
                     }
@@ -294,8 +327,30 @@ namespace windows
         }
     }
 
+    void AnimationPreviewWindow::reloadMeshForPreview()
+    {
+        meshReloadRequested = false;
+
+        services::events::animpreview::LoadAnimationPreviewMeshCommand loadCmd;
+        loadCmd.instanceId = getPreviewInstanceId();
+        loadCmd.meshPath = panelState.meshPath;
+        panelState.meshLoadedInPreview = events::EventDispatcher::instance().execute(loadCmd);
+        if (!panelState.meshLoadedInPreview)
+        {
+            vfLogError("Failed to load mesh for animation preview: {}", panelState.meshPath);
+        }
+
+        selectedChannel = -1; // a bone of the old skeleton
+
+        // The reimported file keeps the sockets and IK chains saved in it. Edits made here since the last save are only
+        // in this window: they stay, and can still be saved.
+        loadAuthoredDataFromMesh(true);
+        lastLoadedMeshPath = panelState.meshPath;
+    }
+
     void AnimationPreviewWindow::startAsyncLoad()
     {
+        clipReloadRequested = false;
         loadingInProgress.store(true);
         loadingStatus = "Loading animation file...";
 
@@ -329,8 +384,13 @@ namespace windows
                         panelState.animationData = &animationData;
                         loadAnimationForPreview();
 
-                        // Load saved animation events from the .vfAnim file
-                        animationEvents = animationData.events;
+                        // The events saved in the .vfAnim. A reimport keeps them; edits made here since the
+                        // last save are only in this window: they stay, and can still be saved.
+                        if (animationEvents == savedEvents)
+                        {
+                            animationEvents = animationData.events;
+                        }
+                        savedEvents = animationData.events;
                     }
                     else
                     {
@@ -428,45 +488,35 @@ namespace windows
         }
     }
 
-    void AnimationPreviewWindow::loadSocketsFromMesh()
+    void AnimationPreviewWindow::loadAuthoredDataFromMesh(bool keepUnsavedEdits)
     {
-        socketDefinitions.clear();
-
-        auto stream = resource::MeshStreamResource::openStream(panelState.meshPath);
-        if (!stream || !stream->hasSkeletonData())
-        {
-            return;
-        }
-
         resource::SkeletonData skeleton;
-        if (stream->readSkeleton(skeleton))
+        const auto stream = resource::MeshStreamResource::openStream(panelState.meshPath);
+        if (!stream || !stream->hasSkeletonData() || !stream->readSkeleton(skeleton))
+        {
+            skeleton = {};
+        }
+        globalInverseTransform = skeleton.globalInverseTransform;
+
+        if (!keepUnsavedEdits || socketDefinitions == savedSockets)
         {
             socketDefinitions = skeleton.sockets;
-            if (!socketDefinitions.empty())
+        }
+        else
+        {
+            for (animator::SocketDefinition& socket : socketDefinitions)
             {
-                vfLogInfo("Loaded {} sockets from mesh: {}", socketDefinitions.size(), panelState.meshPath);
+                socket.boneIndex = skeleton.getBoneIndex(socket.targetBoneName);
             }
         }
-    }
-
-    void AnimationPreviewWindow::loadIKChainsFromMesh()
-    {
-        ikChainConfigs.clear();
-
-        auto stream = resource::MeshStreamResource::openStream(panelState.meshPath);
-        if (!stream || !stream->hasSkeletonData())
-        {
-            return;
-        }
-
-        resource::SkeletonData skeleton;
-        if (stream->readSkeleton(skeleton))
+        if (!keepUnsavedEdits || ikChainConfigs == savedIKChains)
         {
             ikChainConfigs = skeleton.ikChains;
-            if (!ikChainConfigs.empty())
-            {
-                vfLogInfo("Loaded {} IK chains from mesh: {}", ikChainConfigs.size(), panelState.meshPath);
-            }
         }
+
+        savedSockets = std::move(skeleton.sockets);
+        savedIKChains = std::move(skeleton.ikChains);
+        vfLogInfo("Loaded {} sockets and {} IK chains from mesh: {}", savedSockets.size(), savedIKChains.size(),
+                  panelState.meshPath);
     }
 }

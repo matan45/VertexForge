@@ -139,6 +139,8 @@ namespace controllers
         // VK-1481: tear down the shared bindless table AFTER all pipelines that reference it.
         if (bindlessTextures) { bindlessTextures->cleanup(); bindlessTextures.reset(); }
         if (gpuBufferManager) { gpuBufferManager->cleanup(); gpuBufferManager.reset(); }
+        staleDrawSlots.clear();
+        newSlots.clear();
     }
 
     void VFXSceneRenderer::setSceneColliders(const std::vector<render::vfx::GPUCollider>& colliders)
@@ -302,6 +304,8 @@ namespace controllers
 
         for (auto& [id, instance] : instances)
         {
+            // An inactive instance too: it may play again before this tick's frame is recorded.
+            instance.simulatesThisTick = false;
             if (!instance.gpuDriven || !instance.active)
                 continue;
 
@@ -316,13 +320,19 @@ namespace controllers
                 effectiveDt = std::min(deltaTime, 1.0f / 30.0f);
                 instance.firstFrame = false;
                 instance.prevWorldTransform = instance.worldTransform;
+                instance.waitingTime = 0.0f;
+                instance.waitingSpawns = 0;
             }
 
-            if (effectiveDt > 0.0f)
+            // A throttled emitter simulates all the time since its last simulated tick in one step. prevWorldTransform
+            // is its transform in that tick.
+            instance.waitingTime += effectiveDt;
+
+            if (instance.waitingTime > 0.0f)
             {
                 glm::vec3 currentPos = glm::vec3(instance.worldTransform[3]);
                 glm::vec3 prevPos = glm::vec3(instance.prevWorldTransform[3]);
-                instance.emitterVelocity = (currentPos - prevPos) / effectiveDt;
+                instance.emitterVelocity = (currentPos - prevPos) / instance.waitingTime;
             }
 
             instance.emissionTime += effectiveDt;
@@ -393,26 +403,28 @@ namespace controllers
                     spawnThisFrame += burstSpawns;
                 }
             }
+            instance.waitingSpawns += spawnThisFrame;
 
             // VK-1451: feed the stable per-instance seed (set once at creation) instead
             // of re-randomizing every frame, so an explicitly-seeded instance reproduces
             // its emission schedule. The shader still folds particleIdx/frameNumber into
             // the per-particle RNG, so visuals stay varied without being random per frame.
-            auto gpuConfig = toGPUConfig(instance.config, effectiveDt, instance.gpuParticleCount, instance.seed);
+            auto gpuConfig = toGPUConfig(instance.config, instance.waitingTime, instance.gpuParticleCount, instance.seed);
 
             // VK-1501: route resolved OnDeath/OnCollision fast-path children into the GPU child ring.
             gpuConfig.eventChildSlot = instance.resolvedEventChildSlot;
 
             // VK-1525: ordered placement sweep parameter. Derived from emissionTime (already advanced this
             // frame and set directly by seekInstance), so the "draw-out" replays identically under
-            // playback and sequence seek/prewarm. tPrev + tCurr smear a multi-spawn batch across the frame.
+            // playback and sequence seek/prewarm. tPrev + tCurr smear a multi-spawn batch across the step.
             if (instance.config.shape.ordered)
             {
                 const auto& shapeCfg = instance.config.shape;
                 gpuConfig.orderedSweepT = ::vfx::vfxspOrderedProgress(
                     instance.emissionTime, shapeCfg.sweepDuration, shapeCfg.orderedLoop);
                 gpuConfig.orderedSweepTPrev = ::vfx::vfxspOrderedProgress(
-                    std::max(0.0f, instance.emissionTime - effectiveDt), shapeCfg.sweepDuration, shapeCfg.orderedLoop);
+                    std::max(0.0f, instance.emissionTime - instance.waitingTime), shapeCfg.sweepDuration,
+                    shapeCfg.orderedLoop);
             }
 
             gpuConfig.colliderCount = (instance.config.collisionEnabled && instance.currentLOD == 0)
@@ -446,10 +458,18 @@ namespace controllers
             gpuBufferManager->updateEmitterConfig(instance.gpuEmitterIndex, gpuConfig);
 
             auto gpuState = toGPUState(instance);
-            gpuState.spawnThisFrame = spawnThisFrame;
+            gpuState.spawnThisFrame = instance.waitingSpawns;
             gpuBufferManager->updateEmitterState(instance.gpuEmitterIndex, gpuState);
 
-            instance.prevWorldTransform = instance.worldTransform;
+            instance.simulatesThisTick = vfx::simulatesOnTick(
+                instance.updateInterval, frameNumber + static_cast<uint32_t>(instance.updatePhase),
+                instance.waitingTime, deltaTime);
+            if (instance.simulatesThisTick)
+            {
+                instance.waitingTime = 0.0f;
+                instance.waitingSpawns = 0;
+                instance.prevWorldTransform = instance.worldTransform;
+            }
         }
     }
 

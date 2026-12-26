@@ -2,6 +2,7 @@
 #include "ResourceTracker.hpp"
 #include "BarrierBatcher.hpp"
 #include "RenderGraphProfiler.hpp"
+#include "SceneSplit.hpp"
 #include "../../core/Device.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
@@ -173,13 +174,24 @@ namespace render::graph
         compiled = true;
     }
 
-    void RenderGraph::execute(vk::CommandBuffer cmd, uint32_t imageIndex)
+    size_t RenderGraph::sortedSceneEnd() const
+    {
+        std::vector<SplitPass> sorted;
+        sorted.reserve(sortedOrder.size());
+        for (const uint32_t passIdx : sortedOrder)
+            sorted.push_back({passes[passIdx].segment, passes[passIdx].culled});
+        return findSceneEnd(sorted);
+    }
+
+    vk::CommandBuffer RenderGraph::execute(vk::CommandBuffer cmd, uint32_t imageIndex)
     {
         if (!compiled)
         {
             vfLogError("RenderGraph::execute() called before compile()");
-            return;
+            return cmd;
         }
+
+        const size_t sceneEnd = sceneEndCallback ? sortedSceneEnd() : noSceneEnd;
 
         if (profiler && profiler->isEnabled())
         {
@@ -217,6 +229,10 @@ namespace render::graph
             }
 
             ++profiledIdx;
+
+            // Between two passes nothing is open: barriers are flushed right before the pass that needs them.
+            if (i == sceneEnd)
+                cmd = sceneEndCallback(cmd);
         }
 
         if (profiler && profiler->isEnabled())
@@ -225,6 +241,8 @@ namespace render::graph
                                       barrierBatcher->getTotalFlushCount());
             profiler->endFrame(cmd, imageIndex);
         }
+
+        return cmd;
     }
 
     void RenderGraph::reset()
@@ -239,6 +257,7 @@ namespace render::graph
     }
 
     void RenderGraph::setProfiler(RenderGraphProfiler* p) { profiler = p; }
+    void RenderGraph::setSceneEndCallback(SceneEndCallback callback) { sceneEndCallback = std::move(callback); }
     void RenderGraph::setTransientPool(TransientResourcePool* pool) { transientPool = pool; }
 
     ResourceNode& RenderGraph::getResourceNode(uint32_t index)

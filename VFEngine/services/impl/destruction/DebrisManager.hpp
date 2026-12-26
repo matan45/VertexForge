@@ -4,11 +4,13 @@
 #include "../../data/DTOs.hpp"
 #include <destruction/FragmentPool.hpp>
 #include <asset/AssetRef.hpp>
+#include <components/DestructionComponents.hpp>
 #include <glm/glm.hpp>
 #include <entt/entt.hpp>
 #include <vector>
 #include <deque>
 #include <cstdint>
+#include <optional>
 
 namespace services
 {
@@ -42,8 +44,13 @@ namespace services
         explicit DebrisManager(DebrisConfig config = {});
 
         void requestSpawn(std::vector<FragmentSpawnRequest> fragments);
-        void update(float deltaTime, uint32_t frameNumber);
+        // cameraPosition: world space, what budget eviction measures from (VK-1849). nullopt while no camera is known:
+        // every fragment then counts as equally far, so the oldest goes first.
+        void update(float deltaTime, uint32_t frameNumber, const std::optional<glm::vec3>& cameraPosition);
         void reset();
+        // VK-1828: after a scene clear, which already destroyed every fragment: drops the pooled ids and the queued
+        // spawns, deletes nothing.
+        void forgetSceneEntities();
         uint32_t getActiveCount() const;
 
     private:
@@ -53,11 +60,15 @@ namespace services
         uint32_t activeCount = 0;
 
         void processPendingSpawns(uint32_t frameNumber);
-        void updateLifecycles(float deltaTime);
+        void updateLifecycles(float deltaTime, const std::optional<glm::vec3>& cameraPosition);
+        // Makes room for what is over the budget and for the queued spawns (VK-1849).
         void enforceBudget();
         void updateFadeOuts(float deltaTime);
         void spawnSingleFragment(const FragmentSpawnRequest& request, uint32_t frameNumber);
         EntityHandle createFragmentEntity(const FragmentSpawnRequest& request, uint32_t frameNumber);
+        // VK-1833: starts a fragment's life, for a new entity and a reused pooled one alike.
+        void initFragmentComponent(components::FragmentComponent& fragment, const FragmentSpawnRequest& request,
+                                   uint32_t frameNumber) const;
 
         struct EvictionCandidate
         {

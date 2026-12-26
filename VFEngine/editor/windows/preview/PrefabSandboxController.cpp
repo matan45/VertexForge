@@ -4,6 +4,8 @@
 #include "PrefabRigLiveDescBuilder.hpp" // buildPrefabRigDescFromEntity / LiveRigBuildResult
 #include "PrefabRigValidation.hpp"      // prefabrigval::validatePartRefs / countPartsWithMissingRefs
 #include "events/EventDispatcher.hpp"
+#include "events/lifecycle/AssetLifecycleEvents.hpp"
+#include "events/project/ResourceEvents.hpp"
 #include "events/render/PrefabRigPreviewEvents.hpp"
 #include "events/scene/ScenePersistenceEvents.hpp" // LoadPrefabCommand
 #include "events/scene/EntityTransformEvents.hpp"   // Create/Delete/Get + MarkPreviewSandbox + TransformChanged
@@ -99,6 +101,18 @@ namespace windows
                             transformsDirty = true;
                     });
         }
+        if (!assetReloadToken.isValid())
+        {
+            assetReloadToken =
+                events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+                    [this](const events::lifecycle::AssetReloadedNotification&) { transformsDirty = true; });
+        }
+        if (!assetSavedToken.isValid())
+        {
+            assetSavedToken =
+                events::EventDispatcher::instance().subscribe<events::resource::AssetSavedNotification>(
+                    [this](const events::resource::AssetSavedNotification&) { transformsDirty = true; });
+        }
 
         ctx.prefabLoaded = true;
         rebuildRigFromSandbox();
@@ -129,6 +143,16 @@ namespace windows
         {
             events::EventDispatcher::instance().unsubscribe(transformChangedToken);
             transformChangedToken = {};
+        }
+        if (assetReloadToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+            assetReloadToken = {};
+        }
+        if (assetSavedToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(assetSavedToken);
+            assetSavedToken = {};
         }
         transformsDirty = false;
 
@@ -199,8 +223,8 @@ namespace windows
         const bool applied = events::EventDispatcher::instance().execute(cmd);
 
         // Structure drifted out from under the cheap path (part count / mesh / parent / attach socket
-        // changed) — fall back to the full rebuild, which reloads + re-maps selection. NOT expected on
-        // a pure transform edit; this is the safety net.
+        // changed), or a file of the rig changed on disk (VK-1898) — fall back to the full rebuild,
+        // which reloads + re-maps selection. NOT expected on a pure transform edit.
         if (!applied)
             rebuildRigFromSandbox();
     }

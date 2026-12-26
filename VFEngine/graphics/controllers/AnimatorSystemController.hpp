@@ -34,6 +34,7 @@ namespace controllers
         [[nodiscard]] bool isBlending(entt::entity entity) const;
         [[nodiscard]] std::string getCurrentState(entt::entity entity) const;
         [[nodiscard]] float getNormalizedTime(entt::entity entity) const;
+        [[nodiscard]] services::AnimatorPlaybackInfo getPlayback(entt::entity entity) const;
         [[nodiscard]] bool hasAnimator(entt::entity entity) const;
 
         bool forceTransitionTo(entt::entity entity, const std::string& stateName, float blendDuration);
@@ -56,6 +57,19 @@ namespace controllers
         bool stopEditPreview(entt::entity entity);
         bool stopAllEditPreviews();
         [[nodiscard]] std::optional<services::AnimationEditPreviewStatus> getEditPreviewStatus(entt::entity entity) const;
+
+        // VK-1829: publishes the animation events Animation.dll queued this frame as
+        // AnimationEventFiredNotification on this binary's EventDispatcher. Main thread, once per frame
+        // after the animation update (prepareMeshes). Static: the outbox belongs to the process-wide
+        // RuntimeAnimatorSystem, and more than one controller exists. In AnimatorSystemControllerEvents.cpp.
+        static void publishFiredAnimationEvents();
+
+        // VK-1836: answer CaptureAnimationSnapshotQuery / RestoreAnimationSnapshotCommand on this
+        // binary's EventDispatcher (WorldSectorServiceImpl sends them for streamed sector entities)
+        // through the process-wide RuntimeAnimatorSystem. Called by init() / cleanUp(); static for the
+        // same reason as above. In AnimatorSystemControllerEvents.cpp.
+        static void registerSnapshotHandlers();
+        static void unregisterSnapshotHandlers();
 
     private:
         // Animation.dll links its own Services copy, so its EventDispatcher never receives the

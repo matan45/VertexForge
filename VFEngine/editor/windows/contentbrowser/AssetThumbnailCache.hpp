@@ -46,6 +46,9 @@ namespace windows
         static bool isThumbnailable(AssetType type);
 
         void invalidate(const std::string& path);
+        // VK-1900: drops every rendered (mesh, material) thumbnail. A texture was rewritten, and nothing here knows
+        // which of them show it.
+        void invalidateRendered();
         void invalidateAll();
         void shutdown(); // immediate synchronous release of all handles; idempotent
 

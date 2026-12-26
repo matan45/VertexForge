@@ -3,8 +3,8 @@
 
 #include <vulkan/vulkan.hpp>
 // Vulkan validation layers + debug messenger. Decoupled from the build config:
-// VF_ENABLE_VALIDATION is defined only in the Graphics project's Debug filter
-// (premake5.lua), so Debug = validation ON, Development/Release = OFF.
+// VF_ENABLE_VALIDATION is defined in the Graphics project's Debug and Development filters
+// (premake5.lua), so Debug and Development = validation ON, Release = OFF.
 #ifdef VF_ENABLE_VALIDATION
 constexpr bool debug = true;
 #else

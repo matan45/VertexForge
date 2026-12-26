@@ -3,12 +3,16 @@
 #include "PreviewInputHandler.hpp"
 #include "PreviewToolbar.hpp"
 #include "../../camera/OrbitCamera.hpp"
+#include "../animation/AnimationSocketPanel.hpp" // drawSocketRotation
+#include "animator/SocketMath.hpp"
+#include "math/TransformUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 #include "MeshSocketWriter.hpp"
-#include "resource/ConvexDecompositionSidecar.hpp"
 #include "imgui.h"
 #include <imgui_internal.h>
 #include "ImGuizmo.h"
+#include "asset/AssetDatabase.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include "events/physics/PhysicsEvents.hpp"
@@ -20,35 +24,15 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
 #include <chrono>
-#include <cctype>
 #include <filesystem>
 #include <map>
 #include <cstring>
+#include <utility>
 
 namespace windows
 {
     namespace
     {
-        std::string normalizePathForCompare(const std::string& path)
-        {
-            if (path.empty())
-                return {};
-
-            std::error_code ec;
-            std::filesystem::path normalized = std::filesystem::weakly_canonical(path, ec);
-            if (ec)
-            {
-                ec.clear();
-                normalized = std::filesystem::absolute(path, ec);
-            }
-
-            std::string result = ec ? path : normalized.string();
-            std::replace(result.begin(), result.end(), '\\', '/');
-            std::transform(result.begin(), result.end(), result.begin(),
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            return result;
-        }
-
         const char* submeshNameOrFallback(const std::vector<services::SubMeshInfo>& subMeshes,
                                           int submeshIndex)
         {
@@ -64,10 +48,20 @@ namespace windows
     {
         std::filesystem::path path(meshFilePath);
         windowTitle = "Mesh Preview: " + path.filename().string();
+
+        assetReloadToken = events::EventDispatcher::instance().subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Mesh && asset::isSameAsset(notification.path, meshPath))
+                    reloadRequested = true;
+            });
     }
 
     MeshPreviewWindow::~MeshPreviewWindow()
     {
+        if (assetReloadToken.isValid())
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+
         cancelConvexRegen.store(true);
         if (convexRegenFuture.valid())
             convexRegenFuture.wait();
@@ -99,6 +93,14 @@ namespace windows
         {
             initRenderer();
             needsInit = false;
+        }
+
+        // VK-1898: a load still running may have read the old file, so it ends first.
+        if (reloadRequested && !loadingProgress.isLoading())
+        {
+            selectedSubMesh = -1; // the new mesh may have fewer submeshes and LODs
+            selectedLOD = -1;
+            startMeshLoad();
         }
 
         updateAsyncLoading();
@@ -164,6 +166,14 @@ namespace windows
         initCmd.instanceId = services::PreviewInstanceId(this);
         events::EventDispatcher::instance().execute(initCmd);
 
+        startMeshLoad();
+    }
+
+    void MeshPreviewWindow::startMeshLoad()
+    {
+        reloadRequested = false;
+        colliderSidecar.reset(); // compared with the mesh, which may be another one now
+
         services::events::preview::LoadPreviewMeshAsyncCommand loadCmd;
         loadCmd.instanceId = services::PreviewInstanceId(this);
         loadCmd.meshPath = meshPath;
@@ -210,7 +220,14 @@ namespace windows
         lodQuery.instanceId = services::PreviewInstanceId(this);
         lodLevels = events::EventDispatcher::instance().query(lodQuery);
 
+        // VK-1898: a reimport keeps the mesh's saved sockets, so after a reload the file has them. Edits made here since
+        // the last save are only in this window: they stay, and can still be saved.
+        const bool unsavedSockets = sockets != savedSockets;
+        std::vector<animator::SocketDefinition> editedSockets = std::exchange(sockets, {});
         loadSkeletonData();
+        savedSockets = sockets;
+        if (unsavedSockets && !hasSkeleton)
+            sockets = std::move(editedSockets);
     }
 
     void MeshPreviewWindow::loadSkeletonData()
@@ -375,11 +392,8 @@ namespace windows
                                  socketGizmoOp, socketGizmoMode, glm::value_ptr(objectMatrix)))
         {
             glm::mat4 localMatrix = glm::inverse(model) * objectMatrix;
-            float translation[3], rotation[3], scale[3];
-            ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(localMatrix),
-                                                  translation, rotation, scale);
-            socket.localPosition = glm::vec3(translation[0], translation[1], translation[2]);
-            socket.localRotation = glm::quat(glm::radians(glm::vec3(rotation[0], rotation[1], rotation[2])));
+            socket.localPosition = glm::vec3(localMatrix[3]);
+            socket.localRotation = ::physics::rotationWithoutScale(localMatrix);
         }
     }
 
@@ -753,35 +767,65 @@ namespace windows
 
     void MeshPreviewWindow::drawColliderSidecarSummary()
     {
-        std::vector<resource::ConvexDecompositionSidecarEntry> entries;
-        if (!resource::ConvexDecompositionSidecar::load(meshPath, entries))
+        // Read once: it decodes and hashes the geometry of every submesh that has hulls.
+        if (!colliderSidecar)
+            colliderSidecar = resource::inspectConvexSidecar(meshPath);
+
+        if (colliderSidecar->empty())
         {
             ImGui::TextDisabled("No generated collider sidecar");
             return;
         }
 
+        uint32_t usableCount = 0;
         uint32_t hullCount = 0;
-        for (const auto& entry : entries)
-            hullCount += static_cast<uint32_t>(entry.data.hulls.size());
+        uint32_t outdatedCount = 0;
+        bool unverified = false;
+        for (const auto& submesh : *colliderSidecar)
+        {
+            if (submesh.state == resource::ConvexSidecarState::Outdated)
+            {
+                ++outdatedCount;
+                continue;
+            }
+            ++usableCount;
+            hullCount += submesh.hullCount;
+            unverified |= submesh.state == resource::ConvexSidecarState::Unverified;
+        }
 
-        ImGui::Text("Generated collider: %zu submeshes, %u hulls", entries.size(), hullCount);
+        ImGui::Text("Generated collider: %u submeshes, %u hulls", usableCount, hullCount);
+
+        const ImVec4 warningColor(1.0f, 0.7f, 0.2f, 1.0f);
+        if (outdatedCount > 0)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, warningColor);
+            ImGui::TextWrapped("%u %s changed since the hulls were generated. Those hulls are not used: regenerate them.",
+                               outdatedCount, outdatedCount == 1 ? "submesh" : "submeshes");
+            ImGui::PopStyleColor();
+        }
+        if (unverified)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Saved by an older version: not checked against the mesh. Regenerate after a reimport.");
+            ImGui::PopStyleColor();
+        }
 
         if (selectedSubMesh >= 0)
         {
-            const auto it = std::find_if(entries.begin(), entries.end(),
-                [this](const auto& entry)
-                {
-                    return entry.submeshIndex == static_cast<uint32_t>(selectedSubMesh);
-                });
+            const auto it = std::ranges::find(*colliderSidecar, static_cast<uint32_t>(selectedSubMesh),
+                                              &resource::ConvexSidecarSubmesh::submeshIndex);
 
-            if (it == entries.end() || !it->data.isValid())
+            if (it == colliderSidecar->end())
             {
-                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
-                                   "Selected submesh has no generated convex data");
+                ImGui::TextColored(warningColor, "Selected submesh has no generated convex data");
+            }
+            else if (it->state == resource::ConvexSidecarState::Outdated)
+            {
+                ImGui::TextColored(warningColor, "Selected submesh: its hulls are out of date");
             }
             else
             {
-                ImGui::TextDisabled("Selected submesh: %zu hulls", it->data.hulls.size());
+                ImGui::TextDisabled("Selected submesh: %u hulls", it->hullCount);
             }
         }
     }
@@ -812,14 +856,29 @@ namespace windows
         }
 
         convexRegenProgress.store(1.0f);
+        colliderSidecar.reset();
 
+        // The shape cache compares the path as text, and the content browser spells it with backslashes. Only the
+        // shapes changed: type Mesh would also free the mesh on the GPU while a frame may still draw it.
+        const std::string resolvedPath = asset::AssetDatabase::instance().resolveAssetPath(meshPath);
         auto& dispatcher = events::EventDispatcher::instance();
         events::lifecycle::AssetReleaseReadyNotification releaseNotification;
-        releaseNotification.path = meshPath;
-        releaseNotification.type = resource::AssetType::Mesh;
+        releaseNotification.path = resolvedPath;
+        releaseNotification.type = resource::AssetType::PhysicsShape;
         dispatcher.publish(releaseNotification);
 
-        convexRebuiltEntityCount = rebuildPhysicsBodiesUsingMesh(activeConvexRegenSubmesh);
+        convexRebuiltEntityCount = 0;
+        try
+        {
+            events::physics::RebuildBodiesUsingMeshCommand rebuild;
+            rebuild.meshPath = resolvedPath;
+            rebuild.submeshIndex = activeConvexRegenSubmesh;
+            convexRebuiltEntityCount = dispatcher.execute(rebuild);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("Bodies using '{}' were not rebuilt: {}", meshPath, e.what());
+        }
 
         convexRegenStatus = result.message + " (" + std::to_string(result.hullCount) + " hulls)";
         if (convexRebuiltEntityCount > 0)
@@ -827,88 +886,6 @@ namespace windows
             convexRegenStatus += ", rebuilt " + std::to_string(convexRebuiltEntityCount) + " live physics ";
             convexRegenStatus += convexRebuiltEntityCount == 1 ? "body" : "bodies";
         }
-    }
-
-    uint32_t MeshPreviewWindow::rebuildPhysicsBodiesUsingMesh(int32_t regeneratedSubmesh) const
-    {
-        const std::string targetPath = normalizePathForCompare(meshPath);
-        if (targetPath.empty())
-            return 0;
-
-        uint32_t rebuiltCount = 0;
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        events::scene::GetEntitiesWithComponentQuery query;
-        query.componentType = services::ComponentTypeId::Collider;
-
-        std::vector<services::EntityHandle> entities;
-        try
-        {
-            entities = dispatcher.query(query);
-        }
-        catch (const std::exception&)
-        {
-            return 0;
-        }
-
-        for (const auto& entity : entities)
-        {
-            try
-            {
-                events::scene::GetColliderDataQuery colliderQuery;
-                colliderQuery.entity = entity;
-                auto colliderOpt = dispatcher.query(colliderQuery);
-                if (!colliderOpt.has_value())
-                    continue;
-
-                if (colliderOpt->shape != types::ColliderShape::ConvexMesh &&
-                    colliderOpt->shape != types::ColliderShape::TriangleMesh)
-                {
-                    continue;
-                }
-
-                std::string entityMeshPath;
-                if (colliderOpt->meshRef.isValid())
-                {
-                    entityMeshPath = colliderOpt->meshRef.resolve();
-                }
-                else
-                {
-                    events::scene::GetMeshDataQuery meshQuery;
-                    meshQuery.entity = entity;
-                    auto meshOpt = dispatcher.query(meshQuery);
-                    if (meshOpt.has_value() && meshOpt->meshRef.isValid())
-                        entityMeshPath = meshOpt->meshRef.resolve();
-                }
-
-                if (normalizePathForCompare(entityMeshPath) != targetPath)
-                    continue;
-
-                if (regeneratedSubmesh >= 0 &&
-                    colliderOpt->submeshIndex >= 0 &&
-                    colliderOpt->submeshIndex != regeneratedSubmesh)
-                {
-                    continue;
-                }
-
-                events::physics::HasRigidBodyQuery hasBodyQuery;
-                hasBodyQuery.entity = entity;
-                if (!dispatcher.query(hasBodyQuery))
-                    continue;
-
-                events::physics::CreatePhysicsBodyCommand rebuildCmd;
-                rebuildCmd.entity = entity;
-                rebuildCmd.rebuild = true;
-                if (dispatcher.execute(rebuildCmd))
-                    ++rebuiltCount;
-            }
-            catch (const std::exception&)
-            {
-                continue;
-            }
-        }
-
-        return rebuiltCount;
     }
 
     void MeshPreviewWindow::drawSocketPanel()
@@ -942,6 +919,8 @@ namespace windows
                     ImGui::TextDisabled("Bone: %s", socket.targetBoneName.c_str());
                     ImGui::TextDisabled("Pos: %.2f, %.2f, %.2f",
                                         socket.localPosition.x, socket.localPosition.y, socket.localPosition.z);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Along the bone's own axes, in mesh units");
                     ImGui::TreePop();
                 }
             }
@@ -992,7 +971,7 @@ namespace windows
                 newSocket.name = newSocketName;
                 newSocket.targetBoneName.clear();
                 newSocket.boneIndex = -1;
-                newSocket.localRotation = glm::quat(glm::radians(newSocketEulerDeg));
+                newSocket.localRotation = math::quatFromEulerDegrees(newSocketEulerDeg);
                 sockets.push_back(newSocket);
 
                 newSocketName[0] = '\0';
@@ -1065,12 +1044,7 @@ namespace windows
                     socket.localPosition = glm::vec3(pos[0], pos[1], pos[2]);
                 }
 
-                glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.localRotation));
-                float rot[3] = {eulerDeg.x, eulerDeg.y, eulerDeg.z};
-                if (ImGui::DragFloat3("Rotation##staticSocketEdit", rot, 0.5f))
-                {
-                    socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
-                }
+                animation::drawSocketRotation("Rotation##staticSocketEdit", socket.localRotation);
 
                 ImGui::Spacing();
                 ImGui::TextDisabled("Gizmo:");
@@ -1107,7 +1081,7 @@ namespace windows
             socketSaveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        bool canSave = !meshPath.empty() && !sockets.empty();
+        const bool canSave = !meshPath.empty() && (!sockets.empty() || !savedSockets.empty());
 
         if (!canSave) ImGui::BeginDisabled();
 
@@ -1119,6 +1093,7 @@ namespace windows
             socketSaveMessageTimer = 3.0f;
             if (socketSaveSuccess)
             {
+                savedSockets = sockets;
                 events::socket::SocketDataSavedNotification notif;
                 notif.meshPath = meshPath;
                 events::EventDispatcher::instance().publish(notif);
@@ -1128,7 +1103,7 @@ namespace windows
 
         if (!canSave) ImGui::EndDisabled();
 
-        if (sockets.empty())
+        if (!canSave)
         {
             ImGui::TextDisabled("No sockets to save");
         }

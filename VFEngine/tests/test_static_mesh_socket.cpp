@@ -277,6 +277,10 @@ TEST_SUITE("StaticMeshSocket")
         CHECK(reloaded.skeleton.sockets[1].name == "Eject");
         CHECK(reloaded.skeleton.sockets[0].boneIndex == -1);
 
+        // Deleting the last socket is saved as well.
+        REQUIRE(types::MeshSocketWriter::saveSocketsToMesh(path, {}));
+        CHECK(resource::MeshStreamResource::loadAll(path).skeleton.sockets.empty());
+
         std::filesystem::remove(path);
     }
 

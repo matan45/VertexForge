@@ -5,6 +5,8 @@
 #include "../../data/EntityHandle.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <cstdint>
+#include <string>
 #include <vector>
 #include <optional>
 
@@ -45,6 +47,14 @@ namespace events::physics {
         services::EntityHandle entity;
         bool rebuild = false;   // true = tear down an existing body first, then re-create
         std::string_view getName() const override { return "CreatePhysicsBody"; }
+    };
+
+    // VK-1867: rebuild every live body whose convex or triangle-mesh collider comes from this mesh file.
+    // submeshIndex >= 0 skips colliders of the other submeshes. Returns the number of rebuilt bodies.
+    struct RebuildBodiesUsingMeshCommand : ::events::ICommand<uint32_t> {
+        std::string meshPath;
+        int32_t submeshIndex = -1;
+        std::string_view getName() const override { return "RebuildBodiesUsingMesh"; }
     };
 
     // Tear down an entity's physics body without removing its ECS components. (VK-1351)

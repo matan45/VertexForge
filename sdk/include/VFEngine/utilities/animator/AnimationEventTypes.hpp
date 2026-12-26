@@ -9,5 +9,7 @@ namespace animator
         std::string name;
         float normalizedTime = 0.0f;
         std::string payload;
+
+        bool operator==(const AnimationEvent&) const = default;
     };
 }

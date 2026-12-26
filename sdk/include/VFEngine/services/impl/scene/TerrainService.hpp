@@ -194,14 +194,19 @@ namespace services
 
         // VK-1616: tiles whose physics collider is owed a rebuild when the stroke closes. The
         // hydraulic brush dabs every held frame over a multi-tile region, and
-        // rebuildModifiedColliders is synchronous and unbudgeted (unlike mesh regen, which
-        // TerrainGrid caps at MAX_TILE_REGEN per frame), so paying it per dab is the one hitch a
-        // large erosion brush would reliably produce. Deferring it leaves the collider stale for
-        // the duration of the drag, which is how every DCC sculpting mode behaves; the visual mesh
-        // still updates every frame. Only the hydraulic path uses this -- the other brushes keep
-        // their immediate rebuild.
+        // rebuildModifiedColliders copies and decimates every tile's heights on the calling thread
+        // (the shape itself builds async since VK-1745; mesh regen, by contrast, is capped at
+        // MAX_TILE_REGEN per frame), so paying it per dab is the one hitch a large erosion brush
+        // would reliably produce. Deferring it leaves the collider stale for the duration of the
+        // drag, which is how every DCC sculpting mode behaves; the visual mesh still updates every
+        // frame. Only the hydraulic path uses this -- the other brushes keep their per-dab rebuild.
         std::vector<terrain::TileCoord> strokeColliderPending;
         uint64_t strokeColliderEntityId = 0;
+
+        // VK-1745: the camera position of the last terrain visibility tick (getRawVisibleTiles is
+        // the only place one exists). rebuildModifiedColliders submits through the async collider
+        // path, which picks the tile's physics LOD from the distance to it.
+        glm::vec3 lastColliderCameraPosition{0.0f};
 
         // VK-1645: hydraulic erosion refuses to run over tiles under a reserved height layer.
         // Latched so a held drag logs once instead of once per frame.

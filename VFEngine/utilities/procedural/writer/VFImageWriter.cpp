@@ -1,4 +1,5 @@
 #include "VFImageWriter.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "config/Config.hpp"
 #include <fstream>
@@ -7,11 +8,19 @@ namespace procedural
 {
     bool VFImageWriter::write(const std::string& outputPath,
                               uint32_t width, uint32_t height,
-                              const std::vector<uint8_t>& rgbaData)
+                              const std::vector<uint8_t>& rgbaData,
+                              std::string* error)
     {
-        std::ofstream outFile(outputPath, std::ios::binary);
-        if (!outFile)
+        resource::AtomicFileWriter writer(outputPath);
+        const auto failed = [&]
+        {
+            if (error)
+                *error = writer.error();
             return false;
+        };
+        if (!writer.isOpen())
+            return failed();
+        std::ofstream& outFile = writer.stream();
 
         constexpr uint8_t fileType = 0;          // TEXTURE
         constexpr uint8_t compressionFormat = 0;  // Uncompressed
@@ -47,7 +56,6 @@ namespace procedural
             outFile.write(reinterpret_cast<const char*>(bgra), 4);
         }
 
-        outFile.close();
-        return outFile.good();
+        return writer.commit() || failed();
     }
 }

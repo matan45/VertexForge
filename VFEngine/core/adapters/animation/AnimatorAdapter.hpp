@@ -36,6 +36,7 @@ namespace core
         [[nodiscard]] bool isBlending(services::EntityHandle entity) const override;
         [[nodiscard]] std::string getCurrentState(services::EntityHandle entity) const override;
         [[nodiscard]] float getNormalizedTime(services::EntityHandle entity) const override;
+        [[nodiscard]] services::AnimatorPlaybackInfo getPlayback(services::EntityHandle entity) const override;
         [[nodiscard]] bool hasAnimator(services::EntityHandle entity) const override;
 
         bool forceTransitionTo(services::EntityHandle entity, const std::string& stateName, float blendDuration) override;

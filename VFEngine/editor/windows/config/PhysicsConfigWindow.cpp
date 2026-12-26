@@ -397,9 +397,7 @@ namespace windows
 
             events::scene::SaveSceneCommand saveCmd;
             saveCmd.filePath = path;
-            dispatcher.execute(saveCmd);
-
-            isDirty = false;
+            isDirty = !dispatcher.execute(saveCmd); // refused in Play mode; it logs why
         }
         catch (const std::exception& e)
         {

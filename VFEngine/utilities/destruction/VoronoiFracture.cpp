@@ -15,6 +15,13 @@ namespace destruction
         return glm::dot(a, glm::cross(b, c)) / 6.0f;
     }
 
+    bool VoronoiFracture::hasUsableGeometry(const resource::MeshData& mesh)
+    {
+        return !mesh.lodLevels.empty() &&
+            mesh.lodLevels[0].vertices.size() >= 3 &&
+            mesh.lodLevels[0].indices.size() >= 3;
+    }
+
     bool VoronoiFracture::generateFragments(
         std::vector<FragmentData>& outFragments,
         const resource::LODLevel& lod0,
@@ -30,9 +37,7 @@ namespace destruction
                 return false;
 
             auto fragment = buildFragment(lod0.vertices, lod0.indices, seeds, i, config);
-            if (!fragment.mesh.lodLevels.empty() &&
-                !fragment.mesh.lodLevels[0].vertices.empty() &&
-                fragment.mesh.lodLevels[0].indices.size() >= 3)
+            if (hasUsableGeometry(fragment.mesh))
             {
                 outFragments.push_back(std::move(fragment));
             }

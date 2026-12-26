@@ -1,6 +1,7 @@
 // mType headers must come first to avoid Windows macro conflicts
 #include <services/ScriptInterpreter.hpp>
 #include <environment/NativeContext.hpp>
+#include <cmath>
 #include <span>
 
 #include "TimeAPI.hpp"
@@ -34,6 +35,12 @@ namespace core::api
                     return value::Value(std::monostate{});
 
                 double s = static_cast<double>(extractFloat(args[0]));
+                if (!std::isfinite(s))
+                {
+                    vfLogError("[Script] Time::setScale: {} is not a finite number, the time scale stays {}", s,
+                               engineTime::Timer::getTimeScale());
+                    return value::Value(std::monostate{});
+                }
                 if (s < 0.0)
                     s = 0.0;
                 engineTime::Timer::setTimeScale(s);

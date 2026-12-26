@@ -1,4 +1,5 @@
 #include "MeshStreamHandle.hpp"
+#include "SharedReadStream.hpp"
 #include "VertexQuantization.hpp"
 #include "../print/Log.hpp"
 #include "EndianUtils.hpp"
@@ -17,6 +18,14 @@ namespace resource
           , header(std::move(other.header))
           , filePath(std::move(other.filePath))
           , baseOffset(other.baseOffset)
+          , hasMeshlets(other.hasMeshlets)
+          , hasConvexHulls(other.hasConvexHulls)
+          , hasSkeleton(other.hasSkeleton)
+          , compressionFlags(other.compressionFlags)
+          , hasSockets(other.hasSockets)
+          , socketDataOffset(other.socketDataOffset)
+          , hasIKChains(other.hasIKChains)
+          , ikChainDataOffset(other.ikChainDataOffset)
     {
     }
 
@@ -29,6 +38,14 @@ namespace resource
             header = std::move(other.header);
             filePath = std::move(other.filePath);
             baseOffset = other.baseOffset;
+            hasMeshlets = other.hasMeshlets;
+            hasConvexHulls = other.hasConvexHulls;
+            hasSkeleton = other.hasSkeleton;
+            compressionFlags = other.compressionFlags;
+            hasSockets = other.hasSockets;
+            socketDataOffset = other.socketDataOffset;
+            hasIKChains = other.hasIKChains;
+            ikChainDataOffset = other.ikChainDataOffset;
         }
         return *this;
     }
@@ -55,7 +72,9 @@ namespace resource
         }
         else
         {
-            file.open(filePath, std::ios::binary);
+            // The renderer keeps this handle open for as long as the mesh is in the scene: a reimport must
+            // still be able to replace the file (VK-1903).
+            file = openSharedForRead(filePath);
         }
 
         if (!file)
@@ -107,129 +126,134 @@ namespace resource
                                         std::vector<Vertex>& outVertices,
                                         std::vector<uint32_t>& outIndices)
     {
-        std::lock_guard<std::mutex> lock(fileMutex);
-
-        if (!file.is_open())
+        uint32_t vertexCount = 0;
+        uint32_t indexCount = 0;
+        quantization::QuantizationAABB aabb;
+        std::vector<unsigned char> vertexBlob;
+        std::vector<unsigned char> indexBlob;
+        bool compressed = false;
         {
-            vfLogError("MeshStreamHandle: File not open");
-            return false;
-        }
+            // Only while the stream is read: the main thread waits here for its meshlets while a streaming thread
+            // decodes a LOD.
+            std::lock_guard<std::mutex> lock(fileMutex);
 
-        if (submeshIdx >= header.numSubmeshes)
-        {
-            vfLogError("MeshStreamHandle: Invalid submesh index {} (max {})",
-                       submeshIdx, header.numSubmeshes);
-            return false;
-        }
-
-        if (lodLevel >= LOD_LEVEL_COUNT)
-        {
-            vfLogError("MeshStreamHandle: Invalid LOD level {}", lodLevel);
-            return false;
-        }
-
-        const auto& lodInfo = header.submeshes[submeshIdx].lods[lodLevel];
-
-        file.seekg(baseOffset + lodInfo.fileOffset);
-        if (file.fail())
-        {
-            vfLogError("MeshStreamHandle: Failed to seek to LOD {} of submesh {}",
-                       lodLevel, submeshIdx);
-            return false;
-        }
-
-        uint32_t vertexCount = endian::readLE<uint32_t>(file);
-        if (vertexCount != lodInfo.vertexCount)
-        {
-            vfLogError("MeshStreamHandle: Vertex count mismatch at LOD {} of submesh {}",
-                       lodLevel, submeshIdx);
-            return false;
-        }
-
-        if (compressionFlags != 0)
-        {
-            // Read AABB
-            quantization::QuantizationAABB aabb;
-            aabb.min.x = endian::readLE<float>(file);
-            aabb.min.y = endian::readLE<float>(file);
-            aabb.min.z = endian::readLE<float>(file);
-            aabb.max.x = endian::readLE<float>(file);
-            aabb.max.y = endian::readLE<float>(file);
-            aabb.max.z = endian::readLE<float>(file);
-
-            // Read and decode vertex blob
-            uint32_t vertexBlobSize = endian::readLE<uint32_t>(file);
-            std::vector<unsigned char> vertexBlob(vertexBlobSize);
-            file.read(reinterpret_cast<char*>(vertexBlob.data()), vertexBlobSize);
-
-            std::vector<quantization::CompressedVertex> compressedVerts(vertexCount);
-            int decodeResult = meshopt_decodeVertexBuffer(
-                compressedVerts.data(), vertexCount,
-                sizeof(quantization::CompressedVertex),
-                vertexBlob.data(), vertexBlobSize);
-            if (decodeResult != 0)
+            if (!file.is_open())
             {
-                vfLogError("MeshStreamHandle: meshopt_decodeVertexBuffer failed for LOD {} submesh {}",
+                vfLogError("MeshStreamHandle: File not open");
+                return false;
+            }
+
+            if (submeshIdx >= header.numSubmeshes)
+            {
+                vfLogError("MeshStreamHandle: Invalid submesh index {} (max {})",
+                           submeshIdx, header.numSubmeshes);
+                return false;
+            }
+
+            if (lodLevel >= LOD_LEVEL_COUNT)
+            {
+                vfLogError("MeshStreamHandle: Invalid LOD level {}", lodLevel);
+                return false;
+            }
+
+            const auto& lodInfo = header.submeshes[submeshIdx].lods[lodLevel];
+
+            if (!seekTo(lodInfo.fileOffset))
+            {
+                vfLogError("MeshStreamHandle: Failed to seek to LOD {} of submesh {}",
                            lodLevel, submeshIdx);
                 return false;
             }
 
-            // Dequantize to Vertex
-            quantization::dequantizeVertices(compressedVerts.data(), vertexCount, aabb, outVertices);
-
-            // Read and decode index blob
-            uint32_t indexCount = endian::readLE<uint32_t>(file);
-            uint32_t indexBlobSize = endian::readLE<uint32_t>(file);
-            std::vector<unsigned char> indexBlob(indexBlobSize);
-            file.read(reinterpret_cast<char*>(indexBlob.data()), indexBlobSize);
-
-            outIndices.resize(indexCount);
-            decodeResult = meshopt_decodeIndexBuffer(
-                outIndices.data(), indexCount,
-                indexBlob.data(), indexBlobSize);
-            if (decodeResult != 0)
+            vertexCount = endian::readLE<uint32_t>(file);
+            if (vertexCount != lodInfo.vertexCount)
             {
-                vfLogError("MeshStreamHandle: meshopt_decodeIndexBuffer failed for LOD {} submesh {}",
+                vfLogError("MeshStreamHandle: Vertex count mismatch at LOD {} of submesh {}",
+                           lodLevel, submeshIdx);
+                return false;
+            }
+
+            compressed = compressionFlags != 0;
+            if (compressed)
+            {
+                aabb.min.x = endian::readLE<float>(file);
+                aabb.min.y = endian::readLE<float>(file);
+                aabb.min.z = endian::readLE<float>(file);
+                aabb.max.x = endian::readLE<float>(file);
+                aabb.max.y = endian::readLE<float>(file);
+                aabb.max.z = endian::readLE<float>(file);
+
+                vertexBlob.resize(endian::readLE<uint32_t>(file));
+                file.read(reinterpret_cast<char*>(vertexBlob.data()), static_cast<std::streamsize>(vertexBlob.size()));
+
+                indexCount = endian::readLE<uint32_t>(file);
+                indexBlob.resize(endian::readLE<uint32_t>(file));
+                file.read(reinterpret_cast<char*>(indexBlob.data()), static_cast<std::streamsize>(indexBlob.size()));
+            }
+            else
+            {
+                // Uncompressed path (legacy)
+                outVertices.resize(vertexCount);
+                for (uint32_t v = 0; v < vertexCount; ++v)
+                {
+                    outVertices[v].position.x = endian::readLE<float>(file);
+                    outVertices[v].position.y = endian::readLE<float>(file);
+                    outVertices[v].position.z = endian::readLE<float>(file);
+                    outVertices[v].normal.x = endian::readLE<float>(file);
+                    outVertices[v].normal.y = endian::readLE<float>(file);
+                    outVertices[v].normal.z = endian::readLE<float>(file);
+                    outVertices[v].texCoords.x = endian::readLE<float>(file);
+                    outVertices[v].texCoords.y = endian::readLE<float>(file);
+                    outVertices[v].boneIndices.x = endian::readLE<int32_t>(file);
+                    outVertices[v].boneIndices.y = endian::readLE<int32_t>(file);
+                    outVertices[v].boneIndices.z = endian::readLE<int32_t>(file);
+                    outVertices[v].boneIndices.w = endian::readLE<int32_t>(file);
+                    outVertices[v].boneWeights.x = endian::readLE<float>(file);
+                    outVertices[v].boneWeights.y = endian::readLE<float>(file);
+                    outVertices[v].boneWeights.z = endian::readLE<float>(file);
+                    outVertices[v].boneWeights.w = endian::readLE<float>(file);
+                }
+
+                indexCount = endian::readLE<uint32_t>(file);
+                endian::readVectorLE<uint32_t>(file, outIndices, indexCount);
+            }
+
+            if (file.fail())
+            {
+                vfLogError("MeshStreamHandle: Failed to read LOD {} submesh {}",
                            lodLevel, submeshIdx);
                 return false;
             }
         }
-        else
-        {
-            // Uncompressed path (legacy)
-            outVertices.resize(vertexCount);
-            for (uint32_t v = 0; v < vertexCount; ++v)
-            {
-                outVertices[v].position.x = endian::readLE<float>(file);
-                outVertices[v].position.y = endian::readLE<float>(file);
-                outVertices[v].position.z = endian::readLE<float>(file);
-                outVertices[v].normal.x = endian::readLE<float>(file);
-                outVertices[v].normal.y = endian::readLE<float>(file);
-                outVertices[v].normal.z = endian::readLE<float>(file);
-                outVertices[v].texCoords.x = endian::readLE<float>(file);
-                outVertices[v].texCoords.y = endian::readLE<float>(file);
-                outVertices[v].boneIndices.x = endian::readLE<int32_t>(file);
-                outVertices[v].boneIndices.y = endian::readLE<int32_t>(file);
-                outVertices[v].boneIndices.z = endian::readLE<int32_t>(file);
-                outVertices[v].boneIndices.w = endian::readLE<int32_t>(file);
-                outVertices[v].boneWeights.x = endian::readLE<float>(file);
-                outVertices[v].boneWeights.y = endian::readLE<float>(file);
-                outVertices[v].boneWeights.z = endian::readLE<float>(file);
-                outVertices[v].boneWeights.w = endian::readLE<float>(file);
-            }
 
-            uint32_t indexCount = endian::readLE<uint32_t>(file);
-            endian::readVectorLE<uint32_t>(file, outIndices, indexCount);
-        }
+        if (!compressed)
+            return true;
 
-        if (file.fail())
+        std::vector<quantization::CompressedVertex> compressedVerts(vertexCount);
+        if (meshopt_decodeVertexBuffer(compressedVerts.data(), vertexCount, sizeof(quantization::CompressedVertex),
+                                       vertexBlob.data(), vertexBlob.size()) != 0)
         {
-            vfLogError("MeshStreamHandle: Failed to read LOD {} submesh {}",
+            vfLogError("MeshStreamHandle: meshopt_decodeVertexBuffer failed for LOD {} submesh {}",
                        lodLevel, submeshIdx);
             return false;
         }
+        quantization::dequantizeVertices(compressedVerts.data(), vertexCount, aabb, outVertices);
 
+        outIndices.resize(indexCount);
+        if (meshopt_decodeIndexBuffer(outIndices.data(), indexCount, indexBlob.data(), indexBlob.size()) != 0)
+        {
+            vfLogError("MeshStreamHandle: meshopt_decodeIndexBuffer failed for LOD {} submesh {}",
+                       lodLevel, submeshIdx);
+            return false;
+        }
         return true;
+    }
+
+    bool MeshStreamHandle::seekTo(std::streamoff offset)
+    {
+        file.clear(); // an earlier read that failed must not fail this one
+        file.seekg(baseOffset + offset);
+        return !file.fail();
     }
 
     std::unique_ptr<MeshStreamHandle> MeshStreamResource::openStream(std::string_view path)
@@ -298,137 +322,5 @@ namespace resource
         }
 
         return result;
-    }
-
-    bool MeshStreamResource::readLODFromFile(std::string_view path,
-                                             const LODFileInfo& lodInfo,
-                                             std::vector<Vertex>& outVertices,
-                                             std::vector<uint32_t>& outIndices)
-    {
-        std::ifstream file;
-        std::streampos readBaseOffset = 0;
-
-        if (resource::VirtualFileSystem::instance().isArchiveMode())
-        {
-            auto region = resource::VirtualFileSystem::instance().openStream(std::string(path));
-            if (region)
-            {
-                readBaseOffset = region->baseOffset;
-                file = std::move(region->stream);
-            }
-            else
-            {
-                vfLogError("MeshStreamResource: Failed to open file from archive for LOD read: {}", path);
-                return false;
-            }
-        }
-        else
-        {
-            file.open(std::string(path), std::ios::binary);
-        }
-
-        if (!file)
-        {
-            vfLogError("MeshStreamResource: Failed to open file for LOD read: {}", path);
-            return false;
-        }
-
-        file.seekg(readBaseOffset + lodInfo.fileOffset);
-        if (file.fail())
-        {
-            vfLogError("MeshStreamResource: Failed to seek to LOD offset in {}", path);
-            return false;
-        }
-
-        uint32_t vertexCount = endian::readLE<uint32_t>(file);
-        if (vertexCount != lodInfo.vertexCount)
-        {
-            vfLogError("MeshStreamResource: Vertex count mismatch: expected {}, got {} in {}",
-                       lodInfo.vertexCount, vertexCount, path);
-            return false;
-        }
-
-        bool isCompressed = (lodInfo.encodedVertexBlobSize > 0);
-
-        if (isCompressed)
-        {
-            // Read AABB
-            quantization::QuantizationAABB aabb;
-            aabb.min.x = endian::readLE<float>(file);
-            aabb.min.y = endian::readLE<float>(file);
-            aabb.min.z = endian::readLE<float>(file);
-            aabb.max.x = endian::readLE<float>(file);
-            aabb.max.y = endian::readLE<float>(file);
-            aabb.max.z = endian::readLE<float>(file);
-
-            // Read and decode vertex blob
-            uint32_t vertexBlobSize = endian::readLE<uint32_t>(file);
-            std::vector<unsigned char> vertexBlob(vertexBlobSize);
-            file.read(reinterpret_cast<char*>(vertexBlob.data()), vertexBlobSize);
-
-            std::vector<quantization::CompressedVertex> compressedVerts(vertexCount);
-            int decodeResult = meshopt_decodeVertexBuffer(
-                compressedVerts.data(), vertexCount,
-                sizeof(quantization::CompressedVertex),
-                vertexBlob.data(), vertexBlobSize);
-            if (decodeResult != 0)
-            {
-                vfLogError("MeshStreamResource: meshopt_decodeVertexBuffer failed in {}", path);
-                return false;
-            }
-
-            quantization::dequantizeVertices(compressedVerts.data(), vertexCount, aabb, outVertices);
-
-            // Read and decode index blob
-            uint32_t indexCount = endian::readLE<uint32_t>(file);
-            uint32_t indexBlobSize = endian::readLE<uint32_t>(file);
-            std::vector<unsigned char> indexBlob(indexBlobSize);
-            file.read(reinterpret_cast<char*>(indexBlob.data()), indexBlobSize);
-
-            outIndices.resize(indexCount);
-            decodeResult = meshopt_decodeIndexBuffer(
-                outIndices.data(), indexCount,
-                indexBlob.data(), indexBlobSize);
-            if (decodeResult != 0)
-            {
-                vfLogError("MeshStreamResource: meshopt_decodeIndexBuffer failed in {}", path);
-                return false;
-            }
-        }
-        else
-        {
-            // Uncompressed path
-            outVertices.resize(vertexCount);
-            for (uint32_t v = 0; v < vertexCount; ++v)
-            {
-                outVertices[v].position.x = endian::readLE<float>(file);
-                outVertices[v].position.y = endian::readLE<float>(file);
-                outVertices[v].position.z = endian::readLE<float>(file);
-                outVertices[v].normal.x = endian::readLE<float>(file);
-                outVertices[v].normal.y = endian::readLE<float>(file);
-                outVertices[v].normal.z = endian::readLE<float>(file);
-                outVertices[v].texCoords.x = endian::readLE<float>(file);
-                outVertices[v].texCoords.y = endian::readLE<float>(file);
-                outVertices[v].boneIndices.x = endian::readLE<int32_t>(file);
-                outVertices[v].boneIndices.y = endian::readLE<int32_t>(file);
-                outVertices[v].boneIndices.z = endian::readLE<int32_t>(file);
-                outVertices[v].boneIndices.w = endian::readLE<int32_t>(file);
-                outVertices[v].boneWeights.x = endian::readLE<float>(file);
-                outVertices[v].boneWeights.y = endian::readLE<float>(file);
-                outVertices[v].boneWeights.z = endian::readLE<float>(file);
-                outVertices[v].boneWeights.w = endian::readLE<float>(file);
-            }
-
-            uint32_t indexCount = endian::readLE<uint32_t>(file);
-            endian::readVectorLE<uint32_t>(file, outIndices, indexCount);
-        }
-
-        if (file.fail())
-        {
-            vfLogError("MeshStreamResource: Failed to read LOD data in {}", path);
-            return false;
-        }
-
-        return true;
     }
 }

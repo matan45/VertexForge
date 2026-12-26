@@ -88,6 +88,11 @@ namespace services
         return animatorProvider->getNormalizedTime(entity);
     }
 
+    AnimatorPlaybackInfo AnimatorComponentService::getPlayback(EntityHandle entity) const
+    {
+        return animatorProvider->getPlayback(entity);
+    }
+
     bool AnimatorComponentService::hasAnimator(EntityHandle entity) const
     {
         return animatorProvider->hasAnimator(entity);
@@ -207,6 +212,12 @@ namespace services
                 return getNormalizedTime(query.entity);
             });
 
+        dispatcher.registerQueryHandler<events::animator::GetEntityAnimatorPlaybackQuery>(
+            [this](const events::animator::GetEntityAnimatorPlaybackQuery& query)
+            {
+                return getPlayback(query.entity);
+            });
+
         dispatcher.registerQueryHandler<events::animator::HasEntityAnimatorQuery>(
             [this](const events::animator::HasEntityAnimatorQuery& query)
             {
@@ -234,7 +245,6 @@ namespace services
                 result.culledEntities = ps.culledEntities;
                 for (int i = 0; i < 4; ++i)
                     result.lodCounts[i] = ps.lodCounts[i];
-                result.pendingStreamingInits = ps.pendingStreamingInits;
                 return result;
             });
 
@@ -250,7 +260,6 @@ namespace services
                 result.lod0Interval = lc.lod0Interval;
                 result.lod1Interval = lc.lod1Interval;
                 result.lod2Interval = lc.lod2Interval;
-                result.maxStreamingInitPerFrame = lc.maxStreamingInitPerFrame;
                 return result;
             });
 
@@ -265,7 +274,6 @@ namespace services
                 config.lod0Interval = cmd.lod0Interval;
                 config.lod1Interval = cmd.lod1Interval;
                 config.lod2Interval = cmd.lod2Interval;
-                config.maxStreamingInitPerFrame = cmd.maxStreamingInitPerFrame;
                 animatorProvider->setLODConfig(config);
             });
 
@@ -316,7 +324,6 @@ namespace services
                 cmd.lod0Interval = animLOD.lod0Interval;
                 cmd.lod1Interval = animLOD.lod1Interval;
                 cmd.lod2Interval = animLOD.lod2Interval;
-                cmd.maxStreamingInitPerFrame = animLOD.maxStreamingInitPerFrame;
                 disp.execute(cmd);
             });
     }

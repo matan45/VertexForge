@@ -318,6 +318,7 @@ namespace render::shadow
         collectShadowViewsForGPU(visibleLightIds);
         applyFeedbackAllocations();
         determineDynamicPages();
+        applyRegionInvalidations(); // VK-1741: after the matrices, before the page lists read vsmPageDirty
         buildPageRenderList();
     }
 

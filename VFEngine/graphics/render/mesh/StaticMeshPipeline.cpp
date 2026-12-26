@@ -136,24 +136,18 @@ namespace render::mesh
     }
 
     void StaticMeshPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                             const glm::vec3& cameraPos, float time) const
+                                             const glm::vec3& cameraPos, float time)
     {
         currentTime = time;
         if (externalCameraBuffer) return;
 
-        CameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
+        camera = CameraUBO{};
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
 
-        math::extractFrustumPlanes(projection * view, ubo.frustumPlanes);
-
-        void* data = cameraUBOAllocation.mappedPtr;
-        if (data)
-        {
-            memcpy(data, &ubo, sizeof(ubo));
-        }
+        math::extractFrustumPlanes(projection * view, camera.frustumPlanes);
     }
 
     void StaticMeshPipeline::cleanUpForReinit()
@@ -165,13 +159,7 @@ namespace render::mesh
             pipelineWarmup->stop();
         }
 
-        if (cameraUBO && !externalCameraBuffer)
-        {
-            device.getLogicalDevice().destroyBuffer(cameraUBO);
-            cameraUBO = nullptr;
-            device.getMemoryManager().free(cameraUBOAllocation);
-            cameraUBOAllocation = {};
-        }
+        cameraBuffers.destroy(device);
 
         // VK-1577: torn down alongside the descriptor sets that reference it, and recreated by
         // createDescriptorSet() on the next init. Also drop the cached probe handles — the manager
@@ -193,8 +181,8 @@ namespace render::mesh
             device.getLogicalDevice().destroyPipelineLayout(pipelineLayout);
         if (descriptorPool)
         {
-            if (descriptorSet)
-                device.getLogicalDevice().freeDescriptorSets(descriptorPool, descriptorSet);
+            if (!descriptorSets.empty())
+                device.getLogicalDevice().freeDescriptorSets(descriptorPool, descriptorSets);
             device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
         }
         if (descriptorSetLayout)
@@ -227,7 +215,7 @@ namespace render::mesh
 
         graphicsPipeline = nullptr;
         pipelineLayout = nullptr;
-        descriptorSet = nullptr;
+        descriptorSets.clear();
         descriptorPool = nullptr;
         descriptorSetLayout = nullptr;
 

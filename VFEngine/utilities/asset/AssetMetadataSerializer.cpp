@@ -1,15 +1,34 @@
 #include "AssetMetadataSerializer.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
+#include "../resource/VirtualFileSystem.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <fstream>
 #include <limits>
+#include <string>
 #include <variant>
 
 namespace asset
 {
     using json = nlohmann::json;
+
+    namespace
+    {
+        // The writer is binary; the .vfmeta files on disk have Windows line ends.
+        std::string withWindowsLineEnds(const std::string& text)
+        {
+            std::string result;
+            result.reserve(text.size() + text.size() / 16);
+            for (const char c : text)
+            {
+                if (c == '\n')
+                    result += '\r';
+                result += c;
+            }
+            return result;
+        }
+    }
 
     bool AssetMetadataSerializer::save(const AssetMetadata& metadata, const std::filesystem::path& metaPath)
     {
@@ -91,14 +110,15 @@ namespace asset
                 j["fractureData"] = fractureJson;
             }
 
-            std::ofstream file(metaPath);
-            if (!file.is_open())
+            // The GUID in the old file is what every reference to the asset resolves through, so a write that
+            // fails must leave that file whole (VK-1903).
+            resource::AtomicFileWriter writer(metaPath);
+            writer.stream() << withWindowsLineEnds(j.dump(2));
+            if (!writer.commit())
             {
-                vfLogError("Failed to open meta file for writing: {}", metaPath.string());
+                vfLogError("Failed to save meta file: {}", writer.error());
                 return false;
             }
-
-            file << j.dump(2);
             return true;
         }
         catch (const std::exception& e)
@@ -112,7 +132,9 @@ namespace asset
     {
         try
         {
-            if (!std::filesystem::exists(metaPath))
+            // VK-1842: ask the source the read below uses (readJsonFile -> VirtualFileSystem::readFile): the .vfpak
+            // entry when the path maps to one, else the loose file. std::filesystem::exists hid every packed .vfmeta.
+            if (!resource::VirtualFileSystem::instance().exists(metaPath.string()))
             {
                 return std::nullopt;
             }
@@ -245,6 +267,26 @@ namespace asset
             vfLogError("Failed to load meta file {}: {}", metaPath.string(), e.what());
             return std::nullopt;
         }
+    }
+
+    bool AssetMetadataSerializer::mayCreate(const std::filesystem::path& metaPath)
+    {
+        try
+        {
+            if (!resource::VirtualFileSystem::instance().exists(metaPath.string()))
+                return true;
+
+            // Readable, but without a GUID, as the .vfmeta of a fractured mesh was before VK-1847: nothing to lose.
+            const json j = resource::readJsonFile(metaPath.string());
+            if (j.is_object() && !AssetGUID::fromString(j.value("guid", "")).isValid())
+                return true;
+        }
+        catch (const std::exception&)
+        {
+            // load() has logged why.
+        }
+        vfLogWarning("Leaving unreadable meta file untouched: {}", metaPath.string());
+        return false;
     }
 
     std::filesystem::path AssetMetadataSerializer::getMetaPath(const std::filesystem::path& assetPath)

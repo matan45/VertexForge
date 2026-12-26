@@ -1,5 +1,6 @@
 #pragma once
 
+#include "VolumetricIntegrationGate.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
 #include <memory>
@@ -60,6 +61,8 @@ namespace render::volumetric
         float cachedNear = 0.1f;
         float cachedFar = 1000.0f;
         vk::Extent2D currentExtent{};
+        // VK-1805: composite only a volume that was integrated for this frame.
+        VolumetricIntegrationGate integrationGate;
         bool initialized = false;
 
     public:

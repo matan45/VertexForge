@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <memory>
 #include <map>
@@ -73,6 +74,9 @@ namespace services
 
         std::string sourcePath;
         std::string destPath;
+        uint64_t copyGuid = 0; // the copy's AssetGUID, which a redo gives it again; 0 = none
+        std::vector<std::string> createdSidecars; // written by the copy: undo removes these and no other file
+        std::map<std::string, uint64_t> folderGuids; // a copied folder: the GUID of each .vfmeta in it, for a redo
     };
 
 
@@ -102,6 +106,10 @@ namespace services
         // disabled, and the artist's stack would be gone for good.
         std::string layersOriginalPath;
         std::string layersBackupPath;
+
+        // A mesh's .vfCollider sidecar (its generated convex hulls), trashed and restored with it
+        std::string colliderOriginalPath;
+        std::string colliderBackupPath;
 
         // Assets that referenced this one at delete time; re-scanned on undo
         // to restore their dependency-graph edges

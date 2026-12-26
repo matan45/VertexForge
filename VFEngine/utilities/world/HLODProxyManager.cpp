@@ -238,7 +238,7 @@ namespace world
             }
 
             // Names MUST match the ones the upload reserved its submesh slots under
-            // (ObjectStreamingAdapter::registerHLODMesh), or the per-submesh material lookup
+            // (HLODMeshAdapter::registerHLODMesh), or the per-submesh material lookup
             // silently misses and every submesh falls back to the default material.
             for (size_t i = 0; i < data.submeshes.size(); ++i)
             {

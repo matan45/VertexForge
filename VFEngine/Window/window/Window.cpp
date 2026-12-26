@@ -7,8 +7,14 @@
 
 
 namespace window {
-	void Window::initWindow(bool loadEditorIcon)
+	void Window::initWindow(PFN_vkGetInstanceProcAddr vulkanLoader, bool loadEditorIcon)
 	{
+		// VK-1832: GLFW otherwise loads the Vulkan loader DLL itself and creates the window surface outside Streamline's
+		// interposer, while the engine destroys it through the interposer (Device::cleanUp); Streamline 2.14 hooks
+		// vkCreateWin32SurfaceKHR / vkDestroySurfaceKHR and records the surface's window. GLFW copies this hint in
+		// glfwInit, so it must come first, and GLFW makes its first Vulkan call only later, lazily
+		// (glfwGetRequiredInstanceExtensions in Device::getRequiredExtensions, after UpscaleManager::initStreamline).
+		glfwInitVulkanLoader(vulkanLoader);
 		if (!glfwInit()) {
 			vfLogError("Unable to initialize GLFW");
 		}

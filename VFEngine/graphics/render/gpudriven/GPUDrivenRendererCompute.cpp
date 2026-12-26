@@ -3,6 +3,7 @@
 // by the compute dispatch paths in this TU.
 #include "../occlusion/LightOcclusionCulling.hpp"
 #include "../volumetric/FogVolumeBufferManager.hpp"
+#include "../volumetric/VolumetricFogComputePlan.hpp"
 #include "../raytracing/AccelerationStructureManager.hpp"
 #include "../raytracing/RTShadowProfiler.hpp"
 #include "../../core/SwapChain.hpp"
@@ -269,6 +270,7 @@ namespace render::gpudriven
             if (i >= objects.size()) return;
             const auto& obj = objects[i];
             if (obj.flags & kSkipMask) return;
+            if (obj.availableLODMask == 0) return; // VK-1897: a slot whose submesh is still streaming draws nothing
 
             const glm::vec3 localMin(obj.aabbMin);
             const glm::vec3 localMax(obj.aabbMax);
@@ -289,25 +291,9 @@ namespace render::gpudriven
             dst.push_back({localMin, localMax, obj.modelMatrix});
         };
 
-        // Persistent (streaming) mode leaves stale data in freed slots, so iterate only active
-        // slots; editor/non-streaming mode is dense [0, objectCount).
-        if (mergedBuffer->isPersistentMode())
-        {
-            // getActiveObjectIndices() is sized to full buffer capacity
-            // (maxObjectCount); only [0, activeObjectCount) holds live slots —
-            // the tail is stale. Bound the scan the same way uploadActiveIndices
-            // does, or it degenerates to O(maxObjectCount) per frame.
-            const auto& activeIndices = mergedBuffer->getActiveObjectIndices();
-            const uint32_t activeCount = mergedBuffer->getActiveObjectCount();
-            for (uint32_t i = 0; i < activeCount; ++i)
-                consider(activeIndices[i]);
-        }
-        else
-        {
-            const uint32_t count = mergedBuffer->getObjectCount();
-            for (uint32_t i = 0; i < count; ++i)
-                consider(i);
-        }
+        const uint32_t count = mergedBuffer->getObjectCount();
+        for (uint32_t i = 0; i < count; ++i)
+            consider(i);
     }
 
     bool GPUDrivenRenderer::shadowBinCullReady() const
@@ -365,9 +351,16 @@ namespace render::gpudriven
         shadowPageBinner->recordPostBarrier(cmd);
     }
 
-    void GPUDrivenRenderer::dispatchVolumetricFog(vk::CommandBuffer cmd)
+    void GPUDrivenRenderer::dispatchVolumetricFog(vk::CommandBuffer cmd, bool sunShadowsValid)
     {
         if (!volumetricPipeline || !volumetricPipeline->isEnabled()) return;
+
+        const vk::DescriptorSet shadowDataSet = shadowSystem ? shadowSystem->getShadowDataDescSet() : vk::DescriptorSet{};
+        const vk::DescriptorSet shadowTextureSet = shadowSystem ? shadowSystem->getShadowTextureDescSet() : vk::DescriptorSet{};
+
+        // VK-1805: update() swaps the temporal history and advances the jitter, so it only runs for a
+        // frame that really integrates the volume.
+        if (!volumetricPipeline->canIntegrate(shadowDataSet, shadowTextureSet)) return;
 
         const auto& camData = cameraBuffer->getData();
         glm::mat4 viewProj = camData.projection * camData.view;
@@ -375,7 +368,8 @@ namespace render::gpudriven
         volumetricPipeline->update(viewProj, invViewProj,
                                    glm::vec3(camData.cameraPosition),
                                    cachedCamera.nearPlane, cachedCamera.farPlane,
-                                   cachedVolumetricSettings);
+                                   cachedVolumetricSettings,
+                                   sunShadowsValid, cachedCamera.time);
         // Update fog volumes from scene before dispatch
         if (fogVolumeBufferManager && fogVolumeBufferManager->isInitialized())
         {
@@ -387,8 +381,8 @@ namespace render::gpudriven
                                      clusterGridManager->getDescriptorSet(),
                                      lightBufferManager->getDescriptorSet(),
                                      lightCullingPipeline->getDescriptorSet(),
-                                     shadowSystem ? shadowSystem->getShadowDataDescSet() : vk::DescriptorSet{},
-                                     shadowSystem ? shadowSystem->getShadowTextureDescSet() : vk::DescriptorSet{},
+                                     shadowDataSet,
+                                     shadowTextureSet,
                                      fogVolumeBufferManager ? fogVolumeBufferManager->getDescriptorSet() : vk::DescriptorSet{},
                                      (giCascadeManager && giCascadeManager->getProbeStorage()
                                          && giCascadeManager->getProbeStorage()->isInitialized())
@@ -396,19 +390,34 @@ namespace render::gpudriven
                                          : vk::DescriptorSet{});
     }
 
+    void GPUDrivenRenderer::dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling)
+    {
+        // The light buffers were uploaded by updateLightCullingState just before the caller's early return.
+        // What the inject pass still needs is the cluster grid and the per-cluster light lists.
+        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
+
+        vk::MemoryBarrier memBarrier{
+            vk::AccessFlagBits::eTransferWrite,
+            vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite
+        };
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::DependencyFlags{}, 1, &memBarrier, 0, nullptr, 0, nullptr);
+
+        if (runLightCulling && lightCullingPipeline && lightBufferManager)
+        {
+            lightCullingPipeline->dispatch(cmd, cameraBuffer->getData().view,
+                                           lightBufferManager->getPointLightCount(),
+                                           lightBufferManager->getSpotLightCount());
+        }
+
+        // No shadow pass ran (nothing casts a shadow), so the sun stays unshadowed in the fog.
+        dispatchVolumetricFog(cmd, false);
+    }
+
     void GPUDrivenRenderer::initLightStreaming(const lighting::LightStreamingConfig& config)
     {
         lightStreamManager = std::make_unique<lighting::LightStreamManager>();
         lightStreamManager->init(config);
-    }
-
-    void GPUDrivenRenderer::initObjectStreaming(const gpudriven::ObjectStreamConfig& config)
-    {
-        if (mergedBuffer)
-        {
-            objectStreamManager = std::make_unique<gpudriven::GPUObjectStreamManager>(*mergedBuffer);
-            objectStreamManager->init(config);
-        }
     }
 
     void GPUDrivenRenderer::dispatchCompute(vk::CommandBuffer cmd, uint32_t imageIndex)
@@ -442,6 +451,10 @@ namespace render::gpudriven
 
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
+        // VK-1809: per-frame terrain counters, reset by the main view only. Render-texture and probe views
+        // also come through here but submit earlier in the frame, so this clears what they added and Culling
+        // Stats shows the main view. Before the early return below, so a frame without terrain reads 0.
+        if (terrain.pipeline && !GPUDrivenRenderer::isThreadLocalRTTContext()) terrain.pipeline->resetStats(cmd);
 
         updateLightCullingState(cmd);
 
@@ -449,22 +462,23 @@ namespace render::gpudriven
         bool hasTerrainTiles = terrain.renderingEnabled && terrain.pipeline &&
                                terrain.pipeline->getCurrentTileCount() > 0;
 
-        if (!hasMeshObjects && !hasTerrainTiles) return;
+        // VK-1805: the fog volume is integrated in every main-view frame that has fog on, with or without
+        // geometry. The bare early return below used to skip it, while the composite pass still ran and
+        // applied a volume that had never been filled (the whole viewport turned black).
+        const volumetric::FogComputePlan fogPlan = volumetric::planFogCompute(
+            isVolumetricFogEnabled(), hasMeshObjects || hasTerrainTiles,
+            GPUDrivenRenderer::isThreadLocalRTTContext());
+
+        if (!hasMeshObjects && !hasTerrainTiles)
+        {
+            if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
+                dispatchFogWithoutGeometry(cmd, true);
+            return;
+        }
 
         if (hasMeshObjects)
         {
-            if (mergedBuffer->isPersistentMode())
-            {
-                // VK-1418: repoint RTT-bound material slots to this image's bindless slot before
-                // the dirty upload so the change rides the existing transfer→shader barrier.
-                patchRenderTextureMaterialSlots(imageIndex);
-                mergedBuffer->uploadDirtyObjects(cmd);
-                mergedBuffer->uploadActiveIndices(cmd);
-            }
-            else
-            {
-                mergedBuffer->uploadObjects(cmd);
-            }
+            mergedBuffer->uploadObjects(cmd);
             if (mergedBuffer->getInstanceCount() > 0)
                 mergedBuffer->uploadInstances(cmd);
         }
@@ -525,7 +539,10 @@ namespace render::gpudriven
         if (vegetation.grassInitialized && vegetation.grassRenderingEnabled)
             dispatchGrassCompute(cmd, vegetation.cachedVisibleTiles);
 
-        dispatchVolumetricFog(cmd);
+        // Not in a render-texture pre-pass (VK-1805): it shares the main camera's buffer, so it integrated
+        // the main view's volume a second time and swapped the temporal history twice per frame.
+        if (fogPlan.mode == volumetric::FogComputeMode::WithGeometry)
+            dispatchVolumetricFog(cmd, fogPlan.sunShadowsValid);
         dispatchGIProbeUpdate(cmd);
 
         if (lightStreamManager)

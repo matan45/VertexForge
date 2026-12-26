@@ -29,6 +29,13 @@ namespace windows
         std::vector<util::LogEntry> cachedBuffer;
         std::vector<const util::LogEntry*> filteredView;
         size_t lastBufferSize = 0;
+        // VK-1722: the shared buffer trims its oldest entries at a cap, so its size alone can stay the
+        // same while its content moves on; the newest sequence number tells.
+        uint64_t lastNewestSeq = 0;
+        bool hasLastNewestSeq = false;
+        // VK-1722: Clear hides entries below this sequence number in this window only. The shared
+        // buffer is also what MCP logs_read serves, so it is never erased here.
+        uint64_t clearedBelowSeq = 0;
         LogFilter lastFilter = LogFilter::All;
 
     public:

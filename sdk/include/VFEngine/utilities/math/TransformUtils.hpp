@@ -39,11 +39,30 @@ namespace math
     inline DecomposedTransform decomposeMatrix(const glm::mat4& matrix)
     {
         DecomposedTransform result;
+        result.position = glm::vec3(matrix[3]);
+
+        // glm::decompose refuses a determinant under epsilon, which a uniform scale of 0.004 already gives, so it gets
+        // axes of unit length.
+        glm::mat4 unitAxes = matrix;
+        glm::vec3 lengths;
+        for (int i = 0; i < 3; ++i)
+        {
+            lengths[i] = glm::length(glm::vec3(matrix[i]));
+            if (lengths[i] > 0.0f)
+                unitAxes[i] /= lengths[i];
+        }
+
         glm::quat rotationQuat;
+        glm::vec3 translation;
         glm::vec3 skew;
         glm::vec4 perspective;
-
-        glm::decompose(matrix, result.scale, rotationQuat, result.position, skew, perspective);
+        if (!glm::decompose(unitAxes, result.scale, rotationQuat, translation, skew, perspective))
+        {
+            // An axis has collapsed, so there is no rotation to read.
+            result.scale = lengths;
+            return result;
+        }
+        result.scale *= lengths;
 
         // Extract Euler angles in XYZ order (matching compose order)
         // Build rotation matrix from quaternion and extract XYZ angles
@@ -67,11 +86,85 @@ namespace math
         return transform;
     }
 
-    // Unit forward vector from an Euler rotation in DEGREES (x = pitch, y = yaw),
-    // in the engine's right-handed, -Z-forward convention. Single source of truth
-    // for AudioAPI (play-time source direction) and AudioSceneUpdater (per-frame
-    // emitter follow + listener forward). Extracted verbatim from the previously
-    // duplicated inline math so behaviour is unchanged.
+    // VK-1890: the rotation of TransformComponent::getMatrix (Rx * Ry * Rz). Never glm::quat(vec3)
+    // or glm::eulerAngles for an entity's rotation: they use Rz * Ry * Rx.
+    inline glm::quat quatFromEulerDegrees(const glm::vec3& eulerDegrees)
+    {
+        const glm::vec3 radians = glm::radians(eulerDegrees);
+        return glm::angleAxis(radians.x, glm::vec3(1.0f, 0.0f, 0.0f))
+             * glm::angleAxis(radians.y, glm::vec3(0.0f, 1.0f, 0.0f))
+             * glm::angleAxis(radians.z, glm::vec3(0.0f, 0.0f, 1.0f));
+    }
+
+    // VK-1890: the inverse, each angle in (-180, 180]. Two triples give the same rotation; the one
+    // nearer to previousDegrees is returned, so a body turning past yaw 90 keeps x and z.
+    inline glm::vec3 eulerDegreesFromQuat(const glm::quat& rotation, const glm::vec3& previousDegrees)
+    {
+        const auto wrapAngle = [](float degrees) { return degrees - 360.0f * std::ceil((degrees - 180.0f) / 360.0f); };
+        const auto wrapAngles = [&](const glm::vec3& v) { return glm::vec3(wrapAngle(v.x), wrapAngle(v.y), wrapAngle(v.z)); };
+
+        const glm::mat3 m = glm::mat3_cast(glm::normalize(rotation));
+        const float cosY = std::hypot(m[0][0], m[1][0]);
+        const float y = std::atan2(m[2][0], cosY);
+
+        // At y = +-90 x and z turn about the same axis: x keeps its previous value. z is solved for the x chosen, so
+        // the noise x has near there cancels out.
+        constexpr float minCosY = 1e-4f;
+        const float x = cosY < minCosY ? glm::radians(previousDegrees.x) : std::atan2(-m[2][1], m[2][2]);
+        const float sinX = std::sin(x);
+        const float cosX = std::cos(x);
+        const float z = std::atan2(cosX * m[0][1] + sinX * m[0][2], cosX * m[1][1] + sinX * m[1][2]);
+
+        const glm::vec3 angles = glm::degrees(glm::vec3(x, y, z));
+        const glm::vec3 direct = wrapAngles(angles);
+        const glm::vec3 flipped = wrapAngles(glm::vec3(angles.x + 180.0f, 180.0f - angles.y, angles.z + 180.0f));
+
+        const auto distance = [&](const glm::vec3& v)
+        {
+            const glm::vec3 delta = glm::abs(wrapAngles(v - previousDegrees));
+            return delta.x + delta.y + delta.z;
+        };
+        return distance(flipped) < distance(direct) ? flipped : direct;
+    }
+
+    // VK-1890: decomposes a matrix that was composed from `previous` and then edited (the viewport gizmo). Unlike
+    // glm::decompose it accepts any scale that is not 0 and keeps each scale's sign, which a matrix does not tell.
+    inline DecomposedTransform decomposeEditedMatrix(const glm::mat4& matrix, const DecomposedTransform& previous)
+    {
+        DecomposedTransform result;
+        result.position = glm::vec3(matrix[3]);
+
+        glm::mat3 axes(1.0f);
+        for (int i = 0; i < 3; ++i)
+        {
+            const glm::vec3 axis = glm::vec3(matrix[i]);
+            result.scale[i] = std::copysign(glm::length(axis), previous.scale[i]);
+            axes[i] = axis / result.scale[i];
+        }
+        result.rotation = eulerDegreesFromQuat(glm::quat_cast(axes), previous.rotation);
+        return result;
+    }
+
+    // The rotation (Euler degrees) of an entity standing on a surface: turned by yawDegrees about its own up axis, which
+    // is then tipped onto `normal` (unit length).
+    inline glm::vec3 eulerDegreesOnSurface(const glm::vec3& normal, float yawDegrees)
+    {
+        const glm::vec3 yaw(0.0f, yawDegrees, 0.0f);
+        const glm::quat tilt(glm::vec3(0.0f, 1.0f, 0.0f), normal); // the shortest turn from up to the normal
+        return eulerDegreesFromQuat(tilt * quatFromEulerDegrees(yaw), yaw);
+    }
+
+    // The unit direction an entity is drawn to point: its local -Z (as cameras and lights) turned by its world matrix.
+    // World -Z when the matrix has collapsed that axis.
+    inline glm::vec3 forwardFromWorldMatrix(const glm::mat4& worldMatrix)
+    {
+        const glm::vec3 forward = -glm::vec3(worldMatrix[2]);
+        const float length = glm::length(forward);
+        return length > 1e-8f ? forward / length : glm::vec3(0.0f, 0.0f, -1.0f);
+    }
+
+    // Unit forward vector (-Z) of a CAMERA's own Euler rotation in DEGREES (x = pitch, y = yaw), which turns by yaw
+    // first (VK-1350). An entity turns in another order: its direction is forwardFromWorldMatrix.
     inline glm::vec3 forwardFromEulerDegrees(const glm::vec3& eulerDegrees)
     {
         const float yawRad = glm::radians(eulerDegrees.y);

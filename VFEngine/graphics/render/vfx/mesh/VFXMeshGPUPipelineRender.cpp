@@ -18,22 +18,14 @@ namespace render::vfx
         const glm::vec3& cameraPos,
         float time,
         float nearPlane,
-        float farPlane) const
+        float farPlane)
     {
-        if (!cameraUBOMapped)
-        {
-            return;
-        }
-
-        GPUVFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-        ubo.nearPlane = nearPlane;
-        ubo.farPlane = farPlane;
-
-        std::memcpy(cameraUBOMapped, &ubo, sizeof(ubo));
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
+        camera.nearPlane = nearPlane;
+        camera.farPlane = farPlane;
     }
 
     void VFXMeshGPUPipeline::setSceneDepthImageView(vk::ImageView depthView)
@@ -55,7 +47,7 @@ namespace render::vfx
         }
     }
 
-    void VFXMeshGPUPipeline::updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize)
+    void VFXMeshGPUPipeline::updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize)
     {
         if (configBuffer != cachedConfigBuffer || configBufferSize != cachedConfigBufferSize)
         {
@@ -82,7 +74,7 @@ namespace render::vfx
         auto vkDevice = device.getLogicalDevice();
 
         vk::DescriptorBufferInfo cameraInfo{};
-        cameraInfo.buffer = cameraUBO;
+        cameraInfo.buffer = cameraUBO; // dynamic: recordCommandsInline binds the frame's copy
         cameraInfo.offset = 0;
         cameraInfo.range = sizeof(GPUVFXCameraUBO);
 
@@ -92,7 +84,7 @@ namespace render::vfx
         particleInfo.range = cachedParticleBufferSize;
 
         vk::DescriptorBufferInfo configInfo{};
-        configInfo.buffer = cachedConfigBuffer;
+        configInfo.buffer = cachedConfigBuffer.buffer; // dynamic: recordCommandsInline binds the frame's copy
         configInfo.offset = 0;
         configInfo.range = cachedConfigBufferSize;
 
@@ -103,11 +95,11 @@ namespace render::vfx
             : vk::ImageLayout::eShaderReadOnlyOptimal;
         depthInfo.sampler = depthSampler ? depthSampler : textureSampler;
 
-        // VK-1526: per-emitter mesh-material SSBO (whole range; always valid once created at init).
+        // VK-1526: per-emitter mesh-material SSBO (dynamic too; always valid once created at init).
         vk::DescriptorBufferInfo materialInfo{};
         materialInfo.buffer = materialSlotsBuffer;
         materialInfo.offset = 0;
-        materialInfo.range = static_cast<vk::DeviceSize>(GPUVFXConstants::MAX_EMITTERS) * sizeof(VFXMeshMaterialSlots);
+        materialInfo.range = MATERIAL_COPY_SIZE;
 
         // VK-1481: binding 1 (per-emitter texture) is gone; the texture lives in the bindless set.
         // VK-1526: binding 5 is the per-emitter mesh-material SSBO.
@@ -116,7 +108,7 @@ namespace render::vfx
         writes[0].dstSet = dstSet;
         writes[0].dstBinding = 0;
         writes[0].descriptorCount = 1;
-        writes[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        writes[0].descriptorType = vk::DescriptorType::eUniformBufferDynamic;
         writes[0].pBufferInfo = &cameraInfo;
 
         writes[1].dstSet = dstSet;
@@ -128,7 +120,7 @@ namespace render::vfx
         writes[2].dstSet = dstSet;
         writes[2].dstBinding = 3;
         writes[2].descriptorCount = 1;
-        writes[2].descriptorType = vk::DescriptorType::eStorageBuffer;
+        writes[2].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         writes[2].pBufferInfo = &configInfo;
 
         writes[3].dstSet = dstSet;
@@ -140,7 +132,7 @@ namespace render::vfx
         writes[4].dstSet = dstSet;
         writes[4].dstBinding = 5;
         writes[4].descriptorCount = 1;
-        writes[4].descriptorType = vk::DescriptorType::eStorageBuffer;
+        writes[4].descriptorType = vk::DescriptorType::eStorageBufferDynamic;
         writes[4].pBufferInfo = &materialInfo;
 
         vkDevice.updateDescriptorSets(writes, {});
@@ -154,10 +146,12 @@ namespace render::vfx
             return;
         }
 
+        // VK-1898: a mesh that cannot be loaded draws nothing; the slot must not keep its previous mesh.
         std::string meshId = meshCache.loadMesh(meshPath);
         if (meshId.empty())
         {
             vfLogWarning("VFXMeshGPUPipeline: Failed to load mesh: {}", meshPath);
+            emitterMeshes.erase(emitterIndex);
             return;
         }
 
@@ -165,6 +159,7 @@ namespace render::vfx
         if (!meshData || meshData->subMeshes.empty())
         {
             vfLogWarning("VFXMeshGPUPipeline: No submeshes in mesh: {}", meshPath);
+            emitterMeshes.erase(emitterIndex);
             return;
         }
 
@@ -172,6 +167,7 @@ namespace render::vfx
         if (!lod0.isValid())
         {
             vfLogWarning("VFXMeshGPUPipeline: Invalid LOD 0 for mesh: {}", meshPath);
+            emitterMeshes.erase(emitterIndex);
             return;
         }
 
@@ -237,14 +233,14 @@ namespace render::vfx
         config.matEmissivePath.clear();
     }
 
-    void VFXMeshGPUPipeline::uploadMaterialSlot(uint32_t emitterIndex, const VFXMeshMaterialSlots& slots) const
+    void VFXMeshGPUPipeline::uploadMaterialSlot(uint32_t emitterIndex, const VFXMeshMaterialSlots& slots)
     {
         if (!materialSlotsMapped || emitterIndex >= GPUVFXConstants::MAX_EMITTERS)
         {
             return;
         }
-        std::memcpy(static_cast<uint8_t*>(materialSlotsMapped) + static_cast<size_t>(emitterIndex) * sizeof(VFXMeshMaterialSlots),
-                    &slots, sizeof(VFXMeshMaterialSlots));
+        static_cast<VFXMeshMaterialSlots*>(materialContents.data())[emitterIndex] = slots;
+        materialContents.markChanged(emitterIndex * sizeof(VFXMeshMaterialSlots), sizeof(VFXMeshMaterialSlots));
     }
 
     void VFXMeshGPUPipeline::setEmitterMaterial(uint32_t emitterIndex, const ResolvedVFXMeshMaterial& resolved)
@@ -356,6 +352,11 @@ namespace render::vfx
         emitterMeshes.erase(emitterIndex);
     }
 
+    void VFXMeshGPUPipeline::detachMesh(const std::string& meshId)
+    {
+        std::erase_if(emitterMeshes, [&meshId](const auto& entry) { return entry.second.meshId == meshId; });
+    }
+
     uint32_t VFXMeshGPUPipeline::getEmitterMeshIndexCount(uint32_t emitterIndex) const
     {
         auto it = emitterMeshes.find(emitterIndex);
@@ -369,7 +370,8 @@ namespace render::vfx
     void VFXMeshGPUPipeline::recordCommandsInline(
         vk::CommandBuffer cmd,
         vk::Buffer drawCommandBuffer,
-        uint32_t emitterCount) const
+        uint32_t emitterCount,
+        uint32_t frameIndex) const
     {
         if (!initialized || emitterCount == 0 || !cachedParticleBuffer || emitterMeshes.empty())
         {
@@ -391,9 +393,28 @@ namespace render::vfx
                                    1, lightingSets, {});
         }
 
+        // The previous frame may still read its own copies of the camera and the materials.
+        const uint32_t cameraOffset = frameIndex * CAMERA_COPY_SIZE;
+        const uint32_t materialOffset = frameIndex * MATERIAL_COPY_SIZE;
+        if (cameraUBOMapped)
+        {
+            std::memcpy(static_cast<std::byte*>(cameraUBOMapped) + cameraOffset, &camera, sizeof(camera));
+        }
+        if (materialSlotsMapped)
+        {
+            materialContents.flush(frameIndex, static_cast<std::byte*>(materialSlotsMapped) + materialOffset);
+        }
+
         // VK-1481: set 0 (camera/particle/config/depth) is constant across the pass — bind once.
+        // The camera (binding 0), config (binding 3) and material (binding 5) buffers are dynamic: bind this frame's
+        // copies via per-frame offsets, in binding order.
+        const std::array<uint32_t, 3> dynamicOffsets = {
+            cameraOffset,
+            cachedConfigBuffer.dynamicOffset(),
+            materialOffset
+        };
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                               0, defaultDescriptorSet, {});
+                               0, defaultDescriptorSet, dynamicOffsets);
 
         // VK-1481: shared bindless texture set (set 4) — bind once; emitters pick a slot via push constant.
         if (bindless)

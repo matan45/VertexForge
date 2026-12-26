@@ -22,5 +22,6 @@ namespace core
         void setPostProcessEnabled(bool enabled) override;
         bool isPostProcessEnabled() const override;
         services::UpscaleStatus getUpscaleStatus() const override;
+        void applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state) override;
     };
 }

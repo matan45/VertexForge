@@ -167,7 +167,7 @@ namespace animation
 
         for (size_t i = 0; i < boneCount; ++i)
         {
-            if (hasMask && !mask.test(i))
+            if (hasMask && (i >= mask.size() || !mask.test(i))) // a mask holds 256 bones (VK-1878)
                 continue;
 
             if (weight >= 0.999f)
@@ -208,7 +208,7 @@ namespace animation
 
         for (size_t i = 0; i < boneCount; ++i)
         {
-            if (hasMask && !mask.test(i))
+            if (hasMask && (i >= mask.size() || !mask.test(i))) // a mask holds 256 bones (VK-1878)
                 continue;
 
             glm::vec3 basePos, additivePos, bindPos;

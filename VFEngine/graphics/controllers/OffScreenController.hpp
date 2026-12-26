@@ -2,17 +2,18 @@
 #include <glm/glm.hpp>
 #include "../../services/providers/render/IOffScreenProvider.hpp"
 #include "../../services/data/RenderHookTypes.hpp"
+#include "../core/BlitSource.hpp"
 #include "../render/occlusion/CameraOcclusionManager.hpp"
 #include "terrain/TerrainHitResult.hpp"
 #include "terrain/BrushTypes.hpp"
 #include "terrain/TerrainHydraulicErosion.hpp"
 #include "postprocess/PostProcessTypes.hpp"
+#include "postprocess/WeatherPostProcessState.hpp"
 #include "../render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "cloud/CloudSettings.hpp"
 #include "types/RenderSettings.hpp"
 #include "../render/lighting/LightStreamManager.hpp"
-#include "../render/gpudriven/scene/GPUObjectStreamTypes.hpp"
 #include "../render/tools/ImmediateDebugTypes.hpp"
 #include "../../services/providers/render/IDecalRenderProvider.hpp"
 #include <functional>
@@ -131,6 +132,16 @@ namespace controllers
         bool hasPendingGISettings = false;
         bool hasPendingVolumetricFog = false;
 
+        // VK-1804: the last applyWeatherPostProcess write reached the post-process pipeline. While
+        // false (the render handler does not exist yet), the next weather write is delivered even
+        // when it changes nothing.
+        bool weatherPostProcessDelivered = false;
+
+        // VK-1810: the "Frame Generation requested but Reflex is unavailable" warning was written in the
+        // last full post-process apply. Every apply re-evaluates the condition, so it is logged only when
+        // it starts to hold.
+        bool frameGenReflexWarningLogged = false;
+
     public:
         explicit OffScreenController();
         ~OffScreenController();
@@ -147,7 +158,12 @@ namespace controllers
         std::string meshLoad(std::string_view meshPath);
         void meshUnload(const std::string& meshId);
         void meshRelease(const std::string& meshPath);
+        // VK-1867: the file was rewritten in place. Drops both GPU copies and loads the mesh again if it was loaded.
+        void meshReload(const std::string& meshPath);
         void textureRelease(const std::string& texturePath);
+        // VK-1900: the file was rewritten in place. Main thread, render thread idle.
+        void textureReload(const std::string& texturePath);
+        void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
         void meshUpdateCamera(render::occlusion::CameraId cameraId, const glm::mat4& view,
                               const glm::mat4& projection, const glm::vec3& cameraPos, float time = 0.0f);
@@ -181,8 +197,11 @@ namespace controllers
         void* render();
         void* render(const std::function<void()>& preRenderCallback);
 
-        // Get the offscreen color image for runtime blit (returns VkImage as void*)
-        void* getColorImage(uint32_t imageIndex) const;
+        // VK-1673: the image render() presents for a swapchain image, and its size (runtime blit)
+        core::BlitSource getPresentImage(uint32_t imageIndex) const;
+
+        // VK-1673: see RenderPassHandler::dropUnrenderedCustomDraws
+        void dropUnrenderedCustomDraws();
 
         // VK-1651: CPU readback of the final viewport image (thread-safe; see OffScreenViewPort)
         uint64_t requestViewportReadback(uint32_t settleFrames);
@@ -273,6 +292,10 @@ namespace controllers
         }
 
         void applyPostProcessSettings(const postprocess::PostProcessSettings& settings);
+        // VK-1804: the Weather service's per-frame write. Patches the weather-driven values (fog
+        // density and colour, rain droplets) into the live settings and pushes them to the fog and
+        // the post-process pipeline only; never the upscaler, frame generation or Reflex.
+        void applyWeatherPostProcess(const postprocess::WeatherPostProcessState& state);
         // Volumetric-fog part of applyPostProcessSettings; returns false until the GPU-driven
         // renderer is initialized.
         bool applyVolumetricFogInternal(const postprocess::VolumetricFogSettings& fog);
@@ -347,15 +370,6 @@ namespace controllers
         render::lighting::LightStreamingStats getLightStreamingStats() const;
         void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
         void unregisterSectorLights(uint64_t sectorId);
-
-        // Object streaming settings
-        void setObjectStreamingEnabled(bool enabled);
-        void setObjectStreamingConfig(const render::gpudriven::ObjectStreamConfig& config);
-        render::gpudriven::ObjectStreamConfig getObjectStreamingConfig() const;
-        render::gpudriven::ObjectStreamingStats getObjectStreamingStats() const;
-        void registerSectorObjects(uint64_t sectorId,
-                                   const std::vector<std::pair<uint64_t, entt::entity>>& entities);
-        void unregisterSectorObjects(uint64_t sectorId);
 
         // VK-1594: baked HLOD proxy geometry pushed into MergedMeshBuffer from memory
         bool registerHLODMesh(const render::mesh::InMemoryMeshData& meshData);

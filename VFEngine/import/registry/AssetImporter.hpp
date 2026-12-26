@@ -44,7 +44,7 @@ namespace import
     };
 
     // One importer owns one or more formats. matches() and process() are called
-    // concurrently from JobSystem workers and must be thread-safe (the same
+    // concurrently from the import threads and must be thread-safe (the same
     // contract the pre-registry types::* processors satisfied as shared members
     // of FileProcessingStage).
     class AssetImporter
@@ -58,8 +58,9 @@ namespace import
         // fileType ids). Must not touch the registry.
         virtual bool matches(const std::string& fileType, const DetectionInput& input) const = 0;
 
-        // context.fileType is one of this importer's formats. May throw;
-        // FileProcessingStage converts exceptions into import failures.
+        // context.fileType is one of this importer's formats. Throw when the file
+        // cannot be read or its asset cannot be written: the exception's text is the
+        // import's error. Returning without having written the asset fails it too.
         virtual void process(pipeline::ImportContext& context) = 0;
 
         // Output file name (with extension) when it depends on the import

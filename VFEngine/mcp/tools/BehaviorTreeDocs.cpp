@@ -226,7 +226,9 @@ and section 12 of vf://docs/mtype-api).
 1. `bt_list_node_types`: the node types and parameters, the project's EQS templates (`eqsQueries`) and ScriptTask
    scripts (`scriptTasks`).
 2. Custom behaviour: `script_write game/ai/<Name>.mt` (a ScriptTask, section 9), then `scripts_build` until it builds.
-3. `bt_create {path: "ai/<Name>.vfBehaviorTree", tree}` (paths are relative to the project's asset folder).
+3. `bt_create {path: "ai/<Name>.vfBehaviorTree", tree}`. Paths are relative to the project's working directory (the
+   MCP root); keep trees in the project's assets folder, `project_info.assetFolder`: "" (the root itself, as in
+   launcher-created projects) or "assets" (older projects), i.e. `assets/ai/<Name>.vfBehaviorTree` there.
 4. Movement needs a baked navmesh and an agent: `navmesh_bake`, `component_add {type: "NavmeshAgent"}`, patrol routes
    with `route_create` (vf://docs/navigation).
 5. `bt_assign {entity, tree, blackboard: {target: <entity id>, route: <route id>}}`: the tree and this entity's start
@@ -296,6 +298,15 @@ NodeSpec := {type*, name? (default = type), id?, position? [x, y],
   target) into a Float key, so "within range" is one BlackboardCondition whose `compareValue` is the range.
   LineOfSightRefresh writes visibility into a Bool key, FocusUpdate the target's position into a Vec3 key, EQSRefresh
   re-runs an EQS template (section 8).
+- A Parallel runs its children side by side. A child that finishes keeps its result and does not run again until the
+  Parallel finishes; the children that still run then are aborted (a MoveTo stops its agent). So:
+  - a branch that must start over beside an endless one goes under a Repeater with `repeatCount` 0 (forever);
+  - a check that must be polled beside a running task goes under a loop: RepeatUntilFail over Inverter over LineOfSight
+    keeps running until the target is seen, then succeeds, and with policy RequireOne that ends the MoveTo beside it;
+  - a child that succeeds at once ends a RequireOne Parallel on its first tick, before the others get anywhere.
+- PlayAnimation starts an animator state once per run of the node. With `waitForCompletion` it stays Running until the
+  state has played once, so it can fill a guarded branch (Attack) for the length of the swing. Without it the node
+  succeeds at once and leaves a state that is already playing alone, so a branch may tick it every frame.
 
 ## 6. Movement
 
@@ -304,6 +315,8 @@ NodeSpec := {type*, name? (default = type), id?, position? [x, y],
   succeeds within `arrivalDistance` (measured on XZ; in 3D for a flying agent) and `stopOnArrival` stops the agent
   there. It fails at once when the key holds no entity (an unset Entity key) or is of another type; without an agent
   the entity never moves (bt_assign warns about it).
+- An entity has one agent, so only one MoveTo or FollowRoute may run at a time: two in one Parallel keep replacing each
+  other's destination (bt_get's validation warns about it).
 - FollowRoute patrols a route: the ordered child markers of the route entity in `routeKey` (a container entity with a
   NavRouteComponent; `route_create` makes one and `route_get` reads it). `mode` Loop / PingPong run until the branch
   is aborted, Once succeeds at the last marker; `dwell` waits at each marker; `startAtNearest` starts at the nearest

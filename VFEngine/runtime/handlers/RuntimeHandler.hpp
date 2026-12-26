@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <filesystem>
 #include <memory>
 
@@ -27,6 +28,7 @@
 #include "interfaces/input/IRuntimePickerService.hpp"
 #include "interfaces/render/IPluginTextureService.hpp"
 #include "interfaces/weather/IWeatherService.hpp"
+#include "interfaces/destruction/IDestructionService.hpp"
 #include "interfaces/time/ITimeService.hpp"
 #include "events/EventTypes.hpp"
 #include "events/EventDispatcher.hpp"
@@ -50,6 +52,7 @@ namespace core {
 namespace services {
     class PhysicsPlayModeHandler;
     class RenderTexturePlayModeHandler;
+    class RuntimeRenderServiceImpl;
     class BehaviorTreePlayModeHandler;
     class VFXRuntimeServiceImpl;
     class VFXPlayModeHandler;
@@ -67,6 +70,7 @@ namespace handlers {
 
         std::shared_ptr<services::ISceneService> sceneService;
         std::shared_ptr<services::IRenderService> renderService;
+        services::RuntimeRenderServiceImpl* runtimeRenderService = nullptr; // renderService (VK-1673)
         std::shared_ptr<services::IInputService> inputService;
         std::shared_ptr<services::IActionMappingService> actionMappingService;
         std::shared_ptr<services::IWindowStateService> windowStateService;
@@ -102,6 +106,9 @@ namespace handlers {
         std::shared_ptr<services::IRuntimePickerService> runtimePickerService;
         std::shared_ptr<services::IPluginTextureService> pluginTextureService;
         std::shared_ptr<services::IWeatherService> weatherService;
+        // VK-1828: was editor-only, so the Destruction script natives threw and nothing fractured in a shipped game.
+        // Reset in cleanUp before the shutdown Play->Edit publish (see there).
+        std::shared_ptr<services::IDestructionService> destructionService;
         std::shared_ptr<services::ITimeService> timeService;
         // VK-1726: the game's state folder (launch::GameStateLocation::stateRoot, worked out in main):
         // %LOCALAPPDATA%\<Publisher>\<Game>, or the game's own folder for a portable build. config.json
@@ -125,6 +132,13 @@ namespace handlers {
         // baked settings, so the player's choice wins and survives scene transitions.
         events::SubscriptionToken sceneLoadedSubscription;
 
+        // VK-1834: App::quit(code) from a script. The RequestAppQuitCommand handler (on the frame-task worker that runs
+        // the script) only records it; the frame callback closes the window once the frame has finished, and main()
+        // returns exitCode.
+        std::atomic<bool> appQuitRequested{false};
+        std::atomic<int> appQuitExitCode{0};
+        int exitCode = 0;
+
     public:
         explicit RuntimeHandler(std::filesystem::path gameStateRoot);
         ~RuntimeHandler();
@@ -136,6 +150,9 @@ namespace handlers {
         void run() const;
         void cleanUp();
         bool loadProject(const std::string& projectPath);
+
+        // VK-1834: the code a script passed to App::quit (0 when the game was closed any other way).
+        int getExitCode() const { return exitCode; }
 
     private:
         void initializeServices();

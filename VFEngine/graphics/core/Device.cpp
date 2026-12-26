@@ -1,5 +1,8 @@
 #include "Device.hpp"
 #include "VulkanMemoryManager.hpp"
+#include "ValidationLayerSettings.hpp"
+#include "StreamlineValidationFilter.hpp"
+#include "VulkanLoader.hpp"
 #include "print/Log.hpp"
 #include "../window/Window.hpp"
 #include "../render/upscaling/UpscaleManager.hpp"
@@ -7,35 +10,37 @@
 #include <cassert>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 #include <unordered_set>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
-// When Streamline is enabled, route all Vulkan calls through the interposer
-// so that Streamline can track resources for DLSS/Reflex.
-static PFN_vkGetInstanceProcAddr getVulkanProcAddr()
+// Whether a layer offers an instance extension (vkEnumerateInstanceExtensionProperties with that layer's name).
+static bool layerOffersInstanceExtension(const char* layerName, const char* extensionName)
 {
-#ifdef VF_STREAMLINE_ENABLED
-    HMODULE slModule = GetModuleHandleW(L"sl.interposer.dll");
-    if (slModule)
+    uint32_t count = 0;
+    if (vk::enumerateInstanceExtensionProperties(layerName, &count, nullptr) != vk::Result::eSuccess)
     {
-        auto proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-            GetProcAddress(slModule, "vkGetInstanceProcAddr"));
-        if (proc)
+        return false;
+    }
+    std::vector<vk::ExtensionProperties> properties(count);
+    if (vk::enumerateInstanceExtensionProperties(layerName, &count, properties.data()) != vk::Result::eSuccess)
+    {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (std::strcmp(properties[i].extensionName.data(), extensionName) == 0)
         {
-            vfLogInfo("Using Streamline interposer vkGetInstanceProcAddr for Vulkan dispatch");
-            return proc;
+            return true;
         }
     }
-    vfLogWarning("sl.interposer.dll not found, falling back to native vkGetInstanceProcAddr");
-#endif
-    return vkGetInstanceProcAddr;
+    return false;
 }
 
+
+// VK-1843: the filter header names VkObjectType values as plain numbers (Tests includes it without Vulkan).
+static_assert(core::streamlinevalidation::kSemaphoreObjectType == static_cast<int>(VK_OBJECT_TYPE_SEMAPHORE));
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
@@ -45,12 +50,14 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
 {
     // Suppress known harmless Streamline SDK interposer validation artifacts.
     // The interposer wraps Vulkan handles (descriptor sets, images) and manages
-    // internal resource copies (sl.tag.*) that the validation layer doesn't understand.
+    // internal resource copies (nv.sl.common.clone.tagVolatile.* since Streamline 2.12) that the validation layer
+    // doesn't understand.
     if (pCallbackData->pMessageIdName)
     {
         std::string_view vuid(pCallbackData->pMessageIdName);
         // Streamline DLSS-G fake-swapchain-buffer: creates UNORM images but engine uses SRGB views,
-        // and adds STORAGE_IMAGE usage which SRGB doesn't support. Only triggered by sl.dlssg objects.
+        // and adds STORAGE_IMAGE usage which SRGB doesn't support. Only triggered by DLSS-G's
+        // nv.sl.dlss_g.tex2d.fake-swapchain-buffer images.
         if (vuid == "VUID-VkImageViewCreateInfo-usage-02275" ||
             vuid == "VUID-VkImageViewCreateInfo-image-01762" ||
             // Streamline injects VK_EXT_buffer_device_address which conflicts with Vulkan 1.2 core
@@ -66,14 +73,33 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
             return VK_FALSE;
         }
     }
-    // Suppress Streamline object tracking messages (proxy handles, internal resource copies)
+    // VK-1843: DLSS-G's frame pacer signals one present semaphore for every present (NVIDIA-RTX/Streamline issue #112).
+    // Dropped only when the signaled semaphore carries a DLSS-G name: the engine names no Vulkan object, so its own
+    // semaphore misuse still reports. The layer still counts these toward its per-VUID duplicate limit, which an engine
+    // VUID-vkQueueSubmit2-semaphore-03868 shares.
+    if (pCallbackData->pMessageIdName != nullptr && pCallbackData->pObjects != nullptr)
+    {
+        std::vector<core::streamlinevalidation::ObjectName> objects;
+        objects.reserve(pCallbackData->objectCount);
+        for (uint32_t i = 0; i < pCallbackData->objectCount; ++i)
+        {
+            const VkDebugUtilsObjectNameInfoEXT& object = pCallbackData->pObjects[i];
+            const std::string_view name =
+                object.pObjectName != nullptr ? std::string_view(object.pObjectName) : std::string_view{};
+            objects.push_back({static_cast<int>(object.objectType), name});
+        }
+        if (core::streamlinevalidation::isDlssGSemaphoreSignalError(pCallbackData->pMessageIdName, objects))
+        {
+            return VK_FALSE;
+        }
+    }
+    // Suppress Streamline object tracking messages (proxy handles). VK-1843: the 2.11.1 object names this also matched
+    // ("sl.tag.", "sl.dlssg.fake-swapchain-buffer", "SL_present_semaphore") match nothing since Streamline 2.12, which
+    // names every object "nv." + plugin + "." + detail.
     if (pCallbackData->pMessage)
     {
         std::string_view msg(pCallbackData->pMessage);
         if (msg.find("Couldn't find VkDescriptorSet Object") != std::string_view::npos ||
-            msg.find("sl.tag.") != std::string_view::npos ||
-            msg.find("sl.dlssg.fake-swapchain-buffer") != std::string_view::npos ||
-            msg.find("SL_present_semaphore") != std::string_view::npos ||
             msg.find("Object Tracking") != std::string_view::npos)
         {
             return VK_FALSE;
@@ -170,10 +196,20 @@ namespace core
 
     void Device::createInstance()
     {
-        // Use Streamline interposer's vkGetInstanceProcAddr (if available) so that
-        // Streamline can track all Vulkan resources for DLSS/Reflex.
-        vulkanProcAddr = getVulkanProcAddr();
+        // VK-1832: every Vulkan call goes through Streamline's interposer (VulkanLoader.hpp), so that Streamline sees
+        // every Vulkan object DLSS, DLSS-G and Reflex touch.
+        vulkanProcAddr = core::vulkanInstanceProcAddr();
         VULKAN_HPP_DEFAULT_DISPATCHER.init(vulkanProcAddr);
+
+        // The executables no longer import the Vulkan loader DLL at load time; the interposer loads it on demand. A
+        // machine without a Vulkan runtime therefore fails here, with a message, instead of at process start: the
+        // interposer then has no vkCreateInstance to hand out.
+        if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateInstance)
+        {
+            vfLogError("Vulkan: no Vulkan runtime found (vkCreateInstance is unavailable); install or update the GPU "
+                       "driver");
+            throw std::runtime_error("no Vulkan runtime: vkCreateInstance is unavailable");
+        }
 
         vk::ApplicationInfo appInfo{
             "Vulkan App",
@@ -187,14 +223,81 @@ namespace core
 
         vk::InstanceCreateInfo createInfo{};
         createInfo.pApplicationInfo = &appInfo;
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-        createInfo.ppEnabledExtensionNames = extensions.data();
 
+        // VK-1827: the validation layer wraps every handle (its unique_handles setting). Streamline 2.11's Reflex
+        // reached the driver below the layer (NvLowLatencyVk -> NVAPI), so the driver received the layer's wrapped
+        // low-latency semaphore and dereferenced it: the first Reflex sleep crashed every validated build (Frame
+        // Generation forces Reflex on). Streamline 2.14 tries VK_NV_low_latency2 first, which goes through the
+        // dispatch chain, but keeps NvLowLatencyVk as its fallback (VK-1831), so this stays. Turn the wrapping off;
+        // when the layer offers no way to, record it so UpscaleManager reports Reflex as unsupported instead. The
+        // setting storage lives until createInstanceUnique.
+        //
+        // Only the settings structure is chained: VK_EXT_layer_settings / VK_EXT_validation_features are NOT added to
+        // ppEnabledExtensionNames. Streamline's vkCreateInstance proxy (sl.interposer) checks every requested
+        // extension against the global vkEnumerateInstanceExtensionProperties(NULL) list and returns
+        // VK_ERROR_EXTENSION_NOT_PRESENT for one only a layer provides, so enabling them failed instance creation.
+        // The proxy forwards pNext unchanged, and the layer's settings library finds VkLayerSettingsCreateInfoEXT in
+        // the chain whether or not the extension is enabled. Asking the layer whether it offers the extension only
+        // tells us that it is new enough to understand the structure.
+        const vk::Bool32 uniqueHandlesValue = VK_FALSE;
+        const vk::LayerSettingEXT uniqueHandlesSetting{
+            validationLayers[0], "unique_handles", vk::LayerSettingTypeEXT::eBool32, 1, &uniqueHandlesValue};
+        const vk::LayerSettingsCreateInfoEXT layerSettings{1, &uniqueHandlesSetting};
+        const vk::ValidationFeatureDisableEXT uniqueHandlesFeature = vk::ValidationFeatureDisableEXT::eUniqueHandles;
+        vk::ValidationFeaturesEXT validationFeatures{};
+        validationFeatures.disabledValidationFeatureCount = 1;
+        validationFeatures.pDisabledValidationFeatures = &uniqueHandlesFeature;
+
+        validationHandleWrapping = false;
         if (debug)
         {
             createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
             createInfo.ppEnabledLayerNames = validationLayers.data();
+
+            if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+            {
+                createInfo.pNext = &layerSettings;
+                vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
+                          "Reflex reaches the driver below the layer). A vkconfig, vk_layer_settings.txt or "
+                          "environment setting that could turn it back on is checked next (VK-1830).",
+                          VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+            }
+            else if (layerOffersInstanceExtension(validationLayers[0], VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME))
+            {
+                createInfo.pNext = &validationFeatures;
+                vfLogInfo("Validation layer: handle wrapping (unique_handles) disabled through {} (VK-1827: NVIDIA "
+                          "Reflex reaches the driver below the layer). A vkconfig, vk_layer_settings.txt or "
+                          "environment setting that could turn it back on is checked next (VK-1830).",
+                          VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            }
+            else
+            {
+                validationHandleWrapping = true;
+                vfLogWarning("Validation layer: it offers neither {} nor {}, so its handle wrapping stays on; NVIDIA "
+                             "Reflex (and DLSS Frame Generation, which needs it) will be reported unsupported (VK-1827)",
+                             VK_EXT_LAYER_SETTINGS_EXTENSION_NAME, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            }
+
+            // VK-1830: the layer reads unique_handles from the environment, then from vk_layer_settings.txt, and only
+            // then from the structure chained above, and vkconfig's "Handle Wrapping" defaults to true. When one of
+            // them may turn the wrapping back on, count it as on, so UpscaleManager keeps Reflex, its latency markers
+            // and DLSS Frame Generation off instead of letting the driver crash on a wrapped handle.
+            if (!validationHandleWrapping)
+            {
+                if (const std::optional<std::string> turnedOnBy =
+                        validationsettings::uniqueHandlesTurnedOnBy(validationsettings::readUniqueHandlesSettings()))
+                {
+                    validationHandleWrapping = true;
+                    vfLogWarning("Validation layer: {} may turn handle wrapping (unique_handles) back on, so NVIDIA "
+                                 "Reflex, its latency markers and DLSS Frame Generation will be reported unsupported "
+                                 "(VK-1830). To keep them, set it to false or remove it (vkconfig: untick Handle "
+                                 "Wrapping).", *turnedOnBy);
+                }
+            }
         }
+
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        createInfo.ppEnabledExtensionNames = extensions.data();
 
         try
         {
@@ -478,18 +581,51 @@ namespace core
         activeDeviceExtensions.insert(activeDeviceExtensions.end(),
                                       slDeviceExtensions.begin(), slDeviceExtensions.end());
 
+        // The extensions this device offers, read once for the optional extensions below.
+        const auto offered = physicalDevice.enumerateDeviceExtensionProperties();
+        const auto deviceOffers = [&offered](const char* name)
+        {
+            for (const auto& ext : offered)
+            {
+                if (strcmp(ext.extensionName.data(), name) == 0)
+                    return true;
+            }
+            return false;
+        };
+        const auto enableOnce = [&activeDeviceExtensions](const char* name)
+        {
+            for (const char* active : activeDeviceExtensions)
+            {
+                if (strcmp(active, name) == 0)
+                    return;
+            }
+            activeDeviceExtensions.push_back(name);
+        };
+
         // Optionally enable VK_EXT_memory_budget for the real-VRAM-budget readout in
         // the memory diagnostics window. Not required — skip silently if unsupported.
+        if (deviceOffers(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
         {
-            auto available = physicalDevice.enumerateDeviceExtensionProperties();
-            for (const auto& ext : available)
+            enableOnce(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            memoryBudgetSupported = true;
+        }
+
+        // VK-1831: Streamline 2.14 enables VK_NV_low_latency2 (required on NVIDIA Turing+, optional elsewhere when
+        // offered) inside its vkCreateDevice proxy; that extension depends on VK_KHR_present_id or VK_KHR_present_id2
+        // (vk.xml), which neither Streamline nor the engine enabled -> VUID-vkCreateDevice-ppEnabledExtensionNames-01387.
+        // present_id needs VK_KHR_swapchain (windowed only); present_id2 would need VK_KHR_get_surface_capabilities2.
+        // The extension alone satisfies the dependency (LL2 has no features, and nothing chains VkPresentIdKHR).
+        if (window && render::upscaling::UpscaleManager::isStreamlineAvailable() &&
+            deviceOffers(VK_NV_LOW_LATENCY_2_EXTENSION_NAME))
+        {
+            if (deviceOffers(VK_KHR_PRESENT_ID_EXTENSION_NAME))
             {
-                if (strcmp(ext.extensionName.data(), VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0)
-                {
-                    activeDeviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-                    memoryBudgetSupported = true;
-                    break;
-                }
+                enableOnce(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+            }
+            else
+            {
+                vfLogWarning("Device offers VK_NV_low_latency2 but not VK_KHR_present_id, which it depends on; "
+                             "Streamline may enable the former without it (VK-1831)");
             }
         }
 

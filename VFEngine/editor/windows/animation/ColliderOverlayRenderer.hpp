@@ -15,12 +15,14 @@ namespace windows::animation
     class ColliderOverlayRenderer
     {
     public:
+        // globalInverseTransform: the mesh's SkeletonData::globalInverseTransform, which the evaluated bones lack.
         void draw(ImDrawList* drawList,
                   const ImVec2& viewportPos, const ImVec2& viewportSize,
                   const editor::OrbitCamera* camera,
                   const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                   const types::PhysicsAnimationConfig& config,
                   const std::unordered_map<std::string, size_t>& boneNameToIndex,
+                  const glm::mat4& globalInverseTransform,
                   int selectedChannel);
 
     private:

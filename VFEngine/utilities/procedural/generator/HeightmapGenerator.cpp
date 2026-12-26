@@ -268,11 +268,16 @@ namespace procedural
     }
 
     bool HeightmapGenerator::saveAsVFImage(const HeightmapResult& result,
-                                            const std::string& outputPath)
+                                            const std::string& outputPath,
+                                            std::string* error)
     {
         if (!result.valid())
+        {
+            if (error)
+                *error = "there is no image to write";
             return false;
+        }
 
-        return VFImageWriter::write(outputPath, result.width, result.height, result.rgbaData);
+        return VFImageWriter::write(outputPath, result.width, result.height, result.rgbaData, error);
     }
 }

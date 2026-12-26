@@ -1,6 +1,7 @@
 #pragma once
 #include "../../services/providers/render/IMaterialPreviewProvider.hpp"
 #include "../../graphics/controllers/preview/MaterialPreviewController.hpp"
+#include "../../services/events/EventTypes.hpp"
 #include <memory>
 #include <unordered_map>
 
@@ -11,9 +12,10 @@ namespace core
     private:
         std::unordered_map<services::PreviewInstanceId, std::unique_ptr<::controllers::MaterialPreviewController>>
         controllers;
+        events::SubscriptionToken assetReloadToken;
 
     public:
-        explicit MaterialPreviewAdapter() = default;
+        explicit MaterialPreviewAdapter();
         ~MaterialPreviewAdapter() noexcept override;
 
         void initMaterialPreview(services::PreviewInstanceId instanceId) override;

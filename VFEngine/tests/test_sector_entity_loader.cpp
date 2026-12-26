@@ -201,6 +201,38 @@ TEST_SUITE("SectorEntityLoader")
         CHECK_FALSE(entityExists(910300));
     }
 
+    TEST_CASE("VK-1866: a live root is announced, a duplicate in the same frame is not")
+    {
+        scene::SceneGraphSystem sceneGraph;
+        world::SectorEntityLoader loader;
+        const world::SectorCoord coord{2, 3};
+
+        int loaded = 0;
+        std::vector<uint64_t> alreadyAlive;
+        loader.setOnEntityLoaded([&](uint64_t, uint8_t, const world::SectorCoord&) { ++loaded; });
+        loader.setOnEntityAlreadyAlive([&](uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& c)
+        {
+            alreadyAlive.push_back(uuid);
+            CHECK(gridIndex == 1);
+            CHECK(c == coord);
+        });
+
+        const auto entry = makeEntityPayload("Live", 910800, glm::vec3(0.0f));
+        std::vector<std::pair<std::string, json>> twice{entry, entry};
+        loader.queueSectorLoadFromData(1, coord, twice);
+        loader.flush(sceneGraph);
+        CHECK(loaded == 1);
+        CHECK(alreadyAlive.empty());
+
+        std::vector<std::pair<std::string, json>> again{entry};
+        loader.queueSectorLoadFromData(1, coord, again);
+        loader.flush(sceneGraph);
+        CHECK(loaded == 1);
+        CHECK(alreadyAlive == std::vector<uint64_t>{910800});
+
+        unloadAll(loader, sceneGraph, coord, {910800});
+    }
+
     TEST_CASE("pending unloads consume the frame budget before loads")
     {
         scene::SceneGraphSystem sceneGraph;

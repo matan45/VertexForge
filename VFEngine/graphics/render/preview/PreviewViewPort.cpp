@@ -1,5 +1,6 @@
 #include "PreviewViewPort.hpp"
 #include "PreviewRenderHandler.hpp"
+#include "PreviewFrameSlot.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/CommandPool.hpp"
@@ -27,6 +28,10 @@ namespace render::preview
 
     void PreviewViewPort::init()
     {
+        // The pool allocated its command buffers in the constructor, and the thumbnail renderer initializes a viewport
+        // much later: the swapchain can have more images by then.
+        commandPool->recreate();
+
         createSampler();
         createOffscreenResources();
 
@@ -43,11 +48,11 @@ namespace render::preview
 
     vk::DescriptorSet PreviewViewPort::render(const PreRenderCallback& preRenderCallback)
     {
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
+        const uint32_t imageIndex = frameSlot(core::RenderManager::getImageIndex(), inFlightFences.size(),
+                                              offscreenResources.colorImages.size());
 
         vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
-        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
         (void)result;
 
         if (preRenderCallback)
@@ -70,6 +75,9 @@ namespace render::preview
             0, nullptr
         );
 
+        // Only now: a throw while recording must not leave a fence nobody will ever signal.
+        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
+        (void)result;
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
 
         // Fence-based sync: inFlightFences[imageIndex] is waited on at the top of render()
@@ -85,7 +93,8 @@ namespace render::preview
             return nullptr;
         }
 
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
+        const uint32_t imageIndex = frameSlot(core::RenderManager::getImageIndex(), inFlightFences.size(),
+                                              offscreenResources.colorImages.size());
 
         // The render submitted in render() for this image index finishes when
         // its fence signals; wait so the blit reads completed pixels.

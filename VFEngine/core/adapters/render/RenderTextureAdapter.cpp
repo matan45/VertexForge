@@ -4,7 +4,6 @@
 #include "../../graphics/core/RenderManager.hpp"
 #include "../../graphics/render/OffScreenViewPort.hpp"
 #include "../../graphics/render/gpudriven/GPUDrivenRenderer.hpp"
-#include "../../graphics/render/gpudriven/scene/BindlessTextureManager.hpp"
 #include "../../controllers/OffScreen.hpp"
 #include <algorithm>
 #include <cassert>
@@ -34,27 +33,17 @@ namespace core
         return mainOffScreen->getRenderPassHandler();
     }
 
-    void RenderTextureAdapter::releaseMaterialBindlessSlots(render::RenderPassHandler* passHandler,
-                                                            rendertexture::RenderTextureId id,
-                                                            const std::string& key)
+    void RenderTextureAdapter::releaseDescriptors(rendertexture::RenderTextureId id)
     {
-        auto mapIt = rttMaterialBindlessSlots.find(id);
-        if (mapIt == rttMaterialBindlessSlots.end())
+        auto* passHandler = getMainRenderPassHandler();
+        if (!passHandler)
             return;
 
-        auto* gpu = passHandler ? passHandler->getGPUDrivenRenderer() : nullptr;
-        auto* bindless = gpu ? gpu->getBindlessTextureManager() : nullptr;
-        if (bindless)
+        passHandler->unregisterExternalTexture(rendertexture::textureKey(id));
+        if (auto* gpu = passHandler->getGPUDrivenRenderer())
         {
-            for (uint32_t i = 0; i < mapIt->second.size(); ++i)
-            {
-                if (mapIt->second[i] != INVALID_TEXTURE_INDEX)
-                {
-                    bindless->unregisterTexture(key + "#" + std::to_string(i));
-                }
-            }
+            gpu->releaseRenderTexture(id);
         }
-        rttMaterialBindlessSlots.erase(mapIt);
     }
 
     rendertexture::RenderTextureId RenderTextureAdapter::createRenderTexture(
@@ -65,7 +54,7 @@ namespace core
 
         auto controller = std::make_unique<::controllers::RenderTextureController>();
         controller->init(desc);
-        controller->setTextureKey("__rtt_" + std::to_string(id) + "__");
+        controller->setTextureKey(rendertexture::textureKey(id));
 
         std::lock_guard lock(controllersMutex);
         controllers[id] = std::move(controller);
@@ -80,27 +69,13 @@ namespace core
         if (it == controllers.end())
             return;
 
-        // Drop the UI/Billboard external-texture cache entry BEFORE destroying the underlying
-        // vk::ImageView/vk::Sampler. Without this the descriptor sets in those caches retain
-        // dangling handles; any subsequent UIImage referencing __rtt_<id>__ would sample freed
-        // memory. controller->cleanUp() already does device.waitIdle() inside viewport->cleanUp,
-        // so it is safe to assume no GPU command buffer references the descriptor after we
-        // unregister and then tear down the views.
+        // cleanUp() goes first: it waits for the GPU, and a frame in flight may still use the descriptor sets and
+        // bindless slots dropped below. They point at destroyed views only until this function returns; nothing
+        // records in between.
         if (it->second)
         {
-            const auto& key = it->second->getTextureKey();
-            if (!key.empty())
-            {
-                if (auto* passHandler = getMainRenderPassHandler())
-                {
-                    passHandler->unregisterExternalTexture(key);
-                    // VK-1418: drop the per-image scene-bindless material slots for this RTT.
-                    // controller->cleanUp() below waitIdles, so no in-flight submission references
-                    // these slots; the default texture takes their place after unregister.
-                    releaseMaterialBindlessSlots(passHandler, id, key);
-                }
-            }
             it->second->cleanUp();
+            releaseDescriptors(id);
         }
         controllers.erase(it);
     }
@@ -127,8 +102,9 @@ namespace core
 
         // Hold the mutex for the full body: the local `enabled`/`toRender` vectors hold raw
         // RenderTextureController* into the map's owned unique_ptrs, and we call render() on
-        // each (which submits + CPU-waits for GPU). If we released the lock between snapshot
-        // and use, the main thread could destroy a controller (Stop button → exitPlayMode →
+        // each. render() submits and does not wait for that submission, only for the texture's
+        // last one for the same swapchain image. If we released the lock between snapshot and
+        // use, the main thread could destroy a controller (Stop button → exitPlayMode →
         // destroyRenderTexture) and leave us dereferencing freed memory. Mutator contention is
         // limited to play-mode transitions and explicit resize/setEnabled calls — those will
         // block until the current renderAll frame finishes, which is acceptable.
@@ -181,54 +157,39 @@ namespace core
                 });
             }
         }
+    }
 
-        // VK-1334 minimap flicker fix: for every enabled controller (including those that did
-        // NOT render this frame), point the external descriptor for the current swapchain slot
-        // at the most recently produced RTT view. Cold-slot images were pre-cleared to clearColor
-        // at viewport init so this is always a valid image to sample. Safe to update slot I here:
-        // RenderManager already waited imagesInFlight[I] before invoking preRenderCallback, so no
-        // in-flight UI command buffer is referencing the descriptor for slot I.
-        const uint32_t currentImageIndex = ::core::RenderManager::getImageIndex();
+    void RenderTextureAdapter::showLatestImages()
+    {
+        auto* passHandler = getMainRenderPassHandler();
+        if (!passHandler)
+            return;
 
-        // VK-1418: reach the scene-wide bindless table to repoint per-image RTT material slots.
-        // Same VK-1334 safety window as the external repoint below: RenderManager already waited
-        // imagesInFlight[currentImageIndex], so slot [id][currentImageIndex] is provably idle
-        // (UpdateAfterBind requirement met).
         auto* gpu = passHandler->getGPUDrivenRenderer();
-        auto* bindless = gpu ? gpu->getBindlessTextureManager() : nullptr;
+        const uint32_t imageIndex = ::core::RenderManager::getImageIndex();
 
-        for (auto& [id, ctrl] : enabled)
+        std::lock_guard lock(controllersMutex);
+
+        // Not only the enabled ones: a disabled texture keeps its last image.
+        for (const auto& [id, ctrl] : controllers)
         {
-            const auto& key = ctrl->getTextureKey();
-            if (key.empty()) continue;
+            if (!ctrl || (!ctrl->isEnabled() && !ctrl->hasRendered()))
+                continue;
 
-            auto sampler = ctrl->getTextureSampler();
-            auto view = ctrl->getLatestImageView();
-            if (!sampler || !view) continue;
+            const auto view = ctrl->getLatestImageView();
+            const auto sampler = ctrl->getTextureSampler();
+            if (!view || !sampler)
+                continue;
 
-            passHandler->registerExternalTexture(key, currentImageIndex, view, sampler);
-
-            if (bindless && currentImageIndex < ::core::MAX_SWAPCHAIN_IMAGES)
+            // UI images and billboards have a slot per swapchain image. Only the main view draws them, and
+            // RenderManager waited for the last frame that used this image, so its slot is idle. Before the first
+            // render they show the clear colour.
+            passHandler->registerExternalTexture(ctrl->getTextureKey(), imageIndex, view, sampler);
+            // A mesh keeps its material's own texture until then. The render-texture passes sample the materials
+            // too: their slots are never repointed.
+            if (gpu && ctrl->hasRendered())
             {
-                // Lazily reserve a dedicated bindless slot for this image. registerTexture dedups
-                // by path, so re-registering the same per-image key returns the same stable index.
-                auto mapIt = rttMaterialBindlessSlots.find(id);
-                if (mapIt == rttMaterialBindlessSlots.end())
-                {
-                    std::array<uint32_t, ::core::MAX_SWAPCHAIN_IMAGES> fresh;
-                    fresh.fill(INVALID_TEXTURE_INDEX);
-                    mapIt = rttMaterialBindlessSlots.emplace(id, fresh).first;
-                }
-                auto& slots = mapIt->second;
-                const std::string imageKey = key + "#" + std::to_string(currentImageIndex);
-                if (slots[currentImageIndex] == INVALID_TEXTURE_INDEX)
-                {
-                    slots[currentImageIndex] = bindless->registerTexture(imageKey, view, sampler);
-                }
-                else
-                {
-                    bindless->updateTexture(slots[currentImageIndex], view, sampler);
-                }
+                gpu->showRenderTexture(id, view, sampler);
             }
         }
     }
@@ -265,27 +226,14 @@ namespace core
         std::lock_guard lock(controllersMutex);
 
         auto* controller = getController(id);
-        if (!controller)
+        if (!controller || (w == controller->getWidth() && h == controller->getHeight()))
             return;
 
-        // viewport->resize destroys the per-slot color images (and their vk::ImageView handles)
-        // before allocating new ones. Drop the UI/Billboard cache entry first so non-current
-        // swapchain slots don't keep descriptors pointing at the about-to-be-freed views — the
-        // next render() and the adapter's repoint loop will re-register the fresh views.
-        const auto& key = controller->getTextureKey();
-        if (!key.empty())
-        {
-            if (auto* passHandler = getMainRenderPassHandler())
-            {
-                passHandler->unregisterExternalTexture(key);
-                // VK-1418: the per-slot color images (and their views) are about to be freed, so
-                // drop the bindless material slots too. renderAll re-reserves them with the fresh
-                // views on the next frame. controller->resize waitIdles before freeing the views.
-                releaseMaterialBindlessSlots(passHandler, id, key);
-            }
-        }
-
+        // resize() goes first: it waits for the GPU (never for an unchanged size, hence the return above), and a frame
+        // in flight may still use the descriptor sets and bindless slots dropped below. They point at the old, freed
+        // views, so they must go too: showLatestImages registers the new views.
         controller->resize(w, h);
+        releaseDescriptors(id);
     }
 
     void RenderTextureAdapter::setEnabled(rendertexture::RenderTextureId id, bool enabled)
@@ -338,7 +286,7 @@ namespace core
             info.updateMode = static_cast<uint8_t>(ctrl->getUpdateMode());
             info.priority = ctrl->getPriority();
             info.enabled = ctrl->isEnabled();
-            info.hasRendered = ctrl->getLastRenderedHandle() != nullptr;
+            info.hasRendered = ctrl->hasRendered();
             info.submittedLastFrame = ctrl->didSubmitLastRender();
             result.push_back(info);
         }

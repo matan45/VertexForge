@@ -374,7 +374,7 @@ namespace windows
             addMesh.entity = entity;
             dispatcher.execute(addMesh);
 
-            // One submesh per chunk. GPUObjectStreamManager.cpp:326-355 builds a GPUObjectData per
+            // One submesh per chunk. MergedMeshBuffer::populateObjectData builds a GPUObjectData per
             // submesh using the SUBMESH's own AABB and honours submeshIndex, so each chunk frustum-
             // culls on its own bounds instead of the whole road's.
             services::MeshData meshData;

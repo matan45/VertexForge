@@ -4,6 +4,7 @@
 #include "../../data/EntityConversion.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "physics/RagdollSafety.hpp"
 
 namespace services
 {
@@ -30,20 +31,11 @@ namespace services
 
         dispatcher.registerCommandHandler<events::physicsAnimation::SetKinematicBonesEnabledCommand>(
             [this](const auto& cmd) {
-                if (!physicsProvider) return;
+                // Kinematic bones belong to the Kinematic mode: outside it nothing moves them (VK-1877).
                 if (cmd.enabled)
-                {
-                    auto& registry = scene::EntityRegistry::getRegistry();
-                    auto entity = internal::fromHandle(cmd.entity);
-                    glm::vec3 pos{0.0f};
-                    if (registry.valid(entity) && registry.all_of<components::TransformComponent>(entity))
-                        pos = registry.get<components::TransformComponent>(entity).position;
-                    physicsProvider->createKinematicBones(cmd.entity, pos);
-                }
-                else
-                {
-                    physicsProvider->destroyKinematicBones(cmd.entity);
-                }
+                    setMode(cmd.entity, types::PhysicsAnimationMode::Kinematic);
+                else if (getMode(cmd.entity) == types::PhysicsAnimationMode::Kinematic)
+                    setMode(cmd.entity, types::PhysicsAnimationMode::Animated);
             });
 
         dispatcher.registerCommandHandler<events::physicsAnimation::ApplyRagdollImpulseCommand>(
@@ -107,15 +99,9 @@ namespace services
     {
         if (!physicsProvider || !physicsProvider->hasPhysicsAnimation(entity)) return;
 
-        physicsProvider->activateRagdoll(entity);
-
-        auto enttEntity = internal::fromHandle(entity);
-        auto& registry = scene::EntityRegistry::getRegistry();
-        if (registry.valid(enttEntity) && registry.all_of<components::PhysicsAnimationComponent>(enttEntity))
-        {
-            auto& physAnimComp = registry.get<components::PhysicsAnimationComponent>(enttEntity);
-            physAnimComp.currentMode = types::PhysicsAnimationMode::Ragdoll;
-        }
+        // VK-1881: the same change as SetPhysicsAnimationModeCommand: the bodies start on the current pose, the
+        // animator pauses, and the notification goes out.
+        setMode(entity, types::PhysicsAnimationMode::Ragdoll);
 
         if (glm::length(impulse) > 0.001f)
         {
@@ -124,30 +110,13 @@ namespace services
             else
                 physicsProvider->applyRagdollImpulse(entity, impulse);
         }
-
-        events::physicsAnimation::RagdollActivatedNotification notification;
-        notification.entity = entity;
-        ::events::EventDispatcher::instance().publish(notification);
     }
 
     void PhysicsAnimationServiceImpl::deactivateRagdoll(EntityHandle entity)
     {
-        if (!physicsProvider) return;
-
-        physicsProvider->deactivateRagdoll(entity);
-
-        auto enttEntity = internal::fromHandle(entity);
-        auto& registry = scene::EntityRegistry::getRegistry();
-        if (registry.valid(enttEntity) && registry.all_of<components::PhysicsAnimationComponent>(enttEntity))
-        {
-            auto& physAnimComp = registry.get<components::PhysicsAnimationComponent>(enttEntity);
-            physAnimComp.currentMode = types::PhysicsAnimationMode::Animated;
-            physAnimComp.overrideBoneMatrices.clear();
-        }
-
-        events::physicsAnimation::RagdollDeactivatedNotification notification;
-        notification.entity = entity;
-        ::events::EventDispatcher::instance().publish(notification);
+        // VK-1881: a mode change, so the pose blends back and the animator plays again.
+        if (::physics::usesRagdollBodies(getMode(entity)))
+            setMode(entity, types::PhysicsAnimationMode::Animated);
     }
 
     bool PhysicsAnimationServiceImpl::isRagdollActive(EntityHandle entity) const
@@ -191,10 +160,10 @@ namespace services
 
         physicsProvider->setPhysicsAnimationMode(entity, mode);
 
-        bool oldUsesRagdollBodies = oldMode == types::PhysicsAnimationMode::Ragdoll ||
-                                    oldMode == types::PhysicsAnimationMode::PoweredRagdoll;
-        bool newUsesRagdollBodies = mode == types::PhysicsAnimationMode::Ragdoll ||
-                                    mode == types::PhysicsAnimationMode::PoweredRagdoll;
+        if (getMode(entity) != mode) return; // the provider refused it
+
+        const bool oldUsesRagdollBodies = ::physics::usesRagdollBodies(oldMode);
+        const bool newUsesRagdollBodies = ::physics::usesRagdollBodies(mode);
 
         if (!oldUsesRagdollBodies && newUsesRagdollBodies)
         {

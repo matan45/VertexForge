@@ -5,42 +5,31 @@
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/OffScreen.hpp"
 #include "../../../core/Texture.hpp"
+#include "../../../core/TextureReloadSource.hpp"
+#include "../../../core/RenderManager.hpp"
 #include "../../../core/DynamicRenderingHelpers.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 #include <filesystem>
+#include <utility>
 
 namespace render::vfx
 {
     void VFXMeshPreviewPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                                   const glm::vec3& cameraPos, float time) const
+                                                   const glm::vec3& cameraPos, float time)
     {
-        if (!cameraUBOMapped)
-        {
-            return;
-        }
-
-        VFXCameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-
-        std::memcpy(cameraUBOMapped, &ubo, sizeof(ubo));
+        camera = VFXCameraUBO{};
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
     }
 
-    void VFXMeshPreviewPipeline::setParticleInstances(const std::vector<VFXInstanceData>& instances)
+    void VFXMeshPreviewPipeline::setParticleInstances(uint32_t imageIndex, const std::vector<VFXInstanceData>& instances)
     {
-        if (instances.empty())
-        {
-            currentInstanceCount = 0;
-            return;
-        }
-
-        currentInstanceCount = static_cast<uint32_t>(std::min(instances.size(),
-                                                              static_cast<size_t>(maxInstances)));
-
-        vk::DeviceSize bufferSize = sizeof(VFXInstanceData) * currentInstanceCount;
-        std::memcpy(instanceBufferMapped, instances.data(), bufferSize);
+        instanceBuffers.upload(device, core::RenderManager::getGlobalDeletionQueue(), imageIndex, instances);
+        currentInstanceCount = static_cast<uint32_t>(instances.size());
     }
 
     void VFXMeshPreviewPipeline::setTexture(const std::string& texturePath)
@@ -61,15 +50,21 @@ namespace render::vfx
             {
                 vfLogWarning("VFX mesh preview texture not found: {}", texturePath);
             }
-            updateDescriptorSet();
+            updateDescriptorSets();
             return;
         }
 
         try
         {
             customTexture = std::make_unique<core::Texture>(device);
-            customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false);
-            currentTexturePath = texturePath;
+            if (customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false))
+            {
+                currentTexturePath = texturePath;
+            }
+            else
+            {
+                customTexture.reset(); // it has no image to bind
+            }
         }
         catch (const std::exception& e)
         {
@@ -78,7 +73,7 @@ namespace render::vfx
             currentTexturePath.clear();
         }
 
-        updateDescriptorSet();
+        updateDescriptorSets();
     }
 
     void VFXMeshPreviewPipeline::setMaterial(const ResolvedVFXMeshMaterial& resolved)
@@ -93,38 +88,28 @@ namespace render::vfx
         pushConstants.albedoTintB = resolved.albedoTint.b;
         pushConstants.albedoTintA = resolved.albedoTint.a;
 
-        // Recompute the material flags from whichever maps are currently loaded (+ ORM eligibility).
-        auto computeFlags = [&]() {
-            uint32_t flags = MeshMaterialFlags::HasMaterial;
-            if (matNormalTexture)                    flags |= MeshMaterialFlags::HasNormal;
-            if (resolved.usesORM && matOrmTexture)   flags |= MeshMaterialFlags::UsesORM;
-            if (matEmissiveTexture)                  flags |= MeshMaterialFlags::HasEmissive;
-            return flags;
-        };
-
         if (!resolved.hasMaterial)
         {
             pushConstants.materialFlags = 0; // legacy single-.vfImage path
-            if (matAlbedoTexture || matNormalTexture || matOrmTexture || matEmissiveTexture || !currentMaterialKey.empty())
+            if (matAlbedoTexture || matNormalTexture || matOrmTexture || matEmissiveTexture)
             {
                 device.getLogicalDevice().waitIdle();
                 matAlbedoTexture.reset();
                 matNormalTexture.reset();
                 matOrmTexture.reset();
                 matEmissiveTexture.reset();
-                currentMaterialKey.clear();
-                updateDescriptorSet();
+                updateDescriptorSets();
             }
+            materialMapPaths = {};
             return;
         }
 
         const std::string ormPath = resolved.usesORM ? resolved.ormPath : std::string();
-        const std::string key = resolved.albedoPath + "|" + resolved.normalPath + "|" +
-                                ormPath + "|" + resolved.emissivePath;
-        if (key == currentMaterialKey)
+        const std::array<std::string, 4> paths{resolved.albedoPath, resolved.normalPath, ormPath, resolved.emissivePath};
+        if (paths == materialMapPaths)
         {
             // Maps unchanged — only the scalars/flags may have moved (e.g. a .vfMatInstance override).
-            pushConstants.materialFlags = computeFlags();
+            pushConstants.materialFlags = loadedMaterialFlags();
             return;
         }
 
@@ -143,7 +128,7 @@ namespace render::vfx
             try
             {
                 tex = std::make_unique<core::Texture>(device);
-                tex->loadTextureFromFile(path, fmt, false);
+                if (!tex->loadTextureFromFile(path, fmt, false)) tex.reset(); // it has no image to bind
             }
             catch (const std::exception& e)
             {
@@ -158,9 +143,51 @@ namespace render::vfx
         loadMap(matOrmTexture, ormPath, vk::Format::eR8G8B8A8Unorm);
         loadMap(matEmissiveTexture, resolved.emissivePath, vk::Format::eR8G8B8A8Srgb);
 
-        currentMaterialKey = key;
-        pushConstants.materialFlags = computeFlags();
-        updateDescriptorSet();
+        materialMapPaths = paths;
+        pushConstants.materialFlags = loadedMaterialFlags();
+        updateDescriptorSets();
+    }
+
+    uint32_t VFXMeshPreviewPipeline::loadedMaterialFlags() const
+    {
+        uint32_t flags = MeshMaterialFlags::HasMaterial;
+        if (matNormalTexture)   flags |= MeshMaterialFlags::HasNormal;
+        if (matOrmTexture)      flags |= MeshMaterialFlags::UsesORM; // loaded only for a material that uses it
+        if (matEmissiveTexture) flags |= MeshMaterialFlags::HasEmissive;
+        return flags;
+    }
+
+    bool VFXMeshPreviewPipeline::usesTexture(const std::string& path) const
+    {
+        return (customTexture && asset::isSameAsset(currentTexturePath, path)) ||
+            std::any_of(materialMapPaths.begin(), materialMapPaths.end(),
+                        [&path](const std::string& map) { return asset::isSameAsset(map, path); });
+    }
+
+    bool VFXMeshPreviewPipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        std::vector<std::unique_ptr<core::Texture>> replaced; // until the sets point at the new copies
+        const auto replace = [&source, &replaced](std::unique_ptr<core::Texture>& texture, vk::Format format)
+        {
+            if (auto fresh = source.create(format)) replaced.push_back(std::exchange(texture, std::move(fresh)));
+        };
+
+        if (customTexture && source.matches(currentTexturePath)) replace(customTexture, customTexture->getRequestedFormat());
+
+        // A map that could not be loaded gets another try, so its format cannot come from an old copy.
+        const std::array maps{&matAlbedoTexture, &matNormalTexture, &matOrmTexture, &matEmissiveTexture};
+        const std::array formats{vk::Format::eR8G8B8A8Srgb, vk::Format::eR8G8B8A8Unorm, vk::Format::eR8G8B8A8Unorm,
+                                 vk::Format::eR8G8B8A8Srgb};
+        for (size_t i = 0; i < maps.size(); ++i)
+        {
+            if (!source.matches(materialMapPaths[i])) continue;
+            replace(*maps[i], formats[i]);
+            pushConstants.materialFlags = loadedMaterialFlags();
+        }
+        if (replaced.empty()) return false;
+
+        updateDescriptorSets();
+        return true;
     }
 
     void VFXMeshPreviewPipeline::setMesh(const std::string& meshPath)
@@ -256,17 +283,20 @@ namespace render::vfx
         dynInfo.depthAttachment = depthAttach;
 
         core::beginDynamicRendering(commandBuffer, dynInfo);
-        recordDraws(commandBuffer);
+        recordDraws(commandBuffer, imageIndex);
         core::endDynamicRendering(commandBuffer);
     }
 
-    void VFXMeshPreviewPipeline::recordDraws(const vk::CommandBuffer& commandBuffer) const
+    void VFXMeshPreviewPipeline::recordDraws(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
-        if (!initialized || currentInstanceCount == 0 || meshIndexCount == 0 ||
+        const vk::Buffer instanceBuffer = instanceBuffers.get(imageIndex);
+        if (!initialized || currentInstanceCount == 0 || !instanceBuffer || meshIndexCount == 0 ||
             !meshVertexBuffer || !meshIndexBuffer)
         {
             return;
         }
+
+        cameraBuffers.write(imageIndex, &camera, sizeof(camera));
 
         // VK-1472: Multiply blend selects the dedicated Multiply pipeline (shares the layout,
         // so the descriptor set + vertex/index bindings below stay valid); the other modes
@@ -275,7 +305,7 @@ namespace render::vfx
             (pushConstants.blendMode == 3u && multiplyPipeline) ? multiplyPipeline : graphicsPipeline);
 
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
-                                          0, descriptorSet, nullptr);
+                                          0, descriptorSets[imageIndex % descriptorSets.size()], nullptr);
 
         vk::Buffer vertexBuffers[] = {meshVertexBuffer, instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};

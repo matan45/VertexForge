@@ -560,14 +560,6 @@ namespace windows
             if (settings.animationLOD.lod2Interval < settings.animationLOD.lod1Interval)
                 settings.animationLOD.lod2Interval = settings.animationLOD.lod1Interval;
 
-            ImGui::Spacing();
-            int maxInit = static_cast<int>(settings.animationLOD.maxStreamingInitPerFrame);
-            if (ImGui::SliderInt("Max Streaming Init/Frame", &maxInit, 1, 16))
-            {
-                settings.animationLOD.maxStreamingInitPerFrame = static_cast<uint32_t>(maxInit);
-                changed = true;
-            }
-
             if (changed)
             {
                 markDirty();
@@ -579,7 +571,6 @@ namespace windows
                 cmd.lod0Interval = settings.animationLOD.lod0Interval;
                 cmd.lod1Interval = settings.animationLOD.lod1Interval;
                 cmd.lod2Interval = settings.animationLOD.lod2Interval;
-                cmd.maxStreamingInitPerFrame = settings.animationLOD.maxStreamingInitPerFrame;
                 dispatcher.execute(cmd);
             }
 

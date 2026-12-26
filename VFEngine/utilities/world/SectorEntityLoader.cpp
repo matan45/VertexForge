@@ -104,6 +104,11 @@ namespace world
 
                     if (scene::EntityRegistry::findByUUID(uuidValue) != entt::null)
                     {
+                        // VK-1866: no spawn, but the sector still has to learn about it.
+                        if (onEntityAlreadyAlive)
+                        {
+                            onEntityAlreadyAlive(uuidValue, pending.gridIndex, pending.coord);
+                        }
                         ++processed;
                         continue;
                     }

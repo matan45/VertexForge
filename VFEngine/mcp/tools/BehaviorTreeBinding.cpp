@@ -144,8 +144,8 @@ namespace mcp::tools
             }
             if (!value.is_string())
             {
-                throw ArgError("field 'tree' must be a .vfBehaviorTree path relative to the project's asset folder "
-                               "(\"\" = none)");
+                throw ArgError("field 'tree' must be a .vfBehaviorTree path relative to the project's working "
+                               "directory, the MCP root (\"\" = none)");
             }
             const std::string text = value.get<std::string>();
             return text.empty() ? std::string() : bttool::resolveTreeArgument(text, "field 'tree'", true).enginePath;
@@ -430,7 +430,7 @@ namespace mcp::tools
         ComponentBinding binding;
         binding.name = "BehaviorTree";
         binding.fieldHelp =
-            "tree (.vfBehaviorTree path relative to the asset folder, \"\" = none), enabled, blackboard {key: value} = "
+            "tree (.vfBehaviorTree path relative to the MCP root, \"\" = none), enabled, blackboard {key: value} = "
             "this entity's start values (merged; null removes one; each must fit the type of the tree's key; Entity "
             "values as an entity id or {entity}, reported {entity, name}), warnings (read-only: values that do not fit, "
             "entities that are gone, Entity keys nothing sets). Applied when Play starts; refused in Play mode. "

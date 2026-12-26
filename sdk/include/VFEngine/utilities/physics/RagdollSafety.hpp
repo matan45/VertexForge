@@ -32,6 +32,16 @@ namespace physics
         return GameplayColliderAction::None;
     }
 
+    // VK-1851: true while physics reads the entity's animated pose every frame (kinematic bones, powered-ragdoll
+    // targets, the blend back to animation), so the animator must be posed on every frame, off screen and at any
+    // distance too. blendOutProgress is PhysicsAnimationComponent's: below 1 while a blend-out runs.
+    inline bool needsPoseEveryFrame(types::PhysicsAnimationMode mode, float blendOutProgress)
+    {
+        return mode == types::PhysicsAnimationMode::Kinematic
+            || mode == types::PhysicsAnimationMode::PoweredRagdoll
+            || (mode == types::PhysicsAnimationMode::Animated && blendOutProgress < 1.0f);
+    }
+
     // Bounds a ragdoll body's velocity so an applied impulse cannot reach escape velocity. An
     // unbounded velocity integrates to a non-finite position within a single physics step, which
     // corrupts Jolt's broad-phase quad tree (a hard crash inside PhysicsSystem::Update). Non-finite

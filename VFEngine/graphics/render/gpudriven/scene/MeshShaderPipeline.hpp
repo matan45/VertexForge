@@ -2,6 +2,7 @@
 
 #include "../../../core/VulkanMemoryManager.hpp"
 #include "../../raytracing/RTShadowMaskSet.hpp"
+#include "../GPUDrivenTypes.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <array>
@@ -68,15 +69,6 @@ namespace render::gpudriven
     constexpr uint32_t MESHLET_CULL_OCCLUSION_BIT = 0x800;
     constexpr uint32_t SELECTION_COVERAGE_WRITE_BIT = 0x1000;
 
-    struct MeshletCullingStats
-    {
-        uint32_t totalMeshlets;
-        uint32_t culledByFrustum;
-        uint32_t culledByBackface;
-        uint32_t visibleMeshlets;
-        uint32_t culledByOcclusion;
-    };
-
     class MeshShaderPipeline
     {
     private:
@@ -113,7 +105,6 @@ namespace render::gpudriven
 
         vk::Buffer statsBuffer;
         core::VulkanAllocation statsBufferAllocation;
-        MeshletCullingStats cachedStats{};
 
         vk::DescriptorSet lightDataDescriptorSet;
         vk::DescriptorSet clusterGridDescriptorSet;
@@ -239,7 +230,10 @@ namespace render::gpudriven
         vk::DescriptorSetLayout getVertexDataLayout() const { return vertexDataLayout; }
 
         void resetStats(vk::CommandBuffer cmd);
-        MeshletCullingStats readStats();
+
+        // VK-1813: the counters buffer, copied into the culling stats readback after the main scene pass.
+        // Nothing reads it on the CPU any more.
+        vk::Buffer getStatsBuffer() const { return statsBuffer; }
 
     private:
         void createStatsBuffer();

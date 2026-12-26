@@ -17,6 +17,8 @@ namespace render::gpudriven
         uint32_t lowestLoadedMip = 0;   // 0 = full res loaded
         uint32_t bindlessIndex = 0;
         vk::Format format = vk::Format::eR8G8B8A8Unorm;
+        // What registerTexture was asked for; format follows from it and the file's compression.
+        vk::Format requestedFormat = vk::Format::eR8G8B8A8Unorm;
         uint32_t width = 0;
         uint32_t height = 0;
         size_t gpuMemoryUsage = 0;

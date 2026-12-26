@@ -17,6 +17,9 @@ namespace threading {
 		void cancel() { cancelled.store(true, std::memory_order_release); }
 		bool isCancelled() const { return cancelled.load(std::memory_order_acquire); }
 
+		// For functions that take a plain flag. Valid as long as the token.
+		std::atomic<bool>* flag() { return &cancelled; }
+
 	private:
 		std::atomic<bool> cancelled{ false };
 	};

@@ -1,6 +1,7 @@
 #include "EditorModeServiceImpl.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
+#include "../../events/scene/SceneSettingsEvents.hpp"
 #include "../../events/scripting/ScriptingEvents.hpp"
 #include "time/Timer.hpp"
 #include "print/Log.hpp"
@@ -21,6 +22,10 @@ namespace services
         {
             dispatcher.unsubscribe(sceneLoadedToken);
         }
+        if (sceneSavedToken.isValid())
+        {
+            dispatcher.unsubscribe(sceneSavedToken);
+        }
         if (sceneClearedToken.isValid())
         {
             dispatcher.unsubscribe(sceneClearedToken);
@@ -40,8 +45,8 @@ namespace services
         {
             paused = false;
             // Each play session starts at 1x, unpaused (Phase 2).
-            timeScale = 1.0f;
             engineTime::Timer::resetGameTime();
+            shaderTimeBeforePlay = engineTime::Timer::getShaderTime();
             savedScenePath = currentScenePath;
 
             // Phase 3: capture the pristine, possibly-unsaved scene into an
@@ -58,7 +63,6 @@ namespace services
         {
             paused = false;
             // Leave gameplay time in a clean default state on Stop (Phase 2).
-            timeScale = 1.0f;
             engineTime::Timer::resetGameTime();
 
             // Phase 4b: remember the current selection by NAME before tearing the
@@ -76,7 +80,12 @@ namespace services
             notification.currentMode = mode;
             events::EventDispatcher::instance().publish(notification);
 
+            // Not given back here: the game's scene stays open, and may be drawn once more, until the restore.
+            pendingShaderTime = shaderTimeBeforePlay;
             restoreScene();
+            // VK-1904: the scripts' onDestroy ran in the notification above and may have frozen or
+            // scaled the time again, which would hold or slow the water and clouds of edit mode.
+            engineTime::Timer::resetGameTime();
             currentMode = mode;
             return;
         }
@@ -250,17 +259,18 @@ namespace services
 
     void EditorModeServiceImpl::setTimeScale(float scale)
     {
-        timeScale = std::clamp(scale, 0.0f, 8.0f);
-        engineTime::Timer::setTimeScale(static_cast<double>(timeScale));
+        const float clamped = std::clamp(scale, 0.0f, 8.0f);
+        engineTime::Timer::setTimeScale(static_cast<double>(clamped));
 
         events::editor::TimeScaleChangedNotification notification;
-        notification.scale = timeScale;
+        notification.scale = clamped;
         events::EventDispatcher::instance().publish(notification);
     }
 
     float EditorModeServiceImpl::getTimeScale() const
     {
-        return timeScale;
+        // The Timer's own scale: a script's Time::setScale writes it without this service.
+        return static_cast<float>(engineTime::Timer::getTimeScale());
     }
 
     void EditorModeServiceImpl::registerEventHandlers()
@@ -271,6 +281,15 @@ namespace services
             [this](const events::editor::SetEditorModeCommand& cmd)
             {
                 auto& d = events::EventDispatcher::instance();
+
+                // Play snapshots the open scene, and Stop restores that snapshot. While a load, or the last
+                // Stop's restore, is still to come, the open scene is the outgoing one.
+                if (cmd.mode == EditorMode::Play && currentMode == EditorMode::Edit &&
+                    d.query(events::scene::IsSceneLoadPendingQuery{}))
+                {
+                    vfLogError("[EditorMode] Play aborted: the scene is still loading");
+                    return;
+                }
 
                 // Phase 4a: centralized Play gate. Entering Play from Edit requires
                 // compiled scripts; rather than silently refusing (as the toolbar UI
@@ -371,10 +390,22 @@ namespace services
                 reselectPendingEntities();
             });
 
+        // Saving under another path makes that file the open one, as in any editor.
+        sceneSavedToken = dispatcher.subscribe<events::scene::SceneSavedNotification>(
+            [this](const events::scene::SceneSavedNotification& n)
+            {
+                currentScenePath = n.scenePath;
+            });
+
         sceneClearedToken = dispatcher.subscribe<events::scene::SceneClearedNotification>(
             [this](const events::scene::SceneClearedNotification&)
             {
                 currentScenePath.clear();
+                if (pendingShaderTime)
+                {
+                    engineTime::Timer::restoreShaderTime(*pendingShaderTime);
+                    pendingShaderTime.reset();
+                }
             });
 
         dispatcher.registerQueryHandler<events::scene::GetCurrentScenePathQuery>(

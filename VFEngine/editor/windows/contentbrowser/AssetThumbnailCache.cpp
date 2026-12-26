@@ -339,6 +339,16 @@ namespace windows
             removeEntry(idxIt->second);
     }
 
+    void AssetThumbnailCache::invalidateRendered()
+    {
+        for (auto it = entries.begin(); it != entries.end(); )
+        {
+            const auto current = it++;
+            if (current->source == Source::Render)
+                removeEntry(current);
+        }
+    }
+
     void AssetThumbnailCache::invalidateAll()
     {
         for (auto it = entries.begin(); it != entries.end(); ++it)

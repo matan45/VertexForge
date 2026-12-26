@@ -8,6 +8,34 @@
 
 namespace animation
 {
+    namespace
+    {
+        // Drops the entries whose key path resolves to `guid` and returns them. Call it with the cache locked.
+        template <typename T>
+        std::vector<std::shared_ptr<T>> dropEntriesOf(std::unordered_map<std::string, std::shared_ptr<T>>& cache,
+                                                      const asset::AssetGUID& guid)
+        {
+            // AssetDatabase::getGUID is a pure lookup. AssetRef::fromPath would auto-register a key
+            // the database no longer knows (writing a .vfmeta) while the cache lock is held.
+            auto& database = asset::AssetDatabase::instance();
+            std::vector<std::shared_ptr<T>> dropped;
+            for (auto it = cache.begin(); it != cache.end();)
+            {
+                const auto keyGuid = database.getGUID(database.resolveAssetPath(it->first));
+                if (keyGuid && *keyGuid == guid)
+                {
+                    dropped.push_back(std::move(it->second));
+                    it = cache.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            return dropped;
+        }
+    }
+
     std::shared_ptr<animator::AnimatorData> AnimationDataCache::loadAnimatorData(const std::string& path)
     {
         if (path.empty())
@@ -192,30 +220,28 @@ namespace animation
         staticSocketCache.erase(meshPath);
     }
 
+    bool AnimationDataCache::hasMeshEntry(const std::string& meshPath) const
+    {
+        std::shared_lock readLock(cacheMutex);
+        return skeletonDataCache.contains(meshPath) || staticSocketCache.contains(meshPath);
+    }
+
     std::vector<std::shared_ptr<animator::AnimatorData>> AnimationDataCache::invalidateAnimatorData(const asset::AssetGUID& guid)
     {
-        std::vector<std::shared_ptr<animator::AnimatorData>> dropped;
         if (!guid.isValid())
-            return dropped;
+            return {};
 
-        // AssetDatabase::getGUID is a pure lookup. AssetRef::fromPath would auto-register a key
-        // the database no longer knows (writing a .vfmeta) while this lock is held.
-        auto& database = asset::AssetDatabase::instance();
         std::unique_lock writeLock(cacheMutex);
-        for (auto it = animatorDataCache.begin(); it != animatorDataCache.end();)
-        {
-            const auto keyGuid = database.getGUID(database.resolveAssetPath(it->first));
-            if (keyGuid && *keyGuid == guid)
-            {
-                dropped.push_back(std::move(it->second));
-                it = animatorDataCache.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-        return dropped;
+        return dropEntriesOf(animatorDataCache, guid);
+    }
+
+    std::vector<std::shared_ptr<resource::AnimationData>> AnimationDataCache::invalidateAnimation(const asset::AssetGUID& guid)
+    {
+        if (!guid.isValid())
+            return {};
+
+        std::unique_lock writeLock(cacheMutex);
+        return dropEntriesOf(animationDataCache, guid);
     }
 
     void AnimationDataCache::clearAll()

@@ -29,7 +29,7 @@ namespace render::water
         void dispatchTimeEvolve(vk::CommandBuffer cmd, const OceanFFTConfig& config, float time, const OceanFFTResources& resources);
         void dispatchFFT(vk::CommandBuffer cmd, const OceanFFTConfig& config, const OceanFFTResources& resources);
         void dispatchMerge(vk::CommandBuffer cmd, const OceanFFTConfig& config, const OceanFFTResources& resources,
-                           float deltaTime, uint32_t foamParity);
+                           float deltaTime, float foamPersistence, uint32_t foamParity);
 
         static void insertComputeBarrier(vk::CommandBuffer cmd);
 

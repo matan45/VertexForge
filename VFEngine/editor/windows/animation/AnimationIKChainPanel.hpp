@@ -18,7 +18,9 @@ namespace windows::animation
         float saveMessageTimer = 0.0f;
 
     public:
+        // savedChains: the chains as the mesh file has them; the save button updates them.
         bool draw(std::vector<animator::ik::IKChainConfig>& chains,
+                  std::vector<animator::ik::IKChainConfig>& savedChains,
                   int& selectedChannel,
                   const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                   const std::unordered_map<std::string, size_t>& boneNameToIndex,
@@ -37,6 +39,7 @@ namespace windows::animation
                                   int selectedChannel);
         void drawConstraintEditor(animator::ik::JointConstraint& constraint, int boneIdx);
         void drawSaveButton(const std::vector<animator::ik::IKChainConfig>& chains,
+                            std::vector<animator::ik::IKChainConfig>& savedChains,
                             const std::string& meshPath);
 
         std::vector<std::string> walkHierarchyUp(int tipBoneIndex, int length,

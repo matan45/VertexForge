@@ -21,6 +21,8 @@ namespace services {
             uint32_t cullingMask = 0xFFFFFFFFu) = 0;
 
         virtual void renderAll(float deltaTime) = 0;
+        // Every frame, after renderAll when that runs: the frame shows the latest image of each render texture.
+        virtual void showLatestImages() = 0;
         virtual void* getTextureHandle(rendertexture::RenderTextureId id) const = 0;
         virtual uint32_t getWidth(rendertexture::RenderTextureId id) const = 0;
         virtual uint32_t getHeight(rendertexture::RenderTextureId id) const = 0;

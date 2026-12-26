@@ -76,20 +76,22 @@ namespace render::mesh
 
     void StaticMeshPipeline::createDescriptorPool()
     {
+        const uint32_t setCount = cameraSetCount();
+
         std::vector<vk::DescriptorPoolSize> poolSizes(3);
         poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[0].descriptorCount = 1;
+        poolSizes[0].descriptorCount = setCount;
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
         // irradiance, prefilter, brdfLUT + VK-1577 probe cube slots
-        poolSizes[1].descriptorCount = 3 + probe::MAX_REFLECTION_PROBES;
+        poolSizes[1].descriptorCount = setCount * (3 + probe::MAX_REFLECTION_PROBES);
         poolSizes[2].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[2].descriptorCount = 1; // VK-1577 probe metadata
+        poolSizes[2].descriptorCount = setCount; // VK-1577 probe metadata
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
         poolInfo.pPoolSizes = poolSizes.data();
-        poolInfo.maxSets = 1;
+        poolInfo.maxSets = setCount;
 
         descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
     }
@@ -161,9 +163,9 @@ namespace render::mesh
         cachedProbeBuffer = probeBuffer;
         cachedProbeCubes = cubes;
 
-        if (descriptorSet)
+        for (const vk::DescriptorSet& target : descriptorSets)
         {
-            writeProbeBindings(descriptorSet, cachedProbeBuffer);
+            writeProbeBindings(target, cachedProbeBuffer);
         }
     }
 
@@ -171,12 +173,49 @@ namespace render::mesh
     {
         if (externalCameraBuffer) return;
 
-        core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
-        bufferRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-            vk::MemoryPropertyFlagBits::eHostCoherent;
-        bufferRequest.size = sizeof(CameraUBO);
-        core::BufferUtilities::createBuffer(bufferRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
+        cameraBuffers.create(device, swapChain.getImageCount(), sizeof(CameraUBO),
+                             vk::BufferUsageFlagBits::eUniformBuffer);
+    }
+
+    uint32_t StaticMeshPipeline::cameraSetCount() const
+    {
+        return externalCameraBuffer ? 1u : swapChain.getImageCount();
+    }
+
+    void StaticMeshPipeline::writeCameraAndIBLBindings(vk::DescriptorSet target, vk::Buffer cameraBuffer) const
+    {
+        vk::DescriptorBufferInfo cameraInfo{};
+        cameraInfo.buffer = cameraBuffer;
+        cameraInfo.offset = 0;
+        cameraInfo.range = sizeof(CameraUBO);
+
+        std::array<vk::WriteDescriptorSet, 4> writes{};
+        writes[0].dstSet = target;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        writes[0].descriptorCount = 1;
+        writes[0].pBufferInfo = &cameraInfo;
+
+        // Bindings 1-3, in the order of the layout: irradiance, prefilter, BRDF LUT.
+        const std::array<const ibl::ImageData*, 3> images = {
+            &cachedIrradianceMap, &cachedPrefilterMap, &cachedBrdfLUT
+        };
+        std::array<vk::DescriptorImageInfo, 3> imageInfos{};
+        for (uint32_t i = 0; i < images.size(); ++i)
+        {
+            imageInfos[i].imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+            imageInfos[i].imageView = images[i]->imageView;
+            imageInfos[i].sampler = images[i]->sampler;
+
+            vk::WriteDescriptorSet& write = writes[i + 1];
+            write.dstSet = target;
+            write.dstBinding = i + 1;
+            write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            write.descriptorCount = 1;
+            write.pImageInfo = &imageInfos[i];
+        }
+
+        device.getLogicalDevice().updateDescriptorSets(writes, nullptr);
     }
 
     void StaticMeshPipeline::createDescriptorSet(const ibl::ImageData& irradianceMap,
@@ -191,76 +230,24 @@ namespace render::mesh
         // VK-1577: bindings 4/5 must be writable below; idempotent, so safe on every reinit.
         createEmptyProbeBuffer();
 
+        const std::vector<vk::DescriptorSetLayout> layouts(cameraSetCount(), descriptorSetLayout);
         vk::DescriptorSetAllocateInfo allocInfo{};
         allocInfo.descriptorPool = descriptorPool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
+        allocInfo.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+        allocInfo.pSetLayouts = layouts.data();
 
-        descriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+        descriptorSets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
 
-        vk::DescriptorBufferInfo uboBufferInfo{};
-        uboBufferInfo.buffer = cameraUBO;
-        uboBufferInfo.offset = 0;
-        uboBufferInfo.range = sizeof(CameraUBO);
-
-        vk::WriteDescriptorSet uboWrite{};
-        uboWrite.dstSet = descriptorSet;
-        uboWrite.dstBinding = 0;
-        uboWrite.dstArrayElement = 0;
-        uboWrite.descriptorType = vk::DescriptorType::eUniformBuffer;
-        uboWrite.descriptorCount = 1;
-        uboWrite.pBufferInfo = &uboBufferInfo;
-
-        vk::DescriptorImageInfo irradianceImageInfo{};
-        irradianceImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        irradianceImageInfo.imageView = irradianceMap.imageView;
-        irradianceImageInfo.sampler = irradianceMap.sampler;
-
-        vk::WriteDescriptorSet irradianceWrite{};
-        irradianceWrite.dstSet = descriptorSet;
-        irradianceWrite.dstBinding = 1;
-        irradianceWrite.dstArrayElement = 0;
-        irradianceWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        irradianceWrite.descriptorCount = 1;
-        irradianceWrite.pImageInfo = &irradianceImageInfo;
-
-        vk::DescriptorImageInfo prefilterImageInfo{};
-        prefilterImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        prefilterImageInfo.imageView = prefilterMap.imageView;
-        prefilterImageInfo.sampler = prefilterMap.sampler;
-
-        vk::WriteDescriptorSet prefilterWrite{};
-        prefilterWrite.dstSet = descriptorSet;
-        prefilterWrite.dstBinding = 2;
-        prefilterWrite.dstArrayElement = 0;
-        prefilterWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        prefilterWrite.descriptorCount = 1;
-        prefilterWrite.pImageInfo = &prefilterImageInfo;
-
-        vk::DescriptorImageInfo brdfImageInfo{};
-        brdfImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        brdfImageInfo.imageView = brdfLUT.imageView;
-        brdfImageInfo.sampler = brdfLUT.sampler;
-
-        vk::WriteDescriptorSet brdfWrite{};
-        brdfWrite.dstSet = descriptorSet;
-        brdfWrite.dstBinding = 3;
-        brdfWrite.dstArrayElement = 0;
-        brdfWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        brdfWrite.descriptorCount = 1;
-        brdfWrite.pImageInfo = &brdfImageInfo;
-
-        std::array<vk::WriteDescriptorSet, 4> descriptorWrites = {
-            uboWrite, irradianceWrite, prefilterWrite, brdfWrite
-        };
-        device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
-
-        // VK-1577: bindings 4/5. cachedPrefilterMap was just refreshed above, so unallocated probe
-        // slots pick up the new global environment too.
-        writeProbeBindings(descriptorSet, cachedProbeBuffer);
+        for (uint32_t i = 0; i < descriptorSets.size(); ++i)
+        {
+            writeCameraAndIBLBindings(descriptorSets[i], externalCameraBuffer ? externalCameraUBO : cameraBuffers.get(i));
+            // VK-1577: bindings 4/5. cachedPrefilterMap was just refreshed above, so unallocated probe
+            // slots pick up the new global environment too.
+            writeProbeBindings(descriptorSets[i], cachedProbeBuffer);
+        }
     }
 
-    vk::DescriptorSet StaticMeshPipeline::createExternalIBLDescriptorSet(vk::Buffer externalCameraUBO,
+    vk::DescriptorSet StaticMeshPipeline::createExternalIBLDescriptorSet(vk::Buffer cameraBuffer,
                                                                           vk::DescriptorPool externalPool) const
     {
         vk::DescriptorSetAllocateInfo allocInfo{};
@@ -270,62 +257,7 @@ namespace render::mesh
 
         vk::DescriptorSet outSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
 
-        vk::DescriptorBufferInfo uboBufferInfo{};
-        uboBufferInfo.buffer = externalCameraUBO;
-        uboBufferInfo.offset = 0;
-        uboBufferInfo.range = sizeof(CameraUBO);
-
-        vk::WriteDescriptorSet uboWrite{};
-        uboWrite.dstSet = outSet;
-        uboWrite.dstBinding = 0;
-        uboWrite.dstArrayElement = 0;
-        uboWrite.descriptorType = vk::DescriptorType::eUniformBuffer;
-        uboWrite.descriptorCount = 1;
-        uboWrite.pBufferInfo = &uboBufferInfo;
-
-        vk::DescriptorImageInfo irradianceImageInfo{};
-        irradianceImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        irradianceImageInfo.imageView = cachedIrradianceMap.imageView;
-        irradianceImageInfo.sampler = cachedIrradianceMap.sampler;
-
-        vk::WriteDescriptorSet irradianceWrite{};
-        irradianceWrite.dstSet = outSet;
-        irradianceWrite.dstBinding = 1;
-        irradianceWrite.dstArrayElement = 0;
-        irradianceWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        irradianceWrite.descriptorCount = 1;
-        irradianceWrite.pImageInfo = &irradianceImageInfo;
-
-        vk::DescriptorImageInfo prefilterImageInfo{};
-        prefilterImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        prefilterImageInfo.imageView = cachedPrefilterMap.imageView;
-        prefilterImageInfo.sampler = cachedPrefilterMap.sampler;
-
-        vk::WriteDescriptorSet prefilterWrite{};
-        prefilterWrite.dstSet = outSet;
-        prefilterWrite.dstBinding = 2;
-        prefilterWrite.dstArrayElement = 0;
-        prefilterWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        prefilterWrite.descriptorCount = 1;
-        prefilterWrite.pImageInfo = &prefilterImageInfo;
-
-        vk::DescriptorImageInfo brdfImageInfo{};
-        brdfImageInfo.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        brdfImageInfo.imageView = cachedBrdfLUT.imageView;
-        brdfImageInfo.sampler = cachedBrdfLUT.sampler;
-
-        vk::WriteDescriptorSet brdfWrite{};
-        brdfWrite.dstSet = outSet;
-        brdfWrite.dstBinding = 3;
-        brdfWrite.dstArrayElement = 0;
-        brdfWrite.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        brdfWrite.descriptorCount = 1;
-        brdfWrite.pImageInfo = &brdfImageInfo;
-
-        std::array<vk::WriteDescriptorSet, 4> descriptorWrites = {
-            uboWrite, irradianceWrite, prefilterWrite, brdfWrite
-        };
-        device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+        writeCameraAndIBLBindings(outSet, cameraBuffer);
 
         // VK-1577: bindings 4/5, deliberately with the EMPTY probe buffer (count = 0).
         //

@@ -9,6 +9,7 @@
 #include "terrain/BrushStroke.hpp"
 #include "terrain/HeightmapLoader.hpp"
 #include "terrain/TileHeightSampler.hpp"
+#include "terrain/TerrainSeamColliderTiles.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
@@ -935,7 +936,9 @@ namespace services
             // sampled the same world position, so on an uncovered terrain the weld is a bit-identity.
             recomposeAfterAuthoritativeEdit(grid, modifiedTiles);
             syncBrushBoundaryHeights(grid, modifiedTiles);
-            deferStrokeColliders(terrainEntity, modifiedTiles);
+            // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
+            deferStrokeColliders(terrainEntity,
+                                 terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights));
 
             // One notification per tile: the navmesh dirties the tiles around the notified position
             // only, so a single terrain-wide one would leave most of it stale.

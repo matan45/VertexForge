@@ -130,16 +130,15 @@ TEST_SUITE("AnimatorStateMachineSeek")
         sm.initializeFromGraph(graph, &skeleton,
             [&clip](const std::string&) -> const resource::AnimationData* { return &clip; });
 
-        // t > 1 clamps to the very end. getNormalizedStateTime() = fmod(stateTime/dur, 1):
-        // at stateTime == duration this wraps to 0, so assert stateTime via the raw normalized
-        // read at a hair under 1 instead — but the clamp itself is what we lock: feeding 5.0
-        // must behave identically to feeding 1.0 (no overshoot, no NaN).
+        // t > 1 clamps to the very end, which reads back as 1 (VK-1879): feeding 5.0 must
+        // behave identically to feeding 1.0 (no overshoot, no NaN).
         sm.setNormalizedStateTime(5.0f);
         const float atHigh = sm.getNormalizedStateTime();
 
         sm.setNormalizedStateTime(1.0f);
         const float atOne = sm.getNormalizedStateTime();
         CHECK(atHigh == doctest::Approx(atOne)); // 5.0 was clamped to 1.0
+        CHECK(atOne == doctest::Approx(1.0f));
 
         // t < 0 clamps to the start (normalized 0).
         sm.setNormalizedStateTime(-3.0f);
@@ -196,9 +195,7 @@ TEST_SUITE("AnimatorStateMachineSeek")
 
     // -----------------------------------------------------------------------
     // VK-1433 gap: the boundary seeks t==0 and t==1 land the RAW playhead exactly.
-    // getNormalizedStateTime() = fmod(stateTime/dur, 1) reads back 0 at BOTH ends
-    // (t=1 -> stateTime==dur -> fmod wraps to 0), which can mask a seek that never
-    // reached the end. Read state.stateTime (and previousNormalizedTime) directly to
+    // Read state.stateTime (and previousNormalizedTime) directly to
     // prove the playhead genuinely lands at 0 for t=0 and at `duration` for t=1 (and
     // for an overshoot t=5 clamped to 1). Bookkeeping previousNormalizedTime tracks
     // the clamped fraction so a later update() sees no spurious wrap.

@@ -142,6 +142,10 @@ namespace render::gpudriven
         // Paths of every SVT-registered image (for promoteToFull on SVT disable).
         [[nodiscard]] std::vector<std::string> getRegisteredPaths() const;
 
+        // VK-1900: whether the image behind an SVT-tagged index lies in the sRGB atlas. A reimport registers it there
+        // again after unregisterTexture.
+        [[nodiscard]] bool isSrgbImage(uint32_t taggedIndex) const;
+
         // Frame lifecycle (mirrors the RVT loop; upload replaces bake).
         void markFeedbackReady() { if (feedback) feedback->markReady(); }
         void beginFrameReadback();

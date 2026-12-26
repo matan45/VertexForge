@@ -27,6 +27,8 @@ namespace services
         if (const auto known = asset::AssetDatabase::instance().getGUID(terrainPath))
             return *known;
 
+        if (!asset::AssetMetadataSerializer::mayCreate(metaPath))
+            return asset::AssetGUID::invalid();
         return asset::AssetGUID::generate();
     }
 
@@ -35,6 +37,8 @@ namespace services
         auto& db = asset::AssetDatabase::instance();
         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(terrainPath);
         auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+        if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+            return db.getGUID(terrainPath).value_or(asset::AssetGUID::invalid());
 
         asset::AssetMetadata metadata;
         if (existingMeta.has_value())

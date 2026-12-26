@@ -2,13 +2,41 @@
 #include "MeshSocketWriter.hpp"
 #include "../../../services/events/physics/SocketEvents.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "math/TransformUtils.hpp"
 #include "imgui.h"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 
 namespace windows::animation
 {
+    bool drawSocketRotation(const char* label, glm::quat& rotation)
+    {
+        // Many angles name one rotation: at rest the smallest are shown, during a drag the nearest to the last ones, so
+        // that they do not flip under the mouse.
+        static ImGuiID draggedField = 0;
+        static glm::vec3 draggedDegrees{0.0f};
+
+        const ImGuiID field = ImGui::GetID(label);
+        glm::vec3 degrees =
+            math::eulerDegreesFromQuat(rotation, field == draggedField ? draggedDegrees : glm::vec3(0.0f));
+        const bool changed = ImGui::DragFloat3(label, &degrees.x, 0.5f);
+        if (changed)
+            rotation = math::quatFromEulerDegrees(degrees);
+
+        if (ImGui::IsItemActive())
+        {
+            draggedField = field;
+            draggedDegrees = degrees;
+        }
+        else if (field == draggedField)
+        {
+            draggedField = 0;
+        }
+        return changed;
+    }
+
     bool AnimationSocketPanel::draw(std::vector<animator::SocketDefinition>& sockets,
+                                     std::vector<animator::SocketDefinition>& savedSockets,
                                      int& selectedChannel,
                                      const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                                      const std::unordered_map<std::string, size_t>& boneNameToIndex,
@@ -38,6 +66,7 @@ namespace windows::animation
         if (sockets.empty())
         {
             ImGui::TextDisabled("No sockets defined");
+            drawSaveButton(sockets, savedSockets, meshPath); // deleting the last socket is saved too
             return changed;
         }
 
@@ -63,7 +92,7 @@ namespace windows::animation
 
         ImGui::Spacing();
         ImGui::Separator();
-        drawSaveButton(sockets, meshPath);
+        drawSaveButton(sockets, savedSockets, meshPath);
 
         return changed;
     }
@@ -135,16 +164,15 @@ namespace windows::animation
                 socket.localPosition = glm::vec3(pos[0], pos[1], pos[2]);
                 changed = true;
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Offset along the bone's own axes, in mesh units (the bone's scale is ignored)");
 
-            glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.localRotation));
-            float rot[3] = {eulerDeg.x, eulerDeg.y, eulerDeg.z};
             // Unique ID suffix: the create-socket section also has a "Rotation"
             // DragFloat3, and both can be visible at once (ImGui ID collision).
-            if (ImGui::DragFloat3("Rotation##socketEdit", rot, 0.5f))
-            {
-                socket.localRotation = glm::quat(glm::radians(glm::vec3(rot[0], rot[1], rot[2])));
+            if (drawSocketRotation("Rotation##socketEdit", socket.localRotation))
                 changed = true;
-            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Turns the socket relative to the bone; an attached object turns with the bone");
 
             ImGui::Unindent(10.0f);
         }
@@ -176,6 +204,8 @@ namespace windows::animation
             {
                 newSocketEulerDeg = glm::vec3(rot[0], rot[1], rot[2]);
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Turns the socket relative to the bone; an attached object turns with the bone");
 
             bool canCreate = std::strlen(newSocketName) > 0 &&
                              selectedChannel >= 0 &&
@@ -207,7 +237,7 @@ namespace windows::animation
                 newSocket.boneIndex = (it != boneNameToIndex.end())
                     ? static_cast<int32_t>(it->second)
                     : -1;
-                newSocket.localRotation = glm::quat(glm::radians(newSocketEulerDeg));
+                newSocket.localRotation = math::quatFromEulerDegrees(newSocketEulerDeg);
                 sockets.push_back(newSocket);
 
                 newSocketName[0] = '\0';
@@ -225,6 +255,7 @@ namespace windows::animation
     }
 
     void AnimationSocketPanel::drawSaveButton(const std::vector<animator::SocketDefinition>& sockets,
+                                               std::vector<animator::SocketDefinition>& savedSockets,
                                                const std::string& meshPath)
     {
         if (saveMessageTimer > 0.0f)
@@ -232,7 +263,7 @@ namespace windows::animation
             saveMessageTimer -= ImGui::GetIO().DeltaTime;
         }
 
-        bool canSave = !meshPath.empty() && !sockets.empty();
+        const bool canSave = !meshPath.empty() && (!sockets.empty() || !savedSockets.empty());
 
         if (!canSave) ImGui::BeginDisabled();
 
@@ -244,6 +275,7 @@ namespace windows::animation
             saveMessageTimer = 3.0f;
             if (saveSuccess)
             {
+                savedSockets = sockets;
                 events::socket::SocketDataSavedNotification notif;
                 notif.meshPath = meshPath;
                 events::EventDispatcher::instance().publish(notif);
@@ -257,7 +289,7 @@ namespace windows::animation
         {
             ImGui::TextDisabled("Load a mesh first to save sockets");
         }
-        else if (sockets.empty())
+        else if (!canSave)
         {
             ImGui::TextDisabled("No sockets to save");
         }

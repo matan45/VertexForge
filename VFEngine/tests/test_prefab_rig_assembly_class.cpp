@@ -215,6 +215,56 @@ TEST_SUITE("PrefabRigAssemblyClass")
     }
 
     // -----------------------------------------------------------------------
+    // VK-1898: a file of the rig changed on disk, so a new assembly reads it. The sockets and
+    // chains edited in the preview and not saved yet move over to it.
+    // -----------------------------------------------------------------------
+    TEST_CASE("VK-1898: unsaved socket and IK chain edits move to the rebuilt rig")
+    {
+        PrefabRigDesc desc;
+        desc.parts.push_back(staticPart("__vk1898_body.vfMesh"));
+        desc.parts.push_back(staticPart("__vk1898_weapon.vfMesh"));
+        controllers::PrefabRigIK arm;
+        arm.chain.chainName = "LeftArm";
+        arm.chain.weight = 1.0f;
+        desc.ik.push_back(arm);
+
+        PrefabRigAssembly rig;
+        REQUIRE(rig.build(desc));
+        CHECK(rig.authoringEdits().sockets.empty()); // nothing edited, nothing to carry over
+        CHECK(rig.authoringEdits().chains.empty());
+
+        animator::SocketDefinition grip;
+        grip.name = "Grip";
+        grip.targetBoneName = "hand_r";
+        grip.boneIndex = 7;
+        rig.editableSockets(1).push_back(grip);
+        rig.editableChains()[0].weight = 0.25f;
+
+        const PrefabRigAssembly::AuthoringEdits edits = rig.authoringEdits();
+        REQUIRE(edits.sockets.size() == 1);
+        CHECK(edits.sockets[0].part == 1);
+
+        PrefabRigAssembly reloaded;
+        REQUIRE(reloaded.build(desc));
+        reloaded.applyAuthoringEdits(edits);
+        CHECK(reloaded.editableSockets(0).empty());
+        REQUIRE(reloaded.editableSockets(1).size() == 1);
+        CHECK(reloaded.editableSockets(1)[0].name == "Grip");
+        CHECK(reloaded.editableSockets(1)[0].boneIndex == -1); // looked up again: this mesh has no such bone
+        CHECK(reloaded.editableChains()[0].weight == doctest::Approx(0.25f));
+        CHECK(reloaded.authoringEdits().sockets.size() == 1); // still unsaved
+
+        // Another part or chain took the place: its own data stays.
+        desc.parts[1].meshPath = "__vk1898_shield.vfMesh";
+        desc.ik[0].chain.chainName = "RightArm";
+        PrefabRigAssembly other;
+        REQUIRE(other.build(desc));
+        other.applyAuthoringEdits(edits);
+        CHECK(other.editableSockets(1).empty());
+        CHECK(other.editableChains()[0].weight == doctest::Approx(1.0f));
+    }
+
+    // -----------------------------------------------------------------------
     // An empty desc builds to zero parts and reports not-built (build returns false).
     // -----------------------------------------------------------------------
     TEST_CASE("an empty desc produces no parts and reports not built")

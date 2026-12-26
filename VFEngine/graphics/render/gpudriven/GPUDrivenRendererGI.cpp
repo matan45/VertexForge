@@ -2,6 +2,7 @@
 #include "SelectionMaskPipeline.hpp"
 #include "../occlusion/DepthPrepass.hpp"
 #include "../gi/GIRebuildPolicy.hpp"
+#include "../volumetric/VolumetricFogComputePlan.hpp"
 // VK-1443: full manager types (forward-declared in GPUDrivenRenderer.hpp) needed here
 // because this TU dispatches GI probe + RT shadow work and defines upsampleLayeredRTShadow.
 #include "../gi/ProbeTracePipeline.hpp"
@@ -507,6 +508,8 @@ namespace render::gpudriven
 
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
+        // VK-1809: same per-frame terrain reset as dispatchCompute (main view only, before the early return).
+        if (terrain.pipeline && !GPUDrivenRenderer::isThreadLocalRTTContext()) terrain.pipeline->resetStats(cmd);
 
         updateLightCullingState(cmd);
 
@@ -514,22 +517,22 @@ namespace render::gpudriven
         bool hasTerrainTiles = terrain.renderingEnabled && terrain.pipeline &&
                                terrain.pipeline->getCurrentTileCount() > 0;
 
-        if (!hasMeshObjects && !hasTerrainTiles) return;
+        // VK-1805: same rule as dispatchCompute. Light culling is not repeated here: dispatchAsyncCompute
+        // runs it on the async queue in every frame, with or without geometry.
+        const volumetric::FogComputePlan fogPlan = volumetric::planFogCompute(
+            isVolumetricFogEnabled(), hasMeshObjects || hasTerrainTiles,
+            GPUDrivenRenderer::isThreadLocalRTTContext());
+
+        if (!hasMeshObjects && !hasTerrainTiles)
+        {
+            if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
+                dispatchFogWithoutGeometry(cmd, false);
+            return;
+        }
 
         if (hasMeshObjects)
         {
-            if (mergedBuffer->isPersistentMode())
-            {
-                // VK-1418: repoint RTT-bound material slots to this image's bindless slot before
-                // the dirty upload so the change rides the existing transfer→shader barrier.
-                patchRenderTextureMaterialSlots(imageIndex);
-                mergedBuffer->uploadDirtyObjects(cmd);
-                mergedBuffer->uploadActiveIndices(cmd);
-            }
-            else
-            {
-                mergedBuffer->uploadObjects(cmd);
-            }
+            mergedBuffer->uploadObjects(cmd);
             if (mergedBuffer->getInstanceCount() > 0)
                 mergedBuffer->uploadInstances(cmd);
         }
@@ -566,7 +569,8 @@ namespace render::gpudriven
         dispatchShadowBinCull(cmd);
         batchManager->insertBarriersAfterCompute(cmd);
         recordShadowPasses(cmd, hasMeshObjects, hasTerrainTiles);
-        dispatchVolumetricFog(cmd);
+        if (fogPlan.mode == volumetric::FogComputeMode::WithGeometry)
+            dispatchVolumetricFog(cmd, fogPlan.sunShadowsValid);
 
         if (lightStreamManager)
         {
@@ -775,8 +779,10 @@ namespace render::gpudriven
         {
             terrain.adapter->onTileLODReady = [this](const std::string& tileKey,
                                                       uint32_t vOff, uint32_t vCount,
-                                                      uint32_t iOff, uint32_t iCount) {
-                if (accelStructManager) accelStructManager->notifyTerrainTileReady(tileKey, vOff, vCount, iOff, iCount);
+                                                      uint32_t iOff, uint32_t iCount,
+                                                      uint64_t geometryRevision) {
+                if (accelStructManager)
+                    accelStructManager->notifyTerrainTileReady(tileKey, vOff, vCount, iOff, iCount, geometryRevision);
             };
             terrain.adapter->onTileRemoved = [this](const std::string& tileKey) {
                 if (accelStructManager) accelStructManager->notifyTerrainTileRemoved(tileKey);

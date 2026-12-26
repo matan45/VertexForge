@@ -1,4 +1,5 @@
 #include "VFXSequenceEditorWindow.hpp"
+#include "SequencePreviewSignature.hpp"
 #include "VFXPreviewPanel.hpp"
 #include "VFXPreviewParamsBuilder.hpp"
 #include "../../dragdrop/AssetDropTarget.hpp"
@@ -604,7 +605,6 @@ namespace windows
             {
                 overrideValue.name = nameBuf;
                 isDirty = true;
-                previewDirty = true;
             }
 
             ImGui::SameLine();
@@ -627,7 +627,6 @@ namespace windows
                         if (!vfx::isValidOverrideValue(candidate, overrideValue.value))
                             overrideValue.value = vfx::defaultValueFor(candidate.type);
                         isDirty = true;
-                        previewDirty = true;
                     }
                     if (selected)
                         ImGui::SetItemDefaultFocus();
@@ -645,7 +644,6 @@ namespace windows
             if (drawOverrideValueWidget(overrideValue))
             {
                 isDirty = true;
-                previewDirty = true;
             }
 
             ImGui::SameLine();
@@ -653,7 +651,6 @@ namespace windows
             {
                 overrides.erase(overrides.begin() + static_cast<long>(i));
                 isDirty = true;
-                previewDirty = true;
                 ImGui::PopID();
                 break;
             }
@@ -665,7 +662,6 @@ namespace windows
             const auto& first = vfx::kExposedParameters.front();
             overrides.push_back(vfx::VFXParamOverride{std::string(first.name), vfx::defaultValueFor(first.type)});
             isDirty = true;
-            previewDirty = true;
         }
 
         ImGui::PopID();
@@ -679,7 +675,6 @@ namespace windows
             if (hasPosition) payload.position = glm::vec3(0.0f);
             else payload.position.reset();
             isDirty = true;
-            previewDirty = true;
         }
         if (payload.position)
         {
@@ -688,7 +683,6 @@ namespace windows
             if (ImGui::DragFloat3("##payloadPosition", &payload.position->x, 0.01f))
             {
                 isDirty = true;
-                previewDirty = true;
             }
         }
 
@@ -698,7 +692,6 @@ namespace windows
             if (hasColor) payload.color = glm::vec4(1.0f);
             else payload.color.reset();
             isDirty = true;
-            previewDirty = true;
         }
         if (payload.color)
         {
@@ -707,7 +700,6 @@ namespace windows
             if (ImGui::ColorEdit4("##payloadColor", &payload.color->x))
             {
                 isDirty = true;
-                previewDirty = true;
             }
         }
 
@@ -717,7 +709,6 @@ namespace windows
             if (hasScalar) payload.scalar = 0.0f;
             else payload.scalar.reset();
             isDirty = true;
-            previewDirty = true;
         }
         if (payload.scalar)
         {
@@ -726,7 +717,6 @@ namespace windows
             if (ImGui::DragFloat("##payloadScalar", &(*payload.scalar), 0.01f))
             {
                 isDirty = true;
-                previewDirty = true;
             }
         }
 
@@ -1509,6 +1499,20 @@ namespace windows
             previewPanel->init();
             previewPanel->setBuiltInControls(false);
             previewDirty = true;
+        }
+
+        // VK-1779: Local Position / Euler / Scale, Loop, Duration and Stop Mode only marked the file
+        // modified, and the composite kept the old values. Any change to what buildSequenceDesc
+        // reads now rebuilds it; the playhead is restored below.
+        if (data)
+        {
+            const uint64_t signature = windows::vfxsequence::sequencePreviewSignature(*data, previewSeed, previewRate);
+            if (!hasPreviewSignature || signature != previewSignature)
+            {
+                previewDirty = true;
+                previewSignature = signature;
+                hasPreviewSignature = true;
+            }
         }
 
         if (previewDirty)

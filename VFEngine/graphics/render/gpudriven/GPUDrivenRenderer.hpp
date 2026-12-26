@@ -1,14 +1,15 @@
 #pragma once
 
 #include "GPUDrivenTypes.hpp"
+#include "CullingStatsSnapshot.hpp"
 // VK-1443: the 8 private subsystem-state structs live here (render::gpudriven::detail).
 // Including it also transitively provides the terrain/water/vegetation/billboard manager
 // and GPU-type headers those structs use by value, so the main class still sees them.
 #include "GPUDrivenState.hpp"
 #include "scene/MergedMeshBuffer.hpp"
-#include "scene/GPUObjectStreamManager.hpp"
 #include "scene/IndirectBatchManager.hpp"
 #include "scene/BindlessTextureManager.hpp"
+#include "scene/RenderTextureSlots.hpp"
 #include "scene/GPUCullLODPipeline.hpp"
 #include "GPUDrivenCameraBuffer.hpp"
 #include "scene/MeshShaderPipeline.hpp"
@@ -41,6 +42,7 @@ namespace core
     class Device;
     class SwapChain;
     class DeferredDeletionQueue;
+    class TextureReloadSource;
 }
 
 namespace types
@@ -138,6 +140,7 @@ namespace render::gpudriven
     class TerrainRVTBaker;   // VK-1209
     class SVTManager;        // VK-1209 (material SVT)
     class ToonProfileGpuTable; // VK-1493 (toon profile table)
+    class CullingStatsReadback; // VK-1813 (culling counters read back per frame slot)
     class SelectionMaskPipeline; // VK-1490 editor selection outline
 
     class GPUDrivenRenderer
@@ -151,7 +154,10 @@ namespace render::gpudriven
 
         std::unique_ptr<MergedMeshBuffer> mergedBuffer;
         std::unique_ptr<IndirectBatchManager> batchManager;
+        // VK-1813: the culling counters, read back per frame slot instead of by waiting for the device.
+        std::unique_ptr<CullingStatsReadback> cullingStatsReadback;
         std::unique_ptr<BindlessTextureManager> bindlessTextures;
+        RenderTextureSlots renderTextureSlots; // in bindlessTextures
         std::unique_ptr<GPUCullLODPipeline> cullPipeline;
         std::unique_ptr<GPUDrivenCameraBuffer> cameraBuffer;
         // VK-1398: swapchain image index of the submission currently being recorded. Set at the top of
@@ -187,10 +193,6 @@ namespace render::gpudriven
 
         // Light streaming
         std::unique_ptr<lighting::LightStreamManager> lightStreamManager;
-
-        // Object streaming
-        std::unique_ptr<gpudriven::GPUObjectStreamManager> objectStreamManager;
-        bool objectStreamingEnabled = false;
 
         // Global Illumination
         std::unique_ptr<gi::RadianceCascadeManager> giCascadeManager;
@@ -478,8 +480,6 @@ namespace render::gpudriven
         // VK-1490: editor selection outline — entt ids of the selected entities.
         // MergedMeshBuffer resolves them to GPU object slots while rebuilding
         // the object list; the regular scene shader records their visibility.
-        // Edit-mode only by construction: the
-        // play-mode persistent-slot path never records selection slots.
         void setSelectedEntities(std::unordered_set<uint32_t> entityIds)
         {
             if (mergedBuffer) mergedBuffer->setSelectedEntities(std::move(entityIds));
@@ -582,9 +582,14 @@ namespace render::gpudriven
 
         const GPUDrivenStats& getStats() const { return stats; }
 
-        void updateStatsFromGPU();
-
-        MeshletCullingStats getMeshletCullingStats();
+        // VK-1813: the main view copies the meshlet, terrain and batch draw counters into the readback buffer of
+        // its frame slot (imageIndex % MAX_FRAMES_IN_FLIGHT). Record after the scene pass, outside any render pass;
+        // a render-texture view records nothing.
+        void recordCullingStatsReadback(vk::CommandBuffer cmd, uint32_t imageIndex);
+        // Right after the fence of `slot` was waited (OffScreenViewPort::render).
+        void onCullingStatsFenceWaited(uint32_t slot);
+        // The counters of the most recent completed main-view frame. No GPU access, any thread.
+        CullingStatsSnapshot getCullingStatsSnapshot() const;
 
         void setMaterialTextureCache(mesh::MaterialTextureCache* cache) { materials.textureCache = cache; }
 
@@ -636,12 +641,6 @@ namespace render::gpudriven
         lighting::LightStreamManager* getLightStreamManager() const { return lightStreamManager.get(); }
         void initLightStreaming(const lighting::LightStreamingConfig& config = {});
 
-        // Object streaming
-        gpudriven::GPUObjectStreamManager* getObjectStreamManager() const { return objectStreamManager.get(); }
-        void initObjectStreaming(const gpudriven::ObjectStreamConfig& config = {});
-        void setObjectStreamingEnabled(bool enabled) { objectStreamingEnabled = enabled; }
-        bool isObjectStreamingEnabled() const { return objectStreamingEnabled; }
-
         // Global Illumination
         void initGI(const gi::GISettings& settings);
         void cleanupGI();
@@ -654,9 +653,10 @@ namespace render::gpudriven
         TextureStreamManager* getTextureStreamManager() const { return textureStreamManager.get(); }
         const TextureStreamStats* getTextureStreamStats() const;
 
-        // VK-1418: scene-wide bindless table, used by the RTT adapter to reserve/repoint per-image
-        // RTT material slots and by the per-frame RTT material inject pass.
-        gpudriven::BindlessTextureManager* getBindlessTextureManager() const { return bindlessTextures.get(); }
+        // VK-1418: the image that materials bound to a render texture show from the next updateScene on.
+        void showRenderTexture(rendertexture::RenderTextureId id, vk::ImageView view, vk::Sampler sampler);
+        // Only after a wait for the GPU: a frame in flight may still sample its images.
+        void releaseRenderTexture(rendertexture::RenderTextureId id);
 
         void setVisibleLightsFromBVH(const std::vector<uint32_t>& visibleLights);
         void clearVisibleLights();
@@ -810,7 +810,7 @@ namespace render::gpudriven
                                      const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
         void renderGrassDraw(vk::CommandBuffer cmd,
                              uint32_t screenWidth = 0, uint32_t screenHeight = 0);
-        void updateWind(float deltaTime, const ::vegetation::WindConfig& config);
+        void updateWind(float time, const ::vegetation::WindConfig& config);
         void updateVegetationStreaming(const std::vector<terrain::TerrainTile*>& visibleTiles,
                                        const std::vector<terrain::TerrainTile*>& allLoadedTiles,
                                        const glm::vec3& cameraPosition);
@@ -835,7 +835,7 @@ namespace render::gpudriven
         void autoLoadBillboardPaletteFromECS();
         bool needsVegetationUpload(const std::vector<terrain::TerrainTile*>& tiles) const;
         std::vector<vegetation::GrassInstanceGPU> collectBillboardInstances(const std::vector<terrain::TerrainTile*>& tiles);
-        void ensureInstanceStagingCapacity(vk::DeviceSize requiredSize);
+        void ensureInstanceStagingCapacity(detail::VegetationState::InstanceStaging& staging, vk::DeviceSize requiredSize);
         void cleanupVegetation();
 
         // Billboard rendering
@@ -862,6 +862,10 @@ namespace render::gpudriven
         void releaseMeshAsset(const std::string& meshPath);
         void releaseTextureAsset(const std::string& texturePath);
         void releaseMaterialAsset(const std::string& materialPath);
+        // VK-1900: the file was rewritten in place. Its copies are replaced on the bindless slots they have, those of
+        // the MaterialTextureCache too. The render thread is idle and the caller has waited for the GPU.
+        bool usesTextureAsset(const std::string& texturePath) const;
+        void reloadTextureAsset(core::TextureReloadSource& source);
 
         void setTileRAMEvictor(TerrainStreamManager::TileRAMEvictor evictor);
         void setTileLoadContextProvider(TerrainStreamManager::TileLoadContextProvider loader);
@@ -876,10 +880,11 @@ namespace render::gpudriven
         float getWaterUpdateUs() const { return water.updateUs; }
         float getWaterRenderUs() const { return water.renderUs; }
         const TerrainStreamingStats* getTerrainStreamingStats() const;
-        TerrainCullingStats getTerrainCullingStats();
 
     private:
         bool registerMaterialTextures(const std::string& materialPath);
+        // Lets SVT page the rewritten file: the atlas holds tiles of the old one. slot = the whole image's.
+        void renewSVTRegistration(const std::string& texturePath, uint32_t slot);
         void registerTerrainLayerTextures(const std::string& materialPath);
         void registerTextureDependencies(const std::string& materialPath,
                                           const std::vector<std::string>& texturePaths);
@@ -893,10 +898,6 @@ namespace render::gpudriven
         void registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects);
         TextureIndexResolver createTextureResolver();
         BoneOffsetResolver updateAnimationBones();
-        void patchBoneOffsetsInGPUData(const std::vector<BoneDefragResult>& moves);
-        // VK-1418: per-frame inject of live RTT bindless slots into bound entities' material
-        // texture indices (albedo/emission). Runs before uploadDirtyObjects each frame.
-        void patchRenderTextureMaterialSlots(uint32_t imageIndex);
         void updateClusterGrid(const glm::mat4& projection, float nearPlane, float farPlane);
         void updatePipelineDescriptors();
         void updateAllPipelinesHiZ();
@@ -952,7 +953,12 @@ namespace render::gpudriven
         // A1: fill the shadow system's reused dynamic-caster-bounds buffer from resolved GPU
         // object data (world matrix + local AABB + flags) so it marks only overlapped pages.
         void gatherDynamicShadowCasterBounds();
-        void dispatchVolumetricFog(vk::CommandBuffer cmd);
+        // `sunShadowsValid`: the sun's shadow map was rendered this frame (see VolumetricFogComputePlan.hpp).
+        void dispatchVolumetricFog(vk::CommandBuffer cmd, bool sunShadowsValid);
+        // VK-1805: the fog integration of a frame without mesh objects and terrain tiles. Prepares only the
+        // light data the inject pass reads. `runLightCulling` is false on the async-compute path, where
+        // dispatchAsyncCompute already culls the lights on its own queue.
+        void dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling);
         void dispatchGIProbeUpdate(vk::CommandBuffer cmd);
 
         static uint64_t makeTileKey(int32_t x, int32_t z);

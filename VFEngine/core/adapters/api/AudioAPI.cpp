@@ -190,10 +190,12 @@ namespace core::api
                         return value::Value(static_cast<int64_t>(0));
 
                     glm::vec3 position(0.0f);
+                    glm::vec3 direction(0.0f, 0.0f, -1.0f);
                     if (registry.all_of<components::WorldTransformComponent>(*entity))
                     {
                         auto& wt = registry.get<components::WorldTransformComponent>(*entity);
                         position = glm::vec3(wt.worldMatrix[3]);
+                        direction = math::forwardFromWorldMatrix(wt.worldMatrix);
                     }
 
                     if (audioComp.activeHandle != 0)
@@ -219,13 +221,7 @@ namespace core::api
                     cmd.params.innerConeAngle = audioComp.innerConeAngle;
                     cmd.params.outerConeAngle = audioComp.outerConeAngle;
                     cmd.params.outerConeGain = audioComp.outerConeGain;
-
-                    if (registry.all_of<components::TransformComponent>(*entity))
-                    {
-                        auto& transform = registry.get<components::TransformComponent>(*entity);
-                        cmd.params.direction = math::forwardFromEulerDegrees(transform.rotation);
-                    }
-
+                    cmd.params.direction = direction;
                     cmd.params.busName = audioComp.busName;
                     cmd.params.priority = audioComp.priority;
                     cmd.params.fadeInMs = audioComp.fadeInMs;

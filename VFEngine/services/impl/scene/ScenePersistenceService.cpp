@@ -11,6 +11,7 @@
 #include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
 #include "../../events/project/ApplicationEvents.hpp"
 #include "../../events/scene/SceneManagementEvents.hpp"
@@ -34,8 +35,10 @@
 #include "atmosphere/SunEntitySync.hpp"
 #include "launch/ProjectPathRules.hpp"
 #include "launch/Utf8Path.hpp"
+#include "threading/JobSystem.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <fstream>
 #include <filesystem>
@@ -49,6 +52,7 @@ namespace services
     struct PieSnapshotState
     {
         nlohmann::json json;
+        std::string scenePath; // the edited scene's file, "" when it was never saved
     };
 
     namespace
@@ -129,6 +133,19 @@ namespace services
                                  "the scene's volumetric navigation volumes were not loaded");
         }
 
+        // Without an editor mode service (the Runtime, some tests) there is no handler.
+        bool isEditorInPlayMode()
+        {
+            try
+            {
+                return events::EventDispatcher::instance().query(events::editor::IsPlayModeQuery{});
+            }
+            catch (const std::exception&)
+            {
+                return false;
+            }
+        }
+
         // VK-1687: the .vfSettings sidecar SceneSerialization::saveScene writes beside a scene (the
         // same rule as its private getSettingsPathForScene).
         std::filesystem::path starterSceneSettingsPath(const std::filesystem::path& scenePath)
@@ -160,6 +177,18 @@ namespace services
         dispatcher.registerCommandHandler<events::scene::SaveSceneCommand>(
             [this](const events::scene::SaveSceneCommand& cmd)
             {
+                // The scene graph holds the running game in Play, and after Stop until update() has
+                // restored the edited scene. Neither may replace the authored file.
+                if (isEditorInPlayMode())
+                {
+                    vfLogError("Cannot save the scene in Play mode: stop Play first.");
+                    return false;
+                }
+                if (pendingSnapshotRestore)
+                {
+                    vfLogError("Cannot save the scene: the scene from before Play is still being restored.");
+                    return false;
+                }
                 return saveScene(cmd.filePath);
             });
 
@@ -364,6 +393,10 @@ namespace services
         }
 
         pieSnapshot = std::make_unique<PieSnapshotState>();
+        // VK-1889: asked now, not at Stop: a scene a script loads in Play moves the tracked path to its own
+        // file, and saving the restored scene would then overwrite that file.
+        pieSnapshot->scenePath =
+            events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{});
         pieSnapshot->json = serialization::SceneSerialization::createSnapshot(*sceneGraph);
 
         // createSnapshot returns an empty/null json on failure.
@@ -406,11 +439,8 @@ namespace services
 
         auto& dispatcher = events::EventDispatcher::instance();
 
-        // Resolve the real scene path BEFORE the prologue's SceneClearedNotification
-        // clears the editor's currentScenePath tracking. The scene was loaded from
-        // disk before Play, so this query is already tracking it; finishLoad's
-        // SceneLoadedNotification then re-publishes it so tracking is restored.
-        std::string scenePath = dispatcher.query(events::scene::GetCurrentScenePathQuery{});
+        // A copy: finishLoad publishes, and a handler may drop the snapshot.
+        const std::string scenePath = pieSnapshot->scenePath;
 
         // Same prologue as performDeferredLoad: block render preparation from
         // touching the registry, tear down IBL/terrain, clear the scene + selection,
@@ -447,6 +477,7 @@ namespace services
 
         // Re-use the exact post-load wiring (IBL, terrain, per-mesh notifications,
         // navmesh, Apply* settings, SceneLoadedNotification, clears transitioning).
+        // The notification also points the editor's scene path tracking back at the edited scene.
         finishLoad(scenePath, ok);
 
         pieSnapshot.reset();
@@ -748,6 +779,24 @@ namespace services
 
     void ScenePersistenceService::update()
     {
+#if defined(DEBUG) || defined(VF_DEVELOPMENT)
+        // VK-1820: main-thread-only. A load, clear, Play->Stop restore or incremental step creates and
+        // destroys entities and EnTT pools, and EnTT has no locking. Both hosts call this from
+        // FrameTaskGraph's exclusive "Scene" stage: the main thread, before any frame task starts. This
+        // catches a caller that moves it back onto a worker. isMainThread() is true while the JobSystem is
+        // not initialised (Tests.exe). Logged once.
+        {
+            static std::atomic<bool> offThreadReported{false};
+            if (!threading::JobSystem::instance().isMainThread() &&
+                !offThreadReported.exchange(true, std::memory_order_relaxed))
+            {
+                vfLogError("[ScenePersistence] update() ran OFF the main thread. It must run in the frame "
+                           "graph's exclusive 'Scene' stage (FrameTaskGraph::addExclusiveStage), never as a "
+                           "task: entity and EnTT pool changes here race every other frame task.");
+            }
+        }
+#endif
+
         // Drive an in-progress incremental load before anything else; only one
         // scene load runs at a time, so hold off other work until it finishes.
         if (incrementalActive)
@@ -1269,6 +1318,15 @@ namespace services
 
         const EntityHandle handle = internal::toHandle(instantiated.getHandle());
         reconcileUIListViews(handle);
+
+        // VK-1846: a paste or an undo re-creates entities without HierarchyService::createEntity, so nothing else
+        // tells the world service that this root needs a sector.
+        events::scene::EntityCreatedNotification created;
+        created.entity = handle;
+        created.name = instantiated.getName();
+        created.parent = internal::toHandle(parentEntity.getHandle());
+        events::EventDispatcher::instance().publish(created);
+
         return handle;
     }
 

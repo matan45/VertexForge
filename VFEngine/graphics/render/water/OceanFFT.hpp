@@ -64,5 +64,7 @@ namespace render::water
         // Persistent foam ping-pong: merge reads foam[historyIndex], writes foam[1 - historyIndex]
         uint32_t foamHistoryIndex = 0;
         float lastDispatchTime = -1.0f;
+        // Since the last dispatch the spectrum or another input of the foam changed (see water::foamPersistenceFor)
+        bool seaChanged = true;
     };
 }

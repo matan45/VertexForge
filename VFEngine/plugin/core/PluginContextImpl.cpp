@@ -66,6 +66,13 @@ namespace plugin {
 
     events::SubscriptionToken PluginContextImpl::managedSubscribe(events::SubscriptionToken token)
     {
+        // VK-1855: cleanupAll gives these tokens to the EventDispatcher; subscribeEvent tracks its own.
+        if (PluginEventBus::isBusToken(token)) {
+            vfLogWarning("[Plugin:{}] managedSubscribe ignored a subscribeEvent token - it is already cleaned up "
+                         "automatically", pluginName);
+            return token;
+        }
+
         managedSubscriptions.push_back(token);
         return token;
     }
@@ -1319,6 +1326,12 @@ namespace plugin {
     void PluginContextImpl::registerComponentBridge(MetaComponentBridge bridge)
     {
         bridge.pluginName = pluginName;
+        // VK-1825: create the component's pool now, on the main thread during onInitialize (findAll runs
+        // r.view<T>(), compiled in the plugin), so no frame task or render-thread view creates it later and races
+        // the registry's pool map. Plugins are never unloaded mid-session, so the pool's code stays loaded.
+        if (bridge.findAll) {
+            (void)bridge.findAll(scene::EntityRegistry::getRegistry());
+        }
         vfLogInfo("[Plugin:{}] Registered component bridge: {}", pluginName, bridge.name.empty() ? "unnamed" : bridge.name);
         allBridges.push_back(std::move(bridge));
     }

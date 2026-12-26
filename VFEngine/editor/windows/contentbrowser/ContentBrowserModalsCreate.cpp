@@ -125,12 +125,16 @@ namespace windows
                     {
                         // .vfmeta sidecar so the browser + export recognise the asset.
                         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(pathStr);
-                        asset::AssetMetadata metadata;
-                        metadata.guid = asset::AssetGUID::generate();
-                        metadata.type = resource::AssetType::ToonProfile;
-                        metadata.importSourcePath = "editor://toonprofile";
-                        metadata.formatVersion = 1;
-                        asset::AssetMetadataSerializer::save(metadata, metaPath);
+                        const auto existing = asset::AssetMetadataSerializer::load(metaPath); // of a deleted profile
+                        if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
+                        {
+                            asset::AssetMetadata metadata;
+                            metadata.guid = existing ? existing->guid : asset::AssetGUID::generate();
+                            metadata.type = resource::AssetType::ToonProfile;
+                            metadata.importSourcePath = "editor://toonprofile";
+                            metadata.formatVersion = 1;
+                            asset::AssetMetadataSerializer::save(metadata, metaPath);
+                        }
 
                         events::resource::AssetSavedNotification assetNotif;
                         assetNotif.filePath = pathStr;

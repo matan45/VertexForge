@@ -1,7 +1,6 @@
 #include "IndirectBatchManager.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
-#include "../../../core/Utilities.hpp"
 #include "print/Log.hpp"
 #include <cstring>
 
@@ -185,7 +184,8 @@ namespace render::gpudriven
                 core::BufferUtilities::createBuffer(request, combinedPerDrawDataBuffer, combinedPerDrawDataAllocation, device.getMemoryManager());
             }
 
-            // Staging buffer for count reset and readback (needs to hold all batch stats)
+            // Staging buffer: the zero source resetAllBatches copies into the draw count buffer (holds all batch
+            // stats). The culling stats readback (VK-1813) copies the counts into its own buffers.
             {
                 core::BufferInfoRequest request(logicalDevice, physicalDevice);
                 request.size = getCombinedDrawCountBufferSize();
@@ -303,62 +303,5 @@ namespace render::gpudriven
             barriers,
             {}
         );
-    }
-
-    std::vector<BatchDrawStats> IndirectBatchManager::readBackAllStats()
-    {
-        // This is expensive - causes a full GPU sync
-        // Only use for debugging
-        // Returns stats for all sections (batchCount * shaderGroupCount)
-
-        device.getLogicalDevice().waitIdle();
-
-        // Copy from GPU to staging
-        auto cmdBuffer = core::Utilities::beginSingleTimeCommands(
-            device.getLogicalDevice(),
-            device.getStagingCommandPool()
-        );
-
-        vk::BufferCopy copyRegion;
-        copyRegion.srcOffset = 0;
-        copyRegion.dstOffset = 0;
-        copyRegion.size = getCombinedDrawCountBufferSize();
-        cmdBuffer->copyBuffer(combinedDrawCountBuffer, stagingBuffer, copyRegion);
-
-        core::Utilities::endSingleTimeCommands(
-            device,
-            cmdBuffer
-        );
-
-        // Read from staging into vector - one entry per section (batch * shaderGroup)
-        std::vector<BatchDrawStats> stats(getSectionCount());
-        std::memcpy(stats.data(), stagingMapped, getCombinedDrawCountBufferSize());
-
-        return stats;
-    }
-
-    GPUDrivenStats IndirectBatchManager::readBackAggregatedStats()
-    {
-        auto sectionStats = readBackAllStats();
-
-        GPUDrivenStats aggregated{};
-
-        for (const auto& section : sectionStats)
-        {
-            if (section.drawCount > 0)
-            {
-                aggregated.drawCalls++;
-            }
-            aggregated.visibleObjects += section.drawCount;
-            aggregated.objectsLOD0 += section.lodCount0;
-            aggregated.objectsLOD1 += section.lodCount1;
-            aggregated.objectsLOD2 += section.lodCount2;
-            aggregated.objectsLOD3 += section.lodCount3;
-            aggregated.culledByFrustum += section.culledByFrustum;
-            aggregated.culledByOcclusion += section.culledByOcclusion;
-            aggregated.culledByDistance += section.culledByDistance;
-        }
-
-        return aggregated;
     }
 }

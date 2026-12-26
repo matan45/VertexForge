@@ -31,7 +31,6 @@ namespace render::vegetation
         core::VulkanAllocation allocation;
         void* mapped = nullptr;
         GPUWindData data{};
-        float elapsedTime = 0.0f;
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
@@ -45,7 +44,8 @@ namespace render::vegetation
         WindSystem& operator=(const WindSystem&) = delete;
 
         void init(core::Device& device);
-        void update(float deltaTime, const ::vegetation::WindConfig& config);
+        // time: the shader clock (VK-1904), so the wind stops, slows and steps with the game.
+        void update(float time, const ::vegetation::WindConfig& config);
         void cleanup();
 
         vk::Buffer getBuffer() const { return buffer; }

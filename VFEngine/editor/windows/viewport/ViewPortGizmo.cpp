@@ -8,13 +8,40 @@
 #include "events/editor/SculptModeEvents.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
 #include "events/project/SceneEvents.hpp"
+#include "math/TransformUtils.hpp"
+#include "scene/EntityRegistry.hpp"
+#include "components/Components.hpp"
+#include "data/EntityConversion.hpp"
 #include <imgui.h>
 #include <glm/gtc/type_ptr.hpp>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 
 namespace windows
 {
+    namespace
+    {
+        // The matrix the entity's local transform is relative to, so that frame * local is where the entity is drawn.
+        glm::mat4 localFrame(services::EntityHandle handle, const glm::mat4& localMatrix)
+        {
+            auto& registry = scene::EntityRegistry::getRegistry();
+            const entt::entity entity = services::internal::fromHandle(handle);
+
+            // A socket moves the entity without being its parent: only the drawn matrix tells where it is.
+            const auto* socket = registry.try_get<components::SocketAttachmentComponent>(entity);
+            const auto* world = registry.try_get<components::WorldTransformComponent>(entity);
+            if (socket && socket->isActive && socket->parentEntity != entt::null && world)
+                return world->worldMatrix * glm::inverse(localMatrix);
+
+            const auto* parent = registry.try_get<components::ParentComponent>(entity);
+            if (!parent || !registry.valid(parent->parent)) return glm::mat4(1.0f);
+            const auto* parentWorld = registry.try_get<components::WorldTransformComponent>(parent->parent);
+            return parentWorld ? parentWorld->worldMatrix : glm::mat4(1.0f);
+        }
+    }
+
     void ViewPortGizmo::draw(const editor::EditorCamera& camera)
     {
         auto& dispatcher = events::EventDispatcher::instance();
@@ -41,11 +68,12 @@ namespace windows
         const bool group = selectedEntities.size() > 1;
 
         // Pre-Manipulate reads — pristine even on the drag's first frame.
-        // Single selection keeps the existing local-transform path; a group
-        // manipulates the ACTIVE entity's WORLD matrix so the delta is world-
-        // space regardless of the active entity's parenting.
+        // The gizmo always stands at the ACTIVE entity's WORLD matrix. A group
+        // applies the world-space delta to every member; a single selection
+        // takes the edit back into its local transform through worldToFrame.
         services::TransformData pristine;
         glm::mat4 objectMatrix(1.0f);
+        glm::mat4 worldToFrame(1.0f);
         if (group)
         {
             events::scene::GetWorldTransformQuery worldQuery;
@@ -62,7 +90,11 @@ namespace windows
             auto transformOpt = dispatcher.query(transformQuery);
             if (!transformOpt.has_value()) return;
             pristine = *transformOpt;
-            objectMatrix = buildTransformMatrix(pristine);
+            const glm::mat4 localMatrix = buildTransformMatrix(pristine);
+            const glm::mat4 frame = localFrame(activeEntity, localMatrix);
+            worldToFrame = glm::inverse(frame);
+            if (!math::isFinite(worldToFrame)) return; // a parent is scaled to zero: no edit has a local form
+            objectMatrix = frame * localMatrix;
         }
         const glm::mat4 pristineMatrix = objectMatrix;
 
@@ -116,9 +148,15 @@ namespace windows
             }
             else
             {
+                // Only the part this operation changes: the way through the world matrix would round the others.
+                const services::TransformData edited =
+                    decomposeTransformMatrix(worldToFrame * objectMatrix, pristine);
                 events::scene::SetTransformCommand cmd;
                 cmd.entity = activeEntity;
-                cmd.transform = decomposeTransformMatrix(objectMatrix);
+                cmd.transform = pristine;
+                if (op == ImGuizmo::TRANSLATE) cmd.transform.position = edited.position;
+                else if (op == ImGuizmo::ROTATE) cmd.transform.rotation = edited.rotation;
+                else cmd.transform.scale = edited.scale;
                 dispatcher.execute(cmd);
             }
         }
@@ -247,24 +285,27 @@ namespace windows
 
     glm::mat4 ViewPortGizmo::buildTransformMatrix(const services::TransformData& transform) const
     {
-        float translation[3] = {transform.position.x, transform.position.y, transform.position.z};
-        float rotation[3] = {transform.rotation.x, transform.rotation.y, transform.rotation.z};
-        float scale[3] = {transform.scale.x, transform.scale.y, transform.scale.z};
+        // A zero axis has no direction for ImGuizmo to turn.
+        glm::vec3 scale = transform.scale;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (std::abs(scale[i]) < std::numeric_limits<float>::epsilon()) scale[i] = std::copysign(0.001f, scale[i]);
+        }
 
-        glm::mat4 mat(1.0f);
-        ImGuizmo::RecomposeMatrixFromComponents(translation, rotation, scale, glm::value_ptr(mat));
-        return mat;
+        // VK-1890: not ImGuizmo's Recompose/DecomposeMatrix, whose angles are Rz * Ry * Rx.
+        return math::composeMatrix(transform.position, transform.rotation, scale);
     }
 
-    services::TransformData ViewPortGizmo::decomposeTransformMatrix(const glm::mat4& matrix) const
+    services::TransformData ViewPortGizmo::decomposeTransformMatrix(const glm::mat4& matrix,
+                                                                    const services::TransformData& previous) const
     {
-        float translation[3], rotation[3], scale[3];
-        ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(matrix), translation, rotation, scale);
+        const math::DecomposedTransform edited =
+            math::decomposeEditedMatrix(matrix, {previous.position, previous.rotation, previous.scale});
 
         services::TransformData result;
-        result.position = glm::vec3(translation[0], translation[1], translation[2]);
-        result.rotation = glm::vec3(rotation[0], rotation[1], rotation[2]);
-        result.scale = glm::vec3(scale[0], scale[1], scale[2]);
+        result.position = edited.position;
+        result.rotation = edited.rotation;
+        result.scale = edited.scale;
 
         return result;
     }

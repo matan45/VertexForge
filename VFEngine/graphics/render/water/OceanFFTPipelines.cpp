@@ -222,7 +222,7 @@ namespace render::water
     }
 
     void OceanFFTPipelines::dispatchMerge(vk::CommandBuffer cmd, const OceanFFTConfig& config, const OceanFFTResources& resources,
-                                          float deltaTime, uint32_t foamParity)
+                                          float deltaTime, float foamPersistence, uint32_t foamParity)
     {
         uint32_t N = config.resolution;
 
@@ -233,7 +233,7 @@ namespace render::water
         pc.foamThreshold = config.foamThreshold;
         pc.displacementScale = config.displacementScale;
         pc.deltaTime = deltaTime;
-        pc.foamPersistence = config.foamPersistence;
+        pc.foamPersistence = foamPersistence;
         pc.foamDecay = config.foamDecay;
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, mergePipeline);

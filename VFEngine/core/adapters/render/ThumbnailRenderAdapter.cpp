@@ -1,9 +1,11 @@
 #include "ThumbnailRenderAdapter.hpp"
 #include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../graphics/controllers/preview/MeshPreviewController.hpp"
 #include "../../graphics/controllers/preview/MaterialPreviewController.hpp"
 #include "material/MaterialTypes.hpp"
 #include "math/Frustum.hpp"
+#include "resource/AssetTypes.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
@@ -100,6 +102,15 @@ namespace core
             [this](const events::render::GetRenderThumbnailHandleQuery& query)
             {
                 return takeHandle(query.instanceId);
+            });
+
+        // VK-1900: the controller keeps the textures of every material it has drawn. The Content Browser asks for the
+        // finished thumbnails again.
+        assetReloadToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Texture && materialController)
+                    materialController->reloadTexture(notification.path);
             });
     }
 
@@ -408,6 +419,11 @@ namespace core
 
     void ThumbnailRenderAdapter::cleanUp()
     {
+        if (assetReloadToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(assetReloadToken);
+            assetReloadToken = {};
+        }
         jobs.clear();
         meshQueue.clear();
         materialQueue.clear();

@@ -33,11 +33,11 @@ namespace windows
         // against the same path this window was opened with, normalised, because the
         // importer reports its output path as it built it.
         //
-        // The handler runs on the importer's detached worker thread and deliberately
-        // captures NO `this`: publish() dispatches outside its lock, so the destructor's
-        // unsubscribe cannot stop a call that is already under way. Everything it needs
-        // is copied in - the flag by shared_ptr, the path by value (it is immutable
-        // after construction anyway).
+        // The handler runs on the main thread, before the frame's tasks (VK-1892), and
+        // deliberately captures NO `this`: publish() calls a copy of the subscriber list,
+        // so the destructor's unsubscribe cannot stop a call that is already under way.
+        // Everything it needs is copied in - the flag by shared_ptr, the path by value (it
+        // is immutable after construction anyway).
         importCompletedToken = events::EventDispatcher::instance()
             .subscribe<events::resource::ImportCompletedNotification>(
                 [reloadFlag = reloadRequested, watchedPath = fontPath](

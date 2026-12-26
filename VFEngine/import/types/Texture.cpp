@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "Texture.hpp"
+#include "ImportFileScope.hpp"
 #include "TextureCompressor.hpp"
 #include "../controllers/files/FileUtils.hpp"
 #include "config/Config.hpp"
@@ -29,20 +30,49 @@
 #include <bit>
 #include <filesystem>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <stdexcept>
 
 
 namespace types
 {
+	namespace
+	{
+		// Per thread and undone on every path: two imports run at once, and the process-wide setting of stb_image
+		// flipped the other one's images, and every later one after a failed decode.
+		struct StbVerticalFlip
+		{
+			explicit StbVerticalFlip(bool enabled) { stbi_set_flip_vertically_on_load_thread(enabled ? 1 : 0); }
+			~StbVerticalFlip() { stbi_set_flip_vertically_on_load_thread(0); }
+			StbVerticalFlip(const StbVerticalFlip&) = delete;
+			StbVerticalFlip& operator=(const StbVerticalFlip&) = delete;
+		};
+
+		struct FreeStbImage { void operator()(void* pixels) const { stbi_image_free(pixels); } };
+		struct FreeMalloc { void operator()(void* pixels) const { std::free(pixels); } };
+
+		[[noreturn]] void throwUnreadable(const std::string& path, const char* reason)
+		{
+			throw std::runtime_error("could not read '" + path + "': " + (reason ? reason : "unknown error"));
+		}
+
+		void replaceMipData(std::vector<resource::MipLevelData>& mips,
+			std::vector<std::vector<unsigned char>>&& data)
+		{
+			for (size_t i = 0; i < mips.size(); ++i)
+			{
+				mips[i].dataSize = static_cast<uint32_t>(data[i].size());
+				mips[i].data = std::move(data[i]);
+			}
+		}
+	}
+
 	void Texture::loadTextureFile(const importConfig::ImportFiles& file, std::string_view fileName,
 		std::string_view location, TextureProgressCallback progressCallback)
 	{
 		if (progressCallback) progressCallback(0.0f);
-
-		if (file.config.isImageFlipVertically)
-		{
-			stbi_set_flip_vertically_on_load(true);
-		}
 
 		std::string filePath(file.path);
 
@@ -54,6 +84,7 @@ namespace types
 		int infoW = 0, infoH = 0, infoC = 0;
 		stbi_info(filePath.c_str(), &infoW, &infoH, &infoC);
 		ImportDecodeLock decodeLock;
+		throwIfImportCancelled(); // the wait for the slot can be long
 		const uint64_t decodeEstimate = (infoW > 0 && infoH > 0)
 			? static_cast<uint64_t>(infoW) * static_cast<uint64_t>(infoH) * 4u * 2u
 			: 0u;
@@ -62,27 +93,22 @@ namespace types
 		int width;
 		int height;
 		int channels;
-		unsigned char* imageData = stbi_load(filePath.c_str(), &width, &height, &channels, 0);
-
-		if (!imageData)
+		std::unique_ptr<unsigned char, FreeStbImage> imageData;
 		{
-			vfLogError("Failed to load texture: {}", file.path.data());
-			return;
+			const StbVerticalFlip flip(file.config.isImageFlipVertically);
+			imageData.reset(stbi_load(filePath.c_str(), &width, &height, &channels, 0));
 		}
+		if (!imageData)
+			throwUnreadable(filePath, stbi_failure_reason());
 
 		if (progressCallback) progressCallback(0.15f);
 
 		std::vector<unsigned char> rgbaData;
-		convertTo4Channels(imageData, width, height, channels, rgbaData);
+		convertTo4Channels(imageData.get(), width, height, channels, rgbaData);
+		imageData.reset();
 
 		if (progressCallback) progressCallback(0.3f);
-
-		if (file.config.isImageFlipVertically)
-		{
-			stbi_set_flip_vertically_on_load(false);
-		}
-
-		stbi_image_free(imageData);
+		throwIfImportCancelled();
 
 		writeRGBAAsVfImage(fileName, location, std::move(rgbaData),
 			static_cast<uint32_t>(width), static_cast<uint32_t>(height),
@@ -188,18 +214,13 @@ namespace types
 		}
 		else
 		{
-			vfLogError("Unsupported HDR file extension: {}", extension);
+			throw std::runtime_error("unsupported HDR file extension: " + extension);
 		}
 	}
 
 	void Texture::loadHDRFromStbi(const importConfig::ImportFiles& file, std::string_view fileName,
 		std::string_view location, TextureProgressCallback progressCallback) const
 	{
-		if (file.config.isImageFlipVertically)
-		{
-			stbi_set_flip_vertically_on_load(true);
-		}
-
 		std::string filePath(file.path);
 
 		// Acquire the concurrency slot BEFORE stbi_loadf so the cap bounds the raw
@@ -208,6 +229,7 @@ namespace types
 		int infoW = 0, infoH = 0, infoC = 0;
 		stbi_info(filePath.c_str(), &infoW, &infoH, &infoC);
 		ImportDecodeLock decodeLock;
+		throwIfImportCancelled();
 		const uint64_t decodeEstimate = (infoW > 0 && infoH > 0)
 			? static_cast<uint64_t>(infoW) * static_cast<uint64_t>(infoH) * 4u * sizeof(float) * 2u
 			: 0u;
@@ -216,19 +238,15 @@ namespace types
 		int width;
 		int height;
 		int channels;
-		float* imageData = stbi_loadf(filePath.c_str(), &width, &height, &channels, 0);
-		if (!imageData)
+		std::unique_ptr<float, FreeStbImage> imageData;
 		{
-			vfLogError("Failed to load texture: {}", file.path.data());
-			return;
+			const StbVerticalFlip flip(file.config.isImageFlipVertically);
+			imageData.reset(stbi_loadf(filePath.c_str(), &width, &height, &channels, 0));
 		}
+		if (!imageData)
+			throwUnreadable(filePath, stbi_failure_reason());
 
 		if (progressCallback) progressCallback(0.2f);
-
-		if (file.config.isImageFlipVertically)
-		{
-			stbi_set_flip_vertically_on_load(false);
-		}
 
 		resource::HDRData hdrData;
 		hdrData.headerFileType = resource::FileType::HDR;
@@ -236,10 +254,11 @@ namespace types
 		hdrData.height = static_cast<uint32_t>(height);
 		hdrData.numbersOfChannels = 4;
 
-		auto pixels = convertToRGBA32F(imageData, width, height, channels);
-		stbi_image_free(imageData);
+		auto pixels = convertToRGBA32F(imageData.get(), width, height, channels);
+		imageData.reset();
 
 		if (progressCallback) progressCallback(0.35f);
+		throwIfImportCancelled();
 
 		// Generate HDR mipmaps
 		generateHDRMipmaps(pixels, hdrData.width, hdrData.height, hdrData);
@@ -272,66 +291,29 @@ namespace types
 			? static_cast<uint64_t>(rawFileBytes) * 8u
 			: 0u;
 		ImportDecodeLock decodeLock;
+		throwIfImportCancelled();
 		memory::ScopedCpuMemory decodeGuard(hdrDecodeCategory(), decodeEstimate);
-
-		EXRVersion exrVersion;
-
-		int ret = ParseEXRVersionFromFile(&exrVersion, filePath.c_str());
-		if (ret != TINYEXR_SUCCESS)
-		{
-			vfLogError("Invalid EXR file: {}", filePath);
-			return;
-		}
 
 		if (progressCallback) progressCallback(0.1f);
 
-		EXRHeader exrHeader;
-		InitEXRHeader(&exrHeader);
-
+		// LoadEXR checks the version and the header itself.
+		float* decoded = nullptr;
+		int width = 0;
+		int height = 0;
 		const char* exrError = nullptr;
-		ret = ParseEXRHeaderFromFile(&exrHeader, &exrVersion, filePath.c_str(), &exrError);
-		if (ret != TINYEXR_SUCCESS)
+		if (LoadEXR(&decoded, &width, &height, filePath.c_str(), &exrError) != TINYEXR_SUCCESS)
 		{
-			vfLogError("Parse EXR err: {}", exrError);
+			const std::string reason = exrError ? exrError : "invalid EXR file";
 			FreeEXRErrorMessage(exrError);
-			return;
+			throwUnreadable(filePath, reason.c_str());
 		}
-
-		if (progressCallback) progressCallback(0.15f);
-
-		EXRImage exrImage;
-		InitEXRImage(&exrImage);
-
-		ret = LoadEXRImageFromFile(&exrImage, &exrHeader, filePath.c_str(), &exrError);
-		if (ret != TINYEXR_SUCCESS)
-		{
-			vfLogError("Load EXR err: {}", exrError);
-			FreeEXRHeader(&exrHeader);
-			FreeEXRErrorMessage(exrError);
-			return;
-		}
-
-		if (progressCallback) progressCallback(0.2f);
-
-		float* out;
-		int width;
-		int height;
-
-		int result = LoadEXR(&out, &width, &height, filePath.c_str(), &exrError);
-		if (result != TINYEXR_SUCCESS)
-		{
-			vfLogError("Failed to load EXR image: {}", exrError);
-			FreeEXRErrorMessage(exrError);
-			FreeEXRImage(&exrImage);
-			FreeEXRHeader(&exrHeader);
-			return;
-		}
+		std::unique_ptr<float, FreeMalloc> out(decoded);
 
 		if (progressCallback) progressCallback(0.3f);
 
 		if (file.config.isImageFlipVertically)
 		{
-			flipImageVertically(out, width, height);
+			flipImageVertically(out.get(), width, height);
 		}
 
 		resource::HDRData hdrData;
@@ -342,13 +324,11 @@ namespace types
 
 		size_t pixelCount = static_cast<size_t>(width) * height * 4;
 		std::vector<float> pixels(pixelCount);
-		std::memcpy(pixels.data(), out, pixelCount * sizeof(float));
-
-		free(out);
-		FreeEXRImage(&exrImage);
-		FreeEXRHeader(&exrHeader);
+		std::memcpy(pixels.data(), out.get(), pixelCount * sizeof(float));
+		out.reset();
 
 		if (progressCallback) progressCallback(0.4f);
+		throwIfImportCancelled();
 
 		// Generate HDR mipmaps
 		generateHDRMipmaps(pixels, hdrData.width, hdrData.height, hdrData);
@@ -372,13 +352,8 @@ namespace types
 	{
 		std::filesystem::path newFileLocation = std::filesystem::path(location) / (std::string(fileName) + "." +
 			FileExtension::textrue);
-		std::ofstream outFile(newFileLocation, std::ios::binary);
-
-		if (!outFile)
-		{
-			vfLogError("Failed to open file for writing: ", newFileLocation.string());
-			return;
-		}
+		resource::AtomicFileWriter writer = openOutput(newFileLocation);
+		std::ofstream& outFile = writer.stream();
 
 		// Write header
 		resource::endian::writeLE<uint8_t>(outFile, static_cast<uint8_t>(textureData.headerFileType));
@@ -410,7 +385,7 @@ namespace types
 			}
 		}
 
-		outFile.close();
+		finishOutput(std::move(writer));
 	}
 
 	void Texture::saveToFileHDRWithMips(std::string_view fileName, std::string_view location,
@@ -418,13 +393,8 @@ namespace types
 	{
 		std::filesystem::path newFileLocation = std::filesystem::path(location) / (std::string(fileName) + "." +
 			FileExtension::hdr);
-		std::ofstream outFile(newFileLocation, std::ios::binary);
-
-		if (!outFile)
-		{
-			vfLogError("Failed to open file for writing: ", newFileLocation.string());
-			return;
-		}
+		resource::AtomicFileWriter writer = openOutput(newFileLocation);
+		std::ofstream& outFile = writer.stream();
 
 		// Write HDR header
 		resource::endian::writeLE<uint8_t>(outFile, static_cast<uint8_t>(hdrData.headerFileType));
@@ -448,7 +418,7 @@ namespace types
 			outFile.write(reinterpret_cast<const char*>(mip.data.data()), mip.dataSize);
 		}
 
-		outFile.close();
+		finishOutput(std::move(writer));
 	}
 
 	void Texture::generateMipmaps(resource::TextureData& textureData) const
@@ -576,31 +546,30 @@ namespace types
 		importConfig::TextureCompressionMode mode,
 		importConfig::TextureCompressionQuality quality) const
 	{
+		throwIfImportCancelled();
+		textureData.compressionFormat = resource::TextureCompressionFormat::Uncompressed;
 		if (mode == importConfig::TextureCompressionMode::Uncompressed)
-		{
-			textureData.compressionFormat = resource::TextureCompressionFormat::Uncompressed;
 			return;
-		}
 
-		textureData.compressionFormat = resource::TextureCompressionFormat::BC7;
-
-		for (auto& mip : textureData.mipData)
+		// The header names one format for the whole chain, so the mips are swapped only when all are compressed.
+		std::vector<std::vector<unsigned char>> compressedMips;
+		compressedMips.reserve(textureData.mipData.size());
+		for (const auto& mip : textureData.mipData)
 		{
+			throwIfImportCancelled();
 			auto compressed = TextureCompressor::compressBC7(
 				mip.data.data(), mip.width, mip.height, quality);
 
-			if (!compressed.empty())
-			{
-				mip.dataSize = static_cast<uint32_t>(compressed.size());
-				mip.data = std::move(compressed);
-			}
-			else
+			if (compressed.empty())
 			{
 				vfLogError("Texture compression failed for mip {}x{}", mip.width, mip.height);
-				textureData.compressionFormat = resource::TextureCompressionFormat::Uncompressed;
 				return;
 			}
+			compressedMips.push_back(std::move(compressed));
 		}
+
+		replaceMipData(textureData.mipData, std::move(compressedMips));
+		textureData.compressionFormat = resource::TextureCompressionFormat::BC7;
 
 		vfLogDebug("Compressed texture {}x{} to BC7 ({} mips)",
 			textureData.width, textureData.height,
@@ -611,34 +580,32 @@ namespace types
 		importConfig::TextureCompressionMode mode,
 		importConfig::TextureCompressionQuality quality) const
 	{
+		throwIfImportCancelled();
+		hdrData.compressionFormat = resource::TextureCompressionFormat::Uncompressed;
 		if (mode == importConfig::TextureCompressionMode::Uncompressed)
-		{
-			hdrData.compressionFormat = resource::TextureCompressionFormat::Uncompressed;
 			return;
-		}
 
-		hdrData.compressionFormat = resource::TextureCompressionFormat::BC6H;
-
-		for (auto& mip : hdrData.mipData)
+		std::vector<std::vector<unsigned char>> compressedMips;
+		compressedMips.reserve(hdrData.mipData.size());
+		for (const auto& mip : hdrData.mipData)
 		{
+			throwIfImportCancelled();
 			// mip.data contains raw float32 RGBA pixels
 			const float* floatData = reinterpret_cast<const float*>(mip.data.data());
 
 			auto compressed = TextureCompressor::compressBC6H(
 				floatData, mip.width, mip.height, quality);
 
-			if (!compressed.empty())
-			{
-				mip.dataSize = static_cast<uint32_t>(compressed.size());
-				mip.data = std::move(compressed);
-			}
-			else
+			if (compressed.empty())
 			{
 				vfLogError("BC6H compression failed for HDR mip {}x{}", mip.width, mip.height);
-				hdrData.compressionFormat = resource::TextureCompressionFormat::Uncompressed;
 				return;
 			}
+			compressedMips.push_back(std::move(compressed));
 		}
+
+		replaceMipData(hdrData.mipData, std::move(compressedMips));
+		hdrData.compressionFormat = resource::TextureCompressionFormat::BC6H;
 
 		vfLogDebug("Compressed HDR {}x{} to BC6H ({} mips)",
 			hdrData.width, hdrData.height, hdrData.mipLevels);

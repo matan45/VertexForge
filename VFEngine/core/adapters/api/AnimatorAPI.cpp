@@ -17,9 +17,9 @@ namespace core::api
     {
         // Process-lifetime FIFO buffer of fired animation event names, keyed by
         // script entity id. Populated by a single subscription to
-        // AnimationEventFiredNotification (published from the animation update
-        // path, possibly off the main thread) and drained by the script-thread
-        // pollEvent native — the mutex guards that cross-thread access.
+        // AnimationEventFiredNotification (published on the main thread after the
+        // animation update, VK-1829) and drained by the pollEvent native on the
+        // scripts' frame-task worker — the mutex guards that cross-thread access.
         struct AnimationEventQueues
         {
             std::mutex mtx;

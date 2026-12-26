@@ -6,6 +6,7 @@
 #include "math/Frustum.hpp"
 #include "resource/Types.hpp"
 #include "material/MaterialTypes.hpp"
+#include "rendertexture/RenderTextureTypes.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <array>
 #include <cstddef>
@@ -213,6 +214,8 @@ namespace render::mesh
         bool isStatic = true;
         int32_t submeshIndex = -1; // -1 = all, >= 0 = only this submesh
         uint32_t renderLayer = 0; // VK-1415: render-layer index 0-31, packed into GPUObjectData.flags
+        // VK-1418: the render texture shown in place of the material's albedo texture
+        ::rendertexture::RenderTextureId albedoRenderTexture = ::rendertexture::INVALID_RENDER_TEXTURE_ID;
 
         // Instance batching: if non-empty, render N instances with different transforms
         struct InstanceData

@@ -11,6 +11,7 @@
 #include "impl/editor/EditorKeybindingServiceImpl.hpp"
 #include "editor/EditorBootstrap.hpp"
 #include "../splash/SplashScreen.hpp"
+#include "../fileops/ImportJobRunner.hpp"
 #include "impl/physics/PhysicsPlayModeHandler.hpp"
 #include "impl/vfx/VFXPlayModeHandler.hpp"
 #include "impl/render/RenderTexturePlayModeHandler.hpp"
@@ -133,6 +134,40 @@ namespace handlers
 
         bootstrap->setFrameCallback([this]()
         {
+            // Phase 4c: a script-fatal Stop requested during the previous frame's tasks (the worker
+            // that ran the physics post-step / fixedUpdateScripts sets the flag) is applied here, at
+            // the top of the frame: on the main thread, with no graph task in flight AND the render
+            // thread idle (MainLoop::run's beginFrame() waited for the previous render). Stop runs
+            // the scripts' onDisable/onDestroy and deletes debris entities, so it must not run after
+            // execute(), where the render thread walks the registry. The mode is Edit before any task
+            // of this frame starts, and this frame's Scene stage then runs the Play->Stop restore.
+            if (playFatalErrorRequested.exchange(false, std::memory_order_relaxed) &&
+                editorModeService && editorModeService->isPlayMode())
+            {
+                events::editor::SetEditorModeCommand stopCmd;
+                stopCmd.mode = services::EditorMode::Edit;
+                events::EventDispatcher::instance().execute(stopCmd);
+            }
+
+            // VK-1834: a script's App::quit(code) during the previous frame stops Play mode here, at the same safe
+            // point. The editor never exits; the code is only logged.
+            if (appQuitRequested.exchange(false, std::memory_order_acquire))
+            {
+                const int exitCode = appQuitExitCode.load(std::memory_order_relaxed);
+                if (editorModeService && editorModeService->isPlayMode())
+                {
+                    vfLogInfo("[App] A script called App::quit({}): stopping Play mode (the editor does not exit)",
+                              exitCode);
+                    events::editor::SetEditorModeCommand stopCmd;
+                    stopCmd.mode = services::EditorMode::Edit;
+                    events::EventDispatcher::instance().execute(stopCmd);
+                }
+            }
+
+            // VK-1892: announces the imports that finished since the last frame. Their subscribers register
+            // assets and drop loaded copies, so here: main thread, no graph task in flight, render thread idle.
+            windows::ImportJobRunner::instance().publishCompleted();
+
             // VK-1650 / VK-1653: MCP tool calls run FIRST, on the main thread, with no graph
             // task in flight AND the render thread idle. MainLoop::run called
             // renderController->beginFrame() before this callback, which waits for the
@@ -148,24 +183,13 @@ namespace handlers
                 mcpHost->drain();
             }
 
+            // VK-1820: execute() first runs the exclusive "Scene" stage (scene loads, clears, Play->Stop
+            // restores) inline on this thread, still with no task in flight and the render thread idle,
+            // so a load queued by the drain above runs this frame; only then does it start the tasks.
             frameTaskGraph->execute();
 
-            // Phase 4c: execute() blocks until every task (including the worker that
-            // ran the physics post-step / fixedUpdateScripts) has joined, so here we
-            // are back on the main thread with no graph task in flight — the safe
-            // point to apply a script-fatal-triggered Stop. Dispatching the mode
-            // change here (rather than from inside the off-thread callback) avoids
-            // re-entrancy and off-main-thread scene mutation.
-            if (playFatalErrorRequested.exchange(false, std::memory_order_relaxed) &&
-                editorModeService && editorModeService->isPlayMode())
-            {
-                events::editor::SetEditorModeCommand stopCmd;
-                stopCmd.mode = services::EditorMode::Edit;
-                events::EventDispatcher::instance().execute(stopCmd);
-            }
-
-            // VK-1682: also here, after execute(): the startup scene loads inside this frame's Scene
-            // task, so by now it has finished (or failed) and no task touches the watch.
+            // VK-1682: also here, after execute(): the startup scene loads inside this frame's exclusive
+            // Scene stage, so by now it has finished (or failed) and no task touches the watch.
             pollStartupWatch();
         });
 
@@ -176,12 +200,16 @@ namespace handlers
             {
                 editorRenderServiceImpl->renderViewportDeferred([this]()
                 {
-                    if (editorModeService && editorModeService->isPlayMode() &&
-                        !editorModeService->isPaused() && renderTexturePlayModeHandler)
+                    if (!renderTexturePlayModeHandler)
+                        return;
+
+                    if (editorModeService && editorModeService->isPlayMode() && !editorModeService->isPaused())
                     {
                         float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                         renderTexturePlayModeHandler->update(dt);
                     }
+                    // VK-1899: in paused Play too, or a screen cycles through its last images.
+                    renderTexturePlayModeHandler->showLatestImages();
                 });
             }
         });
@@ -190,13 +218,14 @@ namespace handlers
         {
             physicsPlayModeHandler->setScriptFixedUpdateCallback([this](float fixedDt)
             {
-                // Phase 4c: this is the one script path not already guarded by the
-                // frame task graph's per-task try/catch — it runs from the physics
-                // post-step callback (PhysicsSync task, which may execute off the main
-                // thread). Catch interpreter-level errors so a bad script can't crash
-                // the editor, and request a safe Stop (applied next on the main thread
-                // after the frame completes, never dispatched from here). SEH/JIT
-                // faults remain uncatchable and go to the crash handler.
+                // Runs from the physics post-step callback (PhysicsSync task, which may
+                // execute off the main thread). An error thrown by a script's onFixedUpdate
+                // never reaches this catch: fixedUpdateScripts reports it per script and
+                // goes on (VK-1835). What lands here fails outside the hooks, e.g. in a
+                // coroutine the fixed-update tick resumes, or in the registry; it requests
+                // a safe Stop, applied on the main thread at the top of the next frame
+                // callback and never dispatched from here. SEH/JIT faults remain
+                // uncatchable and go to the crash handler.
                 try
                 {
                     scriptingService->fixedUpdateScripts(fixedDt);
@@ -241,6 +270,10 @@ namespace handlers
             frameTaskGraph->unregisterEventHandlers();
             frameTaskGraph.reset();
         }
+
+        // VK-1892: waits for the editor's own imports without announcing them. Before Import::shutdown(), which
+        // stops the JobSystem their threads use.
+        windows::ImportJobRunner::instance().shutdown();
 
         // Import shuts down before the plugin DLLs unload: plugin-registered
         // importers (and the pipeline that may reference them) must be torn
@@ -512,6 +545,15 @@ namespace handlers
             {
                 bootstrap->applyDisplaySettings(n.presentMode, n.msaa);
             });
+
+        // VK-1834: App::quit from a script. Runs on the frame-task worker that runs the script: record only; the
+        // frame callback applies it at the top of the next frame.
+        dispatcher.registerCommandHandler<events::application::RequestAppQuitCommand>(
+            [this](const events::application::RequestAppQuitCommand& cmd)
+            {
+                appQuitExitCode.store(cmd.exitCode, std::memory_order_relaxed);
+                appQuitRequested.store(true, std::memory_order_release);
+            });
     }
 
     void EditorHandler::cleanupEventSubscriptions()
@@ -532,5 +574,7 @@ namespace handlers
             dispatcher.unsubscribe(displaySettingsSubscription);
             displaySettingsSubscription = {};
         }
+
+        dispatcher.unregisterCommandHandler<events::application::RequestAppQuitCommand>();
     }
 }

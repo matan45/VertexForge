@@ -71,7 +71,6 @@ namespace core::audio {
     {
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::CameraComponent,
-                                   components::TransformComponent,
                                    components::WorldTransformComponent>();
 
         for (auto entityHandle : view)
@@ -91,16 +90,18 @@ namespace core::audio {
             // Only use the primary camera for listener position
             if (!camera.isPrimary) continue;
 
-            const auto& transform = view.get<components::TransformComponent>(entityHandle);
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entityHandle);
 
             // Extract position from world matrix
             glm::vec3 position = glm::vec3(worldTransform.worldMatrix[3]);
 
-            // Calculate forward direction from rotation (shared helper — single source of truth)
-            glm::vec3 forward = math::forwardFromEulerDegrees(transform.rotation);
+            // The listener looks where the image does, also under a parent and with a script-owned view.
+            const glm::mat4 cameraWorld = glm::inverse(camera.viewMatrix);
+            const glm::vec3 forward = math::forwardFromWorldMatrix(cameraWorld);
 
-            glm::vec3 up(0.0f, 1.0f, 0.0f);
+            // The camera's own up: the world's is parallel to forward when a top-down camera looks straight down, which
+            // leaves the listener without a left and right.
+            const glm::vec3 up = glm::normalize(glm::vec3(cameraWorld[1]));
 
             updateListenerFromCamera(position, forward, up, dt);
 
@@ -127,7 +128,6 @@ namespace core::audio {
         ++frameCounter;
 
         auto view = registry.view<components::AudioSource3DComponent,
-                                  components::TransformComponent,
                                   components::WorldTransformComponent>();
 
         for (auto entity : view)
@@ -175,9 +175,8 @@ namespace core::audio {
 
             // Follow: re-sync position/direction from the entity's live world transform.
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entity);
-            const auto& transform = view.get<components::TransformComponent>(entity);
             const glm::vec3 pos = glm::vec3(worldTransform.worldMatrix[3]);
-            const glm::vec3 dir = math::forwardFromEulerDegrees(transform.rotation);
+            const glm::vec3 dir = math::forwardFromWorldMatrix(worldTransform.worldMatrix);
 
             // Existing slot, or a fresh default one. known/seen were captured from `it` above;
             // `it` is not used past this point (this may insert and invalidate it).

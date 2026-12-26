@@ -1,6 +1,7 @@
 #include "VFXSceneRenderer.hpp"
 #include "../core/Device.hpp"
 #include "../core/SwapChain.hpp"
+#include "../core/TextureReloadSource.hpp"
 #include "../render/vfx/scene/VFXScenePipeline.hpp"
 #include "../render/vfx/particle/VFXParticleSystem.hpp"
 #include "../render/vfx/compute/GPUVFXBufferManager.hpp"
@@ -20,6 +21,7 @@
 #include "vfx/VFXChannelMath.hpp"
 #include "vfx/VFXSortOrder.hpp"
 #include "vfx/VFXParameterRegistry.hpp" // VK-1657: blendMode / sortOrder override ranges
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <array>
@@ -563,6 +565,7 @@ namespace controllers
 
         instances.emplace(id, std::move(instance));
         emitterIndexToInstanceId[allocation.emitterIndex] = id;
+        clearNewSlot(allocation.emitterIndex);
         registry[path] = id;
         channelOrder.push_back(id);
 
@@ -673,6 +676,100 @@ namespace controllers
         configCache.erase(path);
     }
 
+    void VFXSceneRenderer::reloadMesh(const std::string& assetPath)
+    {
+        if (!gpuMeshPipeline || !gpuMeshCache || !gpuBufferManager)
+        {
+            return;
+        }
+
+        // The cache keys on the path as the effect wrote it, so one asset may be cached under several ids.
+        for (const std::string& meshId : gpuMeshCache->getLoadedMeshIds())
+        {
+            if (asset::isSameAsset(meshId, assetPath))
+            {
+                gpuMeshPipeline->detachMesh(meshId);
+                gpuMeshCache->unloadMesh(meshId); // waits for the GPU
+            }
+        }
+
+        for (const auto& [id, instance] : instances)
+        {
+            if (!instance.gpuDriven || instance.pipelineRenderMode != render::vfx::VFXRenderMode::MeshParticle ||
+                !asset::isSameAsset(instance.config.meshPath, assetPath))
+            {
+                continue;
+            }
+
+            const uint32_t slot = instance.gpuEmitterIndex;
+            gpuMeshPipeline->setEmitterMesh(slot, instance.config.meshPath);
+            // updateGPU writes this count every tick, but a paused Play has no tick: clearDrawCommand puts it into the
+            // draw command then. Same condition as updateGPU: another renderMode override draws the quad's count.
+            if (instance.config.renderMode == render::vfx::VFXRenderMode::MeshParticle)
+            {
+                gpuBufferManager->updateEmitterDrawIndexCount(slot, gpuMeshPipeline->getEmitterMeshIndexCount(slot));
+            }
+            staleDrawSlots.insert(slot);
+        }
+    }
+
+    void VFXSceneRenderer::reloadTexture(const std::string& assetPath)
+    {
+        const bool inTable = bindlessTextures && bindlessTextures->usesTexture(assetPath);
+        const bool inCpuPipeline = cpuPipeline && cpuPipeline->usesTexture(assetPath);
+        if (!inTable && !inCpuPipeline)
+        {
+            return;
+        }
+
+        device.getLogicalDevice().waitIdle();
+        core::TextureReloadSource source(device, assetPath);
+        if (inTable)
+        {
+            bindlessTextures->reloadTexture(source);
+            if (bindlessTextures->forgetFailed(source))
+            {
+                retryEmitterTextures();
+            }
+        }
+        if (inCpuPipeline)
+        {
+            cpuPipeline->reloadTexture(source);
+        }
+    }
+
+    void VFXSceneRenderer::retryEmitterTextures()
+    {
+        // The pipelines ignore a path they already hold, so only the emitters with a default slot load anything.
+        for (const auto& [id, instance] : instances)
+        {
+            if (!instance.gpuDriven)
+            {
+                continue;
+            }
+
+            const uint32_t slot = instance.gpuEmitterIndex;
+            const auto& config = instance.config;
+            if (gpuRenderPipeline)
+            {
+                gpuRenderPipeline->setEmitterTexture(slot, config.texturePath);
+            }
+            if (gpuMeshPipeline && instance.pipelineRenderMode == render::vfx::VFXRenderMode::MeshParticle)
+            {
+                gpuMeshPipeline->setEmitterTexture(slot, config.texturePath);
+                applyMeshMaterial(slot, config.materialPath);
+            }
+            if (gpuRibbonPipeline && instance.pipelineRenderMode == render::vfx::VFXRenderMode::Ribbon)
+            {
+                gpuRibbonPipeline->setEmitterTexture(slot, config.texturePath);
+            }
+            if (gpuDistortionPipeline && config.distortionEnabled)
+            {
+                gpuDistortionPipeline->setEmitterDistortionTexture(slot, config.distortionTexturePath);
+            }
+        }
+    }
+
     uint32_t VFXSceneRenderer::pickInstanceSeed(uint32_t explicitSeed)
     {
         if (explicitSeed != 0)
@@ -694,6 +791,7 @@ namespace controllers
         instance.gpuEmitterIndex = UINT32_MAX;
         instance.gpuParticleOffset = 0;
         instance.gpuParticleCount = 0;
+        instance.simulatesThisTick = false;
         instance.particleSystem.reset();
 
         if (gpuDrivenEnabled && gpuBufferManager)
@@ -757,6 +855,8 @@ namespace controllers
                         std::min(instance.gpuParticleCount, static_cast<uint32_t>(maxParticlesCap));
                 }
 
+                clearNewSlot(instance.gpuEmitterIndex);
+
                 vfLogDebug("Created GPU-driven VFX instance {} with {} particles at offset {}",
                            id, instance.gpuParticleCount, instance.gpuParticleOffset);
             }
@@ -773,6 +873,14 @@ namespace controllers
             instance.particleSystem->setSeed(instance.seed);
             instance.active = false;
         }
+    }
+
+    void VFXSceneRenderer::clearNewSlot(uint32_t emitterIndex)
+    {
+        // The next recordComputeCommands does it. It clears the draw command of a slot that is in both draw sets.
+        newSlots.insert(emitterIndex);
+        liveDrawSlots.insert(emitterIndex);
+        staleDrawSlots.insert(emitterIndex);
     }
 
     void VFXSceneRenderer::reviveDormantInstance(VFXRuntimeInstance& instance,
@@ -1295,7 +1403,9 @@ namespace controllers
         auto& inst = it->second;
         inst.emissionTime = emissionTime;
         inst.spawnAccumulator = spawnAccumulator;
-        inst.firstFrame = false;
+        // The next tick starts at the transform it finds, not with a sweep from the last simulated one, which a new
+        // instance does not have. It goes on from both values above.
+        inst.firstFrame = true;
     }
 
     void VFXSceneRenderer::applySignificanceCap()

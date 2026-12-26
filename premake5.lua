@@ -165,7 +165,9 @@ project "Editor"
          "{COPY} ../../dependencies/streamline/bin/x64/development/NvLowLatencyVk.dll ../../bin/Editor/%{cfg.buildcfg}/x64/"
       }
 
-   -- Streamline production DLLs (requires NVIDIA App ID for shipping)
+   -- Release copies the same Streamline DEVELOPMENT DLLs as Debug/Development (bin/x64/development).
+   -- The SDK's production DLLs (bin/x64, meant for shipping with an NVIDIA App ID) are not used yet;
+   -- switching Release to them is a separate change.
    -- NOTE: Editor stays a ConsoleApp in Release too — console logs visible in
    -- every config (user preference). The exported game is built by GameExport
    -- from Runtime, so this does not affect shipped games.
@@ -1011,6 +1013,8 @@ project "ProceduralGen"
 
    defines { "_CRT_SECURE_NO_WARNINGS", "VF_PROCEDURAL_BUILD_DLL" }
 
+   links { "Utilities" } -- AtomicFileWriter (VK-1903)
+
    postbuildcommands {
       "{MKDIR} ../../bin/Editor/%{cfg.buildcfg}/x64",
       "{COPY} ../../bin/ProceduralGen/%{cfg.buildcfg}/x64/ProceduralGen.dll ../../bin/Editor/%{cfg.buildcfg}/x64/"
@@ -1036,6 +1040,8 @@ project "ImageProcessing"
    }
 
    defines { "_CRT_SECURE_NO_WARNINGS", "VF_IMAGEPROCESSING_BUILD_DLL" }
+
+   links { "Utilities" } -- AtomicFileWriter (VK-1903)
 
    postbuildcommands {
       "{MKDIR} ../../bin/Editor/%{cfg.buildcfg}/x64",
@@ -1329,8 +1335,9 @@ project "Tests"
       "Animation", "ECSRegistry", "AssetDB", "Threading", "Mcp", "Services", "Import",
       "Graphics", "Window", "VFX", "imgui", "ispc_texcomp", "GLFW", "GameExport",
       "ProceduralGen",                      -- heightmap preset table (VK-1653)
+      "Plugin",                             -- PluginEventBus (VK-1855)
       "spdLog", "meshoptimizer", "lz4", "recast",
-      "vulkan-1.lib", "shaderc_shared.lib",
+      "shaderc_shared.lib",
       "ws2_32"                              -- MCP loopback HTTP server (Mcp)
    }
 
@@ -1363,9 +1370,10 @@ project "Tests"
 
    vfStandardConfigs({ "JPH_ENABLE_ASSERTS", "JPH_DEBUG" })
 
-   -- Streamline interposer: use the development build in every config (the
-   -- production DLLs require an NVIDIA App ID and are not shipped in the
-   -- Streamline release zip). Matches the Editor/Runtime Release filters.
+   -- Streamline interposer: every configuration copies the DEVELOPMENT build
+   -- (bin/x64/development), like the Editor and Runtime. The SDK zip also ships
+   -- production DLLs (bin/x64, meant for shipping with an NVIDIA App ID);
+   -- switching Release to them is a separate change.
    filter "configurations:Debug or Development or Release"
       postbuildcommands {
          "{COPY} ../../dependencies/streamline/bin/x64/development/sl.interposer.dll ../../bin/Tests/%{cfg.buildcfg}/x64/"
@@ -1483,14 +1491,17 @@ project "imgui"
 	  "dependencies/glfw/include",
       vulkanLibPath.."/Include"                   -- Vulkan SDK headers
    }
-   
-   libdirs {
-      vulkanLibPath.."/Lib"
-   }
-   
-   links {
-      "vulkan-1.lib"
-   }
+
+   -- VK-1832: the Vulkan backend links no Vulkan function. ImguiRender::init loads every one through
+   -- ImGui_ImplVulkan_LoadFunctions from the engine's dispatcher, which starts from Streamline's
+   -- sl.interposer.dll (graphics/core/VulkanLoader.hpp). Linking the Vulkan loader library here embedded its
+   -- import members in imgui.lib (a StaticLib's links become its librarian inputs), and Editor.exe /
+   -- Runtime.exe imported 76 functions straight from the loader, around the interposer. Never move this
+   -- define into imconfig.h: imgui.h includes that header in every engine and plugin TU (and the plugin
+   -- SDK copies it to sdk/deps), and any of them that includes
+   -- imgui_impl_vulkan.h before the Vulkan headers would lose the Vulkan prototypes. ImGui_ImplVulkan_InitInfo
+   -- depends only on VK_VERSION_1_3, so the backend and the engine still agree on its layout.
+   defines { "IMGUI_IMPL_VULKAN_NO_PROTOTYPES" }
 
    vfStandardConfigs()
 

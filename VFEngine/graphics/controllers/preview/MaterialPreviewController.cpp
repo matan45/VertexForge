@@ -1,14 +1,18 @@
 #include "MaterialPreviewController.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/ImageUtilities.hpp"
+#include "../../core/TextureFormat.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/Utilities.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include "../../render/preview/PreviewViewPort.hpp"
 #include "../../render/preview/PreviewRenderHandler.hpp"
 #include "../../render/mesh/StaticMeshPipeline.hpp"
 #include "../../render/mesh/MeshTypes.hpp"
+#include "../../render/material/MaterialTextureCache.hpp"
 #include "geometry/SphereGenerator.hpp"
 #include "resource/ResourceManager.hpp"
 #include "print/Log.hpp"
@@ -221,7 +225,14 @@ namespace controllers
         defaultTexture = uploadPixelsToGPU(device, whitePixel.data(), 1, 1);
     }
 
-    static PreviewTextureGPU loadTextureFromFileImpl(core::Device& device, const std::string& path)
+    // Base colour and emission hold colours, the other maps values: the same formats as in the scene.
+    static bool isColorSlot(int slot)
+    {
+        return slot == material::toIndex(material::TextureSlot::Albedo) ||
+            slot == material::toIndex(material::TextureSlot::Emission);
+    }
+
+    static PreviewTextureGPU loadTextureFromFileImpl(core::Device& device, const std::string& path, bool srgb)
     {
         if (path.empty())
             return {};
@@ -241,16 +252,8 @@ namespace controllers
             vk::DeviceSize imageSize = isCompressed ? mip0.dataSize
                 : static_cast<vk::DeviceSize>(mip0.width) * mip0.height * 4;
 
-            // Determine Vulkan format
-            vk::Format format = vk::Format::eR8G8B8A8Srgb;
-            if (isCompressed)
-            {
-                switch (texturePtr->compressionFormat)
-                {
-                    case resource::TextureCompressionFormat::BC7: format = vk::Format::eBc7SrgbBlock; break;
-                    default: break;
-                }
-            }
+            const vk::Format format = core::resolveTextureFormat(
+                texturePtr->compressionFormat, srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm);
 
             PreviewTextureGPU tex{};
 
@@ -348,6 +351,12 @@ namespace controllers
         auto* renderHandler = offScreen->getRenderHandler();
         renderHandler->initMeshPipeline();
 
+        // The sphere stands on nothing, and this preview never gave the grid its camera: it was drawn with
+        // identity matrices, also into the material thumbnails.
+        services::PreviewEnvironmentParams environment;
+        environment.showGrid = false;
+        renderHandler->setEnvironmentParams(environment);
+
         auto* meshPipeline = renderHandler->getMeshPipeline();
         if (meshPipeline)
         {
@@ -433,10 +442,52 @@ namespace controllers
 
         if (shouldUpdateBindings)
         {
-            pendingDescriptorUpdate = true;
-            uint32_t imageCount = offScreen ? offScreen->getImageCount() : 0;
-            pendingDescriptorUpdateFrames.assign(imageCount, true);
+            requestDescriptorUpdate();
         }
+    }
+
+    void MaterialPreviewController::requestDescriptorUpdate()
+    {
+        pendingDescriptorUpdate = true;
+        uint32_t imageCount = offScreen ? offScreen->getImageCount() : 0;
+        pendingDescriptorUpdateFrames.assign(imageCount, true);
+    }
+
+    void MaterialPreviewController::reloadTexture(const std::string& path)
+    {
+        if (!initialized) return;
+
+        auto* meshPipeline = offScreen->getRenderHandler()->getMeshPipeline();
+        const bool inMaterial = meshPipeline && meshPipeline->getMaterialTextureCache().usesTexture(path);
+        const auto names = [&path](const std::string& key) { return asset::isSameAsset(key, path); };
+        const auto& slots = textureManager->textureSlots;
+        auto& cache = textureManager->textureCache;
+        // A slot also names a texture that could not be loaded.
+        const bool inPreview = std::any_of(slots.begin(), slots.end(), names) ||
+            std::any_of(cache.begin(), cache.end(), [&names](const auto& entry) { return names(entry.first.first); });
+        if (!inMaterial && !inPreview) return;
+
+        device.getLogicalDevice().waitIdle();
+        if (inMaterial)
+        {
+            core::TextureReloadSource source(device, path);
+            meshPipeline->getMaterialTextureCache().reloadTexture(source);
+        }
+        if (!inPreview) return;
+
+        for (auto& [key, texture] : cache)
+        {
+            if (!names(key.first)) continue;
+
+            PreviewTextureGPU fresh = loadTextureFromFileImpl(device, key.first, key.second);
+            if (!fresh.valid) continue; // the old copy stays
+
+            destroyTextureImpl(device, texture);
+            texture = std::move(fresh);
+        }
+        const auto paths = slots;
+        loadAndAssignTextures(paths);
+        requestDescriptorUpdate();
     }
 
     void MaterialPreviewController::loadAndAssignTextures(
@@ -450,12 +501,13 @@ namespace controllers
             const std::string& path = texturePaths[i];
             if (!path.empty())
             {
-                if (textureManager->textureCache.find(path) == textureManager->textureCache.end())
+                const std::pair key(path, isColorSlot(i));
+                if (textureManager->textureCache.find(key) == textureManager->textureCache.end())
                 {
-                    auto tex = loadTextureFromFileImpl(device, path);
+                    auto tex = loadTextureFromFileImpl(device, path, key.second);
                     if (tex.valid)
                     {
-                        textureManager->textureCache[path] = std::move(tex);
+                        textureManager->textureCache[key] = std::move(tex);
                         textureManager->texturesNeedUpdate = true;
                     }
                     else
@@ -502,7 +554,7 @@ namespace controllers
         {
             if (!textureManager->textureSlots[i].empty())
             {
-                auto it = textureManager->textureCache.find(textureManager->textureSlots[i]);
+                auto it = textureManager->textureCache.find({textureManager->textureSlots[i], isColorSlot(i)});
                 if (it != textureManager->textureCache.end() && it->second.valid)
                 {
                     imageViews[i] = it->second.imageView;

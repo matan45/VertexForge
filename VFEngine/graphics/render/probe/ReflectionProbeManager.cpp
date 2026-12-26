@@ -319,12 +319,19 @@ namespace render::probe
 
     void ReflectionProbeManager::ensureCaptureViewport()
     {
+        // VK-1905: a view is built for the swapchain's image count. Nothing shows this one, so it can be rebuilt here.
+        if (captureViewport && captureViewport->getImageCount() != swapChain.getImageCount())
+        {
+            captureViewport->cleanUp();
+            captureViewport.reset();
+        }
         if (captureViewport) return;
 
         captureViewport = std::make_unique<RenderTextureViewPort>(device, swapChain);
         // Raw HDR, no tonemap: a probe stores scene radiance, not display-referred colour. Tonemapping
         // here would bake the tonemap curve into every reflection and double-apply it on screen.
         captureViewport->setTonemap(false);
+        captureViewport->setSignalsRenderComplete(false); // the face copy is a later submit of the same queue
         captureViewport->init(CUBE_SIZE, CUBE_SIZE);
     }
 
@@ -380,18 +387,18 @@ namespace render::probe
         return false;
     }
 
-    void ReflectionProbeManager::tickSceneCapture(RenderPassHandler* passHandler)
+    bool ReflectionProbeManager::tickSceneCapture(RenderPassHandler* passHandler)
     {
-        if (!initialized || !passHandler) return;
+        if (!initialized || !passHandler) return false;
 
         bufferManager.updateFromScene();
         bufferManager.uploadToGPU();
 
-        if (!selectNextDirtyProbe()) return;
-        if (scheduler.cycleComplete()) return; // waiting on the graph half to prefilter + publish
+        if (!selectNextDirtyProbe()) return false;
+        if (scheduler.cycleComplete()) return false; // waiting on the graph half to prefilter + publish
 
         const WorkItem item = scheduler.itemAt(scheduler.cursor);
-        if (item.phase != CapturePhase::Env) return; // prefilter items belong to the graph hook
+        if (item.phase != CapturePhase::Env) return false; // prefilter items belong to the graph hook
 
         const auto& probes = bufferManager.getResolvedProbes();
         const ResolvedProbe* active = nullptr;
@@ -399,7 +406,7 @@ namespace render::probe
         {
             if (p.entity == activeEntity) { active = &p; break; }
         }
-        if (!active) return;
+        if (!active) return false;
 
         ensureCaptureViewport();
         captureSceneFace(passHandler, *active, item.face);
@@ -407,6 +414,7 @@ namespace render::probe
         // One face per frame: each face is its own scene render + submit, so a burst of six in one
         // frame would be a visible hitch. 8 probes converge in ~48 frames (<1s at 60fps).
         scheduler.advance(1, [](const WorkItem&) {});
+        return true;
     }
 
     void ReflectionProbeManager::captureSceneFace(RenderPassHandler* passHandler,

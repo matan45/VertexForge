@@ -630,6 +630,96 @@ namespace render::shadow
         needsUpdate = true;
     }
 
+    void ShadowSystem::invalidateWorldRegion(const glm::vec3& worldMin, const glm::vec3& worldMax)
+    {
+        // beginFrame drains the queue, but it returns early while shadows are off. Past this many
+        // boxes, dirtying every page once is both cheaper and bounded.
+        constexpr size_t kMaxPendingRegions = 64;
+        if (pendingRegionInvalidations.size() >= kMaxPendingRegions)
+        {
+            pendingRegionInvalidations.clear();
+            notifySceneChanged();
+            return;
+        }
+        pendingRegionInvalidations.push_back({glm::min(worldMin, worldMax), glm::max(worldMin, worldMax)});
+        needsUpdate = true;
+    }
+
+    // VK-1741. Runs in beginFrame after this frame's light matrices are final, so the pages marked
+    // are the ones this frame renders. Mirrors markDynamicPagesForLight's per-type page layout.
+    void ShadowSystem::applyRegionInvalidations()
+    {
+        if (pendingRegionInvalidations.empty())
+            return;
+
+        for (auto& [entityId, data] : lightShadowData)
+        {
+            if (!data.usesVSM() || data.vsmPagesX == 0 || data.views.empty() || data.vsmPageDirty.empty())
+                continue;
+            for (const WorldRegion& region : pendingRegionInvalidations)
+                markRegionPagesDirtyForLight(data, region);
+        }
+        pendingRegionInvalidations.clear();
+    }
+
+    void ShadowSystem::markRegionPagesDirtyForLight(LightShadowData& data, const WorldRegion& region)
+    {
+        const uint32_t viewCount = static_cast<uint32_t>(data.views.size());
+
+        auto markRange = [&](const PageRange& r, uint32_t viewIndex, uint32_t pagesX, uint32_t pageBase)
+        {
+            if (!r.valid) return;
+            bool marked = false;
+            for (uint32_t fy = r.fy0; fy <= r.fy1; ++fy)
+            {
+                for (uint32_t fx = r.fx0; fx <= r.fx1; ++fx)
+                {
+                    const uint32_t pageIdx = pageBase + fy * pagesX + fx;
+                    if (pageIdx < data.vsmPageDirty.size())
+                    {
+                        data.vsmPageDirty[pageIdx] = true;
+                        marked = true;
+                    }
+                }
+            }
+            if (marked)
+            {
+                // A cached view (static light) skips its page list entirely; it has to look again.
+                data.views[viewIndex].cached = false;
+                data.shadowCached = false;
+            }
+        };
+
+        // World-space box: clipFromBox is the view's light view-projection itself.
+        if (data.type == ShadowMapType::Directional)
+        {
+            const uint32_t ppl = data.vsmPagesX; // pagesPerLevel (square blocks stacked per level)
+            for (uint32_t level = 0; level < viewCount; ++level)
+            {
+                PageRange r = ShadowPageOverlap::overlappedPages(
+                    region.worldMin, region.worldMax, data.views[level].viewProjectionMatrix, ppl, ppl);
+                markRange(r, level, ppl, level * ppl * ppl);
+            }
+        }
+        else if (data.type == ShadowMapType::PointCube)
+        {
+            const uint32_t ppf = data.vsmPagesX; // pagesPerFace (square, 6 faces stacked)
+            for (uint32_t face = 0; face < ShadowConstants::CUBE_FACE_COUNT && face < viewCount; ++face)
+            {
+                PageRange r = ShadowPageOverlap::overlappedPages(
+                    region.worldMin, region.worldMax, data.views[face].viewProjectionMatrix, ppf, ppf);
+                markRange(r, face, ppf, face * ppf * ppf);
+            }
+        }
+        else // Spot2D: single view, vsmPagesX x vsmPagesY grid
+        {
+            PageRange r = ShadowPageOverlap::overlappedPages(
+                region.worldMin, region.worldMax, data.views[0].viewProjectionMatrix,
+                data.vsmPagesX, data.vsmPagesY);
+            markRange(r, 0, data.vsmPagesX, 0);
+        }
+    }
+
     void ShadowSystem::dispatchFeedback(vk::CommandBuffer cmd, vk::ImageView depthView,
                                          const glm::mat4& invViewProjection,
                                          uint32_t screenWidth, uint32_t screenHeight)

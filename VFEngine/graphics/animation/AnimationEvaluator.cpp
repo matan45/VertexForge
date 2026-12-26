@@ -1,20 +1,36 @@
 #include "AnimationEvaluator.hpp"
 #include "RetargetContext.hpp"
+#include "PlayheadMath.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/matrix_decompose.hpp>
 #include <algorithm>
+#include <atomic>
 
 namespace animation
 {
     namespace
     {
+        // VK-1852: loadAnimation() calls, from any thread (AnimationEvaluator::getTotalLoadCount()).
+        std::atomic<uint64_t> totalLoadCount{0};
+
         void decomposeBindPose(const glm::mat4& bindPose, EvaluatedBone& outBone)
         {
             glm::vec3 skew;
             glm::vec4 perspective;
             glm::decompose(bindPose, outBone.scale, outBone.rotation, outBone.position, skew, perspective);
+        }
+
+        // The context loadAnimation() honours: a non-empty one sized for the skeleton, else none (native). Shared
+        // with isLoadedFor() (VK-1838), so both agree on what a load ends up holding.
+        const RetargetContext* effectiveRetarget(const RetargetContext* retargetContext,
+                                                 const resource::SkeletonData& skeleton)
+        {
+            return (retargetContext && !retargetContext->empty() &&
+                    retargetContext->perTargetBone.size() == skeleton.bones.size())
+                       ? retargetContext
+                       : nullptr;
         }
     }
 
@@ -22,15 +38,13 @@ namespace animation
                                            const resource::SkeletonData& skeleton,
                                            const RetargetContext* retargetContext)
     {
+        totalLoadCount.fetch_add(1, std::memory_order_relaxed);
         clear();
 
         animationData = &animation;
         skeletonData = &skeleton;
         // Only honor a non-empty context; an empty/zero-bone context falls back to native.
-        retarget = (retargetContext && !retargetContext->empty() &&
-                    retargetContext->perTargetBone.size() == skeleton.bones.size())
-                       ? retargetContext
-                       : nullptr;
+        retarget = effectiveRetarget(retargetContext, skeleton);
 
         if (skeletonData->bones.empty() || skeletonData->inverseBindPoses.empty())
         {
@@ -69,6 +83,36 @@ namespace animation
                     retargetChannelIndex[i] = static_cast<int>(it->second);
             }
         }
+        else
+        {
+            rootMotionBone = findRootMotionBone(evaluableBoneCount());
+        }
+    }
+
+    bool AnimationEvaluator::ensureLoaded(const resource::AnimationData& animation,
+                                          const resource::SkeletonData& skeleton,
+                                          const RetargetContext* retargetContext)
+    {
+        if (isLoadedFor(animation, skeleton, retargetContext))
+            return false;
+
+        loadAnimation(animation, skeleton, retargetContext);
+        return true;
+    }
+
+    uint64_t AnimationEvaluator::getTotalLoadCount()
+    {
+        return totalLoadCount.load(std::memory_order_relaxed);
+    }
+
+    bool AnimationEvaluator::isLoadedFor(const resource::AnimationData& animation,
+                                         const resource::SkeletonData& skeleton,
+                                         const RetargetContext* retargetContext) const
+    {
+        // Object identity, like the raw pointers the evaluator keeps: the clip and skeleton caches keep each object
+        // alive, unchanged, for as long as an animator points at it.
+        return animationData == &animation && skeletonData == &skeleton &&
+               retarget == effectiveRetarget(retargetContext, skeleton);
     }
 
     void AnimationEvaluator::clear()
@@ -83,6 +127,7 @@ namespace animation
         positionKeyHints.clear();
         rotationKeyHints.clear();
         scalingKeyHints.clear();
+        rootMotionBone = -1;
     }
 
     void AnimationEvaluator::buildBoneToChannelMap()
@@ -201,55 +246,69 @@ namespace animation
             outRootPosition = glm::vec3(0.0f);
     }
 
-    bool AnimationEvaluator::evaluateLocalPoseInternal(float timeInTicks, glm::vec3* outRootPosition) const
+    size_t AnimationEvaluator::evaluableBoneCount() const
     {
         if (!animationData || !skeletonData || skeletonData->bones.empty() || skeletonData->inverseBindPoses.empty())
-            return false;
+            return 0;
 
         if (evaluatedBones.size() < skeletonData->bones.size())
+            return 0;
+
+        // At least one: the guards above leave every operand non-zero.
+        return std::min({
+            evaluatedBones.size(),
+            skeletonData->bones.size(),
+            skeletonData->inverseBindPoses.size()
+        });
+    }
+
+    float AnimationEvaluator::wrapToClip(float timeInTicks) const
+    {
+        return wrapClipTicks(timeInTicks, animationData->duration);
+    }
+
+    int AnimationEvaluator::findRootMotionBone(size_t boneCount) const
+    {
+        // Find the root motion bone: the shallowest bone with animated position keys.
+        // Walk from the root down the hierarchy to find the first bone that actually
+        // translates (has > 1 position key). Handles Armature → Root → Hips chains.
+        int rootMotionBone = -1;
+        int bestDepth = std::numeric_limits<int>::max();
+        for (size_t b = 0; b < boneCount; ++b)
+        {
+            auto itB = boneNameToChannelIndex.find(skeletonData->bones[b].name);
+            if (itB == boneNameToChannelIndex.end() ||
+                animationData->channels[itB->second].positionKeys.size() <= 1)
+                continue;
+
+            int depth = 0;
+            int idx = static_cast<int>(b);
+            while (idx >= 0)
+            {
+                idx = skeletonData->bones[idx].parentIndex;
+                ++depth;
+            }
+
+            if (depth < bestDepth)
+            {
+                bestDepth = depth;
+                rootMotionBone = static_cast<int>(b);
+            }
+        }
+        return rootMotionBone;
+    }
+
+    bool AnimationEvaluator::evaluateLocalPoseInternal(float timeInTicks, glm::vec3* outRootPosition) const
+    {
+        // The guards, the time wrap and the root-bone choice are shared with sampleRootPosition() (VK-1838).
+        const size_t boneCount = evaluableBoneCount();
+        if (boneCount == 0)
             return false;
 
         if (outRootPosition)
             *outRootPosition = glm::vec3(0.0f);
 
-        const size_t boneCount = std::min({
-            evaluatedBones.size(),
-            skeletonData->bones.size(),
-            skeletonData->inverseBindPoses.size()
-        });
-
-        if (animationData->duration > 0.0f)
-            timeInTicks = std::fmod(timeInTicks, animationData->duration);
-
-        // Find the root motion bone: the shallowest bone with animated position keys.
-        // Walk from the root down the hierarchy to find the first bone that actually
-        // translates (has > 1 position key). Handles Armature → Root → Hips chains.
-        int rootMotionBone = -1;
-        if (outRootPosition)
-        {
-            int bestDepth = std::numeric_limits<int>::max();
-            for (size_t b = 0; b < boneCount; ++b)
-            {
-                auto itB = boneNameToChannelIndex.find(skeletonData->bones[b].name);
-                if (itB == boneNameToChannelIndex.end() ||
-                    animationData->channels[itB->second].positionKeys.size() <= 1)
-                    continue;
-
-                int depth = 0;
-                int idx = static_cast<int>(b);
-                while (idx >= 0)
-                {
-                    idx = skeletonData->bones[idx].parentIndex;
-                    ++depth;
-                }
-
-                if (depth < bestDepth)
-                {
-                    bestDepth = depth;
-                    rootMotionBone = static_cast<int>(b);
-                }
-            }
-        }
+        timeInTicks = wrapToClip(timeInTicks);
 
         for (size_t i = 0; i < boneCount; ++i)
         {
@@ -326,6 +385,46 @@ namespace animation
             evaluatedBones[i].localTransform = bone.preTransform * animatedTransform;
         }
 
+        return true;
+    }
+
+    bool AnimationEvaluator::sampleRootPosition(float timeInTicks, glm::vec3& outRootPosition) const
+    {
+        // VK-1838: the root position evaluateLocalPoseInternal() reports, for an animator that advances without a
+        // pose. Same guards, time wrap and root bone; only the root bone is sampled.
+        const size_t boneCount = evaluableBoneCount();
+        if (boneCount == 0)
+            return false;
+
+        outRootPosition = glm::vec3(0.0f);
+        timeInTicks = wrapToClip(timeInTicks);
+
+        if (retarget)
+        {
+            // The retarget branch writes rPos - tgtBindLocal for every isRoot target bone, so the last one wins.
+            for (size_t i = 0; i < boneCount; ++i)
+            {
+                const RetargetBone& rb = retarget->perTargetBone[i];
+                if (!rb.isRoot)
+                    continue;
+
+                glm::vec3 rPos; glm::quat rRot; glm::vec3 rScl;
+                sampleRetargetedLocal(i, timeInTicks, rPos, rRot, rScl);
+                outRootPosition = rPos - rb.tgtBindLocal;
+            }
+            return true;
+        }
+
+        if (rootMotionBone < 0)
+            return true;
+
+        // findRootMotionBone() only picks a bone whose channel exists and has more than one position key, so the
+        // native branch samples its position (never the bind fallback) and reports it relative to the bind pose.
+        const size_t i = static_cast<size_t>(rootMotionBone);
+        const auto it = boneNameToChannelIndex.find(skeletonData->bones[i].name);
+        const glm::vec3 pos = interpolatePosition(animationData->channels[it->second], timeInTicks, it->second);
+        const glm::vec3 bindPos = glm::vec3(computedLocalBindPoses[i][3]);
+        outRootPosition = pos - bindPos;
         return true;
     }
 
@@ -464,8 +563,7 @@ namespace animation
             skeletonData->inverseBindPoses.size()
         });
 
-        if (animationData->duration > 0.0f)
-            timeInTicks = std::fmod(timeInTicks, animationData->duration);
+        timeInTicks = wrapToClip(timeInTicks);
 
         for (size_t i = 0; i < boneCount; ++i)
         {

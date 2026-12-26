@@ -5,11 +5,13 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/CoreComponents.hpp"
 #include "components/PhysicsComponents.hpp"
+#include "physics/BonePoseMath.hpp"
 #include "../../services/events/EventDispatcher.hpp"
 #include "../../services/events/project/SceneEvents.hpp"
 #include "../../services/events/project/ResourceEvents.hpp"
 #include "../../services/events/terrain/TerrainEvents.hpp"
 #include "../../services/events/terrain/BrushEvents.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include "print/Log.hpp"
@@ -521,7 +523,7 @@ namespace core
 
         uint32_t maxColliders = cachedMaxColliders;
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::ColliderComponent, components::TransformComponent>();
+        auto view = registry.view<components::ColliderComponent, components::WorldTransformComponent>();
 
         std::vector<render::vfx::GPUCollider> gpuColliders;
         gpuColliders.reserve(maxColliders);
@@ -532,32 +534,35 @@ namespace core
                 break;
 
             const auto& collider = view.get<components::ColliderComponent>(entity);
-            const auto& transform = view.get<components::TransformComponent>(entity);
+            if (collider.isTrigger)
+                continue; // nothing collides with a trigger
+            const glm::mat4& world = view.get<components::WorldTransformComponent>(entity).worldMatrix;
 
+            // The offset turns and scales with the entity, and the shape takes its scale as a physics body does.
             render::vfx::GPUCollider gpu{};
-            glm::vec3 worldPos = transform.position + collider.offset;
+            const glm::vec3 worldPos = glm::vec3(world * glm::vec4(collider.offset, 1.0f));
+            const glm::vec3 scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])),
+                                  glm::length(glm::vec3(world[2])));
 
-            // Convert Euler rotation (degrees) to quaternion
-            glm::vec3 radians = glm::radians(transform.rotation);
-            glm::quat quat = glm::quat(radians);
-
+            const glm::quat quat = ::physics::rotationWithoutScale(world);
             gpu.rotation = glm::vec4(quat.x, quat.y, quat.z, quat.w);
 
             switch (collider.shape)
             {
                 case components::ColliderShape::Box:
                     gpu.positionAndType = glm::vec4(worldPos, 1.0f);  // type 1 = Box
-                    gpu.dimensions = glm::vec4(collider.size * 0.5f, 0.0f);
+                    gpu.dimensions = glm::vec4(collider.size * 0.5f * scale, 0.0f);
                     break;
 
                 case components::ColliderShape::Sphere:
                     gpu.positionAndType = glm::vec4(worldPos, 0.0f);  // type 0 = Sphere
-                    gpu.dimensions = glm::vec4(collider.size.x, 0.0f, 0.0f, 0.0f);
+                    gpu.dimensions = glm::vec4(collider.size.x * std::max({scale.x, scale.y, scale.z}), 0.0f, 0.0f, 0.0f);
                     break;
 
                 case components::ColliderShape::Capsule:
                     gpu.positionAndType = glm::vec4(worldPos, 2.0f);  // type 2 = Capsule
-                    gpu.dimensions = glm::vec4(collider.size.x, collider.height * 0.5f, 0.0f, 0.0f);
+                    gpu.dimensions = glm::vec4(collider.size.x * std::max(scale.x, scale.z),
+                                               collider.height * 0.5f * scale.y, 0.0f, 0.0f);
                     break;
 
                 default:
@@ -650,6 +655,18 @@ namespace core
                 [this](const events::resource::AssetSavedNotification& n) {
                     std::lock_guard<std::mutex> lock(configInvalidationMutex);
                     pendingConfigInvalidations.push_back(n.filePath);
+                }));
+
+        // VK-1898, VK-1900: published in the AssetLifecycle stage, with the render thread idle, so the mesh or
+        // texture is replaced at once. The effect's config holds only the path, so it stays cached.
+        terrainSubscriptions.push_back(
+            dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+                [this](const events::lifecycle::AssetReloadedNotification& n) {
+                    if (!renderer) return;
+                    if (n.type == resource::AssetType::Mesh)
+                        renderer->reloadMesh(n.path);
+                    else if (n.type == resource::AssetType::Texture)
+                        renderer->reloadTexture(n.path);
                 }));
     }
 

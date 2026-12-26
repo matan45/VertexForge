@@ -4,6 +4,7 @@
 #include "../../events/physics/PhysicsEvents.hpp"
 #include <scene/EntityRegistry.hpp>
 #include <scene/Entity.hpp>
+#include <scene/HierarchyMatrix.hpp>
 #include <components/Components.hpp>
 #include "DestructionHelpers.hpp"
 #include <print/Log.hpp>
@@ -104,8 +105,8 @@ namespace services
                 continue;
             }
 
-            const auto& transform = view.get<components::TransformComponent>(entity);
-            float dist = glm::distance(transform.position, request.epicenter);
+            const glm::vec3 position = scene::composeWorldPosition(registry, entity); // VK-1874
+            float dist = glm::distance(position, request.epicenter);
 
             if (dist > request.radius || dist < 0.001f)
             {
@@ -119,7 +120,7 @@ namespace services
                 continue;
             }
 
-            glm::vec3 direction = glm::normalize(transform.position - request.epicenter);
+            glm::vec3 direction = glm::normalize(position - request.epicenter);
 
             EntityHandle handle;
             handle.id = static_cast<uint64_t>(static_cast<uint32_t>(entity));
@@ -128,7 +129,7 @@ namespace services
             cmd.entity = handle;
             cmd.amount = actualDamage;
             cmd.damageType = request.damageType;
-            cmd.impactPoint = transform.position;
+            cmd.impactPoint = position;
             cmd.impactDirection = direction;
             cmd.propagationDepth = request.depth + 1;
             dispatcher.execute(cmd);
@@ -148,8 +149,8 @@ namespace services
         auto view = registry.view<components::TransformComponent, components::RigidBodyComponent>();
         for (auto entity : view)
         {
-            const auto& transform = view.get<components::TransformComponent>(entity);
-            float dist = glm::distance(transform.position, center);
+            const glm::vec3 position = scene::composeWorldPosition(registry, entity); // VK-1874
+            float dist = glm::distance(position, center);
 
             if (dist > radius || dist < 0.001f)
             {
@@ -157,7 +158,7 @@ namespace services
             }
 
             float falloff = 1.0f - (dist / radius);
-            glm::vec3 direction = glm::normalize(transform.position - center);
+            glm::vec3 direction = glm::normalize(position - center);
 
             glm::vec3 impulse = direction * force * falloff;
             impulse.y += force * upwardBias * falloff;

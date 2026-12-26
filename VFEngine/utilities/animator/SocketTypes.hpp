@@ -22,6 +22,8 @@ namespace animator
         {
             return glm::translate(glm::mat4(1.0f), localPosition) * glm::mat4_cast(localRotation);
         }
+
+        bool operator==(const SocketDefinition&) const = default;
     };
 
     // Linear name scan over a contiguous range of sockets; -1 if absent.

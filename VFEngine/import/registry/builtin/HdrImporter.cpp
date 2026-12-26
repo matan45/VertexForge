@@ -1,4 +1,5 @@
 #include "HdrImporter.hpp"
+#include "print/Log.hpp"
 #include "../../types/BRDFLUTExporter.hpp"
 #include "resource/PathResolver.hpp"
 #include <algorithm>
@@ -58,9 +59,16 @@ namespace import::builtin
         std::call_once(brdfLutFlag, []()
         {
             const std::string lutPath = resource::PathResolver::resolveEnginePath("../../resources/ibl/brdf_lut.vfImage");
-            if (!std::filesystem::exists(lutPath))
+            if (std::filesystem::exists(lutPath))
+                return;
+
+            try
             {
                 types::BRDFLUTExporter::generateAndSave(lutPath);
+            }
+            catch (const std::exception& e)
+            {
+                vfLogError("The BRDF LUT was not generated: {}", e.what()); // the HDR import itself is fine
             }
         });
     }

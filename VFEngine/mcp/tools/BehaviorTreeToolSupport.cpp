@@ -374,8 +374,8 @@ namespace mcp::tools::bttool
         {
             if (given.empty())
             {
-                error = "must be a .vfBehaviorTree path relative to the project's asset folder, e.g. "
-                        "\"ai/EnemyAI.vfBehaviorTree\"";
+                error = "must be a .vfBehaviorTree path relative to the project's working directory (the MCP "
+                        "root), e.g. \"ai/EnemyAI.vfBehaviorTree\" (prefix project_info.assetFolder)";
                 return std::nullopt;
             }
             std::string pathError;
@@ -404,8 +404,9 @@ namespace mcp::tools::bttool
                 }
             }
             error = inside.has_value()
-                ? "no behavior tree at '" + given + "' (paths are relative to the project's asset folder; bt_create "
-                  "makes a new tree)"
+                ? "no behavior tree at '" + given + "' (paths are relative to the project's working directory, the "
+                  "MCP root; in projects whose assets folder is a subfolder, project_info.assetFolder, prefix it; "
+                  "bt_create makes a new tree)"
                 : pathError;
             return std::nullopt;
         }

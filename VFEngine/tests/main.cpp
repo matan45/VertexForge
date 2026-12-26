@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "doctest.h"
 #include "launch/ProcessCodePage.hpp"
+#include "threading/JobSystem.hpp"
 
 // Tests.exe embeds the UTF-8 code page manifest like Editor.exe and Runtime.exe (VK-1684), so the
 // suite runs with the same narrow-string encoding as the engine (test_unicode_paths checks it).
@@ -14,6 +15,10 @@ int main(int argc, char** argv)
     context.setOption("no-breaks", true);
 
     int result = context.run();
+
+    // A test may leave the JobSystem running (Import starts it). Windows ends its workers before the static in
+    // Threading.dll is destroyed, and that destructor then waits for them forever.
+    threading::JobSystem::instance().shutdown();
 
     if (context.shouldExit())
         return result;

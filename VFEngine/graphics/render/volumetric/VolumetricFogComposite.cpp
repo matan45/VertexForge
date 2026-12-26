@@ -33,6 +33,8 @@ namespace render::volumetric
     void VolumetricFogComposite::init(VolumetricPipeline* volPipeline)
     {
         volumetricPipeline = volPipeline;
+        // A (new) pipeline counts its integrations from 0 again.
+        integrationGate = VolumetricIntegrationGate{};
         currentExtent = swapChain.getSwapchainExtent();
 
         createSampler();
@@ -126,6 +128,9 @@ namespace render::volumetric
     {
         if (!initialized || !volumetricPipeline || !volumetricPipeline->isEnabled())
             return;
+        // VK-1805: nothing integrated the volume for this frame, so there is no fog to apply.
+        if (!integrationGate.shouldComposite(volumetricPipeline->getIntegratedSerial()))
+            return;
 
         updateParamsBuffer();
 
@@ -172,6 +177,10 @@ namespace render::volumetric
     void VolumetricFogComposite::executeGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex)
     {
         if (!initialized || !volumetricPipeline || !volumetricPipeline->isEnabled())
+            return;
+        // VK-1805: nothing integrated the volume for this frame, so there is no fog to apply. This pass used
+        // to run whenever fog was enabled, and a scene without geometry never dispatched the fog compute.
+        if (!integrationGate.shouldComposite(volumetricPipeline->getIntegratedSerial()))
             return;
 
         updateParamsBuffer();

@@ -1,4 +1,5 @@
 #include "GPUDrivenRenderer.hpp"
+#include "CullingStatsReadback.hpp"
 #include "SelectionMaskPipeline.hpp"
 #include "../occlusion/HiZBuffer.hpp"
 // VK-1443: full manager types (forward-declared in GPUDrivenRenderer.hpp) constructed /
@@ -79,35 +80,34 @@ namespace render::gpudriven
             batchManager->getCombinedPerDrawDataBufferSize();
     }
 
-    void GPUDrivenRenderer::updateStatsFromGPU()
+    void GPUDrivenRenderer::recordCullingStatsReadback(vk::CommandBuffer cmd, uint32_t imageIndex)
     {
-        if (!initialized || !enabled || !batchManager)
+        // VK-1813: the main view's counters only. A render-texture view resets and adds to the same buffers
+        // earlier in the frame, and the main view clears them again before its own work.
+        if (!initialized || !enabled || !cullingStatsReadback || !batchManager || isThreadLocalRTTContext())
         {
             return;
         }
 
-        GPUDrivenStats aggregated = batchManager->readBackAggregatedStats();
-
-        stats.visibleObjects = aggregated.visibleObjects;
-        stats.drawCalls = aggregated.drawCalls;
-
-        stats.objectsLOD0 = aggregated.objectsLOD0;
-        stats.objectsLOD1 = aggregated.objectsLOD1;
-        stats.objectsLOD2 = aggregated.objectsLOD2;
-        stats.objectsLOD3 = aggregated.objectsLOD3;
-
-        stats.culledByFrustum = aggregated.culledByFrustum;
-        stats.culledByOcclusion = aggregated.culledByOcclusion;
-        stats.culledByDistance = aggregated.culledByDistance;
+        CullingStatsSources sources;
+        sources.meshletStats = meshShaderPipeline ? meshShaderPipeline->getStatsBuffer() : vk::Buffer{};
+        sources.terrainStats = terrain.pipeline ? terrain.pipeline->getStatsBuffer() : vk::Buffer{};
+        sources.batchDrawStats = batchManager->getCombinedDrawCountBuffer();
+        sources.batchDrawStatsBytes = batchManager->getCombinedDrawCountBufferSize();
+        cullingStatsReadback->record(cmd, imageIndex % core::MAX_FRAMES_IN_FLIGHT, sources);
     }
 
-    MeshletCullingStats GPUDrivenRenderer::getMeshletCullingStats()
+    void GPUDrivenRenderer::onCullingStatsFenceWaited(uint32_t slot)
     {
-        if (!meshShaderPipeline)
+        if (cullingStatsReadback)
         {
-            return MeshletCullingStats{};
+            cullingStatsReadback->onFenceWaited(slot);
         }
-        return meshShaderPipeline->readStats();
+    }
+
+    CullingStatsSnapshot GPUDrivenRenderer::getCullingStatsSnapshot() const
+    {
+        return cullingStatsReadback ? cullingStatsReadback->latest() : CullingStatsSnapshot{};
     }
 
     void GPUDrivenRenderer::setVisibleLightsFromBVH(const std::vector<uint32_t>& visibleLights)

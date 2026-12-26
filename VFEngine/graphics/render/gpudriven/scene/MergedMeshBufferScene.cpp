@@ -41,6 +41,16 @@ namespace render::gpudriven
                 obj.textureIndices1 = glm::uvec4(INVALID_TEXTURE_INDEX);
             }
         }
+
+        // VK-1582: near edge of the dither fade band (squared), read by the task shader
+        // as uintBitsToFloat(obj.instanceData.y). 0 = no near fade. end^2 lives in aabbMin.w.
+        // Both instanced paths of updateObjects call it; the one for large scenes once left it out.
+        void writeStartFade(GPUObjectData& obj, const mesh::MeshRenderData& meshRender)
+        {
+            const float startFadeSq = meshRender.startFadeDistance > 0.0f
+                ? meshRender.startFadeDistance * meshRender.startFadeDistance : 0.0f;
+            std::memcpy(&obj.instanceData.y, &startFadeSq, sizeof(float));
+        }
     }
 
     void MergedMeshBuffer::populateLODData(GPUObjectData& obj,
@@ -200,6 +210,15 @@ namespace render::gpudriven
             applyDynamicEmission(obj, materialPath, resolvers.time);
 
         resolveTextureIndices(obj, materialPath, resolvers.textureResolver);
+
+        // VK-1418: a render texture on the albedo slot replaces the material's own texture. The binding names no
+        // submesh, so it drives all of them. The material's texture stays while the feed has no image yet.
+        if (meshRender.albedoRenderTexture != rendertexture::INVALID_RENDER_TEXTURE_ID && resolvers.renderTextureResolver)
+        {
+            const uint32_t feedIndex = resolvers.renderTextureResolver(meshRender.albedoRenderTexture);
+            if (feedIndex != INVALID_TEXTURE_INDEX)
+                obj.textureIndices0.x = feedIndex;
+        }
 
         const auto* subMat = meshRender.getMaterialForSubmesh(submeshLoc.submeshName);
         obj.flags = 0;
@@ -377,12 +396,12 @@ namespace render::gpudriven
 
                     if (currentObjectCount >= maxObjectCount)
                     {
-                        vfLogWarning("MergedMeshBuffer: max object count reached");
+                        objectLimitHit = true;
                         return;
                     }
                     if (currentInstanceCount + instanceCount > maxInstanceCount)
                     {
-                        vfLogWarning("MergedMeshBuffer: max instance count reached");
+                        instanceLimitHit = true;
                         return;
                     }
 
@@ -394,11 +413,7 @@ namespace render::gpudriven
 
                     std::memcpy(&obj.aabbMax.w, &instanceCount, sizeof(uint32_t));
                     obj.instanceData.w = currentInstanceCount; // instanceOffset
-                    // VK-1582: near edge of the dither fade band (squared), read by the task shader
-                    // as uintBitsToFloat(obj.instanceData.y). 0 = no near fade. end^2 lives in aabbMin.w.
-                    float startFadeSq = meshRender.startFadeDistance > 0.0f
-                        ? meshRender.startFadeDistance * meshRender.startFadeDistance : 0.0f;
-                    std::memcpy(&obj.instanceData.y, &startFadeSq, sizeof(float));
+                    writeStartFade(obj, meshRender);
                     obj.flags |= ObjectFlags::Instanced;
 
                     for (uint32_t i = 0; i < instanceCount; ++i)
@@ -430,7 +445,7 @@ namespace render::gpudriven
 
                 if (currentObjectCount >= maxObjectCount)
                 {
-                    vfLogWarning("MergedMeshBuffer: max object count reached");
+                    objectLimitHit = true;
                     return;
                 }
 
@@ -459,15 +474,32 @@ namespace render::gpudriven
         transparentObjectCount = 0;
         currentInstanceCount = 0;
         selectedObjectSlots.clear(); // VK-1490: slots re-resolve with the rebuilt object list
+        objectLimitHit = false;
+        instanceLimitHit = false;
 
-        // Hardware instancing is handled by updateObjectsSequential for all scene sizes.
         // The parallel path is used only for large scenes with many unique (non-instanced) objects.
         if (renderData.size() < PARALLEL_OBJECT_THRESHOLD)
-        {
             updateObjectsSequential(renderData, resolvers);
-            return;
-        }
+        else
+            updateObjectsLargeScene(renderData, resolvers);
 
+        warnWhenFull();
+    }
+
+    void MergedMeshBuffer::warnWhenFull()
+    {
+        const bool full = objectLimitHit || instanceLimitHit;
+        if (full && !limitWarned)
+        {
+            vfLogWarning("MergedMeshBuffer: the scene has more than {} {}, so part of it is not drawn",
+                         objectLimitHit ? maxObjectCount : maxInstanceCount, objectLimitHit ? "objects" : "instances");
+        }
+        limitWarned = full;
+    }
+
+    void MergedMeshBuffer::updateObjectsLargeScene(const std::vector<mesh::MeshRenderData>& renderData,
+                                                   const ObjectResolvers& resolvers)
+    {
         // ── Phase 1: Sequential pre-pass ──
         // Pre-populate mutable caches, build work items, handle instanced groups.
         // Instanced groups are processed here (sequential) because they write to
@@ -494,8 +526,17 @@ namespace render::gpudriven
 
                     const auto& submeshLoc = allSubmeshLocations[meshInfo.firstSubmeshIndex + subIdx];
                     if (!submeshLoc.hasRenderableLOD()) continue;
-                    if (currentObjectCount >= maxObjectCount) break;
-                    if (currentInstanceCount + instanceCount > maxInstanceCount) break;
+                    // The work items gathered so far get their slots after the instanced ones.
+                    if (parallelWorkItems.size() + currentObjectCount >= maxObjectCount)
+                    {
+                        objectLimitHit = true;
+                        break;
+                    }
+                    if (currentInstanceCount + instanceCount > maxInstanceCount)
+                    {
+                        instanceLimitHit = true;
+                        break;
+                    }
 
                     GPUObjectData& obj = cpuObjectData[currentObjectCount];
                     populateObjectData(obj, meshRender, submeshLoc, resolvers);
@@ -505,6 +546,7 @@ namespace render::gpudriven
 
                     std::memcpy(&obj.aabbMax.w, &instanceCount, sizeof(uint32_t));
                     obj.instanceData.w = currentInstanceCount;
+                    writeStartFade(obj, meshRender);
                     obj.flags |= ObjectFlags::Instanced;
 
                     for (uint32_t i = 0; i < instanceCount; ++i)
@@ -533,7 +575,11 @@ namespace render::gpudriven
 
                     const auto& submeshLoc = allSubmeshLocations[meshInfo.firstSubmeshIndex + subIdx];
                     if (!submeshLoc.hasRenderableLOD()) continue;
-                    if (parallelWorkItems.size() + currentObjectCount >= maxObjectCount) break;
+                    if (parallelWorkItems.size() + currentObjectCount >= maxObjectCount)
+                    {
+                        objectLimitHit = true;
+                        break;
+                    }
 
                     const auto* subMat = meshRender.getMaterialForSubmesh(submeshLoc.submeshName);
                     std::string materialPath;

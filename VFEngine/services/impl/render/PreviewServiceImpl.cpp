@@ -80,9 +80,9 @@ namespace services
                 });
 
             // VK-1638: the UI layer preview owns its own font cache, so a reimport has to
-            // reach it separately from the viewport's. Fires on the importer's detached
-            // worker thread — invalidateFont only queues, so that is safe; see the same
-            // subscription in EditorRenderServiceImpl.
+            // reach it separately from the viewport's. Fires on the main thread (VK-1892),
+            // which owns the preview controllers it goes through; see the same subscription
+            // in EditorRenderServiceImpl.
             importCompletedToken =
                 dispatcher.subscribe<::events::resource::ImportCompletedNotification>(
                     [this](const ::events::resource::ImportCompletedNotification& notification)

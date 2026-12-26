@@ -10,6 +10,7 @@
 #include "AnimationSocketPanel.hpp"
 #include "AnimationIKChainPanel.hpp"
 #include "resource/Types.hpp"
+#include "events/EventTypes.hpp"
 #include "providers/PreviewInstanceId.hpp"
 #include "providers/animation/IAnimationPreviewProvider.hpp"
 #include "types/PhysicsAnimationTypes.hpp"
@@ -40,6 +41,7 @@ namespace windows
         void initPreviewRenderer();
         void cleanUpPreviewRenderer();
         void loadAnimationForPreview();
+        void reloadMeshForPreview();
         void updateBoneTransformsFromService();
         void buildBoneHierarchyMaps();
         void updatePlayback(float deltaTime);
@@ -57,6 +59,11 @@ namespace windows
         std::future<std::shared_ptr<resource::AnimationData>> loadFuture;
         std::atomic<bool> loadingInProgress{false};
         std::string loadingStatus = "Starting...";
+
+        // VK-1898: the open window follows a reimport of its clip and of the picked mesh.
+        events::SubscriptionToken assetReloadToken;
+        bool clipReloadRequested = false;
+        bool meshReloadRequested = false;
 
         std::unique_ptr<editor::OrbitCamera> camera;
         bool previewInitialized = false;
@@ -99,16 +106,20 @@ namespace windows
         bool showSocketVisualization = true;
         std::string physicsConfigPath;
 
+        // Each of the three edited lists has a copy of what the file holds: edits that are not saved yet survive a reimport.
         std::vector<animator::SocketDefinition> socketDefinitions;
+        std::vector<animator::SocketDefinition> savedSockets;
+        glm::mat4 globalInverseTransform{1.0f}; // of the previewed mesh; the socket drawing needs it
         std::vector<animator::AnimationEvent> animationEvents;
-        std::string lastLoadedMeshPath;  // Track mesh changes to reload sockets
-        void loadSocketsFromMesh();
+        std::vector<animator::AnimationEvent> savedEvents;
+        std::string lastLoadedMeshPath;  // Track mesh changes to reload sockets and IK chains
+        void loadAuthoredDataFromMesh(bool keepUnsavedEdits);
 
         animation::AnimationIKChainPanel ikChainPanel;
         std::vector<animator::ik::IKChainConfig> ikChainConfigs;
+        std::vector<animator::ik::IKChainConfig> savedIKChains;
         bool showIKChainPanel = false;
         bool showIKChainVisualization = true;
-        void loadIKChainsFromMesh();
 
         void buildMappedBoneNames();
         std::unordered_set<std::string> mappedBoneNames;

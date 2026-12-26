@@ -204,35 +204,22 @@ namespace services
         virtual bool hasWaterSensorBody(EntityHandle entity) const = 0;
 
         // Physics Animation / Ragdoll
+        // Builds the ragdoll in the bind pose at the entity's world transform. Nothing is simulated until
+        // setPhysicsAnimationMode.
         virtual bool createPhysicsAnimation(EntityHandle entity,
                                              const types::PhysicsAnimationConfig& config,
-                                             const resource::SkeletonData& skeletonData,
-                                             const glm::vec3& entityPosition,
-                                             const glm::quat& entityRotation) = 0;
+                                             const resource::SkeletonData& skeletonData) = 0;
         virtual void destroyPhysicsAnimation(EntityHandle entity) = 0;
         virtual bool hasPhysicsAnimation(EntityHandle entity) const = 0;
-        virtual void activateRagdoll(EntityHandle entity) = 0;
-        virtual void deactivateRagdoll(EntityHandle entity) = 0;
+        // True while the ragdoll's bodies are in the simulation.
         virtual bool isRagdollActive(EntityHandle entity) const = 0;
-        virtual bool createKinematicBones(EntityHandle entity, const glm::vec3& entityPosition) = 0;
-        virtual void destroyKinematicBones(EntityHandle entity) = 0;
-        virtual void updateKinematicBones(EntityHandle entity,
-                                           const std::vector<glm::mat4>& boneWorldTransforms,
-                                           float deltaTime) = 0;
-        virtual std::vector<glm::mat4> getRagdollBoneMatrices(
-            EntityHandle entity,
-            const resource::SkeletonData& skeletonData,
-            const std::vector<glm::mat4>& fallbackAnimWorldTransforms) const = 0;
-        virtual void transitionToRagdoll(EntityHandle entity,
-                                          const std::vector<glm::mat4>& currentBoneWorldTransforms,
-                                          const glm::vec3& entityPosition) = 0;
-        virtual void transitionToKinematic(EntityHandle entity, const glm::vec3& entityPosition) = 0;
         virtual void applyRagdollImpulse(EntityHandle entity, const glm::vec3& impulse) = 0;
         virtual void applyRagdollBoneImpulse(EntityHandle entity, int animBoneIndex,
                                               const glm::vec3& impulse) = 0;
         virtual void updatePhysicsAnimations(float deltaTime) = 0;
 
         // Powered ragdoll
+        // The only way to change the mode: it moves the bodies, the gameplay collider and the animator with it.
         virtual void setPhysicsAnimationMode(EntityHandle entity, types::PhysicsAnimationMode mode) = 0;
         virtual void setBoneMotorStrength(EntityHandle entity, const std::string& boneName,
                                            float strength) = 0;

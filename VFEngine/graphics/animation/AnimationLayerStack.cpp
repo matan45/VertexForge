@@ -135,7 +135,13 @@ namespace animation
                 }
             }
         }
-        layer.hasMask = layer.boneMask.any();
+        // VK-1878: a mask that matches no bone selects none. It used to count as no mask, so the layer moved every bone.
+        layer.hasMask = true;
+        if (layer.boneMask.none())
+        {
+            vfLogWarning("[AnimationLayerStack] Bone mask '{}' matches no bone of the skeleton, so layer '{}' moves nothing",
+                         maskDef.name, layer.name);
+        }
     }
 
     void AnimationLayerStack::resolveBoneMasks()
@@ -169,8 +175,10 @@ namespace animation
             const animator::BoneMaskDefinition* maskDef = findBoneMaskDefinition(maskName);
             if (!maskDef)
             {
-                vfLogWarning("[AnimationLayerStack] Bone mask '{}' not found", maskName);
-                layer.hasMask = false;
+                vfLogWarning("[AnimationLayerStack] Bone mask '{}' not found, so layer '{}' moves nothing", maskName,
+                             layer.name);
+                layer.boneMask.reset();
+                layer.hasMask = true;
                 continue;
             }
 
@@ -241,52 +249,48 @@ namespace animation
 
         layer.clipTime += deltaTime * layer.clipSpeed;
 
-        float tps = layer.directClipData->ticksPerSecond > 0.0f
-                        ? layer.directClipData->ticksPerSecond : 24.0f;
-        float durationSec = layer.directClipData->duration / tps;
-
-        if (durationSec > 0.0f)
-        {
-            if (layer.clipLoop)
-            {
-                while (layer.clipTime >= durationSec)
-                    layer.clipTime -= durationSec;
-            }
-            else
-            {
-                layer.clipTime = std::min(layer.clipTime, durationSec);
-            }
-        }
-    }
-
-    void AnimationLayerStack::collectFiredEvents()
-    {
-        for (const auto& layer : layers)
-        {
-            if (layer.stateMachine)
-            {
-                const auto& events = layer.stateMachine->getFiredEvents();
-                cachedFiredEvents.insert(cachedFiredEvents.end(), events.begin(), events.end());
-            }
-        }
+        foldPlayhead(layer.clipTime, clipSeconds(*layer.directClipData), layer.clipLoop);
     }
 
     void AnimationLayerStack::update(float deltaTime)
     {
+        if (advanceLayers(deltaTime, true))
+            blendLayers();
+    }
+
+    void AnimationLayerStack::advanceWithoutPose(float deltaTime)
+    {
+        // VK-1838: a follower's machines advance like a leader's, so its events and root motion are its own; only
+        // the pose (finalBoneMatrices) comes from the leader.
+        advanceLayers(deltaTime, false);
+    }
+
+    bool AnimationLayerStack::advanceLayers(float deltaTime, bool evaluatePose)
+    {
         if (!initialized)
-            return;
+            return false;
 
-        cachedFiredEvents.clear();
+        // VK-1829: only a layer that advanced this frame reports events. A weighted-out layer is not
+        // updated, so its machine still holds the events of the frame it last ran.
+        firedEvents.clear();
 
-        for (auto& layer : layers)
+        for (uint32_t layerIndex = 0; layerIndex < static_cast<uint32_t>(layers.size()); ++layerIndex)
         {
+            auto& layer = layers[layerIndex];
             if (layer.weight <= 0.001f)
                 continue;
 
             if (layer.sourceMode == animator::LayerSourceMode::StateMachine)
             {
                 if (layer.stateMachine)
-                    layer.stateMachine->update(deltaTime);
+                {
+                    if (evaluatePose)
+                        layer.stateMachine->update(deltaTime);
+                    else
+                        layer.stateMachine->advanceWithoutPose(deltaTime);
+                    for (const animator::AnimationEvent* event : layer.stateMachine->getFiredEvents())
+                        firedEvents.push_back(FiredLayerEvent{event, layerIndex, layer.stateMachine->getFiredEventsState()});
+                }
             }
             else
             {
@@ -294,8 +298,7 @@ namespace animation
             }
         }
 
-        collectFiredEvents();
-        blendLayers();
+        return true;
     }
 
     void AnimationLayerStack::evaluateRestPose()
@@ -307,6 +310,19 @@ namespace animation
         // time 0 during initialize(); blendLayers() composes that into finalBoneMatrices.
         // No update()/time advance, so transitions and events do not fire.
         blendLayers();
+    }
+
+    void AnimationLayerStack::evaluatePoseNow()
+    {
+        if (!initialized)
+            return;
+
+        for (auto& layer : layers)
+        {
+            if (layer.weight > 0.001f && layer.sourceMode == animator::LayerSourceMode::StateMachine && layer.stateMachine)
+                layer.stateMachine->evaluatePoseNow();
+        }
+        blendLayers(); // a direct clip is sampled at its clipTime here
     }
 
     void AnimationLayerStack::evaluateBaseLayerPose()

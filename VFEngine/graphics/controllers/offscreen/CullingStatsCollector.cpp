@@ -62,7 +62,10 @@ namespace controllers::offscreen
         auto* gpuDrivenRenderer = renderHandler->getGPUDrivenRenderer();
         if (gpuDrivenRenderer && renderHandler->isGPUDrivenRendererInitialized())
         {
-            gpuDrivenRenderer->updateStatsFromGPU();
+            // VK-1813: the GPU counters of the most recent completed main-view frame, copied after its scene pass
+            // and read back once its frame slot's fence was waited. Nothing here waits for the GPU (it used to
+            // wait for the device three times per poll, and the status bar polls four times a second).
+            const auto gpuCounters = gpuDrivenRenderer->getCullingStatsSnapshot();
 
             stats.gpuDriven.enabled = gpuDrivenRenderer->isEnabled();
             stats.gpuDriven.frustumCullingEnabled = gpuDrivenRenderer->isFrustumCullingEnabled();
@@ -70,17 +73,19 @@ namespace controllers::offscreen
             stats.gpuDriven.lodSelectionEnabled = gpuDrivenRenderer->isLODSelectionEnabled();
             stats.gpuDriven.hiZMipLevels = gpuDrivenRenderer->getHiZMipLevels();
 
+            // Totals are CPU-side; the per-frame batch counters come from the readback.
             const auto& gpuStats = gpuDrivenRenderer->getStats();
+            const auto& batchCounters = gpuCounters.batches;
             stats.gpuDriven.totalObjects = gpuStats.totalObjects;
             stats.gpuDriven.totalInstances = gpuStats.totalInstances;
-            stats.gpuDriven.visibleObjects = gpuStats.visibleObjects;
-            stats.gpuDriven.culledByFrustum = gpuStats.culledByFrustum;
-            stats.gpuDriven.culledByOcclusion = gpuStats.culledByOcclusion;
-            stats.gpuDriven.culledByDistance = gpuStats.culledByDistance;
-            stats.gpuDriven.objectsLOD0 = gpuStats.objectsLOD0;
-            stats.gpuDriven.objectsLOD1 = gpuStats.objectsLOD1;
-            stats.gpuDriven.objectsLOD2 = gpuStats.objectsLOD2;
-            stats.gpuDriven.objectsLOD3 = gpuStats.objectsLOD3;
+            stats.gpuDriven.visibleObjects = batchCounters.visibleObjects;
+            stats.gpuDriven.culledByFrustum = batchCounters.culledByFrustum;
+            stats.gpuDriven.culledByOcclusion = batchCounters.culledByOcclusion;
+            stats.gpuDriven.culledByDistance = batchCounters.culledByDistance;
+            stats.gpuDriven.objectsLOD0 = batchCounters.objectsLOD0;
+            stats.gpuDriven.objectsLOD1 = batchCounters.objectsLOD1;
+            stats.gpuDriven.objectsLOD2 = batchCounters.objectsLOD2;
+            stats.gpuDriven.objectsLOD3 = batchCounters.objectsLOD3;
 
             stats.gpuDriven.mergedVertexCount = gpuDrivenRenderer->getMergedVertexCount();
             stats.gpuDriven.mergedIndexCount = gpuDrivenRenderer->getMergedIndexCount();
@@ -90,7 +95,7 @@ namespace controllers::offscreen
             stats.gpuDriven.batchCount = gpuDrivenRenderer->getBatchCount();
             stats.gpuDriven.commandsPerBatch = gpuDrivenRenderer->getCommandsPerBatch();
             stats.gpuDriven.totalCapacity = gpuDrivenRenderer->getTotalCapacity();
-            stats.gpuDriven.drawCalls = gpuStats.drawCalls;
+            stats.gpuDriven.drawCalls = batchCounters.drawCalls;
 
             stats.gpuDriven.drawCommandBufferSize = gpuDrivenRenderer->getDrawCommandBufferSize();
             stats.gpuDriven.drawCountBufferSize = gpuDrivenRenderer->getDrawCountBufferSize();
@@ -100,7 +105,7 @@ namespace controllers::offscreen
             stats.gpuDriven.meshletFrustumCullingEnabled = gpuDrivenRenderer->isMeshletFrustumCullingEnabled();
             stats.gpuDriven.meshletBackfaceCullingEnabled = gpuDrivenRenderer->isMeshletBackfaceCullingEnabled();
             stats.gpuDriven.meshletOcclusionCullingEnabled = gpuDrivenRenderer->isMeshletOcclusionCullingEnabled();
-            auto meshletStats = gpuDrivenRenderer->getMeshletCullingStats();
+            const auto& meshletStats = gpuCounters.meshlets;
             stats.gpuDriven.totalMeshlets = meshletStats.totalMeshlets;
             stats.gpuDriven.meshletsCulledByFrustum = meshletStats.culledByFrustum;
             stats.gpuDriven.meshletsCulledByBackface = meshletStats.culledByBackface;
@@ -112,7 +117,7 @@ namespace controllers::offscreen
             stats.terrain.buildTileDataUs = gpuDrivenRenderer->getTerrainBuildTileDataUs();
             stats.terrain.uploadTileDataUs = gpuDrivenRenderer->getTerrainUploadTileDataUs();
 
-            auto terrainCulling = gpuDrivenRenderer->getTerrainCullingStats();
+            const auto& terrainCulling = gpuCounters.terrain;
             stats.terrain.totalTiles = terrainCulling.totalTiles;
             stats.terrain.culledTiles = terrainCulling.culledTiles;
             stats.terrain.totalMeshlets = terrainCulling.totalMeshlets;

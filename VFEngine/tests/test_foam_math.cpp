@@ -87,4 +87,43 @@ TEST_CASE("Foam dies out completely under decay + blend") {
     CHECK(foam < 0.01f);
 }
 
+TEST_CASE("VK-1904: a trail keeps still while the time stands still") {
+    // The merge pass still runs every frame of a paused game, with deltaTime 0
+    float foam = 0.8f;
+    for (int i = 0; i < 600; ++i) {
+        float surviving = water::foamDecayStep(foam, 0.5f, 0.0f);
+        foam = water::combineFoam(0.1f, surviving, water::foamPersistenceFor(0.85f, 0.0f, false));
+    }
+    CHECK(foam == doctest::Approx(0.8f));
+
+    // Moving time uses the authored value, also in slow motion and while the sea changes
+    CHECK(water::foamPersistenceFor(0.85f, 1.0f / 60.0f, false) == 0.85f);
+    CHECK(water::foamPersistenceFor(0.85f, 0.0001f, false) == 0.85f);
+    CHECK(water::foamPersistenceFor(0.0f, 1.0f / 60.0f, false) == 0.0f);
+    CHECK(water::foamPersistenceFor(0.85f, 1.0f / 60.0f, true) == 0.85f);
+}
+
+TEST_CASE("VK-1904: a sea that changes while the time stands still does not collect foam") {
+    // dt is 0, so foamDecayStep and advectedFoamUV change nothing
+    auto dispatch = [](float foam, float instantFoam, bool seaChanged) {
+        return water::combineFoam(instantFoam, foam, water::foamPersistenceFor(0.85f, 0.0f, seaChanged));
+    };
+    float foam = 0.8f; // a storm
+
+    SUBCASE("a transition to a calm sea") {
+        for (int i = 9; i >= 0; --i) {
+            foam = dispatch(foam, 0.05f * static_cast<float>(i), true);
+        }
+    }
+    SUBCASE("one edit") {
+        foam = dispatch(foam, 0.0f, true);
+    }
+
+    // The calm sea has no foam of its own; the storm's must not lie on it until the time goes on
+    for (int i = 0; i < 600; ++i) {
+        foam = dispatch(foam, 0.0f, false);
+    }
+    CHECK(foam == doctest::Approx(0.0f));
+}
+
 }

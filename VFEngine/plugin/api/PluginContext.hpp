@@ -87,8 +87,9 @@ namespace plugin {
         // Returns the global EventDispatcher singleton.
         virtual events::EventDispatcher& getEventDispatcher() = 0;
 
-        // Track a subscription for automatic cleanup when the plugin is unloaded.
-        // Returns the same token passed in.
+        // Track an EventDispatcher subscription (getEventDispatcher().subscribe<T>) for automatic
+        // cleanup when the plugin is unloaded. Returns the same token passed in.
+        // Not for subscribeEvent tokens: those are already tracked, and are ignored here (VK-1855).
         virtual events::SubscriptionToken managedSubscribe(events::SubscriptionToken token) = 0;
 
         // === Editor Window Registration ===
@@ -269,6 +270,10 @@ namespace plugin {
         // Returns the global EnTT entity registry.
         // Use this for direct component manipulation (add, get, view, emplace, etc.).
         // EnTT type IDs are shared across DLL boundaries via ECSRegistry DLL.
+        // VK-1825: the first non-const view/get/storage/emplace of a type creates its pool, and a pool created while
+        // frame tasks or the render thread run can corrupt the registry. Components registered through
+        // registerNativeComponent get their pool at registration; for any other type a plugin uses, call
+        // getRegistry().storage<T>() in onInitialize.
         virtual entt::registry& getRegistry() = 0;
 
         // === Capability Queries ===

@@ -1,5 +1,6 @@
 #include "ColliderOverlayRenderer.hpp"
 #include "../../camera/OrbitCamera.hpp"
+#include "physics/BonePoseMath.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <cmath>
 
@@ -11,6 +12,7 @@ namespace windows::animation
                                         const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                                         const types::PhysicsAnimationConfig& config,
                                         const std::unordered_map<std::string, size_t>& boneNameToIndex,
+                                        const glm::mat4& globalInverseTransform,
                                         int selectedChannel)
     {
         if (!drawList || !camera || evaluatedBones.empty()) return;
@@ -28,12 +30,10 @@ namespace windows::animation
 
             const auto& bone = evaluatedBones[boneIndex];
 
-            glm::mat4 boneWorld = bone.worldTransform;
-            glm::vec3 bonePos = glm::vec3(boneWorld[3]);
-            glm::quat boneRot = bone.rotation;
-
-            glm::vec3 colliderCenter = glm::vec3(boneWorld * glm::vec4(mapping.offset, 1.0f));
-            glm::quat colliderRot = boneRot * mapping.rotationOffset;
+            // Where physics puts the body: at the drawn bone, without its scale.
+            const glm::mat4 body = ::physics::withoutScale(globalInverseTransform * bone.worldTransform);
+            const glm::vec3 colliderCenter = glm::vec3(body * glm::vec4(mapping.offset, 1.0f));
+            const glm::quat colliderRot = glm::quat_cast(body) * mapping.rotationOffset;
 
             bool isSelected = (static_cast<int>(boneIndex) == selectedChannel);
             ImU32 color = isSelected ? selectedColor : normalColor;

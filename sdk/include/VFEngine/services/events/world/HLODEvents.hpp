@@ -58,6 +58,10 @@ namespace events::world::hlod
         std::string_view getName() const override { return "GetHLODConfig"; }
     };
 
+    // VK-1848: one cell of any tier. The coord always comes back. generated == false means no bake
+    // is recorded: unknown cell or tier, or no world open. generated == true with zero counts means
+    // the .vfHLOD file is missing or unreadable. Main thread; reads the file's header, so do not poll
+    // it every frame.
     struct GetHLODStatusQuery : IQuery<::world::HLODProxyInfo>
     {
         ::world::HLODCellCoord coord;

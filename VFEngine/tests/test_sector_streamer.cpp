@@ -87,7 +87,8 @@ TEST_SUITE("SectorStreamer")
         // outActions.reserve() was handed the sum of three std::min(int, budget) terms. One
         // negative budget made that int sum negative, and reserve() sign-extended it into a
         // near-SIZE_MAX request -> std::length_error, thrown out of SectorStreamer::update inside
-        // the main-thread-pinned WorldSector frame task, where nothing catches it. Process kill.
+        // the WorldSector frame work (then a main-thread-pinned task, now an exclusive stage), where
+        // nothing catches it. Process kill.
         //
         // sanitizeStreamingConfig clamps this on the .vfworld read path now, but the streamer must
         // survive the value regardless - setConfig is reachable from a plugin directly.

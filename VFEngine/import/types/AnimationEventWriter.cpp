@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "AnimationEventWriter.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/AnimationResource.hpp"
 
@@ -43,35 +44,29 @@ namespace types
             }
         }
 
+        resource::AtomicFileWriter writer(animPath);
+        writer.stream().write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
+        writeEventBlock(writer.stream(), events);
+        if (!writer.commit())
         {
-            std::ofstream file(animPath, std::ios::binary | std::ios::trunc);
-            if (!file.is_open())
-            {
-                vfLogError("AnimationEventWriter: Cannot open file for writing: {}", animPath);
-                return false;
-            }
-
-            file.write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
-
-            uint32_t eventCount = static_cast<uint32_t>(events.size());
-            resource::endian::writeLE<uint32_t>(file, eventCount);
-
-            for (const auto& event : events)
-            {
-                writeString(file, event.name);
-                resource::endian::writeLE<float>(file, event.normalizedTime);
-                writeString(file, event.payload);
-            }
-
-            if (file.fail())
-            {
-                vfLogError("AnimationEventWriter: Failed to write event data");
-                return false;
-            }
+            vfLogError("AnimationEventWriter: {}", writer.error());
+            return false;
         }
 
         vfLogDebug("AnimationEventWriter: Saved {} events to {}", events.size(), animPath);
         return true;
+    }
+
+    void AnimationEventWriter::writeEventBlock(std::ofstream& file, const std::vector<animator::AnimationEvent>& events)
+    {
+        resource::endian::writeLE<uint32_t>(file, static_cast<uint32_t>(events.size()));
+
+        for (const auto& event : events)
+        {
+            writeString(file, event.name);
+            resource::endian::writeLE<float>(file, event.normalizedTime);
+            writeString(file, event.payload);
+        }
     }
 
     void AnimationEventWriter::writeString(std::ofstream& file, const std::string& str)

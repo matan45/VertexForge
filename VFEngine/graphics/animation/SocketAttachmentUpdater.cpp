@@ -3,12 +3,51 @@
 #include "AnimationLayerStack.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
-#include "animator/SocketTypes.hpp"
+#include "components/PhysicsAnimationComponent.hpp"
+#include "animator/SocketMath.hpp"
+#include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/quaternion.hpp>
 
 namespace animation
 {
+    namespace
+    {
+        // Takes a world transform to the space an entity's TransformComponent is in: its scene parent's.
+        glm::mat4 worldToSceneParent(const entt::registry& registry, entt::entity entity)
+        {
+            const auto* hierarchy = registry.try_get<components::ParentComponent>(entity);
+            if (!hierarchy || !registry.valid(hierarchy->parent))
+                return glm::mat4(1.0f);
+            const auto* parentWorld = registry.try_get<components::WorldTransformComponent>(hierarchy->parent);
+            return parentWorld ? glm::inverse(parentWorld->worldMatrix) : glm::mat4(1.0f);
+        }
+
+        // Moves what hangs below an attached entity with it: the scene graph only updates a child whose own transform
+        // changed there, so a muzzle flash stayed where the weapon had been.
+        void placeChildren(entt::registry& registry, entt::entity entity, const glm::mat4& world)
+        {
+            const auto* hierarchy = registry.try_get<components::ChildrenComponent>(entity);
+            if (!hierarchy)
+                return;
+            for (const entt::entity child : hierarchy->children)
+            {
+                if (!registry.valid(child))
+                    continue;
+                const auto* transform = registry.try_get<components::TransformComponent>(child);
+                if (!transform)
+                    continue;
+                const auto* attachment = registry.try_get<components::SocketAttachmentComponent>(child);
+                if (attachment && attachment->isActive && attachment->parentEntity != entt::null)
+                    continue; // its own socket places it
+
+                const glm::mat4 childWorld = world * transform->getMatrix();
+                registry.get_or_emplace<components::WorldTransformComponent>(child).worldMatrix = childWorld;
+                placeChildren(registry, child, childWorld);
+            }
+        }
+    }
+
     SocketAttachmentUpdater::SocketAttachmentUpdater(
         const std::unordered_map<entt::entity, std::unique_ptr<AnimationLayerStack>>& animators,
         AnimationDataCache& dataCache)
@@ -108,7 +147,12 @@ namespace animation
                 continue;
 
             auto& transforms = socketTransformCache[entity];
-            animator->computeSocketTransforms(skeleton->sockets, transforms);
+            // VK-1880: a ragdoll, and the blend back from it, is drawn with its override palette, not the animator's.
+            const auto* physicsAnim = registry.try_get<components::PhysicsAnimationComponent>(entity);
+            if (physicsAnim && !physicsAnim->overrideBoneMatrices.empty())
+                animator->computeSocketTransforms(skeleton->sockets, physicsAnim->overrideBoneMatrices, transforms);
+            else
+                animator->computeSocketTransforms(skeleton->sockets, transforms);
         }
     }
 
@@ -340,19 +384,10 @@ namespace animation
         }
         else if (skeleton && socketIdx < static_cast<int32_t>(skeleton->sockets.size()))
         {
-            const auto& socket = skeleton->sockets[socketIdx];
-            glm::vec3 boneMeshPos(0.0f);
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(skeleton->bindPoses.size()))
-            {
-                boneMeshPos = glm::vec3(
-                    skeleton->globalInverseTransform
-                    * skeleton->bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            }
-            socketModelTransform =
-                glm::translate(glm::mat4(1.0f), boneMeshPos + socket.localPosition)
-                * glm::mat4_cast(socket.localRotation);
+            // VK-1893: no palette yet, so the mesh is drawn in its bind pose, which is already in mesh space (the
+            // global inverse was applied on top of it here).
+            socketModelTransform = animator::skinnedSocketModelTransform(
+                {}, skeleton->bindPoses, skeleton->sockets[socketIdx]);
         }
         else if (staticSockets && socketIdx < static_cast<int32_t>(staticSockets->size()))
         {
@@ -379,13 +414,19 @@ namespace animation
             parentWorld = registry.get<components::WorldTransformComponent>(parentEntity).worldMatrix;
         }
 
-        glm::mat4 socketWorld = parentWorld * socketModelTransform;
+        placeOnSocket(attachedEntity, parentWorld * socketModelTransform);
+    }
+
+    void SocketAttachmentUpdater::placeOnSocket(entt::entity attachedEntity, const glm::mat4& socketWorld)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
 
         glm::mat4 entityLocal = glm::mat4(1.0f);
         if (registry.all_of<components::TransformComponent>(attachedEntity))
         {
             const auto& transform = registry.get<components::TransformComponent>(attachedEntity);
-            glm::mat4 rot = glm::mat4_cast(glm::quat(glm::radians(transform.rotation)));
+            // VK-1890: the order TransformComponent::getMatrix() uses; glm::quat(vec3) composes the other one.
+            glm::mat4 rot = glm::mat4_cast(math::quatFromEulerDegrees(transform.rotation));
             entityLocal = rot * glm::scale(glm::mat4(1.0f), transform.scale);
         }
 
@@ -396,8 +437,41 @@ namespace animation
         if (registry.all_of<components::TransformComponent>(attachedEntity))
         {
             auto& transform = registry.get<components::TransformComponent>(attachedEntity);
-            transform.position = glm::vec3(finalWorld[3]);
+            // The world position was written here, so an entity with a scene parent jumped once the attachment was off.
+            const glm::vec3 position = glm::vec3(worldToSceneParent(registry, attachedEntity) * finalWorld[3]);
+            if (math::isFinite(position)) // a parent scaled to nothing has no inverse
+                transform.position = position;
             transform.isDirty = false;
         }
+        placeChildren(registry, attachedEntity, finalWorld);
+    }
+
+    void SocketAttachmentUpdater::releaseInPlace(entt::entity attachedEntity)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const auto* attachment = registry.try_get<components::SocketAttachmentComponent>(attachedEntity);
+        const auto* world = registry.try_get<components::WorldTransformComponent>(attachedEntity);
+        auto* transform = registry.try_get<components::TransformComponent>(attachedEntity);
+        if (!attachment || !world || !transform)
+            return;
+
+        // Off, or its socket not found yet: no socket has placed it, so its local transform is its own already.
+        if (!attachment->isActive || attachment->parentEntity == entt::null || attachment->cachedSocketIndex < 0)
+            return;
+
+        const glm::mat4 local = worldToSceneParent(registry, attachedEntity) * world->worldMatrix;
+        math::DecomposedTransform previous{transform->position, transform->rotation, transform->scale};
+        // A mirrored parent changes the handedness, which one more negative scale gives back.
+        const float handedness = previous.scale.x * previous.scale.y * previous.scale.z;
+        if (glm::determinant(glm::mat3(local)) * handedness < 0.0f)
+            previous.scale.x = -previous.scale.x;
+
+        const math::DecomposedTransform drawn = math::decomposeEditedMatrix(local, previous);
+        if (!math::isFinite(drawn.position) || !math::isFinite(drawn.rotation) || !math::isFinite(drawn.scale))
+            return; // scaled to nothing: there is no rotation to read
+
+        transform->position = drawn.position;
+        transform->rotation = drawn.rotation;
+        transform->scale = drawn.scale;
     }
 }

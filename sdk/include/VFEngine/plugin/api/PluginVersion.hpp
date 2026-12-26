@@ -80,6 +80,33 @@ namespace plugin {
     //      (it crosses the boundary by value through GetCurrentProjectQuery / UpdateProjectConfigCommand),
     //      ExportSettings (EditorPreferences, GetEditorSettingsQuery) gains `portableBuild`, and
     //      ExportGameCommand gains `portableBuild`. Every plugin rebuilds.
-    constexpr uint32_t VF_PLUGIN_API_VERSION = 26;
+    // VK-1804 (no bump): new types only (postprocess::WeatherPostProcessState,
+    //      events::postprocess::ApplyWeatherPostProcessCommand) and one virtual appended to
+    //      services::IPostProcessProvider, which a plugin can neither obtain nor implement (PluginContext
+    //      exposes only the dispatcher). No SDK-exported layout changes: postprocess::PostProcessSettings
+    //      and the other post-process events are untouched.
+    // v27: VK-1836 the dead streaming-init budget is removed. types::AnimationLODSettings loses
+    //      `maxStreamingInitPerFrame` (RenderSettings crosses the boundary by value through
+    //      Get/SetRenderSettings), the animation budget events (AnimationBudgetStatsResult,
+    //      AnimationLODConfigResult, SetAnimationLODConfigCommand) and IAnimatorProvider::BudgetStats /
+    //      LODConfig lose their streaming-init fields. A removal is as breaking as an append. No in-tree
+    //      plugin uses them, but every plugin rebuilds.
+    // v28: VK-1873 components::FragmentComponent gains `spawnScale` (SDK-exported and reachable through
+    //      PluginContext::getRegistry(), so a plugin built against v27 would lay it out at the wrong size).
+    //      VK-1881 services::IPhysicsProvider loses its unused ragdoll and kinematic virtuals, and
+    //      createPhysicsAnimation its position and rotation parameters, which shifts
+    //      its later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
+    //      VK-1894 services::IAnimatorProvider gains getPlayback, which shifts its later vtable slots, and
+    //      behaviortree::IBTTaskExecutor replaces executePlayAnimation with getAnimationPlayback and
+    //      startAnimationState.
+    // VK-1855 (no bump): PluginContext::managedSubscribe keeps its signature; it now ignores subscribeEvent
+    //      tokens, whose ids have the top bit set.
+    // v29: one bump for the VK-1899..1906 batch. VK-1899 world::SectorStreamingConfig loses
+    //      `enableGPUObjectStreaming` (SDK-exported, and CreateWorldCommand carries it by value). The object
+    //      streaming that never ran is gone: events::render::objectstreaming is now events::render::hlodmesh with
+    //      only the two HLOD mesh commands, and IObjectStreamingProvider / IObjectStreamingService are now
+    //      IHLODMeshProvider / IHLODMeshService. IRenderTextureProvider gains showLatestImages, which shifts its
+    //      later vtable slots. No in-tree plugin uses them, but every plugin rebuilds.
+    constexpr uint32_t VF_PLUGIN_API_VERSION = 29;
 
 }

@@ -24,11 +24,11 @@ namespace core::physics
     class RagdollSettingsBuilder
     {
     public:
+        // entityWorld: the entity's full world matrix. Its scale places the joints; the bodies hold none.
         static RagdollBuildResult build(
             const types::PhysicsAnimationConfig& config,
             const resource::SkeletonData& skeletonData,
-            const glm::vec3& entityWorldPosition = glm::vec3(0.0f),
-            const glm::quat& entityWorldRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const glm::mat4& entityWorld);
 
     private:
         static JPH::Ref<JPH::Shape> createBoneShape(const types::BoneBodyMapping& mapping);

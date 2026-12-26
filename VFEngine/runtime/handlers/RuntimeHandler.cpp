@@ -12,6 +12,7 @@
 #include "impl/scene/TerrainService.hpp"
 #include "impl/scene/OceanService.hpp"
 #include "impl/weather/WeatherServiceImpl.hpp"
+#include "impl/destruction/DestructionServiceImpl.hpp"
 #include "impl/physics/PhysicsServiceImpl.hpp"
 #include "impl/physics/PhysicsAnimationServiceImpl.hpp"
 #include "impl/navmesh/NavmeshServiceImpl.hpp"
@@ -54,6 +55,7 @@
 #include "resource/AssetLifecycleManager.hpp"
 #include "cpumem/CpuMemoryManager.hpp"
 #include <filesystem>
+#include <stdexcept>
 #include "time/Timer.hpp"
 #include "core/PluginManager.hpp"
 #include "api/PluginVersion.hpp"
@@ -158,6 +160,15 @@ namespace {
 
         bootstrap->setFrameCallback([this]() {
             frameTaskGraph->execute();
+
+            // VK-1834: a script called App::quit(code) during this frame. The frame has finished; close the window
+            // (the main loop ends after this iteration) and keep the code for main() to return.
+            if (appQuitRequested.exchange(false, std::memory_order_acquire)) {
+                exitCode = appQuitExitCode.load(std::memory_order_relaxed);
+                vfLogInfo("[App] A script called App::quit({}): closing the game", exitCode);
+                events::application::CloseCommand closeCmd;
+                events::EventDispatcher::instance().execute(closeCmd);
+            }
         });
         
         setupEventSubscriptions();
@@ -168,6 +179,12 @@ namespace {
     }
 
     void RuntimeHandler::cleanUp() {
+        // VK-1839: first. The last frame callback's Render handoff woke the render thread, which may still walk EnTT
+        // and the scene, and everything below removes bodies, destroys services and can delete entities (the editor
+        // stops it first too). It lets a frame in flight finish, drops one kicked but not yet started, joins, then
+        // waits for the GPU; bootstrap->cleanUp() stops it again, which finds no thread and only waits for the GPU.
+        bootstrap->stopRenderThread();
+
         if (frameTaskGraph) {
             frameTaskGraph->unregisterEventHandlers();
             frameTaskGraph.reset();
@@ -176,6 +193,11 @@ namespace {
         pluginManager.reset();
 
         cleanupEventSubscriptions();
+
+        // VK-1828: dropped before the Play->Edit publish below, so its ->Edit reset (a DeleteEntityCommand per fragment
+        // and pooled fragment, and the effects reset) does not run at shutdown, where the registry goes anyway. Its
+        // destructor only unsubscribes and unregisters its handlers.
+        destructionService.reset();
 
         if (physicsPlayModeHandler || vfxPlayModeHandler || vfxSequencePlayModeHandler)
         {
@@ -217,6 +239,7 @@ namespace {
         pluginTextureService.reset();
         renderTextureService.reset();
         debugDrawService.reset();
+        runtimeRenderService = nullptr;
         renderService.reset();
         sceneService.reset();
         windowStateService.reset();
@@ -374,6 +397,10 @@ namespace {
         weatherService = std::make_shared<services::WeatherServiceImpl>(
             bootstrap->getVFXRuntimeProvider());
 
+        // VK-1828: fracture, debris and destruction effects (mirrors the editor). Every command and query it sends
+        // already has a Runtime handler.
+        destructionService = std::make_shared<services::DestructionServiceImpl>();
+
         if (auto* physicsProvider = bootstrap->getPhysicsProvider())
         {
             physicsService = std::make_shared<services::PhysicsServiceImpl>(physicsProvider);
@@ -387,7 +414,11 @@ namespace {
             {
                 physicsPlayModeHandler->setScriptFixedUpdateCallback([this](float fixedDt)
                 {
-                    scriptingService->fixedUpdateScripts(fixedDt);
+                    // onFixedUpdate errors are reported per script inside (VK-1835); this catches a failure outside
+                    // the hooks (a resumed coroutine, the registry): logged, and the game continues, like the Scripts
+                    // and PostUpdate guards.
+                    try { scriptingService->fixedUpdateScripts(fixedDt); }
+                    catch (const std::exception& e) { vfLogError("[Script] fixedUpdateScripts threw: {}", e.what()); }
                 });
             }
         }
@@ -486,8 +517,8 @@ namespace {
             vfxSequencePlayModeHandler->subscribeToEvents();
         }
 
-        if (auto* runtimeRenderService =
-                dynamic_cast<services::RuntimeRenderServiceImpl*>(renderService.get()))
+        runtimeRenderService = dynamic_cast<services::RuntimeRenderServiceImpl*>(renderService.get());
+        if (runtimeRenderService)
         {
             runtimeRenderService->setPreOffscreenRenderCallback([this]()
             {
@@ -495,6 +526,19 @@ namespace {
                 {
                     float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                     renderTexturePlayModeHandler->update(dt);
+                    renderTexturePlayModeHandler->showLatestImages();
+                }
+            });
+
+            // VK-1673: the scene is rendered on the render thread, once the swapchain image is acquired, as in the
+            // editor. PostUpdate used to render it on the main thread, into the images of the PREVIOUS acquire's
+            // index, while the present blit read the ones of the new index. cleanUp joins the render thread before
+            // it destroys the service.
+            bootstrap->setPreRenderCallback([this]()
+            {
+                if (runtimeRenderService)
+                {
+                    runtimeRenderService->renderPreparedViewport();
                 }
             });
         }
@@ -510,6 +554,7 @@ namespace {
         terrainService->registerEventHandlers();
         oceanService->registerEventHandlers();
         weatherService->registerEventHandlers();
+        destructionService->registerEventHandlers();
         if (physicsService)
         {
             physicsService->registerEventHandlers();
@@ -569,6 +614,14 @@ namespace {
             [](const events::scene::SceneLoadedNotification&) {
                 applyPersistedGraphicsOverride();
             });
+
+        // VK-1834: App::quit from a script. Runs on the frame-task worker that runs the script: record only; the
+        // frame callback closes the game once the frame has finished.
+        dispatcher.registerCommandHandler<events::application::RequestAppQuitCommand>(
+            [this](const events::application::RequestAppQuitCommand& cmd) {
+                appQuitExitCode.store(cmd.exitCode, std::memory_order_relaxed);
+                appQuitRequested.store(true, std::memory_order_release);
+            });
     }
 
     void RuntimeHandler::cleanupEventSubscriptions()
@@ -589,6 +642,8 @@ namespace {
             dispatcher.unsubscribe(sceneLoadedSubscription);
             sceneLoadedSubscription = {};
         }
+
+        dispatcher.unregisterCommandHandler<events::application::RequestAppQuitCommand>();
     }
 
     void RuntimeHandler::buildFrameTaskGraph()
@@ -597,37 +652,69 @@ namespace {
 
         // Runtime is always in play mode - all tasks are unconditional
 
-        frameTaskGraph->addTask("Scene", [this]() {
+        // VK-1822..1826: every task states its RegistryAccess and compile() refuses a Structural task that is
+        // unordered with another task touching the registry (see the editor's note in EditorFrameTaskGraph). Every
+        // Structural task sits on one chain:
+        //   Input -> Weather -> PhysicsKick -> {SunSync | Ocean} -> PhysicsSync -> Scripts -> Controllers -> EQS
+        //   -> BehaviorTrees -> Navmesh -> Volumetric -> Plugins -> Destruction -> VFX -> Transforms -> PostUpdate
+        //   -> AudioListener -> AudioEmitters -> Render
+        // A refused compile throws.
+
+        // VK-1820: NOT a graph task (see the editor's note in EditorFrameTaskGraph). The incremental load
+        // creates entities and EnTT pools every loading frame, which raced Plugins, AssetLifecycle,
+        // WorldSector, Input and WindowState as a root task. The exclusive stage runs first inside execute(),
+        // on the main thread, before any task starts; Scripts still runs after it. Never name it in an
+        // addDependency.
+        frameTaskGraph->addExclusiveStage("Scene", [this]() {
             if (sceneService) sceneService->update();
         });
 
-        frameTaskGraph->addTask("Input", [this]() {
-            if (inputService) inputService->update();
+        // Exclusive stage: a resize recreates the swapchain and the render targets through the
+        // WindowResizedNotification handler, which must not run from a worker beside other tasks.
+        frameTaskGraph->addExclusiveStage("WindowState", [this]() {
+            if (windowStateService) windowStateService->update();
         });
 
-        frameTaskGraph->addTask("WindowState", [this]() {
-            if (windowStateService) windowStateService->update();
+        // VK-1588 / VK-1824: exclusive stage. WorldSectorServiceImpl::update() spawns/destroys sector entities,
+        // loads/unloads HLOD proxies and adds/removes Jolt bodies (see the editor's note in EditorFrameTaskGraph).
+        frameTaskGraph->addExclusiveStage("WorldSector", [this]() {
+            if (worldSectorService) worldSectorService->update();
+        });
+
+        // Exclusive stage: AssetReleaseReadyNotification's subscribers release GPU resources, unload audio buffers
+        // (unsafe from a worker, VK-1330) and evict physics shapes. After WorldSector, so releases caused by a
+        // sector unload happen this frame.
+        frameTaskGraph->addExclusiveStage("AssetLifecycle", [this]() {
+            if (assetLifecycleService) {
+                float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
+                assetLifecycleService->update(dt);
+            }
+        });
+
+        // Structural: key and mouse notifications call script action callbacks inline (ScriptInputActionEventBridge).
+        frameTaskGraph->addTask("Input", services::RegistryAccess::Structural, [this]() {
+            if (inputService) inputService->update();
         });
 
         // VK-992: gameplay tasks gate on isGameTimeActive() (false when time-scale is
         // 0 or frozen) and use getGameDeltaTime() so slow-mo / freeze scales gameplay
         // without touching input/window/camera/render pacing. Runtime is always in
         // play mode, so the gate is just isGameTimeActive() (no isPlayMode check).
-        frameTaskGraph->addTask("PhysicsKick", [this]() {
+        frameTaskGraph->addTask("PhysicsKick", services::RegistryAccess::Structural, [this]() {
             if (engineTime::Timer::isGameTimeActive() && physicsPlayModeHandler) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 physicsPlayModeHandler->kickUpdate(dt);
             }
         });
 
-        frameTaskGraph->addTask("PhysicsSync", [this]() {
+        frameTaskGraph->addTask("PhysicsSync", services::RegistryAccess::Structural, [this]() {
             if (engineTime::Timer::isGameTimeActive() && physicsPlayModeHandler) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 physicsPlayModeHandler->syncUpdate(dt);
             }
         });
 
-        frameTaskGraph->addTask("Scripts", [this]() {
+        frameTaskGraph->addTask("Scripts", services::RegistryAccess::Structural, [this]() {
             if (engineTime::Timer::isGameTimeActive() && scriptingService) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 // Safety net: a catchable mType (interpreter) error in any script
@@ -640,7 +727,8 @@ namespace {
 
         // VK-1657: the only VFX tick of the frame (Weather no longer ticks the provider itself),
         // dispatched after both handlers so instances they create this frame simulate this frame.
-        frameTaskGraph->addTask("VFX", [this]() {
+        // Structural: particle events and combo cues call script callbacks inline (ScriptVFXEventBridge).
+        frameTaskGraph->addTask("VFX", services::RegistryAccess::Structural, [this]() {
             if (engineTime::Timer::isGameTimeActive() && vfxPlayModeHandler) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 vfxPlayModeHandler->update(dt);
@@ -655,7 +743,7 @@ namespace {
             }
         });
 
-        frameTaskGraph->addTask("Controllers", [this]() {
+        frameTaskGraph->addTask("Controllers", services::RegistryAccess::Shared, [this]() {
             if (engineTime::Timer::isGameTimeActive() && controllerService) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 controllerService->applyControllerMovement(dt);
@@ -663,7 +751,7 @@ namespace {
         });
 
         // VK-1660: harvest finished EQS queries before the behavior trees poll them (mirrors the editor).
-        frameTaskGraph->addTask("EQS", [this]() {
+        frameTaskGraph->addTask("EQS", services::RegistryAccess::Shared, [this]() {
             if (eqsService) {
                 // Queued queries follow isGameTimeActive() (slow-mo / freeze); the overlay uses raw dt.
                 // Mirrors editor.
@@ -673,14 +761,16 @@ namespace {
             }
         });
 
-        frameTaskGraph->addTask("BehaviorTrees", [this]() {
+        // Structural: a ScriptTask node runs mType with every entity native.
+        frameTaskGraph->addTask("BehaviorTrees", services::RegistryAccess::Structural, [this]() {
             if (engineTime::Timer::isGameTimeActive() && behaviorTreeService) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 behaviorTreeService->updateAll(dt);
             }
         });
 
-        frameTaskGraph->addTask("Navmesh", [this]() {
+        // Structural: agent arrival / blocked notifications call scripts inline (ScriptNavigationEventBridge).
+        frameTaskGraph->addTask("Navmesh", services::RegistryAccess::Structural, [this]() {
             if (navmeshService) {
                 // Streaming/bake run on raw dt; only agent simulation is gameplay-gated,
                 // so it follows isGameTimeActive() (slow-mo / freeze). Mirrors editor.
@@ -691,7 +781,7 @@ namespace {
 
         // VK-1660: volumetric navigation - flying agents move while game time runs (mirrors the editor's task:
         // after Navmesh, before Transforms; guarded like EQS).
-        frameTaskGraph->addTask("Volumetric", [this]() {
+        frameTaskGraph->addTask("Volumetric", services::RegistryAccess::Shared, [this]() {
             if (volumetricNavService) {
                 float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                 try { volumetricNavService->update(dt, engineTime::Timer::isGameTimeActive()); }
@@ -703,7 +793,8 @@ namespace {
         // SetListenerPositionCommand into the audio command queue, which is not safe to
         // invoke from an enkiTS worker (see the editor's note in EditorFrameTaskGraph).
         // With per-layer barriers removed (VK-1385) a worker would otherwise run this.
-        frameTaskGraph->addTask("AudioListener", [this]() {
+        // After PostUpdate, so it reads this frame's camera.
+        frameTaskGraph->addTask("AudioListener", services::RegistryAccess::Shared, [this]() {
             if (audioSceneUpdater) {
                 const float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
                 // VK-1506: listener (camera) velocity feeds doppler.
@@ -711,7 +802,9 @@ namespace {
             }
         }, threading::JobPriority::NORMAL, /*mainThread=*/true);
 
-        frameTaskGraph->addTask("Weather", [this]() {
+        // Structural: weather state, zone enter/exit and lightning notifications call script callbacks inline
+        // (ScriptWeatherEventBridge).
+        frameTaskGraph->addTask("Weather", services::RegistryAccess::Structural, [this]() {
             float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
             events::weather::UpdateWeatherCommand cmd;
             cmd.deltaTime = dt;
@@ -720,35 +813,23 @@ namespace {
 
         // VK-1566: advance the day-night cycle + rotate the sun entity BEFORE the Transforms
         // bake so the sky, sun color, and shadows read the same fresh angles.
-        frameTaskGraph->addTask("SunSync", [this]() {
+        frameTaskGraph->addTask("SunSync", services::RegistryAccess::Shared, [this]() {
             float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
             events::atmosphere::UpdateDayNightCommand cmd;
             cmd.deltaTime = dt;
             events::EventDispatcher::instance().execute(cmd);
         });
 
-        frameTaskGraph->addTask("Ocean", [this]() {
+        frameTaskGraph->addTask("Ocean", services::RegistryAccess::Shared, [this]() {
             float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
             events::ocean::UpdateOceanCommand cmd;
             cmd.deltaTime = dt;
             events::EventDispatcher::instance().execute(cmd);
         });
 
-        // VK-1588: pinned to the main thread. WorldSectorServiceImpl::update() spawns/destroys
-        // entities and edits the EntityRegistry + scene graph, unsafe from an enkiTS worker
-        // (see the VK-1588 note in EditorFrameTaskGraph).
-        frameTaskGraph->addTask("WorldSector", [this]() {
-            if (worldSectorService) worldSectorService->update();
-        }, threading::JobPriority::NORMAL, /*mainThread=*/true);
-
-        frameTaskGraph->addTask("AssetLifecycle", [this]() {
-            if (assetLifecycleService) {
-                float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
-                assetLifecycleService->update(dt);
-            }
-        });
-
-        frameTaskGraph->addTask("Plugins", [this]() {
+        // VK-1823: Structural (plugin code cannot be audited). After Volumetric: it never overlaps the gameplay
+        // chain, and plugins see this frame's movement.
+        frameTaskGraph->addTask("Plugins", services::RegistryAccess::Structural, [this]() {
             if (pluginManager) {
                 // VK-992: plugin update delta defaults to scaled gameplay time.
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
@@ -756,34 +837,55 @@ namespace {
             }
         });
 
+        // VK-1828 (mirrors the editor's VK-1822 task): Structural (creates and deletes fragment entities, adds and
+        // removes Jolt bodies). After Plugins, so every trigger of this frame (contacts, Scripts, BehaviorTrees,
+        // Plugins) has queued its fragments and VFX and Transforms see them this frame. Guarded: a frame task must
+        // never throw.
+        frameTaskGraph->addTask("Destruction", services::RegistryAccess::Structural, [this]() {
+            if (engineTime::Timer::isGameTimeActive() && destructionService) {
+                float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
+                try { destructionService->update(dt); }
+                catch (const std::exception& e) { vfLogError("[Destruction] update threw: {}", e.what()); }
+            }
+        });
+
         // Dependencies
-        frameTaskGraph->addDependency("Weather", "Scene");
-        frameTaskGraph->addDependency("Ocean", "Weather");
-        frameTaskGraph->addDependency("SunSync", "Weather");
-        frameTaskGraph->addDependency("PhysicsKick", "Scene");
+        // Weather runs after the input callbacks and before physics (it calls scripts, so it is on the chain).
+        frameTaskGraph->addDependency("Weather", "Input");
         frameTaskGraph->addDependency("PhysicsKick", "Input");
-        frameTaskGraph->addDependency("PhysicsKick", "WindowState");
+        frameTaskGraph->addDependency("PhysicsKick", "Weather");
+        // SunSync and Ocean overlap each other and the Jolt step job, never a Structural task. Ocean is no longer a
+        // leaf that could run beside PostUpdate and the render thread.
+        frameTaskGraph->addDependency("SunSync", "Weather");
+        frameTaskGraph->addDependency("SunSync", "PhysicsKick");
+        frameTaskGraph->addDependency("Ocean", "Weather");
+        frameTaskGraph->addDependency("Ocean", "PhysicsKick");
         frameTaskGraph->addDependency("PhysicsSync", "PhysicsKick");
+        frameTaskGraph->addDependency("PhysicsSync", "SunSync");
+        frameTaskGraph->addDependency("PhysicsSync", "Ocean");
         frameTaskGraph->addDependency("Scripts", "PhysicsSync");
         frameTaskGraph->addDependency("VFX", "Scripts");
-        // VK-1657: Weather drives the precipitation instance the VFX tick advances; WorldSector
-        // (main-pinned) and Plugins write EnTT / spawn effects the VFX task reads.
+        // VK-1657: Weather drives the precipitation instance the VFX tick advances; Plugins and Destruction
+        // write EnTT / spawn effects the VFX task reads.
         frameTaskGraph->addDependency("VFX", "Weather");
-        frameTaskGraph->addDependency("VFX", "WorldSector");
         frameTaskGraph->addDependency("VFX", "Plugins");
         frameTaskGraph->addDependency("Controllers", "Scripts");
         frameTaskGraph->addDependency("BehaviorTrees", "Controllers");
         frameTaskGraph->addDependency("Navmesh", "BehaviorTrees");
         frameTaskGraph->addDependency("Volumetric", "Navmesh");
         frameTaskGraph->addDependency("EQS", "Controllers");
-        frameTaskGraph->addDependency("EQS", "WorldSector");
         frameTaskGraph->addDependency("BehaviorTrees", "EQS");
-        frameTaskGraph->addDependency("AudioListener", "Scripts");
+        // VK-1823 / VK-1828: Plugins, then Destruction, at the end of the gameplay chain.
+        frameTaskGraph->addDependency("Plugins", "Volumetric");
+        frameTaskGraph->addDependency("Destruction", "Plugins");
+        frameTaskGraph->addDependency("VFX", "Destruction");
 
         // === Full frame pipeline tasks ===
 
         auto sceneGraphFn = bootstrap->getSceneGraphUpdateFn();
-        frameTaskGraph->addTask("Transforms", [sceneGraphFn]() {
+        // Structural: SceneGraphSystem::updateWorldTransforms emplaces a WorldTransformComponent on every entity
+        // that lacks one.
+        frameTaskGraph->addTask("Transforms", services::RegistryAccess::Structural, [sceneGraphFn]() {
             if (sceneGraphFn) sceneGraphFn();
         });
 
@@ -792,7 +894,7 @@ namespace {
         // after them (mirrors the editor's AudioEmitters task). Pinned to the main thread
         // for the same reason as AudioListener above, and additionally because occlusion
         // fires a synchronous physics RaycastQuery (AudioSceneUpdater::serveOcclusionRays).
-        frameTaskGraph->addTask("AudioEmitters", [this]() {
+        frameTaskGraph->addTask("AudioEmitters", services::RegistryAccess::Shared, [this]() {
             if (audioSceneUpdater) {
                 audioSceneUpdater->updateEmitters(
                     static_cast<float>(engineTime::Timer::getGameDeltaTime()));
@@ -800,10 +902,11 @@ namespace {
         }, threading::JobPriority::NORMAL, /*mainThread=*/true);
 
         // Pinned to the main thread: prepares cameras and dispatches render commands
-        // (offScreen->prepareCameras, UpdateMeshCamera/IBL, getViewportTexture) - the
+        // (offScreen->prepareCameras, UpdateMeshCamera/IBL, prepareViewport) - the
         // runtime equivalent of the editor's main-thread ViewPort camera prep. With
         // per-layer barriers removed (VK-1385) this would otherwise run on a worker.
-        frameTaskGraph->addTask("PostUpdate", [this]() {
+        // Structural: it runs the late scripts.
+        frameTaskGraph->addTask("PostUpdate", services::RegistryAccess::Structural, [this]() {
             // Late scripts (VK-992: scaled gameplay delta, paused on freeze — mirrors editor)
             if (engineTime::Timer::isGameTimeActive() && scriptingService) {
                 float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
@@ -856,10 +959,10 @@ namespace {
                 meshCameraCmd.viewMatrix = camComp.viewMatrix;
                 meshCameraCmd.projectionMatrix = camComp.projectionMatrix;
                 meshCameraCmd.cameraPosition = cameraPos;
-                // VK-992: scaled elapsed so gameplay shader time (VFX uv-scroll via
-                // cameraUBO.time, ocean wave-evolution via the shared currentTime) slows
-                // with timeScale. Equals raw elapsed at scale 1 (behavior-identical).
-                meshCameraCmd.time = static_cast<float>(engineTime::Timer::getScaledElapsedTime());
+                // VK-992: gameplay shader time (VFX uv-scroll via cameraUBO.time, ocean
+                // wave-evolution via the shared currentTime) slows with timeScale. The
+                // same clock as the editor's camera and the billboard natives (VK-1904).
+                meshCameraCmd.time = static_cast<float>(engineTime::Timer::getShaderTime());
                 events::EventDispatcher::instance().execute(meshCameraCmd);
 
                 events::render::CameraPositionUpdatedNotification camPosNotif;
@@ -874,13 +977,15 @@ namespace {
                 break;
             }
 
-            if (renderService) {
-                renderService->getViewportTexture();
+            // VK-1673: CPU-side preparation only; the render thread renders it after the handoff below.
+            if (runtimeRenderService) {
+                runtimeRenderService->prepareViewport();
             }
         }, threading::JobPriority::NORMAL, /*mainThread=*/true);
 
+        // The render handoff: FrameSynchronizer::endFrame() wakes the render thread. Nothing may depend on it.
         auto renderFn = bootstrap->getRenderFn();
-        frameTaskGraph->addTask("Render", [renderFn]() {
+        frameTaskGraph->addRenderHandoff("Render", [renderFn]() {
             if (renderFn) renderFn();
         });
 
@@ -889,29 +994,34 @@ namespace {
         frameTaskGraph->addDependency("Transforms", "BehaviorTrees");
         frameTaskGraph->addDependency("Transforms", "Navmesh");
         frameTaskGraph->addDependency("Transforms", "Volumetric");
-        frameTaskGraph->addDependency("Transforms", "AudioListener");
-        frameTaskGraph->addDependency("Transforms", "WorldSector");
-        frameTaskGraph->addDependency("Transforms", "AssetLifecycle");
         frameTaskGraph->addDependency("Transforms", "Plugins");
         frameTaskGraph->addDependency("Transforms", "VFX");
-
-        // VK-1505: emitters must read up-to-date WorldTransformComponents.
-        frameTaskGraph->addDependency("AudioEmitters", "Transforms");
-        // VK-1518: occlusion rays fire from occlusionListenerPosition, which
-        // updateListenerFromPrimaryCamera -> updateReverbZones writes. Implied transitively
-        // (Transforms already follows AudioListener), but declared because addDependency
-        // only warns and skips, so a transitive edge can vanish without failing the build.
-        frameTaskGraph->addDependency("AudioEmitters", "AudioListener");
+        frameTaskGraph->addDependency("Transforms", "Destruction");
 
         // PostUpdate after transforms.
         frameTaskGraph->addDependency("PostUpdate", "Transforms");
 
-        // Render after PostUpdate
-        frameTaskGraph->addDependency("Render", "PostUpdate");
+        // The listener reads the camera PostUpdate prepared this frame (it used to run before Transforms, on the
+        // previous frame's camera, beside the gameplay chain).
+        frameTaskGraph->addDependency("AudioListener", "PostUpdate");
 
-        if (frameTaskGraph->compile()) {
-            frameTaskGraph->registerEventHandlers();
+        // VK-1505: emitters must read up-to-date WorldTransformComponents.
+        frameTaskGraph->addDependency("AudioEmitters", "Transforms");
+        // VK-1518: occlusion rays fire from occlusionListenerPosition, which
+        // updateListenerFromPrimaryCamera -> updateReverbZones writes. A direct edge: it states a real data
+        // dependency, and an edge naming an unknown task now refuses to compile instead of vanishing.
+        frameTaskGraph->addDependency("AudioEmitters", "AudioListener");
+
+        // Render after PostUpdate, and after the audio tasks: they touch the registry, and nothing may run beside
+        // the render thread once it is awake.
+        frameTaskGraph->addDependency("Render", "PostUpdate");
+        frameTaskGraph->addDependency("Render", "AudioEmitters");
+
+        if (!frameTaskGraph->compile()) {
+            throw std::logic_error("[FrameTaskGraph] The runtime frame task graph refused to compile "
+                "(see the [FrameTaskGraph] errors above)");
         }
+        frameTaskGraph->registerEventHandlers();
     }
 
 }

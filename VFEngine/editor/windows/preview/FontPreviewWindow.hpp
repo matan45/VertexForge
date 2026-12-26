@@ -43,15 +43,13 @@ namespace windows
         bool loadFailed = false;
         std::string errorMessage;
 
-        // VK-1629: a reimport rewrites this .vfFont in place. The notification
-        // arrives on the import worker thread, so it only raises this flag; draw()
-        // does the actual reload on the UI thread (releasing the atlas descriptor
-        // and re-reading the file are both UI-thread-only operations).
+        // VK-1629: a reimport rewrites this .vfFont in place. The notification only
+        // raises this flag; draw() does the actual reload (releasing the atlas
+        // descriptor and re-reading the file).
         events::SubscriptionToken importCompletedToken;
-        // Shared with the import-notification handler, which runs on the importer's
-        // detached worker thread. EventDispatcher::publish invokes handlers AFTER
-        // releasing its lock, so unsubscribe() in the destructor cannot stop a handler
-        // that is already in flight - it must therefore never touch `this`. Owning the
+        // Shared with the import-notification handler. EventDispatcher::publish calls a
+        // copy of the subscriber list, so the handler can still run after the destructor's
+        // unsubscribe() - it must therefore never touch `this`. Owning the
         // flag through a shared_ptr the handler also holds keeps it alive for exactly
         // as long as either side needs it.
         std::shared_ptr<std::atomic<bool>> reloadRequested =

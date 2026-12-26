@@ -36,6 +36,7 @@ namespace controllers
         bool renderRequested = false;
         float timeSinceLastRender = 0.0f;
         void* lastRenderedHandle = nullptr;
+        bool rendered = false;
         std::string textureKey;
 
     public:
@@ -64,6 +65,8 @@ namespace controllers
         rendertexture::UpdateMode getUpdateMode() const { return desc.updateMode; }
         uint32_t getPriority() const { return desc.priority; }
         void* getLastRenderedHandle() const { return lastRenderedHandle; }
+        // At least once at this size. The handle above cannot tell: it is ImGui's, and the Runtime has no ImGui.
+        bool hasRendered() const { return rendered; }
 
         bool shouldRenderThisFrame(float deltaTime);
 
@@ -77,9 +80,7 @@ namespace controllers
         void setTextureKey(const std::string& key) { textureKey = key; }
         const std::string& getTextureKey() const { return textureKey; }
 
-        // VK-1334 minimap flicker fix: accessors used by the adapter's per-frame repoint loop
-        // to point the current swapchain slot's external descriptor at the most recently
-        // produced RTT image view.
+        // For the adapter's showLatestImages: the image rendered last, whichever frame that was (VK-1334).
         vk::ImageView getLatestImageView() const;
         vk::Sampler getTextureSampler() const;
         vk::Semaphore getLastRenderCompleteSemaphore() const;

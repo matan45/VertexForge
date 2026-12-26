@@ -11,7 +11,8 @@ namespace components
 {
     struct IKChainRuntimeState
     {
-        // Resolved bone indices (cached from bone names)
+        // Resolved bone indices (cached from bone names). A negative tip means no bones: -1 = to be looked up,
+        // -2 = one is missing. Code that changes the chain or the skeleton sets it back to -1.
         std::vector<int32_t> resolvedBoneIndices;
         int32_t resolvedTipIndex = -1;
 

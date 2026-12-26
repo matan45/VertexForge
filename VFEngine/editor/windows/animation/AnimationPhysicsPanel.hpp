@@ -2,6 +2,7 @@
 
 #include "providers/animation/IAnimationPreviewProvider.hpp"
 #include "types/PhysicsAnimationTypes.hpp"
+#include <glm/glm.hpp>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -11,10 +12,12 @@ namespace windows::animation
     class AnimationPhysicsPanel
     {
     public:
+        // globalInverseTransform: the mesh's SkeletonData::globalInverseTransform, which the evaluated bones lack.
         bool draw(types::PhysicsAnimationConfig& config,
                   int& selectedChannel,
                   const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
                   const std::unordered_map<std::string, size_t>& boneNameToIndex,
+                  const glm::mat4& globalInverseTransform,
                   bool& showColliderOverlay,
                   std::string& configPath);
 
@@ -44,8 +47,10 @@ namespace windows::animation
         // capsule body (aligned bone->child) plus a joint limit for every bone in the
         // loaded skeleton, keyed by the skeleton's actual bone names.
         bool drawGenerateFromSkeleton(types::PhysicsAnimationConfig& config,
-                                      const std::vector<services::EvaluatedBoneInfo>& evaluatedBones);
+                                      const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
+                                      const glm::mat4& globalInverseTransform);
         bool generateBodiesFromSkeleton(types::PhysicsAnimationConfig& config,
-                                        const std::vector<services::EvaluatedBoneInfo>& evaluatedBones);
+                                        const std::vector<services::EvaluatedBoneInfo>& evaluatedBones,
+                                        const glm::mat4& globalInverseTransform);
     };
 }

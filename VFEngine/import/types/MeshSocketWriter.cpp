@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "MeshSocketWriter.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
 
@@ -137,12 +138,8 @@ namespace types
                                             const std::vector<animator::SocketDefinition>& sockets,
                                             const std::vector<char>& suffixData)
     {
-        std::ofstream file(meshPath, std::ios::binary | std::ios::trunc);
-        if (!file.is_open())
-        {
-            vfLogError("MeshSocketWriter: Cannot open file for writing: {}", meshPath);
-            return false;
-        }
+        resource::AtomicFileWriter writer(meshPath);
+        std::ofstream& file = writer.stream();
 
         file.write(prefixData.data(), static_cast<std::streamsize>(prefixData.size()));
 
@@ -190,9 +187,9 @@ namespace types
             file.write(suffixData.data(), static_cast<std::streamsize>(suffixData.size()));
         }
 
-        if (file.fail())
+        if (!writer.commit())
         {
-            vfLogError("MeshSocketWriter: Failed to write socket data");
+            vfLogError("MeshSocketWriter: {}", writer.error());
             return false;
         }
 

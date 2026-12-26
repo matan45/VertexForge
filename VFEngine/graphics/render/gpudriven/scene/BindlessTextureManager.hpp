@@ -49,7 +49,7 @@ namespace render::gpudriven {
 
         uint32_t registerTexture(const std::string& path, vk::ImageView imageView, vk::Sampler sampler);
 
-        // Re-point an already-registered slot at a new view/sampler (e.g. per-frame RTT views).
+        // Re-point an already-registered slot at a new view/sampler (e.g. a reloaded texture).
         // Requires UpdateAfterBind (set on this manager) and that the slot is not referenced by
         // an in-flight submission at the time of the write.
         void updateTexture(uint32_t index, vk::ImageView imageView, vk::Sampler sampler);

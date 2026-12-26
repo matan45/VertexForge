@@ -7,8 +7,7 @@
 #include "world/SectorAssignment.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
-#include "../../events/render/ObjectStreamingEvents.hpp"
-#include "../../events/render/LightStreamingEvents.hpp"
+#include "../../events/render/HLODMeshEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/AssetDatabase.hpp"
@@ -27,6 +26,13 @@ namespace services
                                               const world::SectorConfig& sectorConfig,
                                               const world::SectorStreamingConfig& streamingConfig)
     {
+        // Creating a world saves it, and Play has only gameplay positions to save.
+        if (gameplaySession)
+        {
+            vfLogError("Cannot create a world in Play mode: stop Play first");
+            return false;
+        }
+
         // Two domains, deliberately: currentWorldPath stays resolved because everything derived
         // from it does file IO, while the copy tagged onto the scene is project-relative so it
         // still names the right world on a player's machine.
@@ -54,6 +60,10 @@ namespace services
         // Rebuilds the runtime list from the definition above, clearing every manager on the way.
         rebuildGridRuntimes();
 
+        // VK-1846: the root sweep below assigns every entity, queued or not.
+        clearPendingSectorAssignments();
+        playRestorePending = false;
+
         // VK-1595: a new world starts from its own config - a session override tuned against the
         // previous world must not silently govern this one.
         resetStreamingSessionState();
@@ -62,14 +72,6 @@ namespace services
 
         worldMode = true;
         currentWorldPath = worldPath;
-
-        // Enable GPU object streaming if configured
-        if (streamingConfig.enableGPUObjectStreaming)
-        {
-            events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-            cmd.enabled = true;
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
 
         // Tag root entity so the world auto-loads with the scene
         auto& root = sceneGraph->GetRoot();
@@ -93,52 +95,14 @@ namespace services
                 .manager.assignEntityToSector(child.getUUID().getValue(), assignment.coord);
         }
 
-        // Mark all sectors as Loaded since entities are already live in the scene,
-        // and register their entities for GPU object/light streaming
-        auto& registry = scene::EntityRegistry::getRegistry();
+        // The entities are already live in the scene, so every sector is Loaded.
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
-        gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
-        {
-            sector.state = world::SectorState::Loaded;
-
-            if (streamingConfig.enableGPUObjectStreaming)
+            gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
             {
-                std::vector<std::pair<uint64_t, entt::entity>> meshEntities;
-                std::vector<uint32_t> lightEntityIds;
-
-                for (uint64_t uuid : sector.entityUUIDs)
-                {
-                    auto ent = scene::EntityRegistry::findByUUID(uuid);
-                    if (ent != entt::null)
-                    {
-                        // VK-1579: foliage is entity-free packed FoliageInstance data on
-                        // TerrainTile and renders via the instanced collector — it is never
-                        // an entity, so it never registers for per-entity GPU object streaming
-                        // here (which would blow MAX_GPU_OBJECTS). Only real mesh entities do.
-                        if (registry.any_of<components::MeshComponent>(ent))
-                            meshEntities.emplace_back(uuid, ent);
-                        if (registry.any_of<components::PointLightComponent, components::SpotLightComponent>(ent))
-                            lightEntityIds.push_back(static_cast<uint32_t>(ent));
-                    }
-                }
-
-                if (!meshEntities.empty())
-                {
-                    events::render::objectstreaming::RegisterSectorObjectsCommand cmd;
-                    cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                    cmd.entities = std::move(meshEntities);
-                    ::events::EventDispatcher::instance().execute(cmd);
-                }
-                if (!lightEntityIds.empty())
-                {
-                    events::render::lightstreaming::RegisterSectorLightsCommand cmd;
-                    cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-                    cmd.lightEntityIds = std::move(lightEntityIds);
-                    ::events::EventDispatcher::instance().execute(cmd);
-                }
-            }
-        });
+                sector.state = world::SectorState::Loaded;
+                registerSectorLights(gridIndex, sector);
+            });
         }
 
         // VK-1590: the scene being converted is already fully populated, so its cross-entity
@@ -148,11 +112,27 @@ namespace services
         return saveWorld(filePath);
     }
 
+    const char* WorldSectorServiceImpl::saveRefusal() const
+    {
+        // In Play the scene holds gameplay positions, and after Stop it still does until the restore ran.
+        if (gameplaySession)
+            return "Play mode is running, and its positions must not reach the world files (stop Play first)";
+        if (playRestorePending)
+            return "the scene from before Play is still being restored (try again when it is back)";
+        return nullptr;
+    }
+
     bool WorldSectorServiceImpl::saveWorld(const std::string& filePath)
     {
         if (!worldMode)
         {
             vfLogError("Cannot save world: not in world mode");
+            return false;
+        }
+
+        if (const char* refusal = saveRefusal())
+        {
+            vfLogError("Cannot save world: {}", refusal);
             return false;
         }
 
@@ -180,10 +160,19 @@ namespace services
         std::filesystem::path sectorsDir = worldDir / "sectors";
         std::filesystem::create_directories(sectorsDir);
 
+        // VK-1846: entities created since the last update() join their sectors in this save.
+        drainPendingSectorAssignments();
+        if (const size_t waiting = pendingSectorAssignmentCount(); waiting > 0)
+        {
+            vfLogWarning("[WorldSector] {} new or moved entities are not in a sector file yet: their sector is still "
+                         "loading. They are kept by the scene file; run Save World again once it has loaded.",
+                         waiting);
+        }
+
         // VK-1597: the authoritative half of the streaming-policy migration, and the ticket's own
         // "migrates it out on next Save World". The notification path only covers the inspector
-        // checkbox; the component can also arrive via prefab instantiation, a script, or undo, and
-        // EntityCreatedNotification fires on a bare entity before its components are deserialized.
+        // checkbox; the component can also arrive via a script or undo, or be added after the
+        // entity's deferred assignment was drained (VK-1846).
         // Runs BEFORE the save loop so the dirtied sectors it produces are written this pass.
         alwaysLoadedMigrationCount += reconcileAlwaysLoadedEntities();
 
@@ -205,6 +194,11 @@ namespace services
                 // prefetched coord would otherwise pull it into this loop.
                 if (sector.state == world::SectorState::Prefetching ||
                     sector.state == world::SectorState::Prefetched)
+                    return;
+
+                // VK-1846: the same rule for every sector whose file is not in memory, e.g. a dirty
+                // one the user unloaded: its live entities are at most its dynamic leftovers.
+                if (!canReceiveEntity(&sector))
                     return;
 
                 if (sector.dirty || sector.filePath.empty())
@@ -238,9 +232,22 @@ namespace services
 
         if (result)
         {
+            // VK-1846: these are in a .vfsector now, so a reload finds them by itself.
+            std::erase_if(unsavedSectorEntities, [this](uint64_t uuid)
+            {
+                const uint8_t gridIndex = findEntityGrid(uuid);
+                if (gridIndex >= gridCount())
+                    return true;
+                const auto& manager = gridRuntime(gridIndex).manager;
+                const auto* sector = manager.getSector(manager.getEntitySector(uuid));
+                return !sector || !sector->dirty;
+            });
+
             // Create or update .vfmeta sidecar for the .vfworld file
             auto metaPath = asset::AssetMetadataSerializer::getMetaPath(std::filesystem::path(path));
             auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
+            if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
+                return result; // the world itself is saved
 
             asset::AssetMetadata metadata;
             metadata.guid = existingMeta.has_value() ? existingMeta->guid : asset::AssetGUID::generate();
@@ -273,9 +280,30 @@ namespace services
         // one. Both land here, so resolve into the IO domain the rest of this function works in.
         const std::string filePath = resolveProjectPath(rawFilePath);
 
+        // VK-1846: Stop opens the world again, and so does a repartition. Entities assigned since the
+        // last Save World (or still waiting) are not in its files, so queue them again below. For any
+        // other world they mean nothing.
+        std::vector<uint64_t> unsavedEntities;
+        if (playRestorePending || filePath == currentWorldPath)
+        {
+            stashPendingSectorAssignments();
+            unsavedEntities.assign(unsavedSectorEntities.begin(), unsavedSectorEntities.end());
+        }
+
+        // Stop brings the edited world back as it was, not as its files have it: they lack every edit
+        // since the last Save World (moved, changed and deleted entities, data layers, world settings).
+        std::vector<world::WorldSectorManager> restoredSectors;
+        if (playRestorePending && editedWorldIsBack(filePath))
+            restoredSectors = std::exchange(editedSectors, {});
+        playRestorePending = false;
+
         world::WorldDefinition newDef;
-        if (!world::WorldDefinitionSerialization::load(filePath, newDef))
+        if (!restoredSectors.empty())
+            newDef = std::move(savedWorldDefinition);
+        else if (!world::WorldDefinitionSerialization::load(filePath, newDef))
             return false;
+
+        clearPendingSectorAssignments();
 
         // VK-1591: prefetch blobs are keyed on a bare SectorCoord, so without this the new world's
         // (0,0) would activate the previous world's cached bytes. Drain first — an in-flight read
@@ -293,6 +321,13 @@ namespace services
         // VK-1595: same reasoning as createWorld - the loaded world governs itself, so any session
         // override tuned against the previous one is dropped and the streamer is unpaused.
         resetStreamingSessionState();
+        // After Stop it is the same world: what was tuned before or during Play goes on.
+        const auto keptOverrides = std::exchange(stoppedOverrides, {});
+        if (!restoredSectors.empty())
+        {
+            for (size_t i = 0; i < std::min(grids.size(), keptOverrides.size()); ++i)
+                grids[i]->streamingConfigOverride = keptOverrides[i];
+        }
         applyEffectiveStreamingConfig();
         for (auto& grid : grids)
             grid->streamer.setEnabled(true);
@@ -300,22 +335,23 @@ namespace services
         worldMode = true;
         currentWorldPath = filePath;
 
-        // Enable GPU object streaming if ANY grid asks for it: the renderer-side toggle is global,
-        // so the honest reading of N per-grid flags is their OR.
-        bool wantsGPUObjectStreaming = false;
-        for (const auto& grid : worldDefinition.grids)
-            wantsGPUObjectStreaming = wantsGPUObjectStreaming || grid.streamingConfig.enableGPUObjectStreaming;
-
-        if (wantsGPUObjectStreaming)
-        {
-            events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-            cmd.enabled = true;
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
-
+        std::vector<std::pair<uint8_t, world::SectorCoord>> residentSectors;
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
         auto& manager = gridRuntime(gridIndex).manager;
+        if (gridIndex < restoredSectors.size())
+        {
+            manager = std::move(restoredSectors[gridIndex]);
+            manager.forEachSector([&](world::WorldSector& sector)
+            {
+                if (sector.state == world::SectorState::Loaded)
+                    residentSectors.emplace_back(gridIndex, sector.coord);
+                // Until activateResidentSector below: on WorldLoadedNotification the terrain and the
+                // ocean queue the tiles of every Loaded sector, and they do it again on activation.
+                sector.state = world::SectorState::Unloaded;
+            });
+            continue;
+        }
         for (const auto& [coord, storedSectorPath] : worldDefinition.grid(gridIndex).sectorFilePaths)
         {
             // Stored relative to the project; resolves to a loose file in the editor and to an
@@ -367,16 +403,62 @@ namespace services
         // the world opened — they never go through the sector spawn path.
         rescanEntityReferences();
 
+        // VK-1846: dead UUIDs drop out in the drain. A restored sector lists its own already.
+        for (const uint64_t uuid : unsavedEntities)
+        {
+            if (findEntityGrid(uuid) < gridCount())
+                unsavedSectorEntities.insert(uuid);
+            else
+                queueSectorAssignment(uuid);
+        }
+
         ::events::world::WorldLoadedNotification notif;
         notif.worldPath = filePath;
         ::events::EventDispatcher::instance().publish(notif);
 
+        if (!residentSectors.empty())
+        {
+            for (const auto& [gridIndex, coord] : residentSectors)
+                activateResidentSector(gridIndex, coord);
+            for (auto& grid : grids)
+                grid->streamer.setEnabled(true); // reseed: the streamer did not load these
+        }
+
         return true;
+    }
+
+    bool WorldSectorServiceImpl::editedWorldIsBack(const std::string& worldPath) const
+    {
+        namespace fs = std::filesystem;
+        // As paths: the same file may be spelled with either slash.
+        if (editedSectors.empty() ||
+            fs::path(worldPath).lexically_normal() != fs::path(savedWorldPath).lexically_normal())
+            return false;
+
+        bool allAlive = true;
+        for (const auto& edited : editedSectors)
+        {
+            edited.forEachSector([&allAlive](const world::WorldSector& sector)
+            {
+                if (sector.state != world::SectorState::Loaded)
+                    return;
+                for (const uint64_t uuid : sector.entityUUIDs)
+                    allAlive = allAlive && scene::EntityRegistry::findByUUID(uuid) != entt::null;
+            });
+        }
+        return allAlive;
     }
 
     bool WorldSectorServiceImpl::saveSector(uint8_t gridIndex, const world::SectorCoord& coord,
                                             const std::string& filePath)
     {
+        if (const char* refusal = saveRefusal())
+        {
+            vfLogError("Cannot save sector ({},{}) on grid {}: {}",
+                       coord.x, coord.z, static_cast<int>(gridIndex), refusal);
+            return false;
+        }
+
         auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
         if (!sector)
         {
@@ -444,7 +526,7 @@ namespace services
             return "The Default grid cannot be removed - terrain, ocean, navmesh and HLOD are bound to it.";
         if (gridIndex >= gridCount())
             return "No such grid.";
-        if (isPlayMode)
+        if (gameplaySession)
             return "Stop play mode before removing a grid.";
 
         // Refuse rather than silently orphan: the .vfsector files are the only copy of those
@@ -503,13 +585,6 @@ namespace services
         if (!worldMode)
             return;
 
-        // Disable GPU object streaming so entities render through the normal path again
-        {
-            events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-            cmd.enabled = false;
-            ::events::EventDispatcher::instance().execute(cmd);
-        }
-
         // Drain all pending async sector and HLOD loads before clearing
         drainSectorLoads(); // VK-1592: cancels undispatched scheduler requests first
         drainHlodLoads();
@@ -524,6 +599,8 @@ namespace services
         vfxSnapshots.clear();
         audioSnapshots.clear();
         clearStreamingSources();
+        clearPendingSectorAssignments(); // VK-1846
+        playRestorePending = false;
         for (auto& grid : grids)
             grid->manager.clear();
 
@@ -543,7 +620,7 @@ namespace services
 
             for (const auto& meshKey : hlodMeshKeys)
             {
-                events::render::objectstreaming::ReleaseHLODMeshCommand relCmd;
+                events::render::hlodmesh::ReleaseHLODMeshCommand relCmd;
                 relCmd.meshKey = meshKey;
                 try
                 {
@@ -552,7 +629,7 @@ namespace services
                 catch (const std::exception&)
                 {
                     // execute() throws with no handler registered, which is the normal state
-                    // outside the Editor (ObjectStreamingServiceImpl is Editor-only). Nothing was
+                    // outside the Editor (HLODMeshServiceImpl is Editor-only). Nothing was
                     // registered there in the first place.
                 }
             }

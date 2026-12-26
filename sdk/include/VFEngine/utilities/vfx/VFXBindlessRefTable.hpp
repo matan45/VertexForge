@@ -21,10 +21,12 @@
 //
 // Pure / no Vulkan / no core:: — both the wrapper and the doctest unit test include it.
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -72,14 +74,31 @@ namespace vfx
             if (it != entries_.end())
             {
                 it->second.index = idx;
+                failedKeys.erase(key);
             }
         }
 
         // Roll back a fresh key whose GPU registration failed (missing file, table full, load
-        // throw). Valid immediately after a needsRegister acquire, before setIndex().
+        // throw). Valid immediately after a needsRegister acquire, before setIndex(). The caller holds no
+        // reference; the key is remembered, because a reimport may repair the file (VK-1900).
         void fail(const std::string& key)
         {
             entries_.erase(key);
+            failedKeys.insert(key);
+        }
+
+        // Whether a key that matches failed and has not been registered since.
+        template <typename Predicate>
+        [[nodiscard]] bool anyFailed(Predicate matches) const
+        {
+            return std::any_of(failedKeys.begin(), failedKeys.end(), matches);
+        }
+
+        // Forgets the failed keys that match. True when there were any: whoever asked for them may acquire again.
+        template <typename Predicate>
+        bool forgetFailed(Predicate matches)
+        {
+            return std::erase_if(failedKeys, matches) > 0;
         }
 
         // Drop a reference on key. On the last reference (refCount hits 0) the key is marked
@@ -126,6 +145,7 @@ namespace vfx
         void clear()
         {
             entries_.clear();
+            failedKeys.clear();
         }
 
         // --- introspection (primarily for unit tests) ---
@@ -164,6 +184,7 @@ namespace vfx
         };
 
         std::unordered_map<std::string, Entry> entries_;
+        std::unordered_set<std::string> failedKeys;
         uint32_t framesBeforeDelete_;
     };
 }

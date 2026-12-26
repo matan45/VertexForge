@@ -2,15 +2,16 @@
 
 #include "../GPUDrivenTypes.hpp"
 #include "../FreeListAllocator.hpp"
+#include "SubmeshAllocation.hpp"
 #include "../../material/MaterialPBRExtractor.hpp"
 #include "../../../core/RenderManager.hpp"
 #include "material/MaterialManager.hpp"
+#include "rendertexture/RenderTextureTypes.hpp"
 #include "memory/VramAssetSnapshot.hpp"
 #include <vulkan/vulkan.hpp>
 #include "../../../core/VulkanMemoryManager.hpp"
 #include <entt/entt.hpp>
 #include <array>
-#include <cassert>
 #include <functional>
 #include <memory>
 #include <string>
@@ -55,33 +56,16 @@ namespace render::gpudriven
 
     using BoneOffsetResolver = std::function<uint32_t(entt::entity entity)>;
 
-    // VK-1493: resolves {shadingModel, toonProfileIndex} for a material path so the
-    // object-streaming path can pack toon flags from defaultMaterialPath, matching
-    // the edit-mode pbrCache fallback in MergedMeshBuffer::populateObjectData.
-    using ShadingResolver = std::function<std::pair<uint8_t, uint8_t>(const std::string& materialPath)>;
-
-    // VK-1620/VK-1648: the same defaultMaterialPath fallback as ShadingResolver, for mesh-into-
-    // terrain blending. Without it a blend authored on the mesh's own material rather than on a
-    // per-submesh override applies in the editor viewport (MergedMeshBuffer::populateObjectData
-    // reads pbrCache) but not in play mode or an exported game, where the object-streaming path
-    // sees only `subMat` — the prop's base dissolves into the ground until you press Play.
-    struct TerrainBlendParams
-    {
-        bool blendToTerrain = false;
-        float band = 0.0f;
-        float contrast = 0.0f;
-    };
-    using TerrainBlendResolver = std::function<TerrainBlendParams(const std::string& materialPath)>;
+    // VK-1418: the bindless slot a render texture has for the frame's swapchain image, or INVALID_TEXTURE_INDEX.
+    using RenderTextureResolver = std::function<uint32_t(rendertexture::RenderTextureId id)>;
 
     struct ObjectResolvers
     {
         TextureIndexResolver textureResolver;
         ShaderGroupResolver shaderGroupResolver;
         BoneOffsetResolver boneOffsetResolver;
-        ShadingResolver shadingResolver;
-        TerrainBlendResolver terrainBlendResolver;
+        RenderTextureResolver renderTextureResolver;
         float time = 0.0f;
-        glm::vec3 cameraPosition{0.0f};
     };
 
     struct LODUploadData
@@ -159,6 +143,7 @@ namespace render::gpudriven
         std::unordered_map<std::string, size_t> meshPathToIndex;
 
         std::vector<SubmeshLocation> allSubmeshLocations;
+        SubmeshRuns submeshRuns;
         std::unordered_map<std::string, size_t> submeshKeyToIndex;
 
         bool initialized = false;
@@ -174,8 +159,7 @@ namespace render::gpudriven
         material::CallbackId materialChangeCallbackId{};
 
         // VK-1490 editor selection outline: entt ids of the selected entities and
-        // the GPU object slots they resolved to in the last updateObjects rebuild
-        // (edit-mode path only — persistent play-mode slots never record here).
+        // the GPU object slots they resolved to in the last updateObjects rebuild.
         std::unordered_set<uint32_t> selectedEntities;
         std::vector<uint32_t> selectedObjectSlots;
 
@@ -188,13 +172,10 @@ namespace render::gpudriven
             }
         }
 
-        // Persistent slot mode (play mode streaming)
-        FreeListAllocator objectAllocator;
-        std::unordered_map<uint64_t, uint32_t> entityToSlot;    // Entity UUID -> GPU slot
-        std::vector<uint32_t> activeObjectIndices;
-        uint32_t activeObjectCount = 0;
-        std::vector<uint32_t> dirtySlots;
-        bool persistentMode = false;
+        // The object list of this frame did not fit. Warned about once, then again only after a frame that fit.
+        bool objectLimitHit = false;
+        bool instanceLimitHit = false;
+        bool limitWarned = false;
 
         // Active-index GPU buffer
         vk::Buffer activeIndexBuffer;
@@ -265,33 +246,7 @@ namespace render::gpudriven
         // Walks registeredMeshes, so it MUST be called on the render thread that owns it.
         void appendVramRows(std::vector<memory::VramAssetRow>& out, uint64_t& meshTotal) const;
 
-        // Persistent slot mode (play mode streaming)
-        void setPersistentMode(bool enabled);
-        bool isPersistentMode() const { return persistentMode; }
-        uint32_t allocateObjectSlot();
-        void freeObjectSlot(uint32_t slot);
-        void updateObjectAtSlot(uint32_t slot, const GPUObjectData& data);
-        void rebuildActiveIndexList();
-        void uploadDirtyObjects(vk::CommandBuffer cmd);
-        void uploadActiveIndices(vk::CommandBuffer cmd);
-        uint32_t getActiveObjectCount() const { return activeObjectCount; }
-        const std::vector<uint32_t>& getActiveObjectIndices() const { return activeObjectIndices; }
         vk::Buffer getActiveIndexBuffer() const { return activeIndexBuffer; }
-        void mapEntityToSlot(uint64_t entityUUID, uint32_t slot) { entityToSlot[entityUUID] = slot; }
-        void unmapEntitySlot(uint64_t entityUUID) { entityToSlot.erase(entityUUID); }
-        uint32_t getEntitySlotCount() const { return static_cast<uint32_t>(entityToSlot.size()); }
-
-        uint32_t getSlotForEntityUUID(uint64_t uuid) const
-        {
-            auto it = entityToSlot.find(uuid);
-            return it != entityToSlot.end() ? it->second : UINT32_MAX;
-        }
-        GPUObjectData& getMutableObjectData(uint32_t slot)
-        {
-            assert(slot < cpuObjectData.size() && "MergedMeshBuffer: slot out of bounds");
-            return cpuObjectData[slot];
-        }
-        void markSlotDirty(uint32_t slot) { dirtySlots.push_back(slot); }
 
         // Acceleration structure callbacks - invoked when submesh LOD 0 becomes ready or mesh is freed
         std::function<void(const std::string& meshPath, const std::string& submeshName,
@@ -355,6 +310,11 @@ namespace render::gpudriven
 
         void updateObjectsSequential(const std::vector<mesh::MeshRenderData>& renderData,
                                      const ObjectResolvers& resolvers);
+
+        void updateObjectsLargeScene(const std::vector<mesh::MeshRenderData>& renderData,
+                                     const ObjectResolvers& resolvers);
+
+        void warnWhenFull();
 
         struct ObjectWorkItem
         {

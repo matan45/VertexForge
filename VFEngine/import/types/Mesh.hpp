@@ -36,7 +36,9 @@ namespace types
         std::vector<glm::mat4> inverseBindPoses;
         glm::mat4 globalInverseTransform{1.0f};
         std::unordered_map<std::string, uint32_t> boneNameToIndex;
+        // Authored in the editor, never in the source model: see MeshAuthoredData.hpp.
         std::vector<animator::SocketDefinition> sockets;
+        std::vector<animator::ik::IKChainConfig> ikChains;
     };
 
 
@@ -81,9 +83,12 @@ namespace types
                                     MeshProgressCallback progressCallback,
                                     std::vector<std::string>* outWrittenFiles) const;
 
+        // Writes <fileName>_fractured.vfMesh and its .vfmeta with the fragment data. Throws, and leaves an earlier
+        // one alone, when the mesh cannot be fractured.
         void generateAndSaveFracturedMesh(std::string_view location, std::string_view fileName,
                                           const aiScene* scene, const importConfig::ImportConfig& config,
-                                          MeshProgressCallback progressCallback) const;
+                                          MeshProgressCallback progressCallback,
+                                          std::vector<std::string>* outWrittenFiles) const;
 
         ExtractedSkeleton extractSkeleton(const aiScene* scene) const;
         LODMeshData convertAssimpMesh(const aiMesh* assimpMesh, const ExtractedSkeleton& skeleton) const;

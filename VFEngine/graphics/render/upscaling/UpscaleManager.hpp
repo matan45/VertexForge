@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ResolutionManager.hpp"
+#include "ReflexRequestGate.hpp"
+#include "StreamlineRequestGate.hpp"
 #include "../../../utilities/postprocess/PostProcessTypes.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
@@ -101,9 +103,6 @@ namespace render::upscaling
         /// Shut down Streamline. Call before device destruction.
         void shutdown();
 
-        /// Free DLSS feature resources. Call before resolution change.
-        void freeFeatureResources();
-
         /// Check feature availability (call after setVulkanDevice).
         bool isDLSSSupported() const { return dlssSupported; }
         bool isDLSSGSupported() const { return dlssGSupported; }
@@ -132,18 +131,25 @@ namespace render::upscaling
 
         /// Reflex low-latency mode (NVIDIA-only; required for DLSS Frame Gen).
         void applyReflexSettings(const ::postprocess::ReflexSettings& settings);
+        /// VK-1831: call after every swapchain creation (startup and every recreate), while the render thread is
+        /// idle; never from the render thread. Re-sends the last requested (effective) Reflex settings, because
+        /// Streamline 2.14's VK_NV_low_latency2 path keeps the sleep mode per swapchain and never re-applies it
+        /// to a new one.
+        void onSwapchainCreated();
         bool isReflexSupported() const { return reflexSupported; }
         bool isReflexActive() const { return reflexActive; }
         ::postprocess::ReflexMode getActiveReflexMode() const { return activeReflexMode; }
 
-        /// Per-frame latency markers for Reflex/PCL. Marker calls are no-ops when
-        /// Reflex is inactive. Sim/sleep/state are main-thread only; submit/present
-        /// markers run on the render thread (slPCLSetMarker/slReflexSleep are thread-safe).
+        /// Per-frame latency markers for Reflex/PCL. VK-1830: Streamline wants the sleep and the markers every
+        /// frame whenever the features are supported, also with Reflex Off: the sleep runs while Reflex is
+        /// supported and Streamline accepted its options once, the markers while PCL is supported.
+        /// Ping/SimulationStart/sleep/state are main-thread only; SimulationEnd comes from the render handoff
+        /// (markSimulationEnd, VK-1841); submit/present markers run on the render thread (slPCLSetMarker/slReflexSleep
+        /// are thread-safe).
         enum class FrameMarker
         {
             InputPing,
             SimulationStart,
-            SimulationEnd,
             RenderSubmitStart,
             RenderSubmitEnd,
             PresentStart,
@@ -160,6 +166,16 @@ namespace render::upscaling
         void setMarkerMain(FrameMarker marker);
         /// RENDER THREAD: emit a marker using the re-fetched render frame token.
         void setMarkerRender(FrameMarker marker);
+        /// VK-1841: SimulationEnd on the main-thread frame token, sent at most once per token. MainLoop's render
+        /// handoff calls it (the frame graph's "Render" task, while the main thread waits in frameCallback) just
+        /// before FrameSynchronizer::endFrame() wakes the render thread, so it precedes that token's
+        /// RenderSubmitStart; MainLoop calls it again after frameCallback, which sends it only for a frame that
+        /// kicked no render.
+        void markSimulationEnd();
+        /// MAIN THREAD: VK-1840: the id of Streamline's PCL stats ping message (sl::PCLState::statsWindowMessage),
+        /// 0 when PCL is unsupported or Streamline gave none. Fixed in setVulkanDevice. MainLoop sends InputPing only
+        /// when this message arrived in the main thread's queue (window::PclPingWatcher).
+        uint32_t getPclStatsWindowMessage() const { return pclStatsWindowMessage; }
 
         struct ReflexLatency
         {
@@ -176,6 +192,14 @@ namespace render::upscaling
         /// Set options for the active upscaler (mode, quality, output resolution).
         void applySettings(const ::postprocess::UpscaleSettings& settings,
                            uint32_t outputWidth, uint32_t outputHeight);
+
+        /// VK-1808: re-sends the size-dependent Streamline options after a size change, for the sizes the
+        /// ResolutionManager now holds: the DLSS output size and, while Frame Generation is active, its
+        /// colour and depth/motion-vector sizes and back-buffer count. Only what differs from the request Streamline
+        /// last accepted is sent. Never switches a feature on or off and never re-arms Ray Reconstruction:
+        /// that stays with the full post-process apply. Returns true when a new DLSS output size was
+        /// accepted (the caller restarts temporal accumulation).
+        bool refreshSizeDependentOptions(uint32_t backBufferCount);
 
         /// Evaluate the upscaler for the current frame. Returns true on success.
         bool evaluate(vk::CommandBuffer cmd, uint32_t frameIndex,
@@ -228,7 +252,26 @@ namespace render::upscaling
 
         bool reflexSupported = false;
         bool reflexActive = false;
+        // VK-1830: PCL (the latency markers) is supported. Set once in setVulkanDevice, before the render thread
+        // starts, and read by it in setMarkerRender, so it needs no atomic.
+        bool pclSupported = false;
+        // VK-1840: the id of Streamline's PCL stats ping message, read once in queryFeatureSupport on the main thread
+        // before the render thread starts; 0 = no PCL or no message. Reset at shutdown. Main thread only.
+        uint32_t pclStatsWindowMessage = 0;
+        // VK-1830: Streamline accepted slReflexSetOptions at least once (setVulkanDevice sends Off). Its guide
+        // wants the options set before the first slReflexSleep. Main thread only.
+        bool reflexOptionsAccepted = false;
+        // VK-1827: copied from core::Device::validationWrapsHandles() in setVulkanDevice. True only when the
+        // validation layer still wraps handles; queryFeatureSupport then turns Reflex and DLSS-G off.
+        bool validationWrapsHandles = false;
         ::postprocess::ReflexMode activeReflexMode = ::postprocess::ReflexMode::Off;
+        // VK-1804: applyReflexSettings runs at the end of every full post-process apply. The gate
+        // lets only a request that differs from the one Streamline last accepted reach
+        // slReflexSetOptions and the log.
+        ReflexRequestGate reflexRequestGate;
+        // VK-1831: the settings of the last applyReflexSettings call (already the effective ones: Frame Generation's
+        // forced On included), which onSwapchainCreated sends again to every new swapchain.
+        ::postprocess::ReflexSettings requestedReflexSettings{};
 
         // Shared per-frame Streamline frame token. The main thread is the authority:
         // it mints a token each frame (monotonic index) and publishes the index it
@@ -241,12 +284,29 @@ namespace render::upscaling
         uint32_t reflexTokenIndex[kReflexTokenRing] = {};
         std::atomic<uint32_t> reflexFrameIndex{0};
         std::atomic<uint32_t> lastKickedFrameIndex{0};
+        // VK-1841: the reflexFrameIndex (the count of minted tokens) whose SimulationEnd went out; 0 = none yet. Set by
+        // the render handoff; MainLoop's fallback reads it on the main thread once the frame graph has finished.
+        std::atomic<uint32_t> simulationEndSentFor{0};
         // acquireFrameToken() reads/writes the ring slots from both the main thread
-        // (beginReflexFrame/reflexSleep/setMarkerMain) and the render thread
+        // (beginReflexFrame/reflexSleep/setMarkerMain; markSimulationEnd from the render handoff
+        // while the main thread waits) and the render thread
         // (setMarkerRender), which can target the same slot in a frame. The two ring
         // fields (pointer + index) must be read/written as a unit, so guard them with
         // a small mutex — this is off the per-draw hot path (a handful of calls/frame).
         std::mutex reflexTokenMutex;
+
+        // VK-1808: the DLSS and DLSS-G options Streamline last accepted. The full post-process apply always
+        // sends and records; refreshSizeDependentOptions (the resize path) sends only what differs.
+        // VK-1811: the full apply asks dlssGRequestGate before it sends, and logs Frame Generation only when
+        // the request or its outcome changed.
+        StreamlineRequestGate<DLSSRequest> dlssRequestGate;
+        StreamlineRequestGate<DLSSGRequest> dlssGRequestGate;
+        // The Frame Generation settings of the last applyFrameGenSettings call: the frame count the resize
+        // path re-sends with the new sizes.
+        ::postprocess::FrameGenSettings appliedFrameGenSettings{};
+        // VK-1811: "DLSS Frame Generation not supported on this GPU" was written. Support is decided once,
+        // when the device is set (queryFeatureSupport), so the warning is written once per process.
+        bool frameGenUnsupportedLogged = false;
 
         // Resolve the FrameToken (void*) for a given monotonic frame index, fetching
         // and caching it in the ring if absent. Returns nullptr when Streamline is down.

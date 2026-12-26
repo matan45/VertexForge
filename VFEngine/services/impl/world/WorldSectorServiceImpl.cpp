@@ -1,8 +1,11 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "SectorAnimationSubtree.hpp"
+#include "SectorPhysicsSubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/scene/ComponentMediaEvents.hpp"
@@ -10,7 +13,6 @@
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
-#include "../../events/render/ObjectStreamingEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
 #include "../../data/EditorMode.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
@@ -26,9 +28,11 @@
 #include "resource/VirtualFileSystem.hpp"
 #include "../common/ProjectPaths.hpp"
 #include "print/Log.hpp"
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <utility>
 
 namespace services
 {
@@ -97,19 +101,41 @@ namespace services
             //
             // The !spatiallyLoaded early-return above deliberately runs BEFORE this, leaving those
             // UUIDs in the parse-time list for reconcileAlwaysLoadedEntities to strip and count.
-            manager.removeEntityFromSector(uuid, coord);
-            manager.assignEntityToSector(uuid, assignPos);
-            // Entity was loaded from file — don't mark sector as needing save. (Both calls above
-            // set dirty; if assignPos resolved to a DIFFERENT sector the entity genuinely moved,
-            // and that sector stays dirty on purpose.)
-            auto* sector = manager.getSector(coord);
-            if (sector) sector->dirty = false;
+            //
+            // Entity was loaded from file, so nothing needs a save and the dirty flags stay as they
+            // were. VK-1866: kept, not cleared - an unsaved data layer, or a live entity that left
+            // this sector during the same load, may have set this sector's flag.
+            const world::SectorCoord target = manager.worldPositionToSectorCoord(assignPos);
+            moveSectorEntryKeepingDirty(manager, coord, manager, target, uuid);
+
+            // If assignPos resolved to a DIFFERENT sector the entity genuinely moved, and that sector
+            // is dirty on purpose. Not in gameplay: a dirty sector is never auto-unloaded.
+            if (target != coord && !gameplaySession)
+            {
+                if (auto* sector = manager.getSector(target))
+                    sector->dirty = true;
+            }
+        });
+
+        // VK-1866: the loader skips a root that is already alive, but the sector lists it by now.
+        entityLoader.setOnEntityAlreadyAlive([this](uint64_t uuid, uint8_t gridIndex,
+                                                    const world::SectorCoord& coord)
+        {
+            adoptLiveEntity(uuid, gridIndex, coord);
         });
 
         entityLoader.setOnEntityUnloaded([this](uint64_t uuid, uint8_t gridIndex,
                                                 const world::SectorCoord& coord)
         {
-            gridRuntime(gridIndex).manager.removeEntityFromSector(uuid, coord);
+            // VK-1846: removeEntityFromSector dirties the sector, but an unload edits nothing. Left
+            // dirty, the sector had an emptied entity list and the next Save World wrote that over
+            // its .vfsector.
+            auto& manager = gridRuntime(gridIndex).manager;
+            const auto* before = manager.getSector(coord);
+            const bool wasDirty = before && before->dirty;
+            manager.removeEntityFromSector(uuid, coord);
+            if (auto* sector = manager.getSector(coord))
+                sector->dirty = wasDirty;
         });
 
         entityLoader.setOnEntityPostLoad([this](uint64_t uuid, const std::string& meshPath, const std::string& animatorPath)
@@ -158,103 +184,134 @@ namespace services
                     ::events::EventDispatcher::instance().publish(meshNotif);
                 }
 
-                // Create physics body if entity has physics components (for play-mode streaming)
-                if (sceneEntity.hasComponent<components::RigidBodyComponent>())
+                // Create physics bodies for entities with physics components (for play-mode streaming).
+                // VK-1746: the root AND every descendant with a RigidBody or a Collider -- this
+                // callback fires for the payload root only, so a root-only body left child colliders
+                // (a streamed road's chunks) without collision. Each body is then placed at its
+                // entity's transform, as PhysicsPlayModeHandler::enterPlayMode places the Play-entry
+                // bodies: Add*Command alone creates the body at the world origin.
+                auto& physicsRegistry = scene::EntityRegistry::getRegistry();
+                auto& physicsDispatcher = ::events::EventDispatcher::instance();
+                for (const entt::entity bodyEntity : collectSectorPhysicsBodyEntities(physicsRegistry, entity))
                 {
-                    const auto& rigidBody = sceneEntity.getComponent<components::RigidBodyComponent>();
-                    const auto& transform = sceneEntity.getComponent<components::TransformComponent>();
+                    if (!physicsRegistry.all_of<components::TransformComponent>(bodyEntity))
+                        continue;
 
-                    ::events::physics::AddRigidBodyCommand cmd;
-                    cmd.entity = internal::toHandle(entity);
+                    scene::Entity bodySceneEntity(bodyEntity);
+                    // Copies: the commands below run handlers that may touch the registry.
+                    const components::TransformComponent transform =
+                        bodySceneEntity.getComponent<components::TransformComponent>();
+                    const services::EntityHandle bodyHandle = internal::toHandle(bodyEntity);
 
-                    switch (rigidBody.type)
+                    // The collider's mesh fallback is the entity's OWN mesh. For the root this is the
+                    // meshPath the loader passed (it resolves the same MeshComponent).
+                    std::string bodyMeshPath;
+                    if (bodySceneEntity.hasComponent<components::MeshComponent>())
+                        bodyMeshPath = bodySceneEntity.getComponent<components::MeshComponent>().meshRef.resolve();
+
+                    auto fillCollider = [&](services::ColliderData& out, const components::ColliderComponent& collider)
                     {
-                    case components::RigidBodyType::Static:   cmd.rigidBody.type = services::RigidBodyData::Type::Static; break;
-                    case components::RigidBodyType::Kinematic: cmd.rigidBody.type = services::RigidBodyData::Type::Kinematic; break;
-                    default:                                   cmd.rigidBody.type = services::RigidBodyData::Type::Dynamic; break;
-                    }
-                    cmd.rigidBody.mass = rigidBody.mass;
-                    cmd.rigidBody.linearDamping = rigidBody.linearDamping;
-                    cmd.rigidBody.angularDamping = rigidBody.angularDamping;
-
-                    // Restore velocity and sleep state from snapshot if available
-                    auto snapIt = physicsSnapshots.find(uuid);
-                    if (snapIt != physicsSnapshots.end())
-                    {
-                        cmd.rigidBody.linearVelocity = snapIt->second.linearVelocity;
-                        cmd.rigidBody.angularVelocity = snapIt->second.angularVelocity;
-                        cmd.rigidBody.activateOnAdd = !snapIt->second.wasSleeping;
-                        physicsSnapshots.erase(snapIt);
-                    }
-
-                    if (sceneEntity.hasComponent<components::ColliderComponent>())
-                    {
-                        const auto& collider = sceneEntity.getComponent<components::ColliderComponent>();
                         switch (collider.shape)
                         {
-                        case components::ColliderShape::Box:          cmd.collider.shape = services::ColliderData::Shape::Box; break;
-                        case components::ColliderShape::Sphere:       cmd.collider.shape = services::ColliderData::Shape::Sphere; break;
-                        case components::ColliderShape::Capsule:      cmd.collider.shape = services::ColliderData::Shape::Capsule; break;
-                        case components::ColliderShape::ConvexMesh:   cmd.collider.shape = services::ColliderData::Shape::ConvexMesh; break;
-                        case components::ColliderShape::TriangleMesh: cmd.collider.shape = services::ColliderData::Shape::TriangleMesh; break;
+                        case components::ColliderShape::Box:          out.shape = services::ColliderData::Shape::Box; break;
+                        case components::ColliderShape::Sphere:       out.shape = services::ColliderData::Shape::Sphere; break;
+                        case components::ColliderShape::Capsule:      out.shape = services::ColliderData::Shape::Capsule; break;
+                        case components::ColliderShape::ConvexMesh:   out.shape = services::ColliderData::Shape::ConvexMesh; break;
+                        case components::ColliderShape::TriangleMesh: out.shape = services::ColliderData::Shape::TriangleMesh; break;
                         }
-                        cmd.collider.size = collider.size * glm::abs(transform.scale);
-                        cmd.collider.height = collider.height;
-                        cmd.collider.isTrigger = collider.isTrigger;
-                        cmd.collider.offset = collider.offset;
-                        cmd.collider.collisionLayer = collider.collisionLayer;
-                        cmd.collider.submeshIndex = collider.submeshIndex;
+                        out.size = collider.size * glm::abs(transform.scale);
+                        out.height = collider.height;
+                        out.isTrigger = collider.isTrigger;
+                        out.offset = collider.offset;
+                        out.collisionLayer = collider.collisionLayer;
+                        out.submeshIndex = collider.submeshIndex;
                         if (collider.meshRef.isValid())
-                            cmd.collider.meshPath = collider.meshRef.resolve();
-                        else if (!meshPath.empty())
-                            cmd.collider.meshPath = meshPath;
-                    }
-                    else
+                            out.meshPath = collider.meshRef.resolve();
+                        else if (!bodyMeshPath.empty())
+                            out.meshPath = bodyMeshPath;
+                    };
+
+                    if (bodySceneEntity.hasComponent<components::RigidBodyComponent>())
                     {
-                        cmd.collider.shape = services::ColliderData::Shape::Box;
-                        cmd.collider.size = glm::abs(transform.scale);
+                        const auto& rigidBody = bodySceneEntity.getComponent<components::RigidBodyComponent>();
+
+                        ::events::physics::AddRigidBodyCommand cmd;
+                        cmd.entity = bodyHandle;
+
+                        switch (rigidBody.type)
+                        {
+                        case components::RigidBodyType::Static:   cmd.rigidBody.type = services::RigidBodyData::Type::Static; break;
+                        case components::RigidBodyType::Kinematic: cmd.rigidBody.type = services::RigidBodyData::Type::Kinematic; break;
+                        default:                                   cmd.rigidBody.type = services::RigidBodyData::Type::Dynamic; break;
+                        }
+                        cmd.rigidBody.mass = rigidBody.mass;
+                        cmd.rigidBody.linearDamping = rigidBody.linearDamping;
+                        cmd.rigidBody.angularDamping = rigidBody.angularDamping;
+
+                        // Restore velocity and sleep state from snapshot if available
+                        if (const auto* bodyUuid = physicsRegistry.try_get<components::UUIDComponent>(bodyEntity))
+                        {
+                            auto snapIt = physicsSnapshots.find(bodyUuid->id.getValue());
+                            if (snapIt != physicsSnapshots.end())
+                            {
+                                cmd.rigidBody.linearVelocity = snapIt->second.linearVelocity;
+                                cmd.rigidBody.angularVelocity = snapIt->second.angularVelocity;
+                                cmd.rigidBody.activateOnAdd = !snapIt->second.wasSleeping;
+                                physicsSnapshots.erase(snapIt);
+                            }
+                        }
+
+                        if (bodySceneEntity.hasComponent<components::ColliderComponent>())
+                        {
+                            fillCollider(cmd.collider, bodySceneEntity.getComponent<components::ColliderComponent>());
+                        }
+                        else
+                        {
+                            cmd.collider.shape = services::ColliderData::Shape::Box;
+                            cmd.collider.size = glm::abs(transform.scale);
+                        }
+
+                        physicsDispatcher.execute(cmd);
                     }
-
-                    ::events::EventDispatcher::instance().execute(cmd);
-                }
-                else if (sceneEntity.hasComponent<components::ColliderComponent>())
-                {
-                    const auto& collider = sceneEntity.getComponent<components::ColliderComponent>();
-                    const auto& transform = sceneEntity.getComponent<components::TransformComponent>();
-
-                    ::events::physics::AddColliderCommand cmd;
-                    cmd.entity = internal::toHandle(entity);
-                    switch (collider.shape)
+                    else // a ColliderComponent alone: a static body
                     {
-                    case components::ColliderShape::Box:          cmd.collider.shape = services::ColliderData::Shape::Box; break;
-                    case components::ColliderShape::Sphere:       cmd.collider.shape = services::ColliderData::Shape::Sphere; break;
-                    case components::ColliderShape::Capsule:      cmd.collider.shape = services::ColliderData::Shape::Capsule; break;
-                    case components::ColliderShape::ConvexMesh:   cmd.collider.shape = services::ColliderData::Shape::ConvexMesh; break;
-                    case components::ColliderShape::TriangleMesh: cmd.collider.shape = services::ColliderData::Shape::TriangleMesh; break;
+                        ::events::physics::AddColliderCommand cmd;
+                        cmd.entity = bodyHandle;
+                        fillCollider(cmd.collider, bodySceneEntity.getComponent<components::ColliderComponent>());
+                        physicsDispatcher.execute(cmd);
                     }
-                    cmd.collider.size = collider.size * glm::abs(transform.scale);
-                    cmd.collider.height = collider.height;
-                    cmd.collider.isTrigger = collider.isTrigger;
-                    cmd.collider.offset = collider.offset;
-                    cmd.collider.collisionLayer = collider.collisionLayer;
-                    cmd.collider.submeshIndex = collider.submeshIndex;
-                    if (collider.meshRef.isValid())
-                        cmd.collider.meshPath = collider.meshRef.resolve();
-                    else if (!meshPath.empty())
-                        cmd.collider.meshPath = meshPath;
 
-                    ::events::EventDispatcher::instance().execute(cmd);
+                    ::events::physics::SetPhysicsPositionCommand positionCmd;
+                    positionCmd.entity = bodyHandle;
+                    positionCmd.position = transform.position;
+                    physicsDispatcher.execute(positionCmd);
+
+                    ::events::physics::SetPhysicsRotationCommand rotationCmd;
+                    rotationCmd.entity = bodyHandle;
+                    rotationCmd.rotation = math::quatFromEulerDegrees(transform.rotation);
+                    physicsDispatcher.execute(rotationCmd);
                 }
 
-                // Queue animation state restore (applied after animator init in RuntimeAnimatorSystem)
-                auto animSnapIt = animationSnapshots.find(uuid);
-                if (animSnapIt != animationSnapshots.end())
+                // Queue animation state restores (applied after animator init in RuntimeAnimatorSystem).
+                // VK-1836: the root and every animated descendant, as captured at unload.
                 {
-                    ::events::animation::snapshot::RestoreAnimationSnapshotCommand animCmd;
-                    animCmd.entity = internal::toHandle(entity);
-                    animCmd.snapshot = std::move(animSnapIt->second);
-                    ::events::EventDispatcher::instance().execute(animCmd);
-                    animationSnapshots.erase(animSnapIt);
+                    auto& animRegistry = scene::EntityRegistry::getRegistry();
+                    for (const entt::entity animEntity : collectSectorAnimatedEntities(animRegistry, entity))
+                    {
+                        const auto* animUuidComp = animRegistry.try_get<components::UUIDComponent>(animEntity);
+                        if (!animUuidComp)
+                            continue;
+
+                        auto animSnapIt = animationSnapshots.find(animUuidComp->id.getValue());
+                        if (animSnapIt == animationSnapshots.end())
+                            continue;
+
+                        ::events::animation::snapshot::RestoreAnimationSnapshotCommand animCmd;
+                        animCmd.entity = internal::toHandle(animEntity);
+                        animCmd.snapshot = std::move(animSnapIt->second);
+                        animationSnapshots.erase(animSnapIt);
+                        ::events::EventDispatcher::instance().execute(animCmd);
+                    }
                 }
 
                 // Restore audio playback state from snapshot
@@ -327,58 +384,76 @@ namespace services
             services::EntityHandle handle{ entityHandleId };
             auto& dispatcher = ::events::EventDispatcher::instance();
 
-            ::events::physics::HasRigidBodyQuery hasBodyQuery;
-            hasBodyQuery.entity = handle;
-            auto hasBody = dispatcher.query(hasBodyQuery);
-            if (hasBody)
+            // VK-1746: the payload's descendants got bodies at load too (see the post-load
+            // callback), and only the root reaches this callback, so the whole subtree is visited.
             {
-                // Capture velocity and sleep state for dynamic bodies before removal
-                auto ent = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
                 auto& registry = scene::EntityRegistry::getRegistry();
-                if (registry.valid(ent) && registry.any_of<components::RigidBodyComponent>(ent))
+                const auto root = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
+                std::vector<entt::entity> bodyEntities = collectSectorPhysicsBodyEntities(registry, root);
+                // The root is always asked, components or not, as before VK-1746 (pre-order puts
+                // it first when it qualifies).
+                if (bodyEntities.empty() || bodyEntities.front() != root)
+                    bodyEntities.insert(bodyEntities.begin(), root);
+                for (const entt::entity ent : bodyEntities)
                 {
-                    const auto& rb = registry.get<components::RigidBodyComponent>(ent);
-                    if (rb.type == components::RigidBodyType::Dynamic)
+                    const services::EntityHandle bodyHandle = internal::toHandle(ent);
+
+                    ::events::physics::HasRigidBodyQuery hasBodyQuery;
+                    hasBodyQuery.entity = bodyHandle;
+                    if (!dispatcher.query(hasBodyQuery))
+                        continue;
+
+                    // Capture velocity and sleep state for dynamic bodies before removal
+                    if (registry.valid(ent) && registry.any_of<components::RigidBodyComponent>(ent))
                     {
-                        auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
-                        if (uuidComp)
+                        const auto& rb = registry.get<components::RigidBodyComponent>(ent);
+                        if (rb.type == components::RigidBodyType::Dynamic)
                         {
-                            PhysicsSnapshot snap;
+                            auto* uuidComp = registry.try_get<components::UUIDComponent>(ent);
+                            if (uuidComp)
+                            {
+                                PhysicsSnapshot snap;
 
-                            ::events::physics::GetLinearVelocityQuery linVelQuery;
-                            linVelQuery.entity = handle;
-                            snap.linearVelocity = dispatcher.query(linVelQuery);
+                                ::events::physics::GetLinearVelocityQuery linVelQuery;
+                                linVelQuery.entity = bodyHandle;
+                                snap.linearVelocity = dispatcher.query(linVelQuery);
 
-                            ::events::physics::GetAngularVelocityQuery angVelQuery;
-                            angVelQuery.entity = handle;
-                            snap.angularVelocity = dispatcher.query(angVelQuery);
+                                ::events::physics::GetAngularVelocityQuery angVelQuery;
+                                angVelQuery.entity = bodyHandle;
+                                snap.angularVelocity = dispatcher.query(angVelQuery);
 
-                            ::events::physics::IsBodySleepingQuery sleepQuery;
-                            sleepQuery.entity = handle;
-                            snap.wasSleeping = dispatcher.query(sleepQuery);
+                                ::events::physics::IsBodySleepingQuery sleepQuery;
+                                sleepQuery.entity = bodyHandle;
+                                snap.wasSleeping = dispatcher.query(sleepQuery);
 
-                            physicsSnapshots[uuidComp->id.getValue()] = snap;
+                                physicsSnapshots[uuidComp->id.getValue()] = snap;
+                            }
                         }
                     }
-                }
 
-                ::events::physics::RemoveRigidBodyCommand removeCmd;
-                removeCmd.entity = handle;
-                dispatcher.execute(removeCmd);
+                    ::events::physics::RemoveRigidBodyCommand removeCmd;
+                    removeCmd.entity = bodyHandle;
+                    dispatcher.execute(removeCmd);
+                }
             }
 
-            // Capture animation state before entity destruction
+            // Capture animation state before entity destruction. VK-1836: the root and every
+            // animated descendant, keyed by each one's UUID (the restore walks the same subtree).
             {
-                ::events::animation::snapshot::CaptureAnimationSnapshotQuery animQuery;
-                animQuery.entity = handle;
-                auto animSnap = dispatcher.query(animQuery);
-                if (animSnap.has_value())
+                auto& reg = scene::EntityRegistry::getRegistry();
+                const auto root = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
+                for (const entt::entity animEntity : collectSectorAnimatedEntities(reg, root))
                 {
-                    auto ent2 = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
-                    auto& reg = scene::EntityRegistry::getRegistry();
-                    auto* uc = reg.try_get<components::UUIDComponent>(ent2);
-                    if (uc)
-                        animationSnapshots[uc->id.getValue()] = std::move(*animSnap);
+                    const auto* uc = reg.try_get<components::UUIDComponent>(animEntity);
+                    if (!uc)
+                        continue;
+                    const uint64_t animUuid = uc->id.getValue();
+
+                    ::events::animation::snapshot::CaptureAnimationSnapshotQuery animQuery;
+                    animQuery.entity = internal::toHandle(animEntity);
+                    auto animSnap = dispatcher.query(animQuery);
+                    if (animSnap.has_value())
+                        animationSnapshots[animUuid] = std::move(*animSnap);
                 }
             }
 
@@ -463,9 +538,13 @@ namespace services
                 }
             }
 
+            // VK-1846: a streamed-out entity is still part of its sector - only a user's delete is
+            // an edit of the file. publish() swallows std::exception, so no guard object is needed.
             ::events::scene::EntityDeletedNotification notif;
             notif.entity = handle;
+            streamingOutEntity = true;
             dispatcher.publish(notif);
+            streamingOutEntity = false;
         });
     }
 
@@ -612,8 +691,9 @@ namespace services
         // lastStreamingOrigin is only written on frames the streaming gate was open. With the gate
         // shut (edit mode without editModeStreaming) the streamer never ran, so fall back to the
         // editor viewport camera - the same position the Sector Grid tab centres on.
-        const glm::vec3 origin = (isPlayMode || config.editModeStreaming) ? lastStreamingOrigin
-                                                                          : cachedCameraPos;
+        const glm::vec3 origin = (gameplaySession || config.editModeStreaming)
+                                     ? lastStreamingOrigin
+                                     : cachedCameraPos;
 
         snapshot.valid = true;
         // Clamp into the addressable sector window before the loop below adds +/- radius to it:
@@ -727,7 +807,14 @@ namespace services
         dispatcher.registerCommandHandler<::events::world::LoadWorldCommand>(
             [this](const ::events::world::LoadWorldCommand& cmd)
             {
-                return loadWorld(cmd.filePath);
+                if (!loadWorld(cmd.filePath))
+                    return false;
+
+                // The scene names its world from now on, as after createWorld and saveWorld. Without the tag Stop
+                // brought the scene back without a world.
+                sceneGraph->GetRoot().addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
+                    toProjectRelativePath(currentWorldPath);
+                return true;
             });
 
         dispatcher.registerCommandHandler<::events::world::SaveSectorCommand>(
@@ -1011,7 +1098,7 @@ namespace services
                 // EditorModeChangedNotification handler below), which destroys every WorldSector
                 // and every dataLayers map with it - so a play-mode write is lost at Stop, not
                 // merely unsaved. The editor blocks layer editing in play mode for that reason.
-                if (!isPlayMode)
+                if (!gameplaySession)
                     sector->dirty = true;
                 return true;
             });
@@ -1026,7 +1113,7 @@ namespace services
 
                 if (sector->dataLayers.erase(cmd.layerName) == 0)
                     return false;
-                if (!isPlayMode)
+                if (!gameplaySession)
                     sector->dirty = true;
                 return true;
             });
@@ -1188,7 +1275,7 @@ namespace services
             [this](const ::events::world::MarkEntitySectorDirtyCommand& cmd)
             {
                 // Edit-mode only: play-mode dirty sectors are pinned (never auto-unloaded)
-                if (!worldMode || isPlayMode) return;
+                if (!worldMode || gameplaySession) return;
                 // VK-1599: the entity lives on exactly one grid; resolve it rather than assuming
                 // the primary, or an edit to a clutter-grid entity would silently not be saved.
                 const uint8_t gridIndex = findEntityGrid(cmd.entityUUID);
@@ -1276,6 +1363,38 @@ namespace services
                 return sector && !sector->hlodFilePath.empty();
             });
 
+        // VK-1848: status of one cell, at any tier. "No bake" (unknown cell or tier, no world open)
+        // is a normal answer: the coord echoed back with generated == false.
+        dispatcher.registerQueryHandler<::events::world::hlod::GetHLODStatusQuery>(
+            [this](const ::events::world::hlod::GetHLODStatusQuery& query) -> world::HLODProxyInfo
+            {
+                world::HLODProxyInfo info;
+                info.cellCoord = query.coord;
+
+                const auto* tierConfig = findHLODTier(query.coord.tier);
+                if (!tierConfig)
+                    return info;
+
+                info.hlodFilePath = resolveHLODCellPath(query.coord, *tierConfig);
+                info.generated = !info.hlodFilePath.empty();
+                if (!info.generated)
+                    return info;
+
+                // The service keeps only the path; bounds and counts live in the file's header.
+                // readHeader checks the magic but not the version.
+                world::HLODFileHeader header;
+                if (world::HLODSerialization::readHeader(info.hlodFilePath, header) &&
+                    header.version == world::HLOD_FORMAT_VERSION)
+                {
+                    info.bounds.min = glm::vec3(header.aabbMinX, header.aabbMinY, header.aabbMinZ);
+                    info.bounds.max = glm::vec3(header.aabbMaxX, header.aabbMaxY, header.aabbMaxZ);
+                    info.totalVertices = header.totalVertexCount;
+                    info.totalIndices = header.totalIndexCount;
+                    info.submeshCount = header.submeshCount;
+                }
+                return info;
+            });
+
         // VK-1594: bakes every configured tier, asynchronously. Returns whether the bake STARTED.
         dispatcher.registerCommandHandler<::events::world::hlod::GenerateAllHLODCommand>(
             [this](const ::events::world::hlod::GenerateAllHLODCommand& cmd) -> bool
@@ -1321,12 +1440,34 @@ namespace services
         editorModeChangedToken = dispatcher.subscribe<::events::editor::EditorModeChangedNotification>(
             [this](const ::events::editor::EditorModeChangedNotification& notif)
             {
+                // VK-1846: before the worldMode gate - the Runtime announces Play while its scene,
+                // and so its world, is still loading. VK-1865: it is the service's only play flag, so
+                // a world that opens after this streams as Play, and a Stop with no world open ends it.
+                gameplaySession = (notif.currentMode == services::EditorMode::Play);
+
+                // VK-1889: also before the gate - a script may have loaded a scene without a world, and
+                // Stop must still give the edited world its unsaved entities back.
+                if (gameplaySession)
+                {
+                    // VK-1846: entities still waiting for a sector are queued again after Stop.
+                    stashPendingSectorAssignments();
+                    savedUnsavedSectorEntities = std::exchange(unsavedSectorEntities, {});
+                    // Never the world of an earlier Play: this one may start in a scene without a world.
+                    savedWorldDefinition = {};
+                    savedWorldPath.clear();
+                    editedSectors.clear();
+                    stoppedOverrides.clear();
+                }
+                else
+                {
+                    unsavedSectorEntities = std::exchange(savedUnsavedSectorEntities, {});
+                    playRestorePending = true; // VK-1846: the snapshot restore reloads the world
+                }
+
                 if (!worldMode) return;
 
                 if (notif.currentMode == services::EditorMode::Play)
                 {
-                    isPlayMode = true;
-
                     // VK-1594: a bake is an edit-mode authoring action. Entering play mode stops
                     // it rather than letting workers keep chewing through sector files while the
                     // game runs (and while savedWorldDefinition is swapped out underneath).
@@ -1341,6 +1482,19 @@ namespace services
                     // stream in based on camera distance (like a fresh world load)
                     savedWorldDefinition = worldDefinition;
                     savedWorldPath = currentWorldPath;
+                    for (const auto& grid : grids)
+                    {
+                        editedSectors.push_back(grid->manager);
+                        // An entity that failed to spawn is listed but was never alive, and
+                        // editedWorldIsBack must not wait for it.
+                        editedSectors.back().forEachSector([](world::WorldSector& sector)
+                        {
+                            if (sector.state != world::SectorState::Loaded)
+                                return;
+                            std::erase_if(sector.entityUUIDs, [](uint64_t uuid)
+                                          { return scene::EntityRegistry::findByUUID(uuid) == entt::null; });
+                        });
+                    }
                     // VK-1591: every sector is force-reset to Unloaded below, so any cached blob
                     // would be orphaned. The drain is a correctness fix beyond the prefetch ring:
                     // a Loading future still in flight would otherwise land in a later poll and
@@ -1353,6 +1507,14 @@ namespace services
                     clearStreamingResidency();
                     entityLoader.clear();
 
+                    // The file lacks this sector's unsaved edits. Reading it would drop a new prefab,
+                    // bring a deleted entity back, and so on, so the sector stays resident as it is.
+                    const auto keepsEdits = [](const world::WorldSector& sector)
+                    {
+                        return sector.state == world::SectorState::Loaded &&
+                               (sector.dirty || sector.filePath.empty());
+                    };
+
                     int loadedCount = 0;
                     int totalStaticEntities = 0;
 
@@ -1364,6 +1526,9 @@ namespace services
                         gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
                         {
                             if (sector.state != world::SectorState::Loaded || sector.entityUUIDs.empty())
+                                return;
+
+                            if (keepsEdits(sector)) // VK-1846
                                 return;
 
                             loadedCount++;
@@ -1390,20 +1555,30 @@ namespace services
 
                     entityLoader.flush(*sceneGraph);
 
-                    for (auto& grid : grids)
+                    for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
                     {
-                        grid->manager.forEachSector([](world::WorldSector& sector)
+                        auto& grid = gridRuntime(gridIndex);
+                        std::vector<world::SectorCoord> residentSectors;
+                        grid.manager.forEachSector([&](world::WorldSector& sector)
                         {
+                            if (keepsEdits(sector))
+                            {
+                                // Dirty, so no streamer unloads it in Play.
+                                residentSectors.push_back(sector.coord);
+                                return;
+                            }
                             sector.entityUUIDs.clear();
                             sector.state = world::SectorState::Unloaded;
                         });
+                        for (const auto& coord : residentSectors)
+                            activateResidentSector(gridIndex, coord);
 
                         // Sector states changed wholesale — reseed the streamer's tracking
-                        grid->streamer.setEnabled(true);
+                        grid.streamer.setEnabled(true);
                     }
                     // VK-1595: and drop the freeze with them. Pause promises "resume from exactly
-                    // where you froze", but every sector was just force-reset to Unloaded above, so
-                    // there is nothing left to resume into - a streamer still paused here would
+                    // where you froze", but every saved sector was just force-reset to Unloaded above,
+                    // so there is nothing left to resume into - a streamer still paused here would
                     // leave play mode staring at a completely empty world, with the only cure
                     // buried in the World Sectors window. Same reasoning as the world-close reset;
                     // the session config override is deliberately NOT dropped, it survives a wipe
@@ -1413,7 +1588,6 @@ namespace services
                 }
                 else if (notif.currentMode == services::EditorMode::Edit)
                 {
-                    isPlayMode = false;
                     physicsSnapshots.clear();
                     animationSnapshots.clear();
                     vfxSnapshots.clear();
@@ -1427,11 +1601,21 @@ namespace services
                     clearStreamingResidency();
                     entityLoader.clear();
                     worldDefinition = savedWorldDefinition;
+                    // The rebuild below drops the session overrides with the runtimes. Keep those of the
+                    // edited world, not those of a world that a script opened.
+                    std::vector<std::optional<world::SectorStreamingConfig>> keptOverrides;
+                    if (currentWorldPath == savedWorldPath)
+                    {
+                        for (const auto& grid : grids)
+                            keptOverrides.push_back(grid->streamingConfigOverride);
+                    }
                     currentWorldPath = savedWorldPath;
                     // VK-1599: rebuilds every runtime against the restored definition, and clears
                     // the managers on the way - the single clear+setConfig this replaces only ever
                     // covered one grid.
                     rebuildGridRuntimes();
+                    for (size_t i = 0; i < std::min(grids.size(), keptOverrides.size()); ++i)
+                        grids[i]->streamingConfigOverride = keptOverrides[i];
 
                     for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
                     {
@@ -1558,6 +1742,10 @@ namespace services
                 if (!uuidComp) return;
                 uint64_t uuid = uuidComp->id.getValue();
 
+                // VK-1846: gameplay deletes never reach a file, and an unload is not a delete.
+                if (!gameplaySession && !streamingOutEntity)
+                    onRootEntityDeleted(uuid, entity);
+
                 std::lock_guard lock(streamingSourcesMutex);
                 if (streamingSourceOwners.empty()) return;
 
@@ -1610,47 +1798,42 @@ namespace services
                         // scene still names this world once it ships inside a .vfpak
                         root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
                             toProjectRelativePath(wp);
+                        return;
                     }
                 }
+
+                // The scene Stop brought back has no world, so nothing waits for a restore any more.
+                playRestorePending = false;
             });
 
-        // Track dynamically-created entities in world mode
+        // Track entities created in world mode. VK-1846: two notifications, because the creation
+        // paths share none: HierarchyService::createEntity (on a BARE entity: no component and no
+        // position yet) and ScenePersistenceService::instantiateEntityFromJson publish
+        // EntityCreatedNotification, ScenePersistenceService::loadPrefab publishes only
+        // PrefabInstantiatedNotification. Both only queue - see PendingSectorAssignment.
         entityCreatedToken = dispatcher.subscribe<::events::scene::EntityCreatedNotification>(
             [this](const ::events::scene::EntityCreatedNotification& notif)
             {
-                if (!worldMode) return;
+                queueSectorAssignment(notif.entity);
+            });
 
-                auto& registry = scene::EntityRegistry::getRegistry();
-                auto entity = internal::fromHandle(notif.entity);
-                if (!registry.valid(entity)) return;
-
-                scene::Entity sceneEntity(entity);
-
-                // VK-1597: HierarchyService::createEntity publishes this on a BARE entity, before
-                // any component is deserialized onto it, so a prefab instance that is about to
-                // receive StreamingPolicyComponent still lands in a sector here. That is what
-                // reconcileAlwaysLoadedEntities() at Save World exists to undo.
-                const auto assignment = resolveEntityAssignment(sceneEntity);
-                if (!assignment.isSpatial())
-                    return;
-
-                uint64_t uuid = sceneEntity.getUUID().getValue();
-                if (findEntityGrid(uuid) >= gridCount())
-                {
-                    gridRuntime(assignment.gridIndex).manager.assignEntityToSector(uuid, assignment.coord);
-                }
+        prefabInstantiatedToken = dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(
+            [this](const ::events::scene::PrefabInstantiatedNotification& notif)
+            {
+                queueSectorAssignment(notif.rootEntity);
             });
 
         sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
             [this](const ::events::scene::SceneClearedNotification&)
             {
+                // VK-1846: the Stop restore clears the scene too, and loadWorld needs these after it.
+                if (playRestorePending)
+                    stashPendingSectorAssignments();
+                else
+                    clearPendingSectorAssignments();
+
                 if (worldMode)
                 {
-                    // Disable GPU object streaming
-                    events::render::objectstreaming::SetObjectStreamingEnabledCommand cmd;
-                    cmd.enabled = false;
-                    ::events::EventDispatcher::instance().execute(cmd);
-
                     // VK-1591: this is the only teardown path a shipped Runtime takes. Without the
                     // drain, an in-flight read outlives the sector map it was keyed against.
                     // VK-1592: drainSectorLoads cancels requests the scheduler has not dispatched
@@ -1659,6 +1842,19 @@ namespace services
                     drainHlodLoads();
                     clearStreamingResidency();
                     entityLoader.clear();
+                    // VK-1836: as closeWorld does. These states belong to the world going away, and a
+                    // reopened world must not restore them.
+                    physicsSnapshots.clear();
+                    animationSnapshots.clear();
+                    vfxSnapshots.clear();
+                    audioSnapshots.clear();
+                    // Stop clears the scene too, but the edited world is loaded again right after it.
+                    if (playRestorePending && currentWorldPath == savedWorldPath)
+                    {
+                        stoppedOverrides.clear();
+                        for (const auto& grid : grids)
+                            stoppedOverrides.push_back(grid->streamingConfigOverride);
+                    }
                     worldDefinition = {};
                     // VK-1595: the world is going away, and with it the session override it was
                     // tuned against. A streamer left paused across the change would read as
@@ -1674,7 +1870,8 @@ namespace services
                     // clear and the entity-delete auto-unregister are worldMode-gated, so any
                     // source still registered here becomes permanently unreachable and would
                     // pin sectors in the next world. This is also the only cleanup path a
-                    // shipped Runtime has - it never publishes EditorModeChangedNotification.
+                    // shipped Runtime has while it plays: it announces Play once, before its first
+                    // world opens, and Edit only at shutdown.
                     clearStreamingSources();
 
                     worldMode = false;
@@ -1886,7 +2083,7 @@ namespace services
         // re-bakes never compete with loads. This path is still SYNCHRONOUS on the main thread:
         // it is a single stale cell, not a whole-world bake, and running it through the async
         // baker would fight the explicit Generate All the user may have started.
-        if (hlodRegenQueue.empty() || isPlayMode || !worldDefinition.hlodConfig.enabled)
+        if (hlodRegenQueue.empty() || gameplaySession || !worldDefinition.hlodConfig.enabled)
             return;
 
         // VK-1599: "streaming is idle" means EVERY grid. A re-bake reads the primary grid's sector

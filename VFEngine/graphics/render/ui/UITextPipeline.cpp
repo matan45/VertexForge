@@ -193,6 +193,7 @@ namespace render::ui
         fontDescriptorSets.clear();
         lastAtlasGeneration = fontCache.atlasGeneration();
         scissorGroups.clear();
+        preparedInstances.clear();
         totalInstanceCount = 0;
 
         if (descriptorPool)
@@ -216,6 +217,7 @@ namespace render::ui
     void UITextPipeline::setUITextDrawList(const std::vector<UITextRenderData>& labels)
     {
         scissorGroups.clear();
+        preparedInstances.clear();
         totalInstanceCount = 0;
 
         // Ahead of the empty check: this also drains reimport invalidations, which must
@@ -225,7 +227,6 @@ namespace render::ui
 
         if (labels.empty())
         {
-            bufferManager.updateInstanceBuffer({});
             return;
         }
 
@@ -476,9 +477,7 @@ namespace render::ui
             }
         }
 
-        // Build ordered instance buffer and scissor groups
-        std::vector<UITextCharInstance> allInstances;
-
+        // Build ordered instance list and scissor groups
         for (auto& [key, entries] : scissorMap)
         {
             UITextScissorGroup group;
@@ -512,13 +511,13 @@ namespace render::ui
             {
                 UITextFontBatch batch;
                 batch.fontPath = std::string(batchKey.fontPath);
-                batch.firstInstance = static_cast<uint32_t>(allInstances.size());
+                batch.firstInstance = static_cast<uint32_t>(preparedInstances.size());
                 batch.instanceCount = static_cast<uint32_t>(instances.size());
                 batch.stencilOp = batchKey.stencilOp;
                 batch.stencilRef = batchKey.stencilRef;
                 group.batches.push_back(std::move(batch));
 
-                allInstances.insert(allInstances.end(), instances.begin(), instances.end());
+                preparedInstances.insert(preparedInstances.end(), instances.begin(), instances.end());
             }
 
             if (!group.batches.empty())
@@ -527,8 +526,7 @@ namespace render::ui
             }
         }
 
-        totalInstanceCount = static_cast<uint32_t>(allInstances.size());
-        bufferManager.updateInstanceBuffer(allInstances);
+        totalInstanceCount = static_cast<uint32_t>(preparedInstances.size());
 
         // Create/update descriptor sets for each font batch
         for (const auto& group : scissorGroups)
@@ -540,10 +538,16 @@ namespace render::ui
         }
     }
 
+    void UITextPipeline::uploadInstances(uint32_t imageIndex)
+    {
+        if (initialized) bufferManager.updateInstanceBuffer(imageIndex, preparedInstances);
+    }
+
     void UITextPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer,
                                               uint32_t imageIndex) const
     {
-        if (!initialized || totalInstanceCount == 0)
+        const vk::Buffer instanceBuffer = bufferManager.getInstanceBuffer(imageIndex);
+        if (!initialized || totalInstanceCount == 0 || !instanceBuffer)
         {
             return;
         }
@@ -577,7 +581,7 @@ namespace render::ui
 
         vk::Pipeline currentPipeline = nullptr;
 
-        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), bufferManager.getInstanceBuffer()};
+        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
         commandBuffer.bindIndexBuffer(bufferManager.getQuadIndexBuffer(), 0, vk::IndexType::eUint16);
@@ -669,7 +673,8 @@ namespace render::ui
                                                           uint32_t imageIndex, vk::Extent2D targetExtent,
                                                           bool overlayPass) const
     {
-        if (!initialized || totalInstanceCount == 0)
+        const vk::Buffer instanceBuffer = bufferManager.getInstanceBuffer(imageIndex);
+        if (!initialized || totalInstanceCount == 0 || !instanceBuffer)
         {
             return;
         }
@@ -703,7 +708,7 @@ namespace render::ui
 
         vk::Pipeline currentPipeline = nullptr;
 
-        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), bufferManager.getInstanceBuffer()};
+        vk::Buffer vertexBuffers[] = {bufferManager.getQuadVertexBuffer(), instanceBuffer};
         vk::DeviceSize offsets[] = {0, 0};
         commandBuffer.bindVertexBuffers(0, 2, vertexBuffers, offsets);
         commandBuffer.bindIndexBuffer(bufferManager.getQuadIndexBuffer(), 0, vk::IndexType::eUint16);

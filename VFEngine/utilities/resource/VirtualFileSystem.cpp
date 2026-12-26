@@ -1,5 +1,6 @@
 #include "VirtualFileSystem.hpp"
 #include "ArchivePathKey.hpp"
+#include "SharedReadStream.hpp"
 #include "../archive/VFPakReader.hpp"
 #include "../launch/ProjectPathRules.hpp"
 #include "../print/Log.hpp"
@@ -48,6 +49,17 @@ namespace resource
 			}
 			return roots;
 		}
+
+		// A stream from openSharedForRead does not close itself.
+		struct SharedReader
+		{
+			std::ifstream file;
+
+			explicit SharedReader(const std::string& path) : file(openSharedForRead(path)) {}
+			~SharedReader() { file.close(); }
+			SharedReader(const SharedReader&) = delete;
+			SharedReader& operator=(const SharedReader&) = delete;
+		};
 	}
 
 	VirtualFileSystem& VirtualFileSystem::instance()
@@ -114,13 +126,15 @@ namespace resource
 			}
 		}
 
-		// Fallback to filesystem
-		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		// Fallback to filesystem. Shared: a save may replace the file at this moment (VK-1903).
+		SharedReader reader(path);
+		std::ifstream& file = reader.file;
 		if (!file.is_open())
 		{
 			return {};
 		}
 
+		file.seekg(0, std::ios::end);
 		auto size = static_cast<size_t>(file.tellg());
 		file.seekg(0);
 

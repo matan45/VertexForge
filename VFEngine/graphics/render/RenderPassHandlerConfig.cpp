@@ -196,15 +196,20 @@ namespace render
     // The manager is created LAZILY on first sighting of a ReflectionProbeComponent: a project with
     // no probes never allocates the ~8 MiB of cubes, never creates the capture viewport, and never
     // compiles the probe shader permutation.
-    void RenderPassHandler::tickReflectionProbes()
+    //
+    // OffScreenViewPort::render() calls it, not the render-texture hook: that hook only runs in PLAY MODE with
+    // RenderTexture components present (RenderTexturePlayModeHandler::update early-outs on !rttActive), and
+    // probes must bake in the editor viewport too. VK-1905: it comes before the async compute submit, because the
+    // capture reads and writes the light buffers that work overwrites.
+    bool RenderPassHandler::tickReflectionProbes()
     {
-        if (!meshPipelineInitialized) return;
+        if (!meshPipelineInitialized) return false;
 
         if (!reflectionProbes)
         {
             auto& registry = scene::EntityRegistry::getRegistry();
             if (registry.view<components::ReflectionProbeComponent>().empty())
-                return; // no probes in this scene — stay completely inert
+                return false; // no probes in this scene — stay completely inert
 
             reflectionProbes = std::make_unique<probe::ReflectionProbeManager>(device, swapChain);
             reflectionProbes->init(device.getStagingCommandPool());
@@ -214,8 +219,9 @@ namespace render
             republishProbeResources();
         }
 
-        reflectionProbes->tickSceneCapture(this);
+        const bool faceSubmitted = reflectionProbes->tickSceneCapture(this);
         syncReflectionProbeResources();
+        return faceSubmitted;
     }
 
     // The probe cubes + SSBO outlive the mesh pipeline, but cleanUpForReinit() clears the handles
@@ -334,6 +340,32 @@ namespace render
         }
         if (hdrEnvCapture)
             hdrEnvCapture->cleanup();             // now safe to destroy env/irradiance/prefilter live maps
+    }
+
+    bool RenderPassHandler::usesTexture(const std::string& path) const
+    {
+        const auto shows = [&path](const auto& owner) { return owner && owner->usesTexture(path); };
+        if (shows(decalPipeline) || shows(billboardPipeline) || shows(uiPipeline) || shows(debugRenderer)) return true;
+
+        if (gpuDrivenRendererInitialized) return gpuDrivenRenderer->usesTextureAsset(path);
+        return meshPipelineInitialized && meshPipeline->getMaterialTextureCache().usesTexture(path);
+    }
+
+    void RenderPassHandler::reloadTexture(core::TextureReloadSource& source)
+    {
+        if (decalPipeline) decalPipeline->reloadTexture(source);
+        if (billboardPipeline) billboardPipeline->reloadTexture(source);
+        if (uiPipeline) uiPipeline->reloadTexture(source);
+        if (debugRenderer) debugRenderer->reloadTexture(source);
+
+        // The GPU-driven renderer shares the mesh pipeline's cache and has to point its bindless slots at the new copy.
+        if (gpuDrivenRendererInitialized) gpuDrivenRenderer->reloadTextureAsset(source);
+        else if (meshPipelineInitialized) meshPipeline->getMaterialTextureCache().reloadTexture(source);
+    }
+
+    void RenderPassHandler::reloadHdrEnvironment(const std::string& path)
+    {
+        if (hdrEnvCapture && hdrEnvCapture->isInitialized()) hdrEnvCapture->reloadSource(path);
     }
 
     // VK-1569: hash of everything the sky bake depends on. The capture starts a fresh cycle only

@@ -65,12 +65,24 @@ namespace util {
 		return oss.str();
 	}
 
+	// The in-memory log the editor Console shows and MCP logs_read serves (VK-1650), oldest first,
+	// sorted by sequenceNumber. VK-1722: nothing but this cap removes entries. The Console's Clear only
+	// hides what is already there (it used to erase the buffer and so lost entries an agent had not
+	// read yet); the oldest kConsoleBufferTrim entries go once kConsoleBufferMaxEntries is reached,
+	// which keeps a long session bounded without moving the vector on every line.
+	inline constexpr std::size_t kConsoleBufferMaxEntries = 50000;
+	inline constexpr std::size_t kConsoleBufferTrim = 5000;
+
 	inline std::mutex imguiConsoleBufferMutex;
 	inline std::vector<LogEntry> imguiConsoleBuffer;
 	inline std::atomic<uint64_t> logSequenceCounter{0};
 
 	inline void appendToConsoleBuffer(const std::string& message, LogLevel level) {
 		std::lock_guard<std::mutex> lock(imguiConsoleBufferMutex);
+		if (imguiConsoleBuffer.size() >= kConsoleBufferMaxEntries) {
+			imguiConsoleBuffer.erase(imguiConsoleBuffer.begin(),
+			                         imguiConsoleBuffer.begin() + static_cast<std::ptrdiff_t>(kConsoleBufferTrim));
+		}
 		imguiConsoleBuffer.emplace_back(message, level, logSequenceCounter++);
 	}
 

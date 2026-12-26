@@ -32,7 +32,7 @@ namespace render::gpudriven
 
     inline constexpr uint32_t TERRAIN_WEATHER_MASK_FLAG_ENABLED = 1u << 0;
 
-    // VK-1614 — the GPU side of the world-anchored wetness/snow mask (set 11, bindings 5/6).
+    // VK-1614 — the GPU side of the world-anchored wetness/snow mask (terrain-data set, bindings 5/6).
     //
     // Terrain-owned rather than reusing PluginTextureManager's world mask: that one is single-slot,
     // single-channel, plugin-lifetime and already spoken for by fog of war.

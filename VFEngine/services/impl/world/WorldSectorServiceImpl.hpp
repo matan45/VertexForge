@@ -33,7 +33,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -255,7 +257,38 @@ namespace services
         // the main thread. Every use is a plain load or store, so the implicit conversions
         // keep the call sites unchanged.
         std::atomic<bool> worldMode = false;
-        bool isPlayMode = false;
+
+        // ---- VK-1846: deferred sector assignment ----
+        //
+        // A new root entity is queued and assigned by drainPendingSectorAssignments(), never inside
+        // the notification that announced it. At that moment a prefab has not reached its drop
+        // position, the prefab preview and the UI Layer Builder have not tagged their sandbox root
+        // yet, and the sector under it may not be loaded - and assigning into a sector whose file
+        // was never read makes the next Save World overwrite that file with only the new entity.
+        //
+        // Keyed by UUID, not by handle: the Play->Stop restore re-creates every entity.
+        struct PendingSectorAssignment
+        {
+            uint64_t uuid = 0;
+            uint8_t lastGrid = world::kMaxGrids; // kMaxGrids until the first drain resolved it
+            world::SectorCoord lastCoord;
+            uint8_t loadAttempts = 0;
+        };
+        static constexpr uint8_t kMaxSectorLoadAttempts = 3;
+        // Notifications may come from a frame-task worker; everything else here is main-thread only.
+        std::mutex pendingAssignmentsMutex;
+        std::vector<PendingSectorAssignment> pendingAssignments;
+        // Assigned since the last Save World. The world's files know nothing about them, so loadWorld
+        // queues them again, unless Stop brought their sectors back (editedSectors).
+        std::unordered_set<uint64_t> unsavedSectorEntities;
+        // True in Play and in the Runtime: a gameplay spawn belongs to no file. Set and cleared with
+        // or without an open world: the Runtime announces Play before its world opens (VK-1865).
+        std::atomic<bool> gameplaySession = false;
+        // Set on every Stop, consumed by the loadWorld the snapshot restore ends in.
+        bool playRestorePending = false;
+        // True while the sector loader announces an entity it is about to destroy (sector unload).
+        // Main-thread only; the entity-deleted handler reads it after gameplaySession.
+        bool streamingOutEntity = false;
         bool debugDrawSectors = false;
         std::string currentWorldPath;
 
@@ -318,6 +351,7 @@ namespace services
         ::events::SubscriptionToken sceneLoadedToken;
         ::events::SubscriptionToken sceneClearedToken;
         ::events::SubscriptionToken entityCreatedToken;
+        ::events::SubscriptionToken prefabInstantiatedToken; // VK-1846
         ::events::SubscriptionToken terrainCreatedToken;
         ::events::SubscriptionToken terrainLoadedToken;
         ::events::SubscriptionToken streamingPolicyChangedToken; // VK-1597
@@ -342,6 +376,15 @@ namespace services
         // Saved state for play/stop transitions
         world::WorldDefinition savedWorldDefinition;
         std::string savedWorldPath;
+        // The edited world's sectors at Play entry, one manager per grid. loadWorld puts them back after
+        // Stop: the files on disk lack every edit that was not saved before Play.
+        std::vector<world::WorldSectorManager> editedSectors;
+        // The edited world's session overrides when Stop cleared the scene, one per grid. loadWorld gives them
+        // back with editedSectors.
+        std::vector<std::optional<world::SectorStreamingConfig>> stoppedOverrides;
+        // VK-1889: the edited world's unsavedSectorEntities during Play. The live set starts empty, so
+        // whatever a script's scene load clears is not the user's work.
+        std::unordered_set<uint64_t> savedUnsavedSectorEntities;
 
         struct AsyncHlodLoadResult
         {
@@ -590,16 +633,64 @@ namespace services
         void finalizeSectorLoad(uint8_t gridIndex, const world::SectorCoord& coord,
                                 std::vector<nlohmann::json>& entityData,
                                 world::SectorDataLayers& dataLayers);
+        void publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector);
+        // Tells the light streaming which lights the sector brought in.
+        void registerSectorLights(uint8_t gridIndex, const world::WorldSector& sector);
+        // Only the Editor handles the light commands. An error there is logged once per command and never stops the
+        // sector: its lights are drawn, only not registered.
+        template<typename TCommand>
+        void sendLightCommand(const TCommand& command);
+        std::unordered_set<std::string_view> failedLightCommands;
+        // The end of every sector load: state Loaded, light registration, SectorLoadedNotification.
+        void finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector);
+        // Makes a sector resident without reading its file: its entities are alive already, and it lists them.
+        void activateResidentSector(uint8_t gridIndex, const world::SectorCoord& coord);
+        // Whether loadWorld is opening the world that was edited before Play, with every entity of its
+        // loaded sectors alive again. False when Stop had to reload the scene from disk.
+        [[nodiscard]] bool editedWorldIsBack(const std::string& worldPath) const;
+        // Why the world's files must not be written now, or nullptr.
+        [[nodiscard]] const char* saveRefusal() const;
         void onTransformChanged(uint64_t uuid, const glm::vec3& newPosition);
+
+        // VK-1846: see PendingSectorAssignment. Queueing does nothing outside world mode or during
+        // gameplay.
+        void queueSectorAssignment(uint64_t uuid);
+        void queueSectorAssignment(const EntityHandle& entity);
+        // Main thread. Runs every update() and at the top of saveWorld.
+        void drainPendingSectorAssignments();
+        // Edit mode. Precondition: canReceiveEntity. Lists the entity in the sector exactly once.
+        void assignToResidentSector(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
+        // VK-1866: a root the loader skipped because it is already alive. The sector's load listed it;
+        // this maps it too, by its LIVE position, so its moves are saved and migrate it.
+        void adoptLiveEntity(uint64_t uuid, uint8_t gridIndex, const world::SectorCoord& coord);
+        // VK-1866: moves an entity's entry (from and to may be the same sector) and restores both dirty
+        // flags, which the manager always sets.
+        static void moveSectorEntryKeepingDirty(world::WorldSectorManager& fromManager,
+                                                const world::SectorCoord& from,
+                                                world::WorldSectorManager& toManager,
+                                                const world::SectorCoord& to, uint64_t uuid);
+        // Moves the queue into unsavedSectorEntities, so it survives a Play session.
+        void stashPendingSectorAssignments();
+        void clearPendingSectorAssignments();
+        [[nodiscard]] size_t pendingSectorAssignmentCount();
+        // Edit mode: takes a deleted root entity out of its sector, so Save World drops it from the
+        // .vfsector too.
+        void onRootEntityDeleted(uint64_t uuid, entt::entity entity);
+        // Whether an entity may join this sector. No file means there is nothing to lose; otherwise
+        // the file must have been read first (the data-loss rule of world::canMigrateEntity).
+        [[nodiscard]] static bool canReceiveEntity(const world::WorldSector* sector)
+        {
+            return !sector || sector->filePath.empty() || world::canMigrateEntity(*sector);
+        }
 
         // VK-1597: interactive half of the streaming-policy flip - takes effect immediately so the
         // entity survives its former sector's very next unload, without waiting for a save.
         void onStreamingPolicyChanged(uint64_t uuid, bool spatiallyLoaded);
 
         // VK-1597: authoritative half. The component can also arrive through routes that publish
-        // nothing (prefab instantiation, a script, undo), and EntityCreatedNotification fires on a
-        // BARE entity before any component is deserialized onto it - so the notification path alone
-        // would leave such an entity bucketed forever. Run at the top of saveWorld, which is the
+        // no EntityStreamingPolicyChangedNotification (a script, undo, an entity edited after its
+        // assignment was drained, VK-1846), so the notification path alone would leave such an
+        // entity bucketed forever. Run at the top of saveWorld, which is the
         // ticket's own "migrates it out on next Save World". Returns how many entities moved.
         uint32_t reconcileAlwaysLoadedEntities();
 

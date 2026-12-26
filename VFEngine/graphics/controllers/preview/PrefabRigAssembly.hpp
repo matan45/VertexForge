@@ -14,6 +14,7 @@
 //      composing each child's partWorld from its parent's socket world transform.
 //   3. each IK chain: feed the runtime target from the bound part's grip socket.
 //   4. each body part with chains: IKPostProcessor::applyIK on its bone matrices.
+//   5. with chains, step 2 again: Play places attachments on the bones as IK left them.
 //
 // The pure math is factored into the free functions in namespace prefabrig below so
 // it is unit-testable on the CPU with hand-built SkeletonData/SocketDefinition
@@ -43,7 +44,7 @@ namespace controllers
     struct PrefabRigPart
     {
         std::string meshPath;           // .vfMesh (skeletal or static)
-        std::string animatorPath;       // empty => static part (no animator)
+        std::string animatorPath;       // empty => no animator (a static part, or a skinned one in its bind pose)
         std::string retargetPath;       // empty => no retarget (.vfretarget map)
 
         int parentPartIndex = -1;       // -1 => root part
@@ -88,19 +89,17 @@ namespace controllers
     // ----------------------------------------------------------------------
     namespace prefabrig
     {
-        // Bone-socket model transform. Mirrors AnimationLayerStack::computeSocketTransforms
-        // (AnimationLayerStackControls.cpp:208-228) for one socket:
-        //   boneMeshPos = (boneMatrices[boneIdx] * bindPoses[boneIdx] * vec4(0,0,0,1)).xyz
-        //   out = translate(boneMeshPos + socket.localPosition) * mat4_cast(socket.localRotation)
-        // Returns identity when boneIndex is out of range for either array (matches the
-        // else-branch at AnimationLayerStackControls.cpp:226).
+        // Bone-socket model transform for one socket, the same animator::skinnedSocketModelTransform the
+        // game uses (VK-1893): the offset is in the bone's own axes, without the bone's scale.
+        // Without a bone (-1) it is the plain offset; an index the skeleton does not have gives identity.
         glm::mat4 socketModelTransform(const std::vector<glm::mat4>& boneMatrices,
                                        const std::vector<glm::mat4>& bindPoses,
                                        const animator::SocketDefinition& socket);
 
         // Child world transform from a resolved socket world transform. Mirrors
-        // SocketAttachmentUpdater::applyModelOffset (SocketAttachmentUpdater.cpp:308-318):
-        //   entityLocal = mat4_cast(quat(radians(rotationDeg))) * scale(scaleVec)
+        // SocketAttachmentUpdater::applyModelOffset:
+        //   entityLocal = mat4_cast(math::quatFromEulerDegrees(rotationDeg)) * scale(scaleVec)
+        //                 (the order of TransformComponent::getMatrix, VK-1890)
         //   childWorld  = socketWorld * entityLocal       (the socket TRANSLATION is the
         //                                                   only positional contribution —
         //                                                   the child's own translation is
@@ -109,11 +108,10 @@ namespace controllers
                                     const glm::vec3& childRotationDeg,
                                     const glm::vec3& childScale);
 
-        // World-space IK target origin from a grip socket on the target part. Mirrors the
-        // Play feed: gripWorld = targetPartWorld * grip.getLocalOffsetMatrix(); the target
-        // POSITION fed to the solver is that matrix's translation column.
+        // World-space IK target origin of a grip on the target part. gripModel is the grip socket in
+        // that part's model space: on its bone when the part is skinned (VK-1893), else its offset.
         glm::vec3 ikTargetFromSocket(const glm::mat4& targetPartWorld,
-                                     const animator::SocketDefinition& gripSocket);
+                                     const glm::mat4& gripModel);
     }
 
     // ----------------------------------------------------------------------
@@ -152,13 +150,16 @@ namespace controllers
         size_t partCount() const { return parts.size(); }
 
         // --- Accessors for Layer B (rendering) ------------------------------
-        // Composed (post-IK) bone matrices for a skeletal part; empty for static parts
-        // or an out-of-range index.
+        // Composed (post-IK) bone matrices for an animated part; identities (the bind pose) for a part
+        // without an animator; empty for an out-of-range index.
         const std::vector<glm::mat4>& boneMatrices(size_t part) const;
         // Model->world matrix for a part (root = preview/turntable model matrix).
         glm::mat4 partWorld(size_t part) const;
         // Mesh path of a part (for the renderer to load geometry), "" if out of range.
         const std::string& meshPath(size_t part) const;
+        // Path of a part's .vfAnimator, "" without one or out of range.
+        const std::string& animatorPath(size_t part) const;
+        // The part's mesh has a skeleton, with or without an animator.
         bool isSkeletalPart(size_t part) const;
 
         // Read-only skeleton (bind poses + per-bone parentIndex + bone names) for a skeletal
@@ -183,6 +184,22 @@ namespace controllers
         // would otherwise leave those cached indices stale (attachment / IK silently follows the
         // wrong socket until a full rebuild). The next resolveAttachmentsAndIK() uses fresh indices.
         void reresolveSocketBindings();
+
+        // The sockets and IK chain configs edited since build(). They exist nowhere else until they are saved to the
+        // mesh, so a rig built again because a file changed takes them over: apply them after its build().
+        struct AuthoringEdits
+        {
+            struct PartSockets
+            {
+                size_t part = 0;
+                std::string meshPath;
+                std::vector<animator::SocketDefinition> sockets;
+            };
+            std::vector<PartSockets> sockets;                 // edited parts only
+            std::vector<animator::ik::IKChainConfig> chains;  // all of them, empty when none was edited
+        };
+        AuthoringEdits authoringEdits() const;
+        void applyAuthoringEdits(const AuthoringEdits& edits);
 
         // --- IK overlay state (read-only, populated by update()) ------------
         // Resolved per-chain data for an editor overlay: which body part solves it, the resolved
@@ -261,6 +278,7 @@ namespace controllers
             std::unique_ptr<animation::AnimationLayerStack> stack;  // built last, destroyed first
 
             std::vector<animator::SocketDefinition> sockets;        // editable authoring copy
+            std::vector<animator::SocketDefinition> loadedSockets;  // as build() read them
 
             int parentIndex = -1;
             int parentSocketIndex = -1;                             // index into parent.sockets, -1 if absent
@@ -278,7 +296,7 @@ namespace controllers
 
             glm::mat4 partWorld{1.0f};
 
-            // Identity bone set for static parts (Layer B feeds this to the skinned pipeline).
+            // Identity bone set for parts without an animator (Layer B feeds this to the skinned pipeline).
             std::vector<glm::mat4> identityBones;
         };
 
@@ -296,7 +314,11 @@ namespace controllers
         void resolveTopologicalOrder();
         // Resolve the attachment chain (topological) then feed + apply IK. Shared by update() and
         // the frame-step / seek paths (which advance one animator, then re-resolve the rig).
+        // IK bends the palettes in place, so they must hold the animators' own poses here.
         void resolveAttachmentsAndIK();
+        // Outside update(): gives every part its animator's pose back, without the IK of the last resolve, then
+        // resolves. Solving again on a bent pose reached further for the target than the chain's weight says.
+        void resolveAgain();
         // Builds a RetargetContext for a skeletal part from a .vfretarget map path. Mirrors
         // RuntimeAnimatorSystem::makeRetargetContext. nullptr if unavailable/empty.
         std::unique_ptr<animation::RetargetContext> buildRetargetForPart(const Part& part,
@@ -308,6 +330,7 @@ namespace controllers
 
         std::vector<Part> parts;
         std::vector<animator::ik::IKChainConfig> chainConfigs; // editable; parallel to `chains`
+        std::vector<animator::ik::IKChainConfig> loadedChainConfigs; // as build() got them
         std::vector<Chain> chains;
         std::vector<size_t> topoOrder;                         // part indices, parents before children
 

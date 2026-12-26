@@ -43,6 +43,14 @@ namespace gameExport
 		// assets by raw path strings the dependency graph cannot see.
 		static bool isAlwaysIncluded(const std::string& relativePath,
 									 const std::vector<std::string>& userPatterns);
+
+		// True for a tracked file no scene reaches, which stripping leaves out. Untracked files (no database
+		// GUID) and always-included ones are never unreferenced, nor is anything while the closure is invalid.
+		// A .vfCollider sidecar has no GUID of its own: it follows its mesh.
+		static bool isUnreferenced(const AssetClosure& closure,
+								   const std::filesystem::path& file,
+								   const std::filesystem::path& relativePath,
+								   const std::vector<std::string>& userPatterns);
 	};
 
 	#pragma warning(pop)

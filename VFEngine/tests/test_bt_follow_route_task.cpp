@@ -26,9 +26,13 @@ namespace
         {
             return bt::BTNodeStatus::Running;
         }
-        bt::BTNodeStatus executePlayAnimation(services::EntityHandle, const std::string&, bool) override
+        bt::AnimationPlayback getAnimationPlayback(services::EntityHandle) override
         {
-            return bt::BTNodeStatus::Success;
+            return {};
+        }
+        bool startAnimationState(services::EntityHandle, const std::string&) override
+        {
+            return true;
         }
         bt::BTNodeStatus executeScriptTask(services::EntityHandle, const std::string&, const std::string&,
                                            bt::Blackboard&, float) override

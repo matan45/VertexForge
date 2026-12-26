@@ -3,6 +3,7 @@
 #include "PhysicsBodyRegistry.hpp"
 #include "RagdollSettingsBuilder.hpp"
 #include "JoltConversions.hpp"
+#include "physics/BonePoseMath.hpp"
 #include "physics/RagdollSafety.hpp"
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -34,9 +35,9 @@ namespace core::physics
         }
         entityRagdolls.clear();
 
-        for (auto& [entityId, boneBodies] : entityBoneBodies)
+        for (auto& [entityId, bones] : entityBoneBodies)
         {
-            for (auto& bodyId : boneBodies)
+            for (auto& bodyId : bones.bodies)
             {
                 if (!bodyId.IsInvalid())
                 {
@@ -117,9 +118,10 @@ namespace core::physics
         entityRagdolls.erase(it);
     }
 
-    bool PhysicsRagdollManager::hasRagdoll(uint64_t entityId) const
+    bool PhysicsRagdollManager::isRagdollActive(uint64_t entityId) const
     {
-        return entityRagdolls.find(entityId) != entityRagdolls.end();
+        auto it = entityRagdolls.find(entityId);
+        return it != entityRagdolls.end() && it->second.inSystem;
     }
 
     void PhysicsRagdollManager::activateRagdoll(uint64_t entityId)
@@ -159,6 +161,7 @@ namespace core::physics
 
         it->second.ragdoll->RemoveFromPhysicsSystem();
         it->second.inSystem = false;
+        it->second.rootDrive.reset();
     }
 
     bool PhysicsRagdollManager::getRagdollPose(uint64_t entityId, JPH::SkeletonPose& outPose) const
@@ -176,6 +179,7 @@ namespace core::physics
         if (it == entityRagdolls.end() || !it->second.ragdoll || !it->second.inSystem) return;
 
         it->second.ragdoll->AddImpulse(toJolt(impulse));
+        if (it->second.rootDrive) it->second.rootDrive->impulsed = true;
         clampRagdollVelocities(entityId);
     }
 
@@ -193,6 +197,7 @@ namespace core::physics
         if (!bodyId.IsInvalid())
         {
             ctx->getBodyInterface().AddImpulse(bodyId, toJolt(impulse));
+            if (physicsBoneIndex == 0 && it->second.rootDrive) it->second.rootDrive->impulsed = true;
             clampRagdollVelocities(entityId);
         }
     }
@@ -206,7 +211,7 @@ namespace core::physics
 
         // Bound knockback so an impulse can't reach escape velocity (which would integrate to a
         // non-finite position and corrupt the broad phase on the next step). Mirrors the root-drive
-        // caps used in driveRagdollRoot.
+        // caps used in stepRagdollRoots.
         constexpr float kMaxLinear = 30.0f;   // m/s
         constexpr float kMaxAngular = 30.0f;  // rad/s
 
@@ -264,44 +269,61 @@ namespace core::physics
         }
     }
 
-    void PhysicsRagdollManager::driveRagdollRoot(uint64_t entityId, const JPH::SkeletonPose& targetPose,
-                                                  float strength, float deltaTime)
+    void PhysicsRagdollManager::driveRagdollRoot(uint64_t entityId, const JPH::SkeletonPose& targetPose, float strength)
     {
-        if (strength <= 0.01f || deltaTime <= 0.0f) return;
-
         auto it = entityRagdolls.find(entityId);
-        if (it == entityRagdolls.end() || !it->second.ragdoll) return;
+        if (it == entityRagdolls.end()) return;
 
-        JPH::Ragdoll* ragdoll = it->second.ragdoll;
-        if (ragdoll->GetBodyCount() == 0 || targetPose.GetJointMatrices().empty()) return;
-
-        JPH::BodyID rootBody = ragdoll->GetBodyID(0);
-        if (rootBody.IsInvalid()) return;
-
-        auto& bodyInterface = ctx->getBodyInterface();
+        auto& drive = it->second.rootDrive;
+        if (strength <= 0.01f || targetPose.GetJointMatrices().empty())
+        {
+            drive.reset();
+            return;
+        }
 
         const JPH::Mat44& rootJoint = targetPose.GetJointMatrix(0);
-        JPH::RVec3 targetPos = targetPose.GetRootOffset() + rootJoint.GetTranslation();
-        JPH::Quat targetRot = rootJoint.GetQuaternion().Normalized();
+        const bool impulsed = drive && drive->impulsed; // no step has run since
+        drive = RagdollRootDrive{targetPose.GetRootOffset() + rootJoint.GetTranslation(),
+                                 rootJoint.GetQuaternion().Normalized(), strength, impulsed};
+    }
 
-        JPH::RVec3 currentPos = bodyInterface.GetPosition(rootBody);
-        JPH::Quat currentRot = bodyInterface.GetRotation(rootBody);
+    void PhysicsRagdollManager::stepRagdollRoots(float stepDeltaTime)
+    {
+        if (!(stepDeltaTime > 0.0f)) return;
 
-        JPH::Vec3 linearVelocity = JPH::Vec3(targetPos - currentPos) * (strength / deltaTime);
-        JPH::Vec3 angularVelocity =
-            (targetRot * currentRot.Conjugated()).GetAngularVelocity(deltaTime) * strength;
+        auto& bodyInterface = ctx->getBodyInterface();
+        for (auto& [entityId, data] : entityRagdolls)
+        {
+            if (!data.rootDrive || !data.inSystem || !data.ragdoll || data.ragdoll->GetBodyCount() == 0) continue;
+            if (data.rootDrive->impulsed)
+            {
+                data.rootDrive->impulsed = false;
+                continue;
+            }
 
-        // Cap correction speed so teleports/desyncs don't launch the ragdoll
-        constexpr float maxLinearCorrection = 20.0f;  // m/s
-        constexpr float maxAngularCorrection = 30.0f; // rad/s
-        float linearSpeed = linearVelocity.Length();
-        if (linearSpeed > maxLinearCorrection)
-            linearVelocity *= maxLinearCorrection / linearSpeed;
-        float angularSpeed = angularVelocity.Length();
-        if (angularSpeed > maxAngularCorrection)
-            angularVelocity *= maxAngularCorrection / angularSpeed;
+            JPH::BodyID rootBody = data.ragdoll->GetBodyID(0);
+            if (rootBody.IsInvalid()) continue;
 
-        bodyInterface.SetLinearAndAngularVelocity(rootBody, linearVelocity, angularVelocity);
+            const RagdollRootDrive& drive = *data.rootDrive;
+            JPH::RVec3 currentPos = bodyInterface.GetPosition(rootBody);
+            JPH::Quat currentRot = bodyInterface.GetRotation(rootBody);
+
+            JPH::Vec3 linearVelocity = JPH::Vec3(drive.position - currentPos) * (drive.strength / stepDeltaTime);
+            JPH::Vec3 angularVelocity =
+                (drive.rotation * currentRot.Conjugated()).GetAngularVelocity(stepDeltaTime) * drive.strength;
+
+            // Cap correction speed so teleports/desyncs don't launch the ragdoll
+            constexpr float maxLinearCorrection = 20.0f;  // m/s
+            constexpr float maxAngularCorrection = 30.0f; // rad/s
+            float linearSpeed = linearVelocity.Length();
+            if (linearSpeed > maxLinearCorrection)
+                linearVelocity *= maxLinearCorrection / linearSpeed;
+            float angularSpeed = angularVelocity.Length();
+            if (angularSpeed > maxAngularCorrection)
+                angularVelocity *= maxAngularCorrection / angularSpeed;
+
+            bodyInterface.SetLinearAndAngularVelocity(rootBody, linearVelocity, angularVelocity);
+        }
     }
 
     void PhysicsRagdollManager::setRagdollMotorsOff(uint64_t entityId)
@@ -309,6 +331,7 @@ namespace core::physics
         auto it = entityRagdolls.find(entityId);
         if (it == entityRagdolls.end() || !it->second.ragdoll) return;
 
+        it->second.rootDrive.reset();
         JPH::Ragdoll* ragdoll = it->second.ragdoll;
         for (int i = 0; i < static_cast<int>(ragdoll->GetConstraintCount()); ++i)
         {
@@ -340,8 +363,7 @@ namespace core::physics
         return true;
     }
 
-    bool PhysicsRagdollManager::createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult,
-                                                            const glm::vec3& entityPosition)
+    bool PhysicsRagdollManager::createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult)
     {
         if (!ctx || !ctx->physicsSystem || !buildResult.success || !buildResult.settings)
         {
@@ -393,7 +415,7 @@ namespace core::physics
             }
         }
 
-        entityBoneBodies[entityId] = std::move(boneBodies);
+        entityBoneBodies[entityId] = KinematicBones{std::move(boneBodies), {}};
         return true;
     }
 
@@ -403,7 +425,7 @@ namespace core::physics
         if (it == entityBoneBodies.end()) return;
 
         auto& bodyInterface = ctx->getBodyInterface();
-        for (auto& bodyId : it->second)
+        for (auto& bodyId : it->second.bodies)
         {
             if (!bodyId.IsInvalid())
             {
@@ -417,15 +439,17 @@ namespace core::physics
     }
 
     void PhysicsRagdollManager::updateKinematicBonePoses(uint64_t entityId,
-                                                           const std::vector<glm::mat4>& boneWorldTransforms,
-                                                           const std::vector<int>& physicsToAnimBoneIndex,
-                                                           float deltaTime)
+                                                          const std::vector<glm::mat4>& boneWorldTransforms,
+                                                          const std::vector<int>& physicsToAnimBoneIndex)
     {
         auto it = entityBoneBodies.find(entityId);
         if (it == entityBoneBodies.end()) return;
 
-        auto& bodyInterface = ctx->getBodyInterface();
-        const auto& boneBodies = it->second;
+        const auto& boneBodies = it->second.bodies;
+        auto& targets = it->second.targets;
+        // A new set jumps to the character: moving there would sweep it from the build-time pose in one step.
+        const bool teleport = targets.empty();
+        targets.clear();
 
         for (size_t i = 0; i < boneBodies.size() && i < physicsToAnimBoneIndex.size(); ++i)
         {
@@ -435,12 +459,24 @@ namespace core::physics
             if (animIdx < 0 || animIdx >= static_cast<int>(boneWorldTransforms.size())) continue;
 
             const glm::mat4& worldTransform = boneWorldTransforms[animIdx];
-
-            glm::vec3 pos = glm::vec3(worldTransform[3]);
-            glm::quat rot = glm::normalize(glm::quat_cast(worldTransform));
-
-            bodyInterface.MoveKinematic(boneBodies[i], toJoltR(pos), toJolt(rot), deltaTime);
+            targets.push_back({boneBodies[i], toJoltR(glm::vec3(worldTransform[3])),
+                               toJolt(::physics::rotationWithoutScale(worldTransform))});
         }
+
+        if (!teleport) return;
+        auto& bodyInterface = ctx->getBodyInterface();
+        for (const KinematicBoneTarget& target : targets)
+            bodyInterface.SetPositionAndRotation(target.body, target.position, target.rotation, JPH::EActivation::Activate);
+    }
+
+    void PhysicsRagdollManager::stepKinematicBones(float stepDeltaTime)
+    {
+        if (!(stepDeltaTime > 0.0f) || entityBoneBodies.empty()) return; // MoveKinematic divides by it
+
+        auto& bodyInterface = ctx->getBodyInterface();
+        for (const auto& [entityId, bones] : entityBoneBodies)
+            for (const KinematicBoneTarget& target : bones.targets)
+                bodyInterface.MoveKinematic(target.body, target.position, target.rotation, stepDeltaTime);
     }
 
     void PhysicsRagdollManager::transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose)
@@ -448,22 +484,13 @@ namespace core::physics
         destroyKinematicBoneBodies(entityId);
 
         auto it = entityRagdolls.find(entityId);
-        if (it != entityRagdolls.end() && it->second.ragdoll)
-        {
-            if (!it->second.inSystem)
-            {
-                it->second.ragdoll->AddToPhysicsSystem(JPH::EActivation::Activate);
-                it->second.inSystem = true;
-            }
-            it->second.ragdoll->SetPose(currentPose);
-            it->second.ragdoll->ResetWarmStart();
-        }
-    }
+        if (it == entityRagdolls.end() || !it->second.ragdoll) return;
 
-    void PhysicsRagdollManager::transitionToKinematic(uint64_t entityId, const RagdollBuildResult& buildResult,
-                                                        const glm::vec3& entityPosition)
-    {
-        deactivateRagdoll(entityId);
-        createKinematicBoneBodies(entityId, buildResult, entityPosition);
+        // VK-1881: activateRagdoll also registers the bones' indices again, which deactivateRagdoll removed.
+        activateRagdoll(entityId);
+        it->second.ragdoll->SetPose(currentPose);
+        it->second.ragdoll->ResetWarmStart();
+        // The bodies still have the velocities of their last ragdoll.
+        it->second.ragdoll->SetLinearAndAngularVelocity(JPH::Vec3::sZero(), JPH::Vec3::sZero());
     }
 }

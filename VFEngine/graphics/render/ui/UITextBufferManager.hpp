@@ -15,7 +15,5 @@ namespace render::ui
 
         void init();
         void cleanUp();
-
-        void updateInstanceBuffer(const std::vector<UITextCharInstance>& instances);
     };
 }

@@ -5,11 +5,14 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace core
 {
     class Device;
     class Texture;
+    class TextureReloadSource;
 }
 
 namespace render::mesh
@@ -83,6 +86,7 @@ namespace render::mesh
 
         // Texture cache (path -> Texture object)
         std::unordered_map<std::string, std::unique_ptr<core::Texture>> textureCache;
+        std::unordered_set<std::string> failedPaths; // could not be loaded: a reimport may repair them
 
         DefaultTexture defaultTexture{};
         bool defaultTextureCreated = false;
@@ -127,6 +131,14 @@ namespace render::mesh
         
         void unloadTexture(const std::string& path);
 
+        // VK-1900: the file behind path was rewritten. reloadTexture replaces every copy of it and frees the
+        // material sets, which are written again on their next draw. A path that could not be loaded counts as used:
+        // it is forgotten, so whoever draws it loads the new file. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
+        // The loaded paths that name the same asset as path.
+        std::vector<std::string> keysOf(const std::string& path) const;
+
         vk::ImageView getViewForPath(const std::string& path) const;
         vk::Sampler getSamplerForPath(const std::string& path) const;
 
@@ -134,6 +146,8 @@ namespace render::mesh
         void createDefaultTexture();
         void createDescriptorPool();
         vk::DescriptorSet allocateDescriptorSet();
+        // A set holds the views of its textures, so none may outlive a texture it names.
+        void freeMaterialDescriptorSets();
         void updateMaterialDescriptorSet(vk::DescriptorSet set, const MaterialTexturePaths& textures);
     };
 }

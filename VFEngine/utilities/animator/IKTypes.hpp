@@ -31,6 +31,8 @@ namespace animator::ik
         float swingAngle = glm::radians(45.0f);
         float twistMin = glm::radians(-45.0f);
         float twistMax = glm::radians(45.0f);
+
+        bool operator==(const JointConstraint&) const = default;
     };
 
     struct IKTarget
@@ -53,6 +55,8 @@ namespace animator::ik
         std::vector<JointConstraint> constraints; // per-bone constraints
         float weight = 1.0f;
         bool enabled = true;
+
+        bool operator==(const IKChainConfig&) const = default;
     };
 
     inline const char* constraintTypeToString(JointConstraintType type)

@@ -48,6 +48,7 @@ namespace render::vfx
         vk::Buffer cameraUBO;
         core::VulkanAllocation cameraUBOAllocation;
         void* cameraUBOMapped = nullptr;
+        GPUVFXCameraUBO camera{}; // recordCommandsInline copies it into the frame's own part of cameraUBO
 
         // VK-1481 Phase 2 (draw-call merge): per-emitter render-data SSBO (host-visible + mapped),
         // holding the per-emitter distortionStrength/textureIndex a merged multi-draw can't push,
@@ -59,7 +60,7 @@ namespace render::vfx
         // Cached particle buffer info
         vk::Buffer cachedParticleBuffer;
         vk::DeviceSize cachedParticleBufferSize = 0;
-        vk::Buffer cachedConfigBuffer;
+        GPUVFXFrameBuffer cachedConfigBuffer;
         vk::DeviceSize cachedConfigBufferSize = 0;
 
         // Default texture (neutral-normal 1x1) — still the binding-4 scene-depth fallback.
@@ -105,11 +106,11 @@ namespace render::vfx
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                              const glm::vec3& cameraPos, float time,
-                             float nearPlane = 0.1f, float farPlane = 1000.0f) const;
+                             float nearPlane = 0.1f, float farPlane = 1000.0f);
 
         void setSceneDepthImageView(vk::ImageView depthView);
         void updateParticleBuffer(vk::Buffer particleBuffer, vk::DeviceSize particleBufferSize);
-        void updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize);
+        void updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize);
 
         void setEmitterDistortionTexture(uint32_t emitterIndex, const std::string& texturePath);
         void setEmitterDistortionConfig(uint32_t emitterIndex, float strength);

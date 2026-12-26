@@ -160,7 +160,10 @@ namespace services
         };
 
         std::vector<SectorTileRequest> pendingSectorTileRequests;
-        std::unordered_map<navigation::NavmeshTileCoord, int, navigation::NavmeshTileCoordHash> sectorRefCounts;
+        // The loaded sectors that need each tile. By sector, not a count: Play, Stop and closing a world reset sectors
+        // without a SectorUnloadedNotification, and the same sector is announced again when it loads the next time.
+        std::unordered_map<navigation::NavmeshTileCoord, std::unordered_set<world::SectorCoord, world::SectorCoordHash>,
+                           navigation::NavmeshTileCoordHash> tileSectors;
 
         ::events::SubscriptionToken sectorAboutToLoadToken;
         ::events::SubscriptionToken sectorUnloadedToken;

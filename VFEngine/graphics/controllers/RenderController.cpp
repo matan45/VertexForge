@@ -2,6 +2,8 @@
 #include "../core/VulkanContext.hpp"
 #include "../core/RenderManager.hpp"
 #include "../core/RenderThread.hpp"
+#include "../core/SwapChain.hpp"
+#include "../core/Device.hpp"
 #include "../window/Window.hpp"
 #include "threading/TaskProfiler.hpp"
 #include "print/Log.hpp"
@@ -17,18 +19,26 @@ namespace controllers {
 	{
 	}
 
+	// VK-1854: there is no render thread before init() and after stopRenderThread(), which both hosts call early in
+	// cleanUp(). Their resize and display-settings subscriptions outlive it (a plugin may publish while it unloads), so
+	// render, beginFrame and reSize do nothing then.
 	void RenderController::render()
 	{
+		if (!renderThread) return;
 		renderThread->getSynchronizer().endFrame();
 	}
 
 	void RenderController::beginFrame()
 	{
+		if (!renderThread) return;
 		renderThread->getSynchronizer().beginFrame();
 	}
 
 	void RenderController::reSize()
 	{
+		// Not only the wait: no frame will be presented any more, and the recreate would rebuild the swapchain and,
+		// through the resize callback, every offscreen target in the middle of the teardown.
+		if (!renderThread) return;
 		renderThread->getSynchronizer().waitUntilIdle();
 		device.getLogicalDevice().waitIdle();
 		swapChain.recreate(window->getWidth(), window->getHeight());
@@ -37,6 +47,39 @@ namespace controllers {
 		// Skip ImGui rendering for the next frame — the current frame's draw data
 		// references descriptor sets that were just destroyed by the recreate.
 		renderManager->skipImguiNextFrame();
+	}
+
+	void RenderController::recreateSwapchainIfStale(bool resizeEventPending)
+	{
+		// Taken even when a resize is pending: that resize recreates the swapchain, and if the status still
+		// holds afterwards the next acquire or present reports it again.
+		const core::SwapchainStatus status = renderManager->takeSwapchainStatus();
+		if (status == core::SwapchainStatus::Ok || resizeEventPending) return;
+
+		vk::Extent2D surfaceExtent{};
+		try
+		{
+			surfaceExtent = device.getPhysicalDevice().getSurfaceCapabilitiesKHR(device.getSurface()).currentExtent;
+		}
+		catch (const vk::SystemError& e)
+		{
+			// SwapChain::recreate would query the surface again and throw on the main thread.
+			vfLogError("Swapchain {}: cannot query the surface ({})",
+			           status == core::SwapchainStatus::OutOfDate ? "out of date" : "suboptimal", e.what());
+			return;
+		}
+
+		const vk::Extent2D swapchainExtent = swapChain.getDisplayExtent();
+		if (!core::shouldRecreateSwapchain(status, surfaceExtent.width, surfaceExtent.height,
+		                                   swapchainExtent.width, swapchainExtent.height))
+		{
+			return;
+		}
+
+		vfLogDebug("Swapchain {} at {}x{} (surface {}x{}): recreating",
+		           status == core::SwapchainStatus::OutOfDate ? "out of date" : "suboptimal",
+		           swapchainExtent.width, swapchainExtent.height, surfaceExtent.width, surfaceExtent.height);
+		reSize();
 	}
 
 	RenderController::~RenderController() = default;

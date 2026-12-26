@@ -35,7 +35,7 @@ layout(std430, set = 3, binding = 0) readonly buffer MeshletBuffer {
     GPUMeshlet meshlets[];
 };
 
-// Must match MeshletCullingStats in MeshShaderPipeline.hpp
+// Must match MeshletCullingStats in GPUDrivenTypes.hpp
 layout(std430, set = 3, binding = 3) buffer CullingStatsBuffer {
     uint totalMeshlets;
     uint culledByFrustum;

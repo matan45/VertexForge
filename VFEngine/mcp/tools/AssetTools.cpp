@@ -10,6 +10,7 @@
 #include "events/asset/AssetDatabaseEvents.hpp"
 #include "events/project/ProjectEvents.hpp"
 #include "events/project/ResourceEvents.hpp"
+#include "print/Log.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -101,7 +102,8 @@ namespace mcp::tools
                 "List assets registered in the project asset database (imported/engine assets: .vfMesh, "
                 ".vfImage, .vfMat, .vfAnim (animation clips, type Animation), .vfAnimator, .vfVFX (effects, type VFX), "
                 ".vfVFXSequence (effect combos, type VFXSequence), .vfScene, .vfPrefab, ...). "
-                "Paths are relative to the project asset root and are the form the other project-path tools (e.g. "
+                "Paths are relative to the MCP root (the project's working directory, project_info) and are the "
+                "form the other project-path tools (e.g. "
                 "material_assign) accept. For clips that fit a character's skeleton use animation_list_clips; for "
                 "effects with their authored values vfx_list_assets. Files copied into the project outside the editor "
                 "are listed after assets_rescan. Returns {assets:[{path, type, guid}], total, truncated}.";
@@ -178,19 +180,25 @@ namespace mcp::tools
                 "Import source files (any format the editor's Import dialog accepts: models, images, audio, "
                 "fonts, ...) into the project with default import settings, like the editor's Import dialog. "
                 "'files' are absolute paths anywhere on disk; 'targetDir' is a folder "
-                "relative to the project asset root (created if missing). Blocks until the import finishes. "
+                "relative to the MCP root (the project's working directory; keep imports in the project's assets "
+                "folder, project_info.assetFolder) and created if missing. Blocks until the import finishes. "
                 "A model with animations (FBX, GLB, DAE, ...) also writes one <model>_<take>.vfAnim clip per "
                 "animation take next to its meshes, each listed as its own result with assetType Animation. "
-                "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount} "
-                "with project-relative output paths.";
+                "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount, "
+                "cancelledCount} with project-relative output paths. A file that fails leaves the assets of its last "
+                "import unchanged. The user can cancel in the editor: a file stopped by that has cancelled:true.";
             tool.inputSchema = schema::object({
                 {"files", schema::array(schema::string("Absolute source file path"), "Source files to import (max 64)")},
-                {"targetDir", schema::string("Destination folder relative to the asset root, e.g. 'models/props'")}
+                {"targetDir", schema::string("Destination folder relative to the MCP root, e.g. 'models/props' "
+                                             "(under project_info.assetFolder)")}
             }, {"files", "targetDir"});
             tool.affinity = ThreadAffinity::Worker;
             tool.timeout = std::chrono::milliseconds(120000);
             tool.handler = [context](const nlohmann::json& args) -> ToolResult
             {
+                // First: an editor that shuts down cancels the imports it finds.
+                const auto cancelToken = controllers::Import::createCancelToken();
+
                 ArgReader reader(args);
                 const std::vector<std::string> files = reader.requireStringArray("files");
                 const std::string targetDir = reader.requireString("targetDir");
@@ -249,8 +257,6 @@ namespace mcp::tools
                 std::string importError;
                 try
                 {
-                    controllers::Import::resetCancellation();
-
                     // Progress is published from the importing thread exactly like the
                     // editor's import dialog; ImportProgressWindow's handler is thread-safe.
                     auto progressCallback = [](std::string_view currentFile, uint32_t, uint32_t, float fileProgress)
@@ -262,18 +268,26 @@ namespace mcp::tools
                     };
                     // Explicit target: the process-wide Import location tracks the
                     // content browser and must not be redirected by an agent import.
-                    result = controllers::Import::importFilesInto(importFiles, location, progressCallback);
+                    result = controllers::Import::importFilesInto(importFiles, location, progressCallback, cancelToken);
                 }
                 catch (const std::exception& e)
                 {
                     importError = e.what();
+                    vfLogError("Import into {} failed: {}", location, importError);
                 }
 
-                // Always complete, so the content browser clears its in-flight state and
-                // the asset database registers whatever was written.
+                // Always complete, so the progress window ends, the content browser reloads its
+                // folder and the asset database registers whatever was written. Announced on the
+                // main thread, like the editor's own imports (VK-1892).
                 std::vector<services::ImportResult> completed;
                 for (const controllers::ImportFileResult& fileResult : result.fileResults)
                 {
+                    // For the Console, where the progress window sends the user; Import.dll's log does not reach it.
+                    if (!fileResult.success && !fileResult.cancelled)
+                    {
+                        vfLogError("Import of {} failed: {}", fileResult.sourcePath, fileResult.errorMessage);
+                    }
+
                     services::ImportResult res;
                     res.sourcePath = fileResult.sourcePath;
                     res.outputPath = fileResult.outputPath;
@@ -318,13 +332,18 @@ namespace mcp::tools
                     {
                         item["error"] = res.errorMessage;
                     }
+                    if (res.errorMessage == controllers::kImportCancelled)
+                    {
+                        item["cancelled"] = true;
+                    }
                     results.push_back(std::move(item));
                 }
 
                 nlohmann::json out{
                     {"results", std::move(results)},
                     {"successCount", result.successCount},
-                    {"failureCount", result.failureCount}
+                    {"failureCount", result.failureCount},
+                    {"cancelledCount", result.cancelledCount}
                 };
                 if (!notified)
                 {

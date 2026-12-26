@@ -4,6 +4,7 @@
 #include "../render/gpudriven/brush/HydraulicErosionPipeline.hpp"
 #include "../core/VulkanContext.hpp"
 #include "../core/SwapChain.hpp"
+#include "../core/TextureReloadSource.hpp"
 #include "../core/AsyncComputeManager.hpp"
 #include "../core/ThreadCommandPoolManager.hpp"
 #include "../render/OffScreenViewPort.hpp"
@@ -299,6 +300,34 @@ namespace controllers
         }
     }
 
+    void OffScreenController::meshReload(const std::string& meshPath)
+    {
+        if (!meshAssetManager) return;
+
+        // The streamed release does not wait for the GPU, and unload waits only when the classic cache has the mesh.
+        waitForIdle();
+
+        const bool wasLoaded = meshAssetManager->isLoaded(meshPath);
+        meshAssetManager->unload(meshPath);
+        meshRelease(meshPath); // the next frame that draws it streams the new file
+
+        auto* handler = getRenderPassHandler();
+        auto* gpu = handler ? handler->getGPUDrivenRenderer() : nullptr;
+        if (auto* shadows = gpu ? gpu->getShadowSystem() : nullptr)
+        {
+            shadows->notifySceneChanged();
+        }
+
+        if (wasLoaded)
+        {
+            meshAssetManager->load(meshPath);
+        }
+        if (bvhManager)
+        {
+            bvhManager->markDirty(); // the bounds may have changed
+        }
+    }
+
     void OffScreenController::textureRelease(const std::string& texturePath)
     {
         auto* handler = getRenderPassHandler();
@@ -310,6 +339,21 @@ namespace controllers
                 gpu->releaseTextureAsset(texturePath);
             }
         }
+    }
+
+    void OffScreenController::textureReload(const std::string& texturePath)
+    {
+        auto* handler = getRenderPassHandler();
+        if (!handler || !handler->usesTexture(texturePath)) return;
+
+        waitForIdle(); // the old copies go at once
+        core::TextureReloadSource source(device, texturePath);
+        handler->reloadTexture(source);
+    }
+
+    void OffScreenController::hdrReload(const std::string& hdrPath)
+    {
+        if (auto* handler = getRenderPassHandler()) handler->reloadHdrEnvironment(hdrPath);
     }
 
     void OffScreenController::materialRelease(const std::string& materialPath)
@@ -405,10 +449,17 @@ namespace controllers
         return offScreen->render(preRenderCallback);
     }
 
-    void* OffScreenController::getColorImage(uint32_t imageIndex) const
+    core::BlitSource OffScreenController::getPresentImage(uint32_t imageIndex) const
     {
-        vk::Image img = offScreen->getColorImage(imageIndex);
-        return static_cast<VkImage>(img);
+        return offScreen->getPresentImage(imageIndex);
+    }
+
+    void OffScreenController::dropUnrenderedCustomDraws()
+    {
+        if (auto* renderHandler = offScreen->getRenderPassHandler())
+        {
+            renderHandler->dropUnrenderedCustomDraws();
+        }
     }
 
     uint64_t OffScreenController::requestViewportReadback(uint32_t settleFrames)

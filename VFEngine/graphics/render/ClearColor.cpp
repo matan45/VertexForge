@@ -3,6 +3,7 @@
 #include "../core/SwapChain.hpp"
 #include "../core/ImageUtilities.hpp"
 #include "../core/DynamicRenderingHelpers.hpp"
+#include "preview/PreviewDepthBarrier.hpp"
 
 namespace render
 {
@@ -28,6 +29,7 @@ namespace render
             vk::ImageLayout::eShaderReadOnlyOptimal,
             vk::ImageLayout::eColorAttachmentOptimal,
             vk::ImageAspectFlagBits::eColor);
+        preview::orderDepthStencilPasses(commandBuffer); // after the previous preview frame
 
         auto colorAttach = core::colorClear(
             offscreenResources.colorImages[imageIndex].colorImageView,
@@ -45,6 +47,7 @@ namespace render
         core::beginDynamicRendering(commandBuffer, info);
         core::endDynamicRendering(commandBuffer);
 
+        preview::orderDepthStencilPasses(commandBuffer); // before the first pass that loads the cleared depth
         core::ImageUtilities::transitionImageLayout(commandBuffer,
             offscreenResources.colorImages[imageIndex].colorImage,
             vk::ImageLayout::eColorAttachmentOptimal,

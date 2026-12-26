@@ -309,6 +309,19 @@ namespace render::gpudriven
     static_assert(offsetof(TerrainAntiTilingGPUData, rescaleStrength) == 16);
     static_assert(offsetof(TerrainAntiTilingGPUData, rescaleWidthLog2) == 28);
 
+    // Counters task_gpudriven.glsl adds to (set 3 binding 3, CullingStatsBuffer); cleared every main-view frame
+    // (MeshShaderPipeline::resetStats, VK-1809). Lives here, beside TerrainCullingStats, so the CPU-only Tests
+    // project sees the type the culling stats readback copies (VK-1813).
+    struct MeshletCullingStats
+    {
+        uint32_t totalMeshlets;
+        uint32_t culledByFrustum;
+        uint32_t culledByBackface;
+        uint32_t visibleMeshlets;
+        uint32_t culledByOcclusion;
+    };
+    static_assert(sizeof(MeshletCullingStats) == 20);
+
     struct alignas(16) TerrainCullingStats
     {
         uint32_t totalTiles;
@@ -323,9 +336,14 @@ namespace render::gpudriven
         uint32_t lodCount4;
         uint32_t lodCount5;
         uint32_t culledByOcclusion;
-        uint32_t padding[3];
+        // VK-1807: bumped by task_terrain.glsl for every main-view work group, before any culling, and
+        // never reset. Read by TerrainDrawCanary. Takes the first of the three former padding words, so
+        // the layout the shader sees is unchanged.
+        uint32_t mainViewHeartbeat;
+        uint32_t padding[2];
     };
     static_assert(sizeof(TerrainCullingStats) == 64);
+    static_assert(offsetof(TerrainCullingStats, mainViewHeartbeat) == 48);
 
     struct alignas(16) PerDrawData
     {
@@ -425,6 +443,7 @@ namespace render::gpudriven
         uint32_t screenWidth = 0;
         uint32_t screenHeight = 0;
         uint32_t cullingMask = 0xFFFFFFFFu; // VK-1415: per-camera render-layer mask for this RTT view
+        float time = 0.0f;
     };
 
     struct GPUDrivenStats

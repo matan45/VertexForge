@@ -2,6 +2,7 @@
 #include "../../core/VulkanContext.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/CommandPool.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/ImageUtilities.hpp"
@@ -9,6 +10,8 @@
 #include "../../core/RenderManager.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "../../render/ClearColor.hpp"
+#include "../../render/preview/PreviewDepthBarrier.hpp"
+#include "../../render/preview/PreviewFrameSlot.hpp"
 #include "../../render/ui/UIRenderPipeline.hpp"
 #include "../../render/ui/UITextPipeline.hpp"
 #include "../../render/text/TextFontCache.hpp"
@@ -394,21 +397,29 @@ namespace controllers
         }
     }
 
+    void UILayerPreviewController::reloadTexture(const std::string& texturePath)
+    {
+        if (!uiPipeline || !uiPipeline->usesTexture(texturePath)) return;
+
+        device.getLogicalDevice().waitIdle();
+        core::TextureReloadSource source(device, texturePath);
+        uiPipeline->reloadTexture(source);
+    }
+
     void* UILayerPreviewController::render()
     {
         if (!initialized || !built)
             return nullptr;
 
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
-        if (imageIndex >= offscreenResources->colorImages.size())
-            return nullptr;
+        const uint32_t imageIndex = render::preview::frameSlot(core::RenderManager::getImageIndex(),
+                                                               inFlightFences.size(),
+                                                               offscreenResources->colorImages.size());
 
-        // Wait for this image's previous submit before touching its command buffer and the shared
-        // UI instance/text buffers it referenced (single mapped buffers, not per-image), then write
-        // the new draw lists. Matches the per-image fence discipline of the other preview controllers.
+        // Wait for this image's previous submit before touching its command buffer and the instance
+        // buffers it read (one per image, VK-1895), then write the new draw lists. Matches the
+        // per-image fence discipline of the other preview controllers.
         vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
-        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
         (void)result;
 
         // Build the scoped screen-space draw lists for the bound subtree at the reference extent.
@@ -417,6 +428,8 @@ namespace controllers
 
         uiPipeline->setUIImageDrawList(lists.images);
         textPipeline->setUITextDrawList(lists.labels);
+        uiPipeline->uploadInstances(imageIndex);
+        textPipeline->uploadInstances(imageIndex);
 
         vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
         commandBuffer.reset();
@@ -444,13 +457,22 @@ namespace controllers
             core::endDynamicRendering(commandBuffer);
         }
 
-        // Order the clear's writes before the first UI record's load.
-        barrierColorWriteToLoad(commandBuffer, colorImage.colorImage);
+        // Each record loads the color the one before it wrote, and all of them, the previous preview frame's
+        // included, share one stencil image.
+        const auto orderPasses = [&]
+        {
+            barrierColorWriteToLoad(commandBuffer, colorImage.colorImage);
+            render::preview::orderDepthStencilPasses(commandBuffer);
+        };
 
         // Main UI pass: images then text, then the overlay layer (tooltips, windows) on top.
+        orderPasses();
         uiPipeline->recordCommandBufferGraphManaged(commandBuffer, imageIndex, refExtent, false);
+        orderPasses();
         textPipeline->recordCommandBufferGraphManaged(commandBuffer, imageIndex, refExtent, false);
+        orderPasses();
         uiPipeline->recordCommandBufferGraphManaged(commandBuffer, imageIndex, refExtent, true);
+        orderPasses();
         textPipeline->recordCommandBufferGraphManaged(commandBuffer, imageIndex, refExtent, true);
 
         // COLOR_ATTACHMENT -> SHADER_READ_ONLY so ImGui can sample the result this frame.
@@ -463,6 +485,9 @@ namespace controllers
         commandBuffer.end();
 
         vk::SubmitInfo submitInfo(0, nullptr, nullptr, 1, &commandBuffer, 0, nullptr);
+        // Only now: a throw while recording must not leave a fence nobody will ever signal.
+        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
+        (void)result;
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
 
         return static_cast<void*>(colorImage.descriptorSet);

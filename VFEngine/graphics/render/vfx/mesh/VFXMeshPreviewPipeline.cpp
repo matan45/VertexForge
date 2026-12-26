@@ -60,7 +60,7 @@ namespace render::vfx
             }
 
             createBuffers();
-            if (!cameraUBO || !instanceBuffer)
+            if (!cameraBuffers.get(0))
             {
                 vfLogError("VFXMeshPreviewPipeline: Failed to create buffers");
                 cleanUp();
@@ -69,7 +69,7 @@ namespace render::vfx
 
             createDefaultTexture();
             createSampler();
-            createDescriptorSet();
+            createDescriptorSets();
 
             createPipeline();
             if (!graphicsPipeline || !pipelineLayout)
@@ -118,20 +118,18 @@ namespace render::vfx
 
         if (descriptorPool)
         {
-            if (descriptorSet)
+            if (!descriptorSets.empty())
             {
-                dev.freeDescriptorSets(descriptorPool, descriptorSet);
-                descriptorSet = nullptr;
+                dev.freeDescriptorSets(descriptorPool, descriptorSets);
+                descriptorSets.clear();
             }
             dev.destroyDescriptorPool(descriptorPool);
             descriptorPool = nullptr;
         }
         if (descriptorSetLayout) { dev.destroyDescriptorSetLayout(descriptorSetLayout); descriptorSetLayout = nullptr; }
 
-        cameraUBOMapped = nullptr;
-        core::BufferUtilities::destroyBuffer(dev, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
-        instanceBufferMapped = nullptr;
-        core::BufferUtilities::destroyBuffer(dev, instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
+        cameraBuffers.destroy(device);
+        instanceBuffers.cleanUp(device);
 
         customTexture.reset();
         currentTexturePath.clear();
@@ -139,7 +137,7 @@ namespace render::vfx
         matNormalTexture.reset();
         matOrmTexture.reset();
         matEmissiveTexture.reset();
-        currentMaterialKey.clear();
+        materialMapPaths = {};
         currentMeshPath.clear();
         currentMeshId.clear();
         meshVertexBuffer = nullptr;
@@ -193,48 +191,38 @@ namespace render::vfx
 
     void VFXMeshPreviewPipeline::createDescriptorPool()
     {
+        const uint32_t imageCount = swapChain.getImageCount();
+
         std::vector<vk::DescriptorPoolSize> poolSizes(2);
         poolSizes[0].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[0].descriptorCount = 1;
+        poolSizes[0].descriptorCount = imageCount;
         poolSizes[1].type = vk::DescriptorType::eCombinedImageSampler;
-        poolSizes[1].descriptorCount = 5; // VK-1526: .vfImage (binding 1) + 4 material maps (bindings 2-5)
+        poolSizes[1].descriptorCount = imageCount * 5; // VK-1526: .vfImage (binding 1) + 4 material maps (bindings 2-5)
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
         poolInfo.pPoolSizes = poolSizes.data();
-        poolInfo.maxSets = 1;
+        poolInfo.maxSets = imageCount;
 
         descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
     }
 
-    void VFXMeshPreviewPipeline::createDescriptorSet()
+    void VFXMeshPreviewPipeline::createDescriptorSets()
     {
+        const std::vector<vk::DescriptorSetLayout> layouts(swapChain.getImageCount(), descriptorSetLayout);
         vk::DescriptorSetAllocateInfo allocInfo{};
         allocInfo.descriptorPool = descriptorPool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
+        allocInfo.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+        allocInfo.pSetLayouts = layouts.data();
 
-        descriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+        descriptorSets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
 
-        updateDescriptorSet();
+        updateDescriptorSets();
     }
 
-    void VFXMeshPreviewPipeline::updateDescriptorSet()
+    void VFXMeshPreviewPipeline::updateDescriptorSets()
     {
-        vk::DescriptorBufferInfo uboBufferInfo{};
-        uboBufferInfo.buffer = cameraUBO;
-        uboBufferInfo.offset = 0;
-        uboBufferInfo.range = sizeof(VFXCameraUBO);
-
-        vk::WriteDescriptorSet uboWrite{};
-        uboWrite.dstSet = descriptorSet;
-        uboWrite.dstBinding = 0;
-        uboWrite.dstArrayElement = 0;
-        uboWrite.descriptorType = vk::DescriptorType::eUniformBuffer;
-        uboWrite.descriptorCount = 1;
-        uboWrite.pBufferInfo = &uboBufferInfo;
-
         // VK-1526: bindings 1-5 are combined-image-samplers (.vfImage albedo + 4 material maps). Unset maps
         // fall back to the 1x1 white default; the fragment shader gates each material sample on a flag anyway.
         auto imageInfoFor = [&](const std::unique_ptr<core::Texture>& tex) {
@@ -261,19 +249,30 @@ namespace render::vfx
             imageInfoFor(matEmissiveTexture)    // binding 5
         };
 
-        std::array<vk::WriteDescriptorSet, 6> descriptorWrites{};
-        descriptorWrites[0] = uboWrite;
-        for (uint32_t i = 0; i < 5; ++i)
+        for (uint32_t image = 0; image < descriptorSets.size(); ++image)
         {
-            descriptorWrites[i + 1].dstSet = descriptorSet;
-            descriptorWrites[i + 1].dstBinding = i + 1;
-            descriptorWrites[i + 1].dstArrayElement = 0;
-            descriptorWrites[i + 1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
-            descriptorWrites[i + 1].descriptorCount = 1;
-            descriptorWrites[i + 1].pImageInfo = &imageInfos[i];
-        }
+            vk::DescriptorBufferInfo cameraInfo{};
+            cameraInfo.buffer = cameraBuffers.get(image);
+            cameraInfo.offset = 0;
+            cameraInfo.range = sizeof(VFXCameraUBO);
 
-        device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+            std::array<vk::WriteDescriptorSet, 6> descriptorWrites{};
+            descriptorWrites[0].dstSet = descriptorSets[image];
+            descriptorWrites[0].dstBinding = 0;
+            descriptorWrites[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+            descriptorWrites[0].descriptorCount = 1;
+            descriptorWrites[0].pBufferInfo = &cameraInfo;
+            for (uint32_t i = 0; i < imageInfos.size(); ++i)
+            {
+                descriptorWrites[i + 1].dstSet = descriptorSets[image];
+                descriptorWrites[i + 1].dstBinding = i + 1;
+                descriptorWrites[i + 1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+                descriptorWrites[i + 1].descriptorCount = 1;
+                descriptorWrites[i + 1].pImageInfo = &imageInfos[i];
+            }
+
+            device.getLogicalDevice().updateDescriptorSets(descriptorWrites, nullptr);
+        }
     }
 
     void VFXMeshPreviewPipeline::createPipeline()
@@ -374,24 +373,8 @@ namespace render::vfx
 
     void VFXMeshPreviewPipeline::createBuffers()
     {
-        auto vkDevice = device.getLogicalDevice();
-
-        core::BufferInfoRequest uboRequest(vkDevice, device.getPhysicalDevice());
-        uboRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        uboRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                vk::MemoryPropertyFlagBits::eHostCoherent;
-        uboRequest.size = sizeof(VFXCameraUBO);
-        core::BufferUtilities::createBuffer(uboRequest, cameraUBO, cameraUBOAllocation, device.getMemoryManager());
-        cameraUBOMapped = cameraUBOAllocation.mappedPtr;
-
-        vk::DeviceSize instanceBufferSize = sizeof(VFXInstanceData) * maxInstances;
-        core::BufferInfoRequest instanceRequest(vkDevice, device.getPhysicalDevice());
-        instanceRequest.size = instanceBufferSize;
-        instanceRequest.usage = vk::BufferUsageFlagBits::eVertexBuffer;
-        instanceRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                     vk::MemoryPropertyFlagBits::eHostCoherent;
-        core::BufferUtilities::createBuffer(instanceRequest, instanceBuffer, instanceBufferAllocation, device.getMemoryManager());
-        instanceBufferMapped = instanceBufferAllocation.mappedPtr;
+        cameraBuffers.create(device, swapChain.getImageCount(), sizeof(VFXCameraUBO),
+                             vk::BufferUsageFlagBits::eUniformBuffer);
     }
 
     void VFXMeshPreviewPipeline::createDefaultTexture()

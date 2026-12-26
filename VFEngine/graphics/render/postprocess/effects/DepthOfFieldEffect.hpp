@@ -4,6 +4,7 @@
 #include "../../../core/VulkanMemoryManager.hpp"
 #include "postprocess/PostProcessTypes.hpp"
 #include <glm/glm.hpp>
+#include <chrono>
 #include <memory>
 
 namespace core
@@ -75,7 +76,8 @@ namespace render::postprocess
         int currentSampleCount = 32;
 
         float smoothedFocalDistance = 10.0f;
-        float lastTime = 0.0f;
+        std::chrono::steady_clock::time_point previousFocusStep{};
+        bool firstFocusStep = true;
 
         vk::Extent2D currentExtent{};
 

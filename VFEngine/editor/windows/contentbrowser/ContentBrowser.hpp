@@ -6,6 +6,7 @@
 #include "ContentBrowserModals.hpp"
 #include "PreviewWindowManager.hpp"
 #include "BookmarkManager.hpp"
+#include "FileChangeInbox.hpp"
 #include "events/EventTypes.hpp"
 
 #include <string>
@@ -58,7 +59,6 @@ namespace windows
         std::string pathEditBuffer;
         bool isEditingPath = false;
 
-        events::SubscriptionToken importStartedToken;
         events::SubscriptionToken importCompletedToken;
         events::SubscriptionToken assetSavedToken;
         events::SubscriptionToken fileMovedToken;
@@ -67,8 +67,8 @@ namespace windows
         events::SubscriptionToken projectLoadedToken;
         events::SubscriptionToken batchCompletedToken;
         events::SubscriptionToken openMeshPreviewToken;
-        std::atomic<bool> pendingRefresh{false};
-        std::atomic<bool> importInFlight{false};
+        events::SubscriptionToken assetReloadToken;
+        FileChangeInbox fileChanges;
 
         AssetThumbnailCache thumbnailCache;
         std::unique_ptr<AssetGridRenderer> gridRenderer;
@@ -83,6 +83,7 @@ namespace windows
 
     private:
         void loadDirectory(const fs::path& path);
+        void applyFileChanges();
         void navigateTo(const fs::path& path);
 
         void drawToolbar();

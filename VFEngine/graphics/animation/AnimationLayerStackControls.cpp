@@ -1,5 +1,8 @@
 #include "AnimationLayerStack.hpp"
+#include "animator/SocketMath.hpp"
 #include <glm/gtc/quaternion.hpp>
+#include <bit>
+#include <cstdint>
 
 namespace animation
 {
@@ -133,6 +136,55 @@ namespace animation
         }
     }
 
+    const std::vector<glm::mat4>& AnimationLayerStack::getDrawnBoneMatrices() const
+    {
+        if (finalBoneMatrices.empty() && !layers.empty() && layers[0].stateMachine)
+            return layers[0].stateMachine->getBoneMatrices();
+        return finalBoneMatrices;
+    }
+
+    std::optional<AnimationPoseKey> AnimationLayerStack::makePoseKey() const
+    {
+        // A retargeted pose depends on the entity's own retarget context.
+        if (!initialized || !animatorData || !skeletonData || retargetContext || layers.empty())
+            return std::nullopt;
+
+        const AnimationLayerRuntime& base = layers[0];
+        if (!base.stateMachine || base.weight <= 0.001f)
+            return std::nullopt;
+
+        AnimationPoseKey key;
+        key.animatorData = animatorData;
+        key.skeleton = skeletonData;
+        key.rootMotion = base.stateMachine->isRootMotionEnabled();
+        if (!base.stateMachine->appendPoseKey(key))
+            return std::nullopt;
+
+        // Masks, blend modes, clip speeds and reference poses come from the animator and the skeleton, which are equal.
+        for (std::size_t i = 1; i < layers.size(); ++i)
+        {
+            const AnimationLayerRuntime& layer = layers[i];
+            const bool usesMachine = layer.sourceMode == animator::LayerSourceMode::StateMachine;
+            const bool hasPose = usesMachine ? layer.stateMachine != nullptr : layer.directClipData != nullptr;
+            if (layer.weight <= 0.001f || !hasPose)
+                continue; // adds nothing to the pose
+
+            if (!key.push(static_cast<std::uint32_t>(i)) || !key.push(std::bit_cast<std::uint32_t>(layer.weight)))
+                return std::nullopt;
+
+            if (usesMachine)
+            {
+                if (!layer.stateMachine->appendPoseKey(key))
+                    return std::nullopt;
+            }
+            else if (!key.push((layer.clipPlaying ? 1u << 8 : 0u) | posePhaseBucket(*layer.directClipData, layer.clipTime)))
+            {
+                return std::nullopt;
+            }
+        }
+        return key;
+    }
+
     bool AnimationLayerStack::isPlaying() const
     {
         if (!layers.empty() && layers[0].stateMachine)
@@ -195,8 +247,7 @@ namespace animation
     {
         if (!layers.empty() && layers[0].stateMachine)
         {
-            layers[0].stateMachine->forceTransitionTo(stateName, blendDuration);
-            return true;
+            return layers[0].stateMachine->forceTransitionTo(stateName, blendDuration);
         }
         return false;
     }
@@ -214,16 +265,24 @@ namespace animation
         return glm::vec3(0.0f);
     }
 
-    const std::vector<const animator::AnimationEvent*>& AnimationLayerStack::getFiredEvents() const
+    const std::vector<FiredLayerEvent>& AnimationLayerStack::getFiredEvents() const
     {
-        return cachedFiredEvents;
+        return firedEvents;
     }
 
     void AnimationLayerStack::computeSocketTransforms(
         const std::vector<animator::SocketDefinition>& sockets,
         std::vector<glm::mat4>& outSocketModelTransforms) const
     {
-        if (!skeletonData || finalBoneMatrices.empty() || sockets.empty())
+        computeSocketTransforms(sockets, finalBoneMatrices, outSocketModelTransforms);
+    }
+
+    void AnimationLayerStack::computeSocketTransforms(
+        const std::vector<animator::SocketDefinition>& sockets,
+        const std::vector<glm::mat4>& palette,
+        std::vector<glm::mat4>& outSocketModelTransforms) const
+    {
+        if (!skeletonData || palette.empty() || sockets.empty())
         {
             outSocketModelTransforms.clear();
             return;
@@ -232,26 +291,8 @@ namespace animation
         outSocketModelTransforms.resize(sockets.size());
 
         for (size_t i = 0; i < sockets.size(); ++i)
-        {
-            const auto& socket = sockets[i];
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(finalBoneMatrices.size()) &&
-                socket.boneIndex < static_cast<int32_t>(skeletonData->bindPoses.size()))
-            {
-                glm::vec3 boneMeshPos = glm::vec3(
-                    finalBoneMatrices[socket.boneIndex]
-                    * skeletonData->bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-
-                outSocketModelTransforms[i] =
-                    glm::translate(glm::mat4(1.0f), boneMeshPos + socket.localPosition)
-                    * glm::mat4_cast(socket.localRotation);
-            }
-            else
-            {
-                outSocketModelTransforms[i] = glm::mat4(1.0f);
-            }
-        }
+            outSocketModelTransforms[i] =
+                animator::skinnedSocketModelTransform(palette, skeletonData->bindPoses, sockets[i]);
     }
 
     void AnimationLayerStack::restoreLayerState(uint32_t layerIndex,
@@ -270,6 +311,8 @@ namespace animation
         }
 
         layer.clipTime = clipTime;
+        if (layer.directClipData)
+            foldPlayhead(layer.clipTime, clipSeconds(*layer.directClipData), layer.clipLoop); // the clip may be shorter now
         layer.clipPlaying = clipPlaying;
     }
 

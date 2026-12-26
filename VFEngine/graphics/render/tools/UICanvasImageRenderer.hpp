@@ -12,6 +12,7 @@ namespace core
 {
     class Shader;
     class Texture;
+    class TextureReloadSource;
 }
 
 namespace render::mesh
@@ -83,6 +84,10 @@ namespace render::mesh
         void recreate(vk::Format colorFormat, vk::Format depthFormat);
         void cleanUp();
         void cleanUpShader();
+
+        // VK-1900: the file behind path was rewritten. The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void render(const vk::CommandBuffer& commandBuffer,
                     const std::vector<UICanvasImageRenderData>& imageDrawList,

@@ -32,7 +32,11 @@ namespace controllers
         resource::AssetType assetType = resource::AssetType::COUNT;
         bool success = false;
         std::string errorMessage;
+        // Stopped by its token before anything was written. success is false, errorMessage is kImportCancelled.
+        bool cancelled = false;
     };
+
+    inline constexpr std::string_view kImportCancelled = "Cancelled";
 
     // Result of the entire import operation
     struct ImportResult
@@ -40,6 +44,7 @@ namespace controllers
         std::vector<ImportFileResult> fileResults;
         size_t successCount = 0;
         size_t failureCount = 0;
+        size_t cancelledCount = 0; // not in failureCount
     };
 
 #pragma warning(push)
@@ -49,7 +54,6 @@ namespace controllers
     private:
         inline static std::string location;
         inline static std::unique_ptr<pipeline::ImportPipeline> importPipeline;
-        inline static std::atomic<bool> cancelRequested{false};
         inline static std::atomic<uint32_t> activeImports{0};
 
     public:
@@ -57,11 +61,17 @@ namespace controllers
                                         ImportProgressCallback progressCallback = nullptr);
         // Same as importFiles, but writes into an explicit folder instead of the
         // process-wide location (which tracks the content browser). Used by the
-        // MCP server so agent imports never redirect the user's next import.
+        // MCP server so agent imports never redirect the user's next import, and
+        // by the editor's ImportJobRunner (VK-1892).
+        // Cancelling `cancelToken` (from createCancelToken()) stops this import only; without one it makes its own.
         static ImportResult importFilesInto(const std::vector<importConfig::ImportFiles>& paths,
                                             std::string_view targetLocation,
-                                            ImportProgressCallback progressCallback = nullptr);
+                                            ImportProgressCallback progressCallback = nullptr,
+                                            threading::CancellationToken::Ptr cancelToken = nullptr);
+        // VK-1892: main thread only, like getLocation(). An import running on another
+        // thread takes a copy instead of reading the location itself.
         static void setLocation(std::string_view newLocation);
+        static std::string getLocation();
         static void initialize();
         static void shutdown();
 
@@ -81,20 +91,21 @@ namespace controllers
                                      std::string_view ownerTag);
         static void unregisterImportersByOwner(std::string_view ownerTag);
 
-        // Blocks until no import is running (requests cancellation first).
+        // Cancels every import and blocks until none is running.
         static void waitForIdle();
+        // Any caller's import, the MCP server's included. Any thread.
+        static bool isImporting();
 
-        // Cancellation support
+        // VK-1901: one token per import, so that cancelling never reaches an import started later. Create it
+        // before the import's thread starts: a cancel that comes first then counts too.
+        static threading::CancellationToken::Ptr createCancelToken();
+        // Every import that has a token now, the MCP server's included. Any thread.
         static void requestCancel();
-        static bool isCancellationRequested();
-        static void resetCancellation();
-        static std::atomic<bool>* getCancelFlag();
 
     private:
         static void setupPipeline();
-        static ImportResult waitForCompletion(std::vector<std::future<std::optional<pipeline::ImportContext>>>&& futures,
+        static ImportResult waitForCompletion(pipeline::ImportRun run,
                                               ImportProgressCallback progressCallback,
-                                              uint32_t totalFiles,
                                               const std::vector<importConfig::ImportFiles>& originalPaths);
     };
 #pragma warning(pop)

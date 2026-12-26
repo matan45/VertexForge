@@ -109,6 +109,12 @@ namespace core
         return withEntityOr<float>(entity, 0.0f, [&](entt::entity e) { return controller->getNormalizedTime(e); });
     }
 
+    services::AnimatorPlaybackInfo AnimatorAdapter::getPlayback(services::EntityHandle entity) const
+    {
+        return withEntityOr<services::AnimatorPlaybackInfo>(entity, services::AnimatorPlaybackInfo{},
+            [&](entt::entity e) { return controller->getPlayback(e); });
+    }
+
     bool AnimatorAdapter::hasAnimator(services::EntityHandle entity) const
     {
         return withEntityOr<bool>(entity, false, [&](entt::entity e) { return controller->hasAnimator(e); });
@@ -138,7 +144,6 @@ namespace core
         auto& animSys = animation::RuntimeAnimatorSystem::instance();
         stats.totalAnimators = animSys.getTotalAnimatorCount();
         stats.culledEntities = animSys.getCulledEntityCount();
-        stats.pendingStreamingInits = animSys.getPendingInitCount();
 
         const auto& lodMgr = animSys.getLODManager();
         for (int i = 0; i < 4; ++i)
@@ -161,7 +166,6 @@ namespace core
         config.lod0Interval = lodCfg.updateIntervals[0];
         config.lod1Interval = lodCfg.updateIntervals[1];
         config.lod2Interval = lodCfg.updateIntervals[2];
-        config.maxStreamingInitPerFrame = animSys.getMaxStreamingInitPerFrame();
         return config;
     }
 
@@ -178,7 +182,6 @@ namespace core
         lodCfg.updateIntervals[2] = config.lod2Interval;
         lodCfg.updateIntervals[3] = 0; // LOD3 is always frozen
         animSys.getLODManager().setConfig(lodCfg);
-        animSys.setMaxStreamingInitPerFrame(config.maxStreamingInitPerFrame);
     }
 
     void AnimatorAdapter::setLayerWeight(services::EntityHandle entity, uint32_t layerIndex, float weight)

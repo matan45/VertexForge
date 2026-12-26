@@ -10,6 +10,8 @@ namespace events::resource {
     // NOTIFICATIONS - Import state broadcasts (pub/sub)
     // Editor calls Import directly; these notifications allow
     // decoupled UI components (e.g., ImportProgressWindow) to react.
+    // VK-1892: Started and Completed are published on the main thread;
+    // Progress comes from the importing threads.
     // ============================================
 
     struct ImportStartedNotification : INotification {

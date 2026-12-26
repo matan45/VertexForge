@@ -13,7 +13,6 @@ namespace windows
         nfd::FileDialog fileDialog;
         std::vector<std::string> files;
         std::vector<bool> isFlip;
-        std::vector<importConfig::MeshImportConfig> meshConfigs;
         // Per-file values for importer-declared options (rendered generically)
         std::vector<std::map<std::string, importConfig::ImportOptionValue>> customOptions;
         importConfig::TextureCompressionMode compressionMode = importConfig::TextureCompressionMode::BC;

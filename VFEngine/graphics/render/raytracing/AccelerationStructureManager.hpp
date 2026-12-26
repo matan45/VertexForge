@@ -36,6 +36,8 @@ namespace render::raytracing
         uint32_t lod0IndexOffset = 0;
         uint32_t lod0VertexCount = 0;
         uint32_t lod0IndexCount = 0;
+        // Terrain only (VK-1742): the upload revision of the geometry this BLAS was built from.
+        uint64_t geometryRevision = 0;
     };
 
     struct ASMemoryBudget
@@ -78,10 +80,12 @@ namespace render::raytracing
                        uint32_t objectCount,
                        const gpudriven::MergedMeshBuffer& mergedBuffer);
 
-        // Terrain BLAS support
+        // Terrain BLAS support. geometryRevision = TerrainLODAllocation::uploadRevision of the LOD
+        // named by the offsets (VK-1742): a new revision rebuilds even at unchanged offsets.
         void notifyTerrainTileReady(const std::string& tileKey,
                                     uint32_t vertexOffset, uint32_t vertexCount,
-                                    uint32_t indexOffset, uint32_t indexCount);
+                                    uint32_t indexOffset, uint32_t indexCount,
+                                    uint64_t geometryRevision);
         void notifyTerrainTileRemoved(const std::string& tileKey);
         void buildPendingTerrainBLAS(vk::CommandBuffer cmd,
                                      vk::Buffer terrainVertexBuffer, uint32_t vertexStride,
@@ -107,6 +111,7 @@ namespace render::raytracing
         bool hasPendingBLASBuilds() const { std::lock_guard<std::mutex> lock(pendingMutex); return !pendingBLASBuilds.empty(); }
 
         vk::DescriptorSetLayout getTLASDescriptorLayout() const { return tlasDescriptorLayout; }
+        // Another set after every rebuild: fetch it for each dispatch, never keep it.
         vk::DescriptorSet getTLASDescriptorSet() const { return tlasDescriptorSet; }
 
         const ASMemoryBudget& getMemoryBudget() const { return memoryBudget; }
@@ -127,6 +132,7 @@ namespace render::raytracing
             uint32_t vertexCount;
             uint32_t indexOffset;
             uint32_t indexCount;
+            uint64_t geometryRevision = 0; // terrain only (VK-1742)
         };
         std::vector<PendingBLAS> pendingBLASBuilds;
 
@@ -142,6 +148,10 @@ namespace render::raytracing
         vk::AccelerationStructureKHR tlas;
         vk::Buffer tlasBuffer;
         core::VulkanAllocation tlasAllocation;
+        // VK-1905: the set that names this TLAS, in a pool of its own. It is written once and retired with the TLAS:
+        // this frame's async compute work, already submitted, still has the old one bound during a rebuild.
+        vk::DescriptorPool tlasDescriptorPool;
+        vk::DescriptorSet tlasDescriptorSet;
 
         // Instance buffer (device-local)
         vk::Buffer instanceBuffer;
@@ -164,10 +174,7 @@ namespace render::raytracing
         core::VulkanAllocation tlasScratchAllocation;
         vk::DeviceSize tlasScratchSize = 0;
 
-        // Descriptor resources
         vk::DescriptorSetLayout tlasDescriptorLayout;
-        vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet tlasDescriptorSet;
 
         uint32_t currentInstanceCount = 0;
         bool tlasBuilt = false;
@@ -211,11 +218,10 @@ namespace render::raytracing
         void destroyBLASEntry(BLASEntry& entry);
         void destroyBLASEntryImmediate(BLASEntry& entry);
         void deferTLASDestruction(vk::AccelerationStructureKHR oldTlas,
-                                  vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc);
+                                  vk::Buffer oldBuffer, core::VulkanAllocation oldAlloc,
+                                  vk::DescriptorPool oldDescriptorPool);
         void createDescriptorLayout();
-        void createDescriptorPool();
-        void allocateDescriptorSet();
-        void updateDescriptor();
+        void createTLASDescriptorSet();
         void ensureInstanceBuffer(vk::DeviceSize requiredSize);
         void ensureStagingBuffer(StagingBuffer& staging, vk::DeviceSize requiredSize);
         void ensureTlasScratch(vk::DeviceSize requiredSize);

@@ -2,6 +2,7 @@
 
 #include "RenderGraphTypes.hpp"
 #include "RenderGraphPass.hpp"
+#include <functional>
 #include <vector>
 #include <string>
 #include <memory>
@@ -44,8 +45,15 @@ namespace render::graph
 
         // --- Execution phase ---
 
-        // Execute all compiled passes in sorted order, inserting barriers automatically
-        void execute(vk::CommandBuffer cmd, uint32_t imageIndex);
+        // Called once, after the last Scene/PostScene pass (SceneSplit.hpp), with the command buffer recorded so far.
+        // Returns the one that takes the remaining passes: the same, or a new one, which inherits no state.
+        // reset() keeps the callback.
+        using SceneEndCallback = std::function<vk::CommandBuffer(vk::CommandBuffer)>;
+        void setSceneEndCallback(SceneEndCallback callback);
+
+        // Execute all compiled passes in sorted order, inserting barriers automatically.
+        // Returns the command buffer that the last pass was recorded into.
+        vk::CommandBuffer execute(vk::CommandBuffer cmd, uint32_t imageIndex);
 
         // --- Lifecycle ---
 
@@ -81,6 +89,9 @@ namespace render::graph
         std::unique_ptr<BarrierBatcher> barrierBatcher;
         TransientResourcePool* transientPool = nullptr;
         RenderGraphProfiler* profiler = nullptr;
+        SceneEndCallback sceneEndCallback;
+
+        size_t sortedSceneEnd() const;
 
         bool compiled = false;
     };

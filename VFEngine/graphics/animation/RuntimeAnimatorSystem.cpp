@@ -3,12 +3,12 @@
 #include "IKPostProcess.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
-#include "../../services/events/animation/AnimationEventEvents.hpp"
-#include "../../services/data/EntityConversion.hpp"
+#include "math/TransformUtils.hpp"
 #include "asset/AssetRef.hpp"
 #include "resource/ResourceManager.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace animation
@@ -21,24 +21,6 @@ namespace animation
 
     void RuntimeAnimatorSystem::shutdown()
     {
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        if (sectorLoadedToken.isValid())
-        {
-            dispatcher.unsubscribe(sectorLoadedToken);
-            sectorLoadedToken = {};
-        }
-
-        if (sectorUnloadedToken.isValid())
-        {
-            dispatcher.unsubscribe(sectorUnloadedToken);
-            sectorUnloadedToken = {};
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(pendingInitMutex);
-            pendingInitQueue.clear();
-        }
         {
             std::lock_guard<std::mutex> lock(pendingRequestMutex);
             pendingRequests = PendingRequests{};
@@ -61,57 +43,17 @@ namespace animation
         cullingContext.enabled = false;
     }
 
-    void RuntimeAnimatorSystem::processPendingStreamingInits()
-    {
-        std::vector<PendingAnimatorInit> batch;
-        {
-            std::lock_guard<std::mutex> lock(pendingInitMutex);
-            if (pendingInitQueue.empty())
-                return;
-
-            uint32_t count = std::min(maxInitPerFrame, static_cast<uint32_t>(pendingInitQueue.size()));
-            batch.assign(pendingInitQueue.end() - count, pendingInitQueue.end());
-            pendingInitQueue.erase(pendingInitQueue.end() - count, pendingInitQueue.end());
-        }
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        for (auto& pending : batch)
-        {
-            if (!registry.valid(pending.entity))
-                continue;
-
-            if (hasAnimator(pending.entity))
-                continue;
-
-            initializeEntityAnimator(pending.entity, pending.animatorPath);
-
-            // Apply pending animation state restore if available
-            auto* uuidComp = registry.try_get<components::UUIDComponent>(pending.entity);
-            if (uuidComp)
-            {
-                auto restoreIt = pendingRestores.find(uuidComp->id.getValue());
-                if (restoreIt != pendingRestores.end())
-                {
-                    restoreSnapshot(pending.entity, restoreIt->second);
-                    pendingRestores.erase(restoreIt);
-                }
-            }
-        }
-    }
-
     void RuntimeAnimatorSystem::updateAll(float deltaTime)
     {
-        processPendingStreamingInits();
+        FrameAnimators frame = evaluateAnimations(deltaTime);
 
-        auto activeAnimators = evaluateAnimations(deltaTime);
-
+        // VK-1850: root motion moves every animator that advanced, posed or not, so movement does not depend on the
+        // camera. IK only post-processes a palette written this frame.
         auto& registry = scene::EntityRegistry::getRegistry();
-        for (auto& [entity, anim] : activeAnimators)
-        {
-            publishAnimationEvents(entity, anim);
+        for (auto& [entity, anim] : frame.advanced)
             applyRootMotion(entity, anim, registry);
+        for (auto& [entity, anim] : frame.posed)
             applyIKPostProcess(entity, anim, registry);
-        }
     }
 
     bool RuntimeAnimatorSystem::isEntityInFrustum(entt::entity entity, entt::registry& registry) const
@@ -139,24 +81,27 @@ namespace animation
         return cullingContext.frustum.intersectsAABB(aabb);
     }
 
-    void RuntimeAnimatorSystem::publishAnimationEvents(entt::entity entity, AnimationLayerStack* anim)
+    void RuntimeAnimatorSystem::queueFiredEvents(entt::entity entity, const AnimationLayerStack& stack)
     {
-        auto firedEvents = anim->getFiredEvents();
-        if (firedEvents.empty())
-            return;
-
-        std::string stateName = anim->getCurrentStateName();
-        auto entityHandle = services::internal::toHandle(entity);
-
-        for (const auto* event : firedEvents)
+        for (const FiredLayerEvent& fired : stack.getFiredEvents())
         {
-            events::animation::AnimationEventFiredNotification notification;
-            notification.entity = entityHandle;
-            notification.eventName = event->name;
-            notification.stateName = stateName;
-            notification.payload = event->payload;
-            events::EventDispatcher::instance().publish(notification);
+            if (!fired.event)
+                continue;
+
+            FiredAnimationEvent copy;
+            copy.entity = entity;
+            copy.eventName = fired.event->name;
+            // The state that fired it (IAnimationEventListener's stateName), not the base layer's, nor the state a
+            // transition entered in the same frame (VK-1872).
+            copy.stateName = fired.state ? fired.state->name : std::string{};
+            copy.payload = fired.event->payload;
+            firedEventOutbox.push_back(std::move(copy));
         }
+    }
+
+    std::vector<FiredAnimationEvent> RuntimeAnimatorSystem::takeFiredAnimationEvents()
+    {
+        return std::exchange(firedEventOutbox, {});
     }
 
     void RuntimeAnimatorSystem::applyRootMotion(entt::entity entity, AnimationLayerStack* anim,
@@ -174,8 +119,8 @@ namespace animation
 
         // The detour crowd owns a NavmeshAgent's translation, so root motion must never be
         // added to the transform for one (that would double-move on top of the crowd).
-        //   - rootMotionDriven (VK-1408): publish the per-frame planar distance (even 0 on a
-        //     loop wrap so the consumer's EMA sees it) to PACE the crowd's maxSpeed.
+        //   - rootMotionDriven (VK-1408): publish the per-frame planar distance (even 0, so
+        //     the consumer's EMA sees it) to PACE the crowd's maxSpeed.
         //   - otherwise: root motion is purely cosmetic. It was extracted only to keep the
         //     body rendering in-place (AnimationEvaluator pins the root bone to its bind pose)
         //     while the crowd moves the entity at its configured maxSpeed (nav-paced
@@ -198,8 +143,7 @@ namespace animation
         {
             auto& transform = registry.get<components::TransformComponent>(entity);
             delta *= transform.scale;
-            glm::quat rotation = glm::quat(glm::radians(transform.rotation));
-            transform.position += rotation * delta;
+            transform.position += math::quatFromEulerDegrees(transform.rotation) * delta;
             transform.isDirty = true;
         }
     }
@@ -301,11 +245,36 @@ namespace animation
         return stack ? stack->getBaseStateMachine() : nullptr;
     }
 
+    const std::vector<glm::mat4>* RuntimeAnimatorSystem::findDrawnPalette(entt::entity entity) const
+    {
+        const AnimationLayerStack* stack = getLayerStack(entity);
+        if (!stack || !stack->isInitialized() || !stack->getBaseStateMachine())
+            return nullptr;
+
+        const std::vector<glm::mat4>& palette = stack->getDrawnBoneMatrices();
+        return palette.empty() ? nullptr : &palette;
+    }
+
+    bool RuntimeAnimatorSystem::evaluatePoseNow(entt::entity entity)
+    {
+        AnimationLayerStack* stack = getLayerStack(entity);
+        if (!stack || !stack->isInitialized())
+            return false;
+
+        stack->evaluatePoseNow();
+        applyIKPostProcess(entity, stack, scene::EntityRegistry::getRegistry()); // the palette is new, so no IK twice
+        return true;
+    }
+
     void RuntimeAnimatorSystem::syncWithRegistry()
     {
         applyPendingRequests();
 
         auto& registry = scene::EntityRegistry::getRegistry();
+
+        // A queued restore whose entity is gone never applies (VK-1836). Mode changes keep the
+        // rest: a Play->Stop re-creates entities, whose new ids never match.
+        std::erase_if(pendingRestores, [&registry](const auto& entry) { return !registry.valid(entry.first); });
 
         // AnimatorComponent only mirrors a live binding (setupEntityAnimatorComponent creates
         // it), so it goes with the binding. Removed after the view loop.
@@ -348,6 +317,7 @@ namespace animation
             animators.erase(entity);
             retargetContexts.erase(entity);
             animatorSources.erase(entity);
+            entityLODStates.erase(entity);
             if (registry.valid(entity))
             {
                 unbound.push_back(entity);
@@ -419,6 +389,16 @@ namespace animation
         editPreviewDirty = true;
     }
 
+    void RuntimeAnimatorSystem::requestClipReload(std::string path)
+    {
+        {
+            std::lock_guard<std::mutex> lock(pendingRequestMutex);
+            pendingRequests.clipPaths.push_back(std::move(path));
+            hasPendingRequests = true;
+        }
+        editPreviewDirty = true;
+    }
+
     void RuntimeAnimatorSystem::requestModeTransition()
     {
         {
@@ -451,6 +431,8 @@ namespace animation
         {
             stopAllEditPreviews();
             editPreviewDirty = true;
+            // VK-1850: the palettes of the other mode (a rest pose, the last session's cached poses) are not this one's.
+            entityLODStates.clear();
         }
 
         for (const auto& path : requests.animatorPaths)
@@ -458,10 +440,11 @@ namespace animation
             reloadAnimator(path);
         }
 
-        if (!requests.meshPaths.empty())
-        {
-            reloadMeshes(requests.meshPaths);
-        }
+        // One rebuild for both: a reimported file often brings its mesh and its clips together.
+        std::vector<entt::entity> released;
+        reloadMeshes(requests.meshPaths, released);
+        reloadClips(requests.clipPaths, released);
+        rebuildAnimators(released);
     }
 
     void RuntimeAnimatorSystem::reloadAnimator(const std::string& path)
@@ -497,32 +480,98 @@ namespace animation
         resource::ResourceManager::invalidateAnimatorCache(ref);
     }
 
-    void RuntimeAnimatorSystem::reloadMeshes(const std::vector<std::string>& meshPaths)
+    void RuntimeAnimatorSystem::releaseAnimators(std::vector<entt::entity>& released)
     {
-        // Layer stacks and preview sessions point at cached skeletons, and retarget contexts are
-        // built from them (incl. another mesh's skeleton as the retarget source), so every
-        // animator goes before any skeleton entry. The sync that follows re-reads the meshes.
         stopAllEditPreviews();
+
+        auto& registry = scene::EntityRegistry::getRegistry();
         std::vector<entt::entity> all;
         all.reserve(animators.size());
         for (const auto& [entity, stack] : animators)
         {
             all.push_back(entity);
+
+            // The state only fits the assets the stack was built from. No frozen pose: it comes from the old data.
+            const auto* meshComp = registry.valid(entity) ? registry.try_get<components::MeshComponent>(entity) : nullptr;
+            if (meshComp && stack && stack->isInitialized() && animatorSourcesMatch(entity, *meshComp))
+            {
+                pendingRestores[entity] = captureLayerStack(*stack, false);
+            }
         }
         for (auto entity : all)
         {
             destroyEntityAnimator(entity);
         }
+        released.insert(released.end(), all.begin(), all.end());
+    }
 
+    void RuntimeAnimatorSystem::rebuildAnimators(const std::vector<entt::entity>& released)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        for (auto entity : released)
+        {
+            const auto* meshComp = registry.valid(entity) ? registry.try_get<components::MeshComponent>(entity) : nullptr;
+            if (meshComp && meshComp->animatorRef.isValid())
+            {
+                syncEntityAnimator(entity, *meshComp); // takes the pending restore
+                // A paused animator is never evaluated, an off-screen one not before it is seen, and physics may read
+                // the palette first: without this they would show the default state's first frame.
+                evaluatePoseNow(entity);
+            }
+            // After a failed build: a later one may use another animator, which this state does not fit.
+            pendingRestores.erase(entity);
+        }
+    }
+
+    void RuntimeAnimatorSystem::reloadClips(const std::vector<std::string>& clipPaths, std::vector<entt::entity>& released)
+    {
+        // Stacks and their evaluators point into the dropped clips, so `stale` frees them only at the end of this
+        // function, after the stacks are gone.
+        std::vector<std::shared_ptr<resource::AnimationData>> stale;
+        for (const auto& path : clipPaths)
+        {
+            const asset::AssetRef ref = asset::AssetRef::fromPath(path);
+            if (!ref.isValid())
+                continue;
+
+            // This DLL's ResourceManager has its own cache: the EXE's invalidation does not reach it.
+            resource::ResourceManager::invalidateAnimationCache(ref);
+            auto dropped = dataCache.invalidateAnimation(ref.getGUID());
+            stale.insert(stale.end(), std::make_move_iterator(dropped.begin()), std::make_move_iterator(dropped.end()));
+        }
+
+        if (!stale.empty())
+        {
+            releaseAnimators(released);
+        }
+    }
+
+    void RuntimeAnimatorSystem::reloadMeshes(const std::vector<std::string>& meshPaths, std::vector<entt::entity>& released)
+    {
+        std::vector<std::string> cachedPaths;
         for (const auto& path : meshPaths)
         {
-            dataCache.invalidateSkeleton(path);
+            if (dataCache.hasMeshEntry(path))
+            {
+                cachedPaths.push_back(path);
+            }
             // Cache keys are MeshComponent::meshRef.resolve() spellings; the publisher's may differ.
             const std::string canonicalPath = asset::AssetRef::fromPath(path).resolve();
-            if (!canonicalPath.empty() && canonicalPath != path)
+            if (canonicalPath != path && dataCache.hasMeshEntry(canonicalPath))
             {
-                dataCache.invalidateSkeleton(canonicalPath);
+                cachedPaths.push_back(canonicalPath);
             }
+        }
+        if (cachedPaths.empty())
+            return; // nothing here was built from these meshes
+
+        // Layer stacks and preview sessions point at cached skeletons, and retarget contexts are
+        // built from them (incl. another mesh's skeleton as the retarget source), so every
+        // animator goes before any skeleton entry. rebuildAnimators() re-reads the meshes.
+        releaseAnimators(released);
+        for (const auto& path : cachedPaths)
+        {
+            dataCache.invalidateSkeleton(path);
         }
 
         auto& registry = scene::EntityRegistry::getRegistry();
@@ -560,6 +609,7 @@ namespace animation
         animatorSources.clear();
         entityLODStates.clear();
         pendingRestores.clear();
+        firedEventOutbox.clear();
         dataCache.clearAll();
     }
 
@@ -576,18 +626,5 @@ namespace animation
     const std::vector<glm::mat4>* RuntimeAnimatorSystem::getCachedSocketTransforms(entt::entity entity) const
     {
         return socketUpdater->getCachedSocketTransforms(entity);
-    }
-
-    uint64_t RuntimeAnimatorSystem::computeInstanceGroupKey(const std::string& animatorPath, uint32_t stateId,
-                                                             uint8_t lodLevel, float normalizedTime) const
-    {
-        // Quantize time to 0.05 intervals
-        uint32_t quantizedTime = static_cast<uint32_t>(normalizedTime * 20.0f);
-
-        uint64_t key = std::hash<std::string>{}(animatorPath);
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(stateId);
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(lodLevel);
-        key = key * 0x9E3779B97F4A7C15ULL + static_cast<uint64_t>(quantizedTime);
-        return key;
     }
 }

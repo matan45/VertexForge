@@ -39,6 +39,7 @@ namespace core
     class Device;
     class SwapChain;
     class DeferredDeletionQueue;
+    class TextureReloadSource;
     class ThreadCommandPoolManager;
 }
 
@@ -283,6 +284,9 @@ namespace render
         // VK-1502: frames elapsed since prevFrameDepth was (re)created; the sim binds the real depth (vs the
         // fallback) only once both flight slots have been populated by the DepthCopy pass.
         uint32_t prevFrameDepthReadyCounter = 0;
+        // The copy this frame's DepthCopy writes. It alternates per rendered frame; the image index would repeat a
+        // slot when the swapchain has an odd number of images.
+        uint32_t prevFrameDepthWriteSlot = 0;
         services::ITerrainRenderProvider* terrainRenderProvider = nullptr;
         // VK-1582: global foliage density scale [0,1] (UE foliage.DensityScale parity). Stored here
         // because the foliage collector (FramePreparationSystem) reads it back via this handler.
@@ -418,10 +422,11 @@ namespace render
         void reinitMeshPipelineWithHdrCapture();              // VK-1574: bind the HDR capture's live maps
 
         // VK-1577 — reflection probes.
-        // Called at the render-texture point (before the frame graph): renders at most one probe
-        // cube face this frame. Lazily creates the probe manager the first time a scene actually
+        // Called at the render-texture point (before the async compute work and the frame graph): renders at
+        // most one probe cube face this frame. Lazily creates the probe manager the first time a scene actually
         // contains a probe, so probe-free projects pay nothing — not even the ~8 MiB of cubes.
-        void tickReflectionProbes();
+        // Returns whether a face was submitted.
+        bool tickReflectionProbes();
         [[nodiscard]] probe::ReflectionProbeManager* getReflectionProbeManager() const
         {
             return reflectionProbes.get();
@@ -439,6 +444,12 @@ namespace render
         // subsequent applies; removeHdrEnvironment reverts the mesh + skybox.
         void applyHdrEnvironment(std::string_view path);
         void removeHdrEnvironment();
+        // VK-1900: the file was rewritten in place; everything that shows it takes the new one. The render thread is
+        // idle, and before reloadTexture the caller waits for the GPU. The HDR needs no wait: the old environment
+        // stays until the new bake publishes.
+        bool usesTexture(const std::string& path) const;
+        void reloadTexture(core::TextureReloadSource& source);
+        void reloadHdrEnvironment(const std::string& path);
         bool isHdrEnvironmentActive() const { return hdrCaptureMeshBound; }
         // VK-1569/VK-1574: the dynamic sky and the HDR capture are mutually exclusive owners of the
         // mesh IBL descriptor. Both apply and remove have to respect this, or one silently unbinds
@@ -461,8 +472,8 @@ namespace render
         void appendTextDrawList(std::vector<text::TextRenderData>&& textEntities);
         void setFontFallbackChain(std::span<const std::string> fontPaths);
 
-        // VK-1638: drop the cached atlas for a reimported .vfFont. Thread-safe — the
-        // import that triggers it completes on a detached worker thread; the teardown
+        // VK-1638: drop the cached atlas for a reimported .vfFont. Thread-safe — a
+        // finished import is announced on the main thread (VK-1892); the teardown
         // happens on the render thread. Both text pipelines share one font cache, so
         // one call covers world text and UI text alike.
         void invalidateFont(const std::string& fontPath);
@@ -541,6 +552,7 @@ namespace render
 
         void setDeletionQueue(core::DeferredDeletionQueue* queue);
         void setGPUDrivenCameraData(const glm::vec3& cameraPos, float nearPlane, float farPlane, float time = 0.0f);
+        float getCurrentTime() const { return currentTime; }
 
         void updateSharedCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                                    const glm::vec3& cameraPos, float time);
@@ -561,6 +573,9 @@ namespace render
         void clearVisibleLights();
         void readBackLightOcclusionResults();
         void readBackTerrainRaycastResults();
+        // VK-1813: right after the frame slot's fence was waited (OffScreenViewPort::render); publishes the culling
+        // counters the main view copied in that slot.
+        void onCullingStatsFenceWaited(uint32_t slot);
 
         void setRaycastCursorUV(const glm::vec2& uv);
         void clearRaycastCursor();
@@ -648,6 +663,9 @@ namespace render
         plugin::CustomPipelineHandle createCustomPipeline(const plugin::CustomPipelineDesc& desc);
         plugin::CustomMeshHandle uploadCustomMesh(plugin::CustomMeshData&& data);
         void enqueueCustomDraw(plugin::CustomDrawItem&& item);
+        // VK-1673: draw() clears the queue, but a frame that is never drawn (minimized window, hidden
+        // viewport) does not reach it. Main thread, before the frame's tasks queue new draws.
+        void dropUnrenderedCustomDraws();
         void destroyCustomPipeline(plugin::CustomPipelineHandle handle);
         void destroyCustomMesh(plugin::CustomMeshHandle handle);
 
@@ -704,7 +722,10 @@ namespace render
 
         void cleanUp();
 
-        void draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex);
+        // Returns the command buffer that still records: another one when the scene-end callback switched it.
+        vk::CommandBuffer draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex);
+        // VK-1905: see graph::RenderGraph::setSceneEndCallback.
+        void setSceneEndCallback(std::function<vk::CommandBuffer(vk::CommandBuffer)> callback);
 
         // VK-1502: true when a VFX emitter has depth-buffer collision enabled, so the OffScreenViewPort
         // knows to create the last-frame depth copies (prevFrameDepth). VFX is their only consumer (VK-1662).
@@ -712,7 +733,7 @@ namespace render
 
         // VK-1502: feed the VFX sim the last-frame depth views + which slot to sample this frame. Called
         // once per frame (from OffScreenViewPort::render) before both the sync and async compute dispatch.
-        void updateVFXPrevFrameDepth(uint32_t imageIndex);
+        void updateVFXPrevFrameDepth();
 
     private:
         void initGPUDrivenRenderer();

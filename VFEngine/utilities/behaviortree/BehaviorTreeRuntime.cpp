@@ -5,6 +5,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace behaviortree
@@ -18,11 +19,27 @@ namespace behaviortree
         // sub-millisecond interval could otherwise drain the accumulator hundreds of times in one frame,
         // stalling on synchronous work (e.g. LineOfSightRefresh raycasts). Normal ticks fire 0-1 times.
         constexpr int kMaxServiceFiresPerTick = 4;
+        // VK-1894: animators are created after the tree's first tick in Play, so PlayAnimation waits this long
+        // (seconds) for one before it fails.
+        constexpr float kMaxAnimatorWait = 1.0f;
 
         std::string normalizeRuntimePath(std::string path)
         {
             std::replace(path.begin(), path.end(), '\\', '/');
             return path;
+        }
+    }
+
+    void CooldownTimers::advance(float dt)
+    {
+        for (auto it = remaining.begin(); it != remaining.end();)
+        {
+            it->second -= dt;
+            it = it->second > 0.0f ? std::next(it) : remaining.erase(it);
+        }
+        for (auto& [id, timers] : nested)
+        {
+            timers->advance(dt);
         }
     }
 
@@ -38,6 +55,7 @@ namespace behaviortree
         nodeStates.clear();
         serviceStates.clear();
         conditionCache.clear();
+        cooldowns = std::make_shared<CooldownTimers>();
 
         // VK-1457: per-tree state is rebuilt on (re-)init; dynamic-subtree wiring (resolver/injections/
         // nesting context/debugRecording) is configuration set separately and must survive a hot-reload.
@@ -59,6 +77,12 @@ namespace behaviortree
             activeDynamicSubtreePath.clear(); // re-derived this tick if a DynamicSubTree runs
         }
 
+        // VK-1894: once per frame, whether or not the Cooldown nodes are reached. The root counts for the nested trees.
+        if (nestingDepth == 0)
+        {
+            cooldowns->advance(deltaTime);
+        }
+
         // Mark all services unvisited; tickService re-marks the ones reached this frame.
         for (auto& [id, svc] : serviceStates)
         {
@@ -66,6 +90,12 @@ namespace behaviortree
         }
 
         BTNodeStatus status = tickNode(treeData->graph.rootNodeId, deltaTime, executor);
+
+        // VK-1894: a finished tree starts over on the next tick.
+        if (status != BTNodeStatus::Running)
+        {
+            markRestart(treeData->graph.rootNodeId);
+        }
 
         // Any service not visited this frame left the active path -> fire onServiceEnd and drop it.
         endInactiveServices(executor);
@@ -78,6 +108,7 @@ namespace behaviortree
         nodeStates.clear();
         serviceStates.clear();
         conditionCache.clear();
+        cooldowns = std::make_shared<CooldownTimers>();
         // VK-1457: drop nested dynamic subtrees (they reference tree data being reset).
         nestedRuntimes.clear();
         loggedDynamicErrors.clear();
@@ -91,16 +122,25 @@ namespace behaviortree
     void BehaviorTreeRuntime::resetSubtreeState(uint32_t nodeId, IBTTaskExecutor* executor)
     {
         nodeStates.erase(nodeId);
-        // VK-1457: a completing composite/repeater resets its children, but a still-Running DynamicSubTree
-        // can reach here when a Parallel left it Running (Parallel does not reset its children on
-        // completion). Tear its nested runtime down THROUGH the executor so in-flight nav/EQS/scripts get
-        // onAbort and nested services fire onServiceEnd — a bare erase leaked them. No-op when there is no
-        // nested runtime, so the common terminal-reset path is unchanged.
+        // VK-1457: a nested runtime goes THROUGH the executor, so its in-flight nav/EQS/scripts get onAbort and
+        // its services fire onServiceEnd. Normally a no-op: nothing below a finished node still runs.
         teardownNested(nodeId, executor);
         auto children = treeData->graph.getChildren(nodeId);
         for (const auto* child : children)
         {
             resetSubtreeState(child->id, executor);
+        }
+    }
+
+    void BehaviorTreeRuntime::markRestart(uint32_t nodeId)
+    {
+        auto it = nodeStates.find(nodeId);
+        if (it == nodeStates.end()) return;
+
+        it->second.isFirstTick = true;
+        for (const auto* child : treeData->graph.getChildren(nodeId))
+        {
+            markRestart(child->id);
         }
     }
 
@@ -316,6 +356,9 @@ namespace behaviortree
                     if (!observeCondition(*candidate)) continue;
 
                     abortSubtree(children[state.currentChildIndex]->id, executor);
+                    // The branches from here on have failed before: they start a new run, else an EnvironmentQuery
+                    // would answer with its old result.
+                    for (int j = i; j < state.currentChildIndex; ++j) resetSubtreeState(children[j]->id, executor);
                     state.currentChildIndex = i;
                     break;
                 }
@@ -356,7 +399,11 @@ namespace behaviortree
 
             for (const auto* child : children)
             {
-                BTNodeStatus childStatus = tickNode(child->id, dt, executor);
+                // A finished child keeps its result, else RequireAll would need every success on the same tick.
+                const BTNodeRuntime& childState = getNodeState(child->id);
+                const bool finished = !childState.isFirstTick && childState.lastStatus != BTNodeStatus::Running;
+                const BTNodeStatus childStatus =
+                    finished ? childState.lastStatus : tickNode(child->id, dt, executor);
                 switch (childStatus)
                 {
                 case BTNodeStatus::Success: ++successCount; break;
@@ -365,18 +412,24 @@ namespace behaviortree
                 }
             }
 
+            BTNodeStatus result = BTNodeStatus::Running;
             if (policy == ParallelPolicy::RequireAll)
             {
-                if (failureCount > 0) return BTNodeStatus::Failure;
-                if (anyRunning) return BTNodeStatus::Running;
-                return BTNodeStatus::Success;
+                if (failureCount > 0) result = BTNodeStatus::Failure;
+                else if (!anyRunning) result = BTNodeStatus::Success;
             }
             else // RequireOne
             {
-                if (successCount > 0) return BTNodeStatus::Success;
-                if (anyRunning) return BTNodeStatus::Running;
-                return BTNodeStatus::Failure;
+                if (successCount > 0) result = BTNodeStatus::Success;
+                else if (!anyRunning) result = BTNodeStatus::Failure;
             }
+
+            // Finished: stop the children that still run (a MoveTo's agent would walk on) and forget the results.
+            if (result != BTNodeStatus::Running)
+            {
+                for (const auto* child : children) abortSubtree(child->id, executor);
+            }
+            return result;
         }
 
         default:
@@ -442,6 +495,10 @@ namespace behaviortree
             {
                 return BTNodeStatus::Success;
             }
+            if (childStatus == BTNodeStatus::Success)
+            {
+                markRestart(children[0]->id); // VK-1894: the next tick is a new run of the child
+            }
             return BTNodeStatus::Running;
         }
 
@@ -456,18 +513,21 @@ namespace behaviortree
                 cooldownTime = std::get<float>(it->second);
             }
 
-            if (state.elapsedTime > 0.0f)
+            // VK-1894: the timer outlives this node's state; elapsedTime only shows it in the debug snapshot.
+            const auto timer = cooldowns->remaining.find(node.id);
+            state.elapsedTime = timer != cooldowns->remaining.end() ? timer->second : 0.0f;
+            if (timer != cooldowns->remaining.end())
             {
-                state.elapsedTime -= dt;
-                if (state.elapsedTime > 0.0f)
-                {
-                    return BTNodeStatus::Failure;
-                }
+                return BTNodeStatus::Failure;
             }
 
             BTNodeStatus childStatus = tickNode(children[0]->id, dt, executor);
             if (childStatus != BTNodeStatus::Running)
             {
+                if (cooldownTime > 0.0f)
+                {
+                    cooldowns->remaining[node.id] = cooldownTime;
+                }
                 state.elapsedTime = cooldownTime;
             }
             return childStatus;
@@ -523,6 +583,7 @@ namespace behaviortree
             if (state.elapsedTime >= timeLimit)
             {
                 state.elapsedTime = 0.0f;
+                abortSubtree(children[0]->id, executor); // else a MoveTo's agent walks on
                 return BTNodeStatus::Failure;
             }
 
@@ -726,10 +787,7 @@ namespace behaviortree
 
         case BTNodeType::PlayAnimation:
         {
-            if (!executor) return BTNodeStatus::Failure;
-            std::string stateName = getNodeProperty<std::string>(node, "stateName", std::string{});
-            bool waitForCompletion = getNodeProperty<bool>(node, "waitForCompletion", false);
-            return executor->executePlayAnimation(ownerEntity, stateName, waitForCompletion);
+            return tickPlayAnimation(node, dt, state, executor);
         }
 
         case BTNodeType::SetBlackboardValue:
@@ -801,6 +859,45 @@ namespace behaviortree
         }
     }
 
+    BTNodeStatus BehaviorTreeRuntime::tickPlayAnimation(const BTNode& node, float dt, BTNodeRuntime& state,
+                                                        IBTTaskExecutor* executor)
+    {
+        const std::string stateName = getNodeProperty<std::string>(node, "stateName", std::string{});
+        if (!executor || stateName.empty()) return BTNodeStatus::Failure;
+        const bool waitForCompletion = getNodeProperty<bool>(node, "waitForCompletion", false);
+
+        PlayAnimationRun& run = state.playAnimation;
+        if (state.isFirstTick) run = PlayAnimationRun{};
+
+        const AnimationPlayback playback = executor->getAnimationPlayback(ownerEntity);
+        if (!playback.ready)
+        {
+            run.pendingTime += dt;
+            const bool keepWaiting = playback.pending && !run.started && run.pendingTime < kMaxAnimatorWait;
+            return keepWaiting ? BTNodeStatus::Running : BTNodeStatus::Failure;
+        }
+
+        const bool inState = playback.stateName == stateName;
+        if (!run.started)
+        {
+            // Without waiting the node can run every frame, and restarting the state each time would freeze it on
+            // its first frame. A one-shot that has ended (held at 1) is played again.
+            const bool keepsPlaying = !waitForCompletion && inState && playback.normalizedTime < 1.0f;
+            if (!keepsPlaying && !executor->startAnimationState(ownerEntity, stateName))
+            {
+                return BTNodeStatus::Failure;
+            }
+            run.started = true;
+            return waitForCompletion ? BTNodeStatus::Running : BTNodeStatus::Success;
+        }
+
+        // Over at a one-shot's end, after a loop's first cycle, or once the animator has moved on by itself. A state
+        // without a clip has nothing to wait for.
+        const bool playedOnce = playback.normalizedTime >= 1.0f || playback.loopCount > 0 ||
+                                playback.durationSeconds <= 0.0f;
+        return !inState || playedOnce ? BTNodeStatus::Success : BTNodeStatus::Running;
+    }
+
     BTNodeStatus BehaviorTreeRuntime::tickDynamicSubTree(const BTNode& node, float dt, IBTTaskExecutor* executor)
     {
         // 1. Resolve the target tree: blackboard[selectionKey] > injections[injectionTag] > defaultTreePath.
@@ -869,6 +966,15 @@ namespace behaviortree
             childAncestors.push_back(norm);
             nested.runtime->setNestingContext(nestingDepth + 1, std::move(childAncestors));
 
+            // VK-1894: the cooldowns of this tree's earlier runs go on. Another (or a reloaded) tree starts without.
+            std::shared_ptr<CooldownTimers>& timers = cooldowns->nested[node.id];
+            if (!timers || timers->data != data)
+            {
+                timers = std::make_shared<CooldownTimers>();
+                timers->data = data;
+            }
+            nested.runtime->cooldowns = timers;
+
             it = nestedRuntimes.emplace(node.id, std::move(nested)).first;
             loggedDynamicErrors.erase(node.id); // a fresh successful build clears any prior error latch
         }
@@ -886,9 +992,7 @@ namespace behaviortree
         }
 
         // 4. On terminal, drop the nested so the next entry re-selects (and re-copies IN) fresh.
-        //    The nested tree may still hold a Running task (e.g. a RequireOne Parallel whose sibling
-        //    succeeded first), so abort it — not just endAllServices — to cancel that task's in-flight
-        //    nav/EQS before dropping it. teardownNested re-finds by node.id and erases.
+        //    teardownNested ends its services and re-finds by node.id to erase it.
         if (status != BTNodeStatus::Running)
         {
             teardownNested(node.id, executor);
@@ -913,8 +1017,7 @@ namespace behaviortree
         {
             abortSubtree(treeData->graph.rootNodeId, executor); // fires onAbort + tears down reached nested
         }
-        // Orphan sweep: nested not reached from the root (e.g. a Parallel that never aborts a running
-        // sibling) still gets aborted + dropped so no in-flight work leaks.
+        // Orphan sweep: nested not reached from the root still gets aborted + dropped so no in-flight work leaks.
         for (auto& [id, nested] : nestedRuntimes)
         {
             if (nested.runtime)

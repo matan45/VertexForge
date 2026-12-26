@@ -215,6 +215,11 @@ namespace controllers
         void* render();
         bool isInitialized() const { return initialized; }
 
+        // VK-1898: a reimport rewrote this mesh; every pipeline that draws it takes the new file.
+        void reloadMesh(const std::string& assetPath);
+        // VK-1900: the same for a texture.
+        void reloadTexture(const std::string& assetPath);
+
         // VK-1451 — composited sequence preview transport.
         void setSequence(const VFXSequencePreviewDesc& desc);
         void seekSequence(float seconds);
@@ -236,7 +241,6 @@ namespace controllers
         static vfx::VFXBundleSignature signatureFor(const VFXPreviewParams& params); // VK-1483
         void stepSequence(float dt);                       // advance timeline + sim all bundles by dt
         void clearBundles();                               // full teardown of live + parked bundles
-        void* renderSequence(uint32_t imageIndex, vk::CommandBuffer commandBuffer);
-        void recordBundle(const StepBundle& bundle, vk::CommandBuffer commandBuffer) const;
+        void recordBundle(const StepBundle& bundle, vk::CommandBuffer commandBuffer, uint32_t imageIndex) const;
     };
 }

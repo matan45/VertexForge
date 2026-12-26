@@ -17,6 +17,12 @@ namespace core
                 // Reset per-frame rate limiters for script API
                 NativeAPIRegistry::beginFrame();
 
+                // VK-1673: what plugins queued for a frame that was never rendered
+                if (offScreen)
+                {
+                    offScreen->dropUnrenderedCustomDraws();
+                }
+
                 if (audioAdapter)
                 {
                     audioAdapter->update();
@@ -24,13 +30,6 @@ namespace core
                 if (cb)
                 {
                     cb();
-                }
-
-                // Consume immediate debug draw data and forward to renderer
-                if (debugDrawAdapter)
-                {
-                    auto drawList = debugDrawAdapter->consumeDrawList();
-                    offScreen->updateImmediateDebugDrawList(std::move(drawList));
                 }
             });
         }
@@ -44,6 +43,14 @@ namespace core
         }
     }
 
+    void RuntimeBootstrap::setPreRenderCallback(std::function<void()> callback)
+    {
+        if (coreInterface)
+        {
+            coreInterface->setPreRenderCallback(std::move(callback));
+        }
+    }
+
     std::function<void()> RuntimeBootstrap::getSceneGraphUpdateFn() const
     {
         return coreInterface ? coreInterface->getSceneGraphUpdateFn() : nullptr;
@@ -51,6 +58,21 @@ namespace core
 
     std::function<void()> RuntimeBootstrap::getRenderFn() const
     {
-        return coreInterface ? coreInterface->getRenderFn() : nullptr;
+        auto renderFn = coreInterface ? coreInterface->getRenderFn() : nullptr;
+        if (!renderFn)
+        {
+            return nullptr;
+        }
+
+        // VK-1891: as in EditorBootstrap::getRenderFn. The debug lines go out just before the render thread is
+        // woken, so they appear in the frame that drew them.
+        return [this, renderFn = std::move(renderFn)]()
+        {
+            if (debugDrawAdapter && offScreen)
+            {
+                offScreen->updateImmediateDebugDrawList(debugDrawAdapter->consumeDrawList());
+            }
+            renderFn();
+        };
     }
 }

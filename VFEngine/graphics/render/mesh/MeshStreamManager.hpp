@@ -55,13 +55,18 @@ namespace render::mesh
         std::vector<resource::Vertex> vertices;
         std::vector<uint32_t> indices;
         bool success;
+        uint64_t generation = 0; // the MeshStreamingState this read was started for
     };
 
     struct MeshStreamingState
     {
-        std::unique_ptr<resource::MeshStreamHandle> handle;
+        std::shared_ptr<resource::MeshStreamHandle> handle; // shared with the LOD reads that are running
         uint32_t referenceCount = 0;
         bool headerParsed = false;
+
+        // VK-1867: unique per state. A read still running when its mesh is released must not land in the state
+        // a new request creates for the same path: after a reimport it holds the old file's geometry.
+        uint64_t generation = 0;
 
         // VK-1594: geometry that was pushed in from memory rather than streamed from a file.
         // There is no file to re-stream from, so unrequestMesh must not evict it - only an
@@ -100,6 +105,7 @@ namespace render::mesh
 
         std::unordered_map<std::string, MeshStreamingState> meshStates;
         mutable std::mutex meshStatesMutex;
+        uint64_t nextGeneration = 1; // guarded by meshStatesMutex
 
        
         std::priority_queue<StreamingRequest> streamingQueue;
@@ -163,6 +169,7 @@ namespace render::mesh
         void processPendingUploads();
         void updatePriorities(const glm::vec3& cameraPos);
 
+        [[nodiscard]] bool isCurrentRead(const StreamingResult& result) const;
         void handleCompletedRead(const StreamingResult& result);
         void queueHigherQualityLODs(const StreamingResult& result);
 

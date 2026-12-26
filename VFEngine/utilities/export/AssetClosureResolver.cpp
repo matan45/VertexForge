@@ -174,4 +174,20 @@ namespace gameExport
 		}
 		return false;
 	}
+
+	bool AssetClosureResolver::isUnreferenced(const AssetClosure& closure, const fs::path& file,
+											  const fs::path& relativePath,
+											  const std::vector<std::string>& userPatterns)
+	{
+		if (!closure.valid || isAlwaysIncluded(relativePath.generic_string(), userPatterns)) return false;
+
+		if (file.extension() == ".vfCollider")
+		{
+			return isUnreferenced(closure, fs::path(file).replace_extension(),
+								  fs::path(relativePath).replace_extension(), userPatterns);
+		}
+
+		const auto guid = asset::AssetDatabase::instance().getGUID(file.string());
+		return guid && !closure.referencedGuids.contains(*guid);
+	}
 }

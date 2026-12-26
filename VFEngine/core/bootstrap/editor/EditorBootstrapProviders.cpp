@@ -28,7 +28,7 @@
 #include "../../adapters/render/BillboardRenderAdapter.hpp"
 #include "../../adapters/render/DecalRenderAdapter.hpp"
 #include "../../adapters/render/LightStreamingAdapter.hpp"
-#include "../../adapters/render/ObjectStreamingAdapter.hpp"
+#include "../../adapters/render/HLODMeshAdapter.hpp"
 #include "../../adapters/render/GIAdapter.hpp"
 #include "../../adapters/ai/BehaviorTreeAdapter.hpp"
 #include "../../adapters/ai/EQSAdapter.hpp"
@@ -192,9 +192,9 @@ namespace core
         return lightStreamingAdapter.get();
     }
 
-    services::IObjectStreamingProvider* EditorBootstrap::getObjectStreamingProvider()
+    services::IHLODMeshProvider* EditorBootstrap::getHLODMeshProvider()
     {
-        return objectStreamingAdapter.get();
+        return hlodMeshAdapter.get();
     }
 
     services::IGIProvider* EditorBootstrap::getGIProvider()

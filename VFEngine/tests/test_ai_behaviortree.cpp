@@ -256,8 +256,11 @@ struct AbortRecorder : behaviortree::IBTTaskExecutor {
                                              behaviortree::Blackboard&, bool) override {
         return behaviortree::BTNodeStatus::Running;
     }
-    behaviortree::BTNodeStatus executePlayAnimation(services::EntityHandle, const std::string&, bool) override {
-        return behaviortree::BTNodeStatus::Success;
+    behaviortree::AnimationPlayback getAnimationPlayback(services::EntityHandle) override {
+        return {};
+    }
+    bool startAnimationState(services::EntityHandle, const std::string&) override {
+        return true;
     }
     behaviortree::BTNodeStatus executeScriptTask(services::EntityHandle, const std::string&, const std::string&,
                                                  behaviortree::Blackboard&, float) override {
@@ -1474,14 +1477,14 @@ TEST_CASE("DynamicSubTree: a nested task still Running at terminal completion is
     runtime.setNestingContext(0, {"parent"});
 
     AbortRecorder exec;
-    // The nested tree returns Success this tick while its MoveTo is Running; the terminal teardown must
-    // abort that MoveTo (pre-fix it called only endAllServices and leaked the nav order).
+    // The nested tree returns Success this tick: its Parallel aborts the MoveTo it cuts short, and the terminal
+    // teardown does not abort it a second time.
     CHECK(runtime.tick(0.1f, &exec) == BTNodeStatus::Success);
     REQUIRE(exec.aborts.size() == 1);
     CHECK(exec.aborts[0].second == BTNodeType::MoveTo);
 }
 
-TEST_CASE("DynamicSubTree: reset by a completing ancestor aborts a still-Running nested task (VK-1457 #2)") {
+TEST_CASE("DynamicSubTree: a finishing Parallel aborts a still-Running nested task (VK-1457 #2)") {
     using namespace behaviortree;
     // child "combat": Root -> MoveTo (Running forever).
     auto child = std::make_shared<BehaviorTreeData>();
@@ -1495,8 +1498,7 @@ TEST_CASE("DynamicSubTree: reset by a completing ancestor aborts a still-Running
     trees["combat"] = child;
 
     // parent: Root -> Sequence[ Parallel(RequireOne)[ DynamicSubTree("combat"), Log ], Log ].
-    // The Parallel completes (RequireOne) while the DynamicSubTree stays Running, then the Sequence
-    // completes and resets its children — walking onto the still-Running DynamicSubTree.
+    // The Parallel completes (RequireOne) while the DynamicSubTree still runs.
     BehaviorTreeData parent;
     parent.graph.rootNodeId = 1;
     parent.graph.nodes.push_back(makeBTNode(1, BTNodeType::Root));
@@ -1522,11 +1524,11 @@ TEST_CASE("DynamicSubTree: reset by a completing ancestor aborts a still-Running
     runtime.setNestingContext(0, {"parent"});
 
     AbortRecorder exec;
-    // Whole tree completes in one tick; the reset must abort the nested MoveTo (pre-fix resetSubtreeState
-    // dropped the nested runtime with no executor, leaking the nav order).
+    // Whole tree completes in one tick: the abort reaches the leaf and the task inside its nested runtime, once.
     CHECK(runtime.tick(0.1f, &exec) == BTNodeStatus::Success);
-    REQUIRE(exec.aborts.size() == 1);
-    CHECK(exec.aborts[0].second == BTNodeType::MoveTo);
+    REQUIRE(exec.aborts.size() == 2);
+    CHECK(exec.aborts[0].second == BTNodeType::DynamicSubTree);
+    CHECK(exec.aborts[1].second == BTNodeType::MoveTo);
 }
 
 TEST_CASE("Service: a large dt is capped, not fired hundreds of times in one tick (VK-1457 #5)") {

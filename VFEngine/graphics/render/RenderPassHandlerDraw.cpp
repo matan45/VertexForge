@@ -45,7 +45,12 @@
 
 namespace render
 {
-    void RenderPassHandler::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex)
+    void RenderPassHandler::setSceneEndCallback(std::function<vk::CommandBuffer(vk::CommandBuffer)> callback)
+    {
+        frameGraph->setSceneEndCallback(std::move(callback));
+    }
+
+    vk::CommandBuffer RenderPassHandler::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex)
     {
         // VK-1529 tier 1: open the whole-frame GPU span before this frame records
         // anything, and publish the span this slot already holds. Always on — the
@@ -83,10 +88,19 @@ namespace render
                 });
         }
 
+        // VK-1895: the UI draw list was prepared before this image was acquired. Its external textures get this
+        // image's slots here, after everything that registers one (render textures did so before draw()).
+        if (uiPipelineInitialized) uiPipeline->uploadInstances(imageIndex);
+
         // Lit plugin custom pipelines: pick up the RT shadow mask layout once the
         // RT shadow pipeline comes online — rebuilds them with RT_SHADOW_ENABLED
         // + set 13. Cheap no-op while the layout is unchanged.
         syncCustomPipelineRTShadow();
+
+        // VK-1895: the billboards and the texts also have one instance buffer per image; this image's are idle.
+        if (billboardPipelineInitialized) billboardPipeline->uploadInstances(imageIndex);
+        if (textPipelineInitialized) textPipeline->uploadInstances(imageIndex);
+        if (uiTextPipelineInitialized) uiTextPipeline->uploadInstances(imageIndex);
 
         // GPU pass profiling: readback last frame's timestamps before this
         // frame's graph records new ones into the same per-frame pool slot
@@ -102,7 +116,7 @@ namespace render
         // records the SceneMeshes pass inline and joins parallel-recording jobs before it
         // returns, so this single flag covers the render thread and those worker threads.
         if (meshPipeline) meshPipeline->setFrameRecording(true);
-        frameGraph->execute(commandBuffer, imageIndex);
+        const vk::CommandBuffer lastBuffer = frameGraph->execute(commandBuffer, imageIndex);
         if (meshPipeline) meshPipeline->setFrameRecording(false);
 
         // Plugin custom draws are enqueued per frame — drop them whether or not
@@ -110,7 +124,8 @@ namespace render
         if (customPipelineManager) customPipelineManager->endFrame();
 
         // VK-1529 tier 1: close the span once every command this frame records is in.
-        endFrameTiming(commandBuffer, imageIndex);
+        endFrameTiming(lastBuffer, imageIndex);
+        return lastBuffer;
     }
 
     void RenderPassHandler::beginPipelineWarmup(std::vector<std::string> extraPaths)
@@ -622,8 +637,10 @@ namespace render
         return vfxRuntimeProvider && vfxRuntimeProvider->needsPrevFrameDepth();
     }
 
-    void RenderPassHandler::updateVFXPrevFrameDepth(uint32_t imageIndex)
+    void RenderPassHandler::updateVFXPrevFrameDepth()
     {
+        prevFrameDepthWriteSlot = (prevFrameDepthWriteSlot + 1u) % core::MAX_FRAMES_IN_FLIGHT;
+
         if (!vfxRuntimeProvider)
             return;
 
@@ -652,10 +669,9 @@ namespace render
                 slots.push_back(offscreenResources.prevFrameDepth[i].imageView);
         }
 
-        // Read the slot NOT written by this frame's DepthCopy (which writes imageIndex % N) to avoid a
-        // same-frame write-after-read; for MAX_FRAMES_IN_FLIGHT this is always a different, already-written
-        // slot holding the previous frame's depth (fence-safe by graphics-queue submission order).
-        const uint32_t readSlot = (imageIndex + 1u) % core::MAX_FRAMES_IN_FLIGHT;
+        // The slot that the previous frame's DepthCopy wrote. This frame's DepthCopy writes another one.
+        const uint32_t readSlot =
+            (prevFrameDepthWriteSlot + core::MAX_FRAMES_IN_FLIGHT - 1u) % core::MAX_FRAMES_IN_FLIGHT;
 
         vfxRuntimeProvider->setPrevFrameDepth(slots, readSlot, depthReady);
     }
@@ -725,14 +741,33 @@ namespace render
 
         bool hasBillboardsToRender = gpuDrivenRenderer && gpuDrivenRenderer->isBillboardRenderingEnabled();
 
+        // VK-1805: the fog volume is integrated by the GPU-driven compute dispatch, so a frame with fog on
+        // takes the GPU-driven branch even when nothing else asks for it. That branch already runs with no
+        // meshes and no terrain for a water-only or billboard-only scene. Without this, a scene holding
+        // only a light and a camera never integrated the volume and the composite had nothing to apply.
+        bool hasFogToCompute = gpuDrivenRendererInitialized && gpuDrivenRenderer
+            && gpuDrivenRenderer->isEnabled() && gpuDrivenRenderer->isVolumetricFogEnabled();
+
         bool needsMeshPass = meshPipelineInitialized && (!currentMeshDrawList.empty() || hasCustomShaderMeshes
             || hasDebugItems || hasVFX || hasTerrainToRender || hasWaterToRender || hasPluginDraws
-            || hasBillboardsToRender);
+            || hasBillboardsToRender || hasFogToCompute);
 
         updateGPUDrivenSceneData();
 
         if (!needsMeshPass)
         {
+            // VK-1719: nothing to draw still has to produce this frame's scene image. Under MSAA the
+            // ClearColor pass clears only the multisampled targets, and the single-sample scene color
+            // is written by this pass's resolve alone, so skipping the pass kept showing an old frame:
+            // the last particles of a stopped VFX preview (or of a removed component, or of a cleared
+            // scene) froze on screen. An empty pass resolves the cleared targets, as the VFX-only branch
+            // below does before it draws.
+            if (meshPipelineInitialized)
+            {
+                meshPipeline->beginRenderPassGraphManaged(commandBuffer, imageIndex);
+                meshPipeline->endRenderPassGraphManaged(commandBuffer, imageIndex);
+            }
+
             if (decalRenderingEnabled && decalPipeline && decalPipeline->isInitialized() && decalPipeline->hasDecals())
             {
                 decalPipeline->setCameraData(currentView, currentProjection, currentNearPlane, currentFarPlane);
@@ -748,7 +783,8 @@ namespace render
 
         bool hasMeshesToRender = !currentMeshDrawList.empty();
 
-        if ((hasMeshesToRender || hasTerrainToRender || hasWaterToRender || hasPluginDraws || hasBillboardsToRender)
+        if ((hasMeshesToRender || hasTerrainToRender || hasWaterToRender || hasPluginDraws || hasBillboardsToRender
+                || hasFogToCompute)
             && gpuDrivenRendererInitialized && gpuDrivenRenderer->isEnabled())
         {
             drawGPUDrivenMeshPassGraphManaged(commandBuffer, imageIndex, debugRendererPtr, hasCustomShaderMeshes, hasVFX);
@@ -886,6 +922,11 @@ namespace render
         else
             recordInlineScenePassGraphManaged(commandBuffer, imageIndex, iblDescriptorSet,
                                               debugRendererPtr, hasCustomShaderMeshes, wboitActive);
+
+        // VK-1813: every main-view write to the culling counters is recorded by now (the opaque meshlet stats, the
+        // terrain stats and the batch draw counts; transparent and WBOIT draws use their own buffers). Copy them
+        // for Debug > Culling Stats, read once this frame slot's fence has been waited.
+        gpuDrivenRenderer->recordCullingStatsReadback(commandBuffer, imageIndex);
 
         // VK-1480: one aux scope spanning both feedback copies (skipped when neither VT
         // path is active this frame).

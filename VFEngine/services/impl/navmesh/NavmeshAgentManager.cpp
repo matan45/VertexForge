@@ -770,8 +770,9 @@ namespace services
 
         // VK-1408: for root-motion-driven agents, set the crowd maxSpeed from the
         // animation's per-frame ground speed BEFORE updateCrowd, so the clip paces the
-        // unit (no double-move, no foot slide). When the animator was frustum-culled
-        // this frame (no fresh sample), fall back to the configured maxSpeed.
+        // unit (no double-move, no foot slide). An animator samples every frame it plays,
+        // on or off screen (VK-1850); without a fresh sample (paused, or no animator) fall
+        // back to the configured maxSpeed.
         {
             auto& rmRegistry = scene::EntityRegistry::getRegistry();
             for (const auto& [entityId, agentIdx] : entityToAgentIndex)

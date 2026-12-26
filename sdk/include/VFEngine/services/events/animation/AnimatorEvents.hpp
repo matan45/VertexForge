@@ -115,6 +115,12 @@ namespace services::events::animator
         std::string_view getName() const override { return "GetEntityAnimatorNormalizedTime"; }
     };
 
+    struct GetEntityAnimatorPlaybackQuery : ::events::IQuery<::services::AnimatorPlaybackInfo>
+    {
+        ::services::EntityHandle entity;
+        std::string_view getName() const override { return "GetEntityAnimatorPlayback"; }
+    };
+
     struct HasEntityAnimatorQuery : ::events::IQuery<bool>
     {
         ::services::EntityHandle entity;

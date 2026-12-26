@@ -2,6 +2,7 @@
 
 #include "UIRenderTypes.hpp"
 #include "UIRenderBufferManager.hpp"
+#include "UIInstanceResolve.hpp"
 #include "../../core/Texture.hpp"
 #include "../gpudriven/scene/BindlessTextureManager.hpp"
 #include <memory>
@@ -14,6 +15,7 @@ namespace core
     class Device;
     class SwapChain;
     class Shader;
+    class TextureReloadSource;
     struct OffscreenResources;
 }
 
@@ -83,6 +85,12 @@ namespace render::ui
         std::vector<UIScissorGroup> scissorGroups;
         uint32_t totalInstanceCount = 0;
 
+        // VK-1895: the draw list is prepared before the frame's swapchain image is acquired. The instances wait
+        // here until uploadInstances() knows the image.
+        std::vector<UIImageInstance> preparedInstances;
+        std::vector<ExternalInstanceRef> externalRefs;
+        std::vector<UIImageInstance> resolvedInstances; // scratch, kept for its capacity
+
     public:
         explicit UIRenderPipeline(core::Device& device, core::SwapChain& swapChain,
                                   core::OffscreenResources& offscreenResources);
@@ -95,10 +103,19 @@ namespace render::ui
 
         void setUIImageDrawList(const std::vector<UIImageRenderData>& images);
 
+        // VK-1895: resolves the external textures for this image and writes its instance buffer. Call it once the
+        // image is acquired and its previous frame has finished, after registerExternalTexture and before recording.
+        void uploadInstances(uint32_t imageIndex);
+
         void registerExternalTexture(const std::string& key, uint32_t imageIndex,
                                      vk::ImageView imageView, vk::Sampler externalSampler);
         void unregisterExternalTexture(const std::string& key);
         void clearExternalTextures();
+
+        // VK-1900: the file behind path was rewritten. The bindless slot stays, so prepared instances stay valid.
+        // The caller has waited for the device.
+        bool usesTexture(const std::string& path) const;
+        bool reloadTexture(core::TextureReloadSource& source);
 
         void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         // overlayPass=false records the main UI groups; overlayPass=true records

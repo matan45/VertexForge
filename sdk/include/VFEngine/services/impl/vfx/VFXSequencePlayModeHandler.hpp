@@ -16,9 +16,10 @@ namespace services
     // Drives VFX combos in editor play mode (VK-1425), analogous to VFXPlayModeHandler:
     //  - on enter-play, auto-plays VFXSequenceComponents flagged autoPlay;
     //  - bridges authored animation notify events to combo spawns via the component's
-    //    eventName -> sequence trigger map. AnimationEventFiredNotification is published on a
-    //    worker/Render task, so triggers are queued under a mutex and drained on the VFX task
-    //    (one-frame latency); combos are then created/played through the vfxsequence command API.
+    //    eventName -> sequence trigger map. AnimationEventFiredNotification is published on the
+    //    main thread after the animation update (VK-1829), which runs after this frame's VFX task,
+    //    so triggers are queued under a mutex and drained on the next VFX task (one-frame latency);
+    //    combos are then created/played through the vfxsequence command API.
     class VFXSequencePlayModeHandler
     {
     private:

@@ -80,7 +80,7 @@ namespace services
 
         // Same reason MarkEntitySectorDirtyCommand and the Data Layers tab are edit-mode only:
         // play mode owns a transient entity population, and play->edit runs sectorManager.clear().
-        if (isPlayMode)
+        if (gameplaySession)
             return "Stop play mode before repartitioning.";
 
         if (currentWorldPath.empty())
@@ -705,9 +705,8 @@ namespace services
 
         const auto entityCount = static_cast<uint32_t>(uniqueUUIDs.size());
 
-        // Drops WorldSectorComponent from the root and turns GPU object streaming off, so the
-        // entities render through the ordinary scene path from here on. It deliberately does NOT
-        // destroy them - that is what makes this the flat world.
+        // Drops WorldSectorComponent from the root and leaves World mode. It deliberately does NOT
+        // destroy the entities - that is what makes this the flat world.
         clearWorld();
 
         vfLogInfo("[Flatten] {} entities are now plain scene entities. The world files were moved "

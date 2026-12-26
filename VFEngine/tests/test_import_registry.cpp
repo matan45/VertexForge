@@ -323,7 +323,9 @@ TEST_SUITE("ImporterRegistry")
         // animationOnly (VK-194), extractEmbeddedTextures (VK-55), combined static
         // meshes and material-texture import (VK-1641).
         auto options = import::ImporterRegistry::instance().optionsForExtension("fbx");
-        REQUIRE(options.size() == 4);
+        // The 16 convex decomposition and fracture settings follow them (VK-1847; covered by
+        // test_mesh_fracture_reimport.cpp).
+        REQUIRE(options.size() == 20);
         CHECK(options[0].key == "animationOnly");
         CHECK(options[1].key == "extractEmbeddedTextures");
         CHECK(options[2].key == "combineMeshes");

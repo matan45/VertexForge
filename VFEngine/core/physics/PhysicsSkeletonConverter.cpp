@@ -1,5 +1,6 @@
 #include "PhysicsSkeletonConverter.hpp"
 #include "JoltConversions.hpp"
+#include "physics/BonePoseMath.hpp"
 #include <algorithm>
 
 namespace core::physics
@@ -82,15 +83,15 @@ namespace core::physics
         return skeleton;
     }
 
-    JPH::SkeletonPose PhysicsSkeletonConverter::buildPhysicsSkeletonPose(
+    JPH::SkeletonPose PhysicsSkeletonConverter::buildWorldPose(
         const JPH::Skeleton* physicsSkeleton,
-        const std::vector<glm::mat4>& animBoneWorldTransforms,
+        const std::vector<glm::mat4>& boneWorlds,
         const std::vector<int>& physicsToAnimBoneIndex,
-        const glm::vec3& entityPosition)
+        const glm::vec3& rootOffset)
     {
         JPH::SkeletonPose pose;
         pose.SetSkeleton(physicsSkeleton);
-        pose.SetRootOffset(toJoltR(entityPosition));
+        pose.SetRootOffset(toJoltR(rootOffset));
 
         auto& jointMatrices = pose.GetJointMatrices();
         jointMatrices.resize(physicsSkeleton->GetJointCount());
@@ -98,50 +99,11 @@ namespace core::physics
         for (int i = 0; i < physicsSkeleton->GetJointCount(); ++i)
         {
             int animIdx = physicsToAnimBoneIndex[i];
-            if (animIdx >= 0 && animIdx < static_cast<int>(animBoneWorldTransforms.size()))
+            if (animIdx >= 0 && animIdx < static_cast<int>(boneWorlds.size()))
             {
-                jointMatrices[i] = toJoltMat44(animBoneWorldTransforms[animIdx]);
-            }
-            else
-            {
-                jointMatrices[i] = JPH::Mat44::sIdentity();
-            }
-        }
-
-        pose.CalculateJointStates();
-
-        return pose;
-    }
-
-    JPH::SkeletonPose PhysicsSkeletonConverter::buildTargetPoseFromAnimatorMatrices(
-        const JPH::Skeleton* physicsSkeleton,
-        const std::vector<glm::mat4>& animatorSkinningMatrices,
-        const std::vector<int>& physicsToAnimBoneIndex,
-        const resource::SkeletonData& skeletonData,
-        const glm::vec3& entityPosition,
-        const glm::quat& entityRotation)
-    {
-        JPH::SkeletonPose pose;
-        pose.SetSkeleton(physicsSkeleton);
-        pose.SetRootOffset(toJoltR(entityPosition));
-
-        // Entity rotation cancels out of parent-relative joint states; it only
-        // orients the root joint so the root drive can track entity yaw
-        glm::mat4 globalTransform =
-            glm::mat4_cast(entityRotation) * glm::inverse(skeletonData.globalInverseTransform);
-
-        auto& jointMatrices = pose.GetJointMatrices();
-        jointMatrices.resize(physicsSkeleton->GetJointCount());
-
-        for (int i = 0; i < physicsSkeleton->GetJointCount(); ++i)
-        {
-            int animIdx = physicsToAnimBoneIndex[i];
-            if (animIdx >= 0 && animIdx < static_cast<int>(animatorSkinningMatrices.size()) &&
-                animIdx < static_cast<int>(skeletonData.bindPoses.size()))
-            {
-                glm::mat4 boneModel =
-                    globalTransform * animatorSkinningMatrices[animIdx] * skeletonData.bindPoses[animIdx];
-                jointMatrices[i] = toJoltMat44(boneModel);
+                glm::mat4 joint = ::physics::withoutScale(boneWorlds[animIdx]);
+                joint[3] -= glm::vec4(rootOffset, 0.0f);
+                jointMatrices[i] = toJoltMat44(joint);
             }
             else
             {
@@ -158,40 +120,26 @@ namespace core::physics
         const JPH::SkeletonPose& ragdollPose,
         const SkeletonConversionResult& conversion,
         const resource::SkeletonData& skeletonData,
-        const std::vector<glm::mat4>& fallbackAnimWorldTransforms)
+        const std::vector<glm::mat4>& animatedPalette,
+        const glm::mat4& entityWorld)
     {
-        size_t boneCount = skeletonData.bones.size();
-        std::vector<glm::mat4> skinningMatrices(boneCount, glm::mat4(1.0f));
-
-        const auto& ragdollJointMatrices = ragdollPose.GetJointMatrices();
-
-        for (size_t i = 0; i < boneCount; ++i)
+        // Ragdoll::GetPose gives joints relative to the root body's position, turned as in the world.
+        const glm::vec4 rootOffset(toGlmR(ragdollPose.GetRootOffset()), 0.0f);
+        std::vector<glm::mat4> bodyWorlds;
+        bodyWorlds.reserve(ragdollPose.GetJointMatrices().size());
+        for (const JPH::Mat44& joint : ragdollPose.GetJointMatrices())
         {
-            glm::mat4 worldTransform;
-
-            auto it = conversion.animToPhysicsBoneIndex.find(static_cast<int>(i));
-            if (it != conversion.animToPhysicsBoneIndex.end())
-            {
-                int physicsIdx = it->second;
-                if (physicsIdx >= 0 && physicsIdx < static_cast<int>(ragdollJointMatrices.size()))
-                {
-                    worldTransform = toGlmMat4(ragdollJointMatrices[physicsIdx]);
-                }
-                else
-                {
-                    worldTransform = fallbackAnimWorldTransforms[i];
-                }
-            }
-            else
-            {
-                worldTransform = fallbackAnimWorldTransforms[i];
-            }
-
-            // Same formula as AnimationEvaluator::evaluatePose
-            skinningMatrices[i] = skeletonData.globalInverseTransform * worldTransform * skeletonData.inverseBindPoses[i];
+            bodyWorlds.push_back(toGlmMat4(joint));
+            bodyWorlds.back()[3] += rootOffset;
         }
 
-        return skinningMatrices;
+        std::vector<int> parentIndices;
+        parentIndices.reserve(skeletonData.bones.size());
+        for (const auto& bone : skeletonData.bones)
+            parentIndices.push_back(bone.parentIndex);
+
+        return ::physics::ragdollPalette(bodyWorlds, conversion.physicsToAnimBoneIndex, parentIndices,
+                                         skeletonData.bindPoses, skeletonData.inverseBindPoses, animatedPalette, entityWorld);
     }
 
     glm::mat4 PhysicsSkeletonConverter::toGlmMat4(const JPH::Mat44& m)

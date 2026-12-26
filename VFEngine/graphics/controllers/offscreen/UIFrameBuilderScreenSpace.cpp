@@ -206,7 +206,7 @@ namespace controllers::offscreen
                 const auto& rtt = registry.get<components::RenderTextureComponent>(imageComp.renderTextureSource);
                 if (rtt.textureId != rendertexture::INVALID_RENDER_TEXTURE_ID)
                 {
-                    effectiveTexturePath = "__rtt_" + std::to_string(rtt.textureId) + "__";
+                    effectiveTexturePath = rendertexture::textureKey(rtt.textureId);
                 }
             }
 

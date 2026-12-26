@@ -21,17 +21,20 @@ namespace windows
     {
         if (ImGui::Button("Clear"))
         {
-            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
-            util::imguiConsoleBuffer.clear();
-            // logSequenceCounter is deliberately NOT reset: sequence numbers stay
-            // monotonic so MCP logs_read pollers (sinceSeq) never miss lines
-            // logged after a Clear (VK-1650).
+            {
+                // VK-1722: hide what is logged so far in this window only. Erasing the shared buffer
+                // also took the entries away from MCP logs_read before an agent had read them.
+                // logSequenceCounter is only advanced under this lock, so it is the next number.
+                std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+                clearedBelowSeq = util::logSequenceCounter.load();
+            }
             cachedBuffer.clear();
             filteredView.clear();
             selectedEntries.clear();
             lastClickedIndex = -1;
             anchorIndex = -1;
             lastBufferSize = 0;
+            hasLastNewestSeq = false; // the next draw copies again, from clearedBelowSeq on
         }
 
         ImGui::SameLine();
@@ -72,20 +75,28 @@ namespace windows
         ImGui::BeginChild("ScrollingRegion", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), false,
                           ImGuiWindowFlags_HorizontalScrollbar);
 
-        // Check if buffer changed (thread-safe size check)
-        size_t currentBufferSize;
+        // Only copy the buffer when it changed (expensive operation). Size and newest sequence number
+        // together: at its cap the buffer drops old entries as it gains new ones (VK-1722).
+        bool bufferChanged = false;
         {
             std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
-            currentBufferSize = util::imguiConsoleBuffer.size();
-        }
+            const std::vector<util::LogEntry>& buffer = util::imguiConsoleBuffer;
+            const size_t currentBufferSize = buffer.size();
+            const bool hasNewest = !buffer.empty();
+            const uint64_t newestSeq = hasNewest ? buffer.back().sequenceNumber : 0;
 
-        // Only copy buffer when new entries added (expensive operation)
-        bool bufferChanged = currentBufferSize != lastBufferSize;
-        if (bufferChanged)
-        {
-            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
-            cachedBuffer = util::imguiConsoleBuffer;
-            lastBufferSize = currentBufferSize;
+            bufferChanged = currentBufferSize != lastBufferSize || hasNewest != hasLastNewestSeq ||
+                            (hasNewest && newestSeq != lastNewestSeq);
+            if (bufferChanged)
+            {
+                // The buffer is sorted by sequence number; a Clear hides everything below clearedBelowSeq.
+                const auto first = std::lower_bound(buffer.begin(), buffer.end(), clearedBelowSeq,
+                    [](const util::LogEntry& entry, uint64_t seq) { return entry.sequenceNumber < seq; });
+                cachedBuffer.assign(first, buffer.end());
+                lastBufferSize = currentBufferSize;
+                lastNewestSeq = newestSeq;
+                hasLastNewestSeq = hasNewest;
+            }
         }
 
         // Rebuild filtered view when buffer OR filter changes

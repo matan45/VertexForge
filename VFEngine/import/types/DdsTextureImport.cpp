@@ -1,6 +1,7 @@
 #include "Texture.hpp"
 #include "BlockTextureAssembly.hpp"
 #include "ImportDecodeGuard.hpp"
+#include "ImportFileScope.hpp"
 #include "print/Log.hpp"
 #include "cpumem/ScopedCpuMemory.hpp"
 
@@ -340,11 +341,13 @@ namespace types
         }
 
         ImportDecodeLock decodeLock;
+        throwIfImportCancelled(); // the wait for the slot can be long
         memory::ScopedCpuMemory decodeGuard(texDecodeCategory(), static_cast<uint64_t>(bytes.size()) * 6u);
 
         DecodedTexture decoded = decodeDds(bytes);
 
         if (progressCallback) progressCallback(0.6f);
+        throwIfImportCancelled();
         const TextureImportResult res = writeDecodedTexture(std::move(decoded), fileName, location, file.config);
         if (progressCallback) progressCallback(1.0f);
         return res;

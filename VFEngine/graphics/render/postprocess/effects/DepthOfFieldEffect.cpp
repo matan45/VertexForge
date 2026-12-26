@@ -1,4 +1,5 @@
 #include "DepthOfFieldEffect.hpp"
+#include "../FocusSmoothing.hpp"
 #include "../PostProcessPipeline.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/SwapChain.hpp"
@@ -9,7 +10,6 @@
 #include "../../../core/PipelineUtilities.hpp"
 #include "../../../core/DynamicRenderingHelpers.hpp"
 #include <cstring>
-#include <cmath>
 
 namespace render::postprocess
 {
@@ -578,17 +578,13 @@ namespace render::postprocess
             targetFocal = glm::max(-viewPos.z, camInfo.nearPlane);
         }
 
-        float dt = camInfo.time - lastTime;
-        lastTime = camInfo.time;
-        if (dt > 0.0f && dt < 1.0f)
-        {
-            smoothedFocalDistance = glm::mix(smoothedFocalDistance, targetFocal,
-                                             1.0f - std::exp(-currentFocusSmoothing * dt));
-        }
-        else
-        {
-            smoothedFocalDistance = targetFocal;
-        }
+        // VK-1674: real time, not the camera time, which follows the time scale and stops with the game.
+        const auto now = std::chrono::steady_clock::now();
+        const float seconds = firstFocusStep ? maxFocusStepSeconds
+                                             : std::chrono::duration<float>(now - previousFocusStep).count();
+        previousFocusStep = now;
+        firstFocusStep = false;
+        smoothedFocalDistance = stepFocusDistance(smoothedFocalDistance, targetFocal, currentFocusSmoothing, seconds);
 
         // VK-1655: the radius is in render pixels, which the upscaler stretches by display/render width;
         // scale it so the blur keeps its on-screen size (ratio 1 without a render-extent override).

@@ -146,27 +146,10 @@ namespace core
         // Physics Animation / Ragdoll
         bool createPhysicsAnimation(services::EntityHandle entity,
                                      const types::PhysicsAnimationConfig& config,
-                                     const resource::SkeletonData& skeletonData,
-                                     const glm::vec3& entityPosition,
-                                     const glm::quat& entityRotation) override;
+                                     const resource::SkeletonData& skeletonData) override;
         void destroyPhysicsAnimation(services::EntityHandle entity) override;
         bool hasPhysicsAnimation(services::EntityHandle entity) const override;
-        void activateRagdoll(services::EntityHandle entity) override;
-        void deactivateRagdoll(services::EntityHandle entity) override;
         bool isRagdollActive(services::EntityHandle entity) const override;
-        bool createKinematicBones(services::EntityHandle entity, const glm::vec3& entityPosition) override;
-        void destroyKinematicBones(services::EntityHandle entity) override;
-        void updateKinematicBones(services::EntityHandle entity,
-                                   const std::vector<glm::mat4>& boneWorldTransforms,
-                                   float deltaTime) override;
-        std::vector<glm::mat4> getRagdollBoneMatrices(
-            services::EntityHandle entity,
-            const resource::SkeletonData& skeletonData,
-            const std::vector<glm::mat4>& fallbackAnimWorldTransforms) const override;
-        void transitionToRagdoll(services::EntityHandle entity,
-                                  const std::vector<glm::mat4>& currentBoneWorldTransforms,
-                                  const glm::vec3& entityPosition) override;
-        void transitionToKinematic(services::EntityHandle entity, const glm::vec3& entityPosition) override;
         void applyRagdollImpulse(services::EntityHandle entity, const glm::vec3& impulse) override;
         void applyRagdollBoneImpulse(services::EntityHandle entity, int animBoneIndex,
                                       const glm::vec3& impulse) override;
@@ -195,6 +178,7 @@ namespace core
 
     private:
         events::SubscriptionToken assetReleaseToken;
+        events::SubscriptionToken assetReloadToken;
         std::unordered_set<uint64_t> waterSensorEntities;
 
         std::future<physics::FixedTimestepResult> asyncStepFuture;
@@ -219,6 +203,8 @@ namespace core
 
         void resolveMotorProfile(PhysicsAnimationState& state,
                                   const types::PhysicsAnimationConfig& config) const;
+        // VK-1851: moves the entity's kinematic bone bodies onto its drawn pose (the bind pose without one).
+        void followDrawnPose(uint64_t entityId, const PhysicsAnimationState& state);
         void updateSettleDetection(uint64_t entityId, PhysicsAnimationState& state,
                                     components::PhysicsAnimationComponent& physAnimComp);
 

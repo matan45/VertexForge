@@ -14,7 +14,9 @@ namespace services
         std::filesystem::path trashFolder;  // For storing deleted files for undo
 
     public:
-        explicit FileOperationsServiceImpl(std::shared_ptr<IUndoRedoService> undoRedoService);
+        // An empty trashFolder means VertexForge_Trash in the temp folder.
+        explicit FileOperationsServiceImpl(std::shared_ptr<IUndoRedoService> undoRedoService,
+                                           std::filesystem::path trashFolder = {});
         ~FileOperationsServiceImpl() override = default;
 
         void registerEventHandlers() override;

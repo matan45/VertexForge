@@ -10,9 +10,62 @@
 #endif
 #include <Windows.h>
 
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include <vector>
+
 namespace resource
 {
     namespace fs = std::filesystem;
+
+    namespace
+    {
+        enum class RenameKind
+        {
+            // Refuses a destination that is open, however it was opened. What MoveFileExW does.
+            Plain,
+            // Takes the name away from a destination that is still open, as long as every open handle shares
+            // delete. Not every volume supports it (exFAT, some network shares).
+            Posix
+        };
+
+        DWORD renameTo(HANDLE file, const fs::path& finalPath, RenameKind kind)
+        {
+            std::error_code ec;
+            const std::wstring target = fs::absolute(finalPath, ec).native();
+            if (ec)
+                return ERROR_INVALID_NAME;
+
+            const DWORD nameBytes = static_cast<DWORD>(target.size() * sizeof(wchar_t));
+            std::vector<std::byte> buffer(sizeof(FILE_RENAME_INFO) + nameBytes); // zeroed, so the name ends with 0
+            auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
+            if (kind == RenameKind::Posix)
+                info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+            else
+                info->ReplaceIfExists = TRUE;
+            info->FileNameLength = nameBytes;
+            std::memcpy(info->FileName, target.data(), nameBytes);
+
+            const bool renamed = SetFileInformationByHandle(
+                file, kind == RenameKind::Posix ? FileRenameInfoEx : FileRenameInfo, info,
+                static_cast<DWORD>(buffer.size())) != FALSE;
+            return renamed ? ERROR_SUCCESS : GetLastError();
+        }
+
+        DWORD renameOverOpenFile(const fs::path& tempPath, const fs::path& finalPath)
+        {
+            HANDLE handle = CreateFileW(tempPath.c_str(), DELETE | SYNCHRONIZE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle == INVALID_HANDLE_VALUE)
+                return GetLastError();
+
+            const DWORD error = renameTo(handle, finalPath, RenameKind::Posix);
+            CloseHandle(handle);
+            return error;
+        }
+    }
 
     bool flushFileToDisk(const fs::path& path)
     {
@@ -52,6 +105,21 @@ namespace resource
         if (!flushFileToDisk(tempPath))
             return false;
 
+        const uint32_t error = tryReplaceFile(tempPath, finalPath);
+        if (error == ERROR_SUCCESS)
+            return true;
+
+        // Leaves BOTH files intact. A reader holding the destination open without FILE_SHARE_DELETE
+        // (MSVC's ifstream) blocks the rename, and the right answer there is to keep the previous
+        // complete file and let the caller retry — not to destroy it, which is what the
+        // fs::remove-then-rename this replaced would already have done by now.
+        vfLogError("replaceFileAtomically: Failed to replace {} with {} (error {})",
+                   finalPath.string(), tempPath.string(), error);
+        return false;
+    }
+
+    uint32_t tryReplaceFile(const fs::path& tempPath, const fs::path& finalPath)
+    {
         // MoveFileExW with MOVEFILE_REPLACE_EXISTING is a single NTFS directory-entry transaction:
         // the destination name resolves to the complete old file until it resolves to the complete
         // new one, with no instant in between where it resolves to nothing. ReplaceFileW would also
@@ -65,14 +133,28 @@ namespace resource
         // always available.
         if (MoveFileExW(tempPath.c_str(), finalPath.c_str(),
                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE)
-            return true;
+            return ERROR_SUCCESS;
 
-        // Leaves BOTH files intact. A reader holding the destination open blocks the rename with a
-        // sharing violation (MSVC's ifstream opens without FILE_SHARE_DELETE), and the right answer
-        // there is to keep the previous complete file and let the caller retry — not to destroy it,
-        // which is what the fs::remove-then-rename this replaced would already have done by now.
-        vfLogError("replaceFileAtomically: Failed to replace {} with {} (error {})",
-                   finalPath.string(), tempPath.string(), GetLastError());
-        return false;
+        const DWORD moveError = GetLastError();
+        if (moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION)
+            return moveError;
+
+        const DWORD renameError = renameOverOpenFile(tempPath, finalPath);
+        if (renameError == ERROR_SUCCESS || renameError == ERROR_SHARING_VIOLATION)
+            return renameError; // the second says "in use" where MoveFileExW only says "access denied"
+        return moveError;
+    }
+
+    uint32_t tryReplaceFileByHandle(void* file, const fs::path& finalPath)
+    {
+        const DWORD posixError = renameTo(file, finalPath, RenameKind::Posix);
+        if (posixError == ERROR_SUCCESS)
+            return ERROR_SUCCESS;
+
+        // After any error: volumes without POSIX renames refuse them with different codes.
+        const DWORD plainError = renameTo(file, finalPath, RenameKind::Plain);
+        if (plainError == ERROR_SUCCESS)
+            return ERROR_SUCCESS;
+        return posixError == ERROR_SHARING_VIOLATION ? posixError : plainError;
     }
 }

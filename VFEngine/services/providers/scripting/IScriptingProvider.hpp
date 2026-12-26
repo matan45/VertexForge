@@ -36,6 +36,11 @@ namespace services {
         virtual bool isScriptLoaded(uint64_t instanceId) const = 0;
 
         // === Lifecycle Calls ===
+        // callOnUpdate/FixedUpdate/LateUpdate/Enable/Disable rethrow a script error: the caller reports it
+        // (VK-1835: ScriptingServiceImpl logs it once per script and hook, then only how often it repeats).
+        // callOnStart and callOnDestroy log a script error themselves and never throw.
+        // onEnable, onDisable, onFixedUpdate and onLateUpdate are optional: a class that does not declare one is
+        // skipped, which is not an error.
         virtual void callOnStart(uint64_t instanceId) = 0;
         virtual void callOnUpdate(uint64_t instanceId, float deltaTime) = 0;
         virtual void callOnFixedUpdate(uint64_t instanceId, float fixedDeltaTime) = 0;

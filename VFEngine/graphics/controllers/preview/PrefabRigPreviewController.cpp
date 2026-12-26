@@ -12,9 +12,13 @@
 #include "../../render/material/MaterialPBRExtractor.hpp"
 #include "../../render/ClearColor.hpp"
 #include "../../render/preview/PreviewBackgroundRenderer.hpp"
+#include "../../render/preview/PreviewFrameSlot.hpp"
 #include "../../render/preview/PreviewGridRenderer.hpp"
 #include "../../render/preview/PreviewSkeletonOverlayRenderer.hpp"
 #include "PrefabRigOverlayGeometry.hpp"
+#include "PrefabRigAssetUse.hpp"
+#include "../../animation/RuntimeAnimatorSystem.hpp"
+#include "asset/AssetPathMatch.hpp"
 #include "animator/SocketTypes.hpp"
 #include "resource/Types.hpp"
 #include "print/Log.hpp"
@@ -236,15 +240,15 @@ namespace controllers
         if (!wantSkeleton && !wantSockets && !wantIK && !hasSocketHighlight)
             return;
 
-        const size_t count = assembly.partCount();
+        const size_t count = assembly->partCount();
 
         // --- Skeleton + sockets (per part) ---------------------------------------------
         for (size_t i = 0; i < count; ++i)
         {
-            const glm::mat4 partWorld = assembly.partWorld(i);
-            const bool skeletal = assembly.isSkeletalPart(i);
-            const std::vector<glm::mat4>& bones = assembly.boneMatrices(i);
-            const resource::SkeletonData& skel = assembly.skeleton(i);
+            const glm::mat4 partWorld = assembly->partWorld(i);
+            const bool skeletal = assembly->isSkeletalPart(i);
+            const std::vector<glm::mat4>& bones = assembly->boneMatrices(i);
+            const resource::SkeletonData& skel = assembly->skeleton(i);
 
             // jointWorld = partWorld * boneMatrices[b] * bindPoses[b] * (0,0,0,1)
             // (the same boneMeshPos formula as prefabrig::socketModelTransform, lifted to world).
@@ -271,7 +275,7 @@ namespace controllers
                 hasSocketHighlight && static_cast<int>(i) == environmentParams.highlightedSocketPart;
             if (wantSockets || drawHighlightOnThisPart)
             {
-                const std::vector<animator::SocketDefinition>& sockets = assembly.editableSockets(i);
+                const std::vector<animator::SocketDefinition>& sockets = assembly->editableSockets(i);
                 for (size_t socketIdx = 0; socketIdx < sockets.size(); ++socketIdx)
                 {
                     const bool socketHighlighted =
@@ -323,13 +327,13 @@ namespace controllers
         // --- IK targets (per chain) ----------------------------------------------------
         if (wantIK)
         {
-            const std::vector<animator::ik::IKChainConfig>& chains = assembly.editableChains();
+            const std::vector<animator::ik::IKChainConfig>& chains = assembly->editableChains();
             for (size_t c = 0; c < chains.size(); ++c)
             {
                 if (!chains[c].enabled)
                     continue;
 
-                const PrefabRigAssembly::IKOverlayInfo info = assembly.ikOverlayInfo(c);
+                const PrefabRigAssembly::IKOverlayInfo info = assembly->ikOverlayInfo(c);
                 if (!info.active)
                     continue;
 
@@ -339,17 +343,17 @@ namespace controllers
                 // Line from the chain's resolved tip (current world) to the target, showing the
                 // IK pull. Only when the tip resolved on a valid skeletal body part.
                 if (info.bodyPartIndex >= 0 && static_cast<size_t>(info.bodyPartIndex) < count &&
-                    assembly.isSkeletalPart(static_cast<size_t>(info.bodyPartIndex)) &&
+                    assembly->isSkeletalPart(static_cast<size_t>(info.bodyPartIndex)) &&
                     info.resolvedTipIndex >= 0)
                 {
                     const size_t body = static_cast<size_t>(info.bodyPartIndex);
-                    const std::vector<glm::mat4>& bones = assembly.boneMatrices(body);
-                    const resource::SkeletonData& skel = assembly.skeleton(body);
+                    const std::vector<glm::mat4>& bones = assembly->boneMatrices(body);
+                    const resource::SkeletonData& skel = assembly->skeleton(body);
                     const size_t tip = static_cast<size_t>(info.resolvedTipIndex);
                     if (tip < bones.size() && tip < skel.bindPoses.size())
                     {
                         const glm::vec3 tipWorld = glm::vec3(
-                            assembly.partWorld(body) * bones[tip] * skel.bindPoses[tip] *
+                            assembly->partWorld(body) * bones[tip] * skel.bindPoses[tip] *
                             glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
                         ov::addLine(overlayLines, tipWorld, info.targetPosition, targetColor);
                     }
@@ -494,10 +498,29 @@ namespace controllers
         destroyPipelines(); // also clears pipelines + partMaterial
         built = false;
 
+        PrefabRigAssembly::AuthoringEdits unsavedEdits;
+        if (reloadRequested)
+        {
+            reloadRequested = false;
+
+            // Clips come through Animation.dll's own resource cache, which keeps the old file while a scene animator
+            // plays it. The queued reload of those animators (VK-1870) drops it, also while the viewport is hidden.
+            animation::RuntimeAnimatorSystem::instance().syncWithRegistry();
+
+            // build() keeps the assembly's cached skeletons, sockets and clips, so a new assembly reads the files.
+            const bool paused = assembly->isPaused();
+            const glm::mat4 rootMatrix = assembly->rootModelMatrix_();
+            unsavedEdits = assembly->authoringEdits();
+            assembly.emplace();
+            assembly->setRootModelMatrix(rootMatrix);
+            if (paused) assembly->pause();
+        }
+
         // PrefabRigAssembly::build() clear()s the assembly up front, so this also resets the
         // assembly (parts/sockets/IK chains -> 0) whether the desc is empty or not. That keeps
         // the per-frame overlay (buildOverlayLines) from drawing stale skeleton/socket/IK lines.
-        const bool assemblyBuilt = assembly.build(desc);
+        const bool assemblyBuilt = assembly->build(desc);
+        assembly->applyAuthoringEdits(unsavedEdits);
 
         if (!assemblyBuilt)
         {
@@ -518,7 +541,7 @@ namespace controllers
             return false;
         }
 
-        const size_t partCountN = assembly.partCount();
+        const size_t partCountN = assembly->partCount();
         pipelines.resize(partCountN);
         partMaterial.assign(partCountN, render::mesh::SkinnedMeshRenderData{}); // neutral defaults
 
@@ -547,9 +570,26 @@ namespace controllers
         // place; the per-frame update() (UpdatePrefabRigPreviewCommand) re-uploads bone matrices and
         // the next render() shows the moved parts. Returns false on structural drift => caller
         // rebuilds.
-        if (!built)
+        if (!built || reloadRequested)
             return false;
-        return assembly.updateTransformsFromDesc(desc);
+        return assembly->updateTransformsFromDesc(desc);
+    }
+
+    void PrefabRigPreviewController::onAssetReloaded(resource::AssetType type, const std::string& path)
+    {
+        for (size_t i = 0; i < assembly->partCount(); ++i)
+        {
+            const animator::AnimatorData* data = assembly->animatorData(i);
+            if ((type == resource::AssetType::Mesh && asset::isSameAsset(path, assembly->meshPath(i))) ||
+                (type == resource::AssetType::Animator && asset::isSameAsset(path, assembly->animatorPath(i))) ||
+                (type == resource::AssetType::Animation && data && prefabrig::animatorPlaysClip(*data, path)) ||
+                (type == resource::AssetType::Texture && i < pipelines.size() && pipelines[i] &&
+                 pipelines[i]->usesTexture(path)))
+            {
+                reloadRequested = true;
+                return;
+            }
+        }
     }
 
     bool PrefabRigPreviewController::buildPartPipeline(size_t partIndex, const PrefabRigPart& descPart)
@@ -558,10 +598,10 @@ namespace controllers
             device, swapChain, *offscreenResources);
         pipeline->init();
 
-        if (!pipeline->loadMeshFromFile(assembly.meshPath(partIndex)))
+        if (!pipeline->loadMeshFromFile(assembly->meshPath(partIndex)))
         {
             vfLogWarning("PrefabRigPreviewController: part {} failed to load mesh '{}'",
-                         partIndex, assembly.meshPath(partIndex));
+                         partIndex, assembly->meshPath(partIndex));
             pipeline->cleanUp();
             return false; // leave pipelines[partIndex] null => skipped at render time
         }
@@ -605,7 +645,7 @@ namespace controllers
     {
         if (!built) return;
 
-        assembly.update(deltaTime);
+        assembly->update(deltaTime);
 
         // Push each renderable part's composed (post-IK) bone matrices to its pipeline. Static
         // parts get the assembly's identity bone set, which the skinned shader treats as a
@@ -613,7 +653,7 @@ namespace controllers
         for (size_t i = 0; i < pipelines.size(); ++i)
         {
             if (!pipelines[i]) continue;
-            pipelines[i]->updateBoneMatrices(assembly.boneMatrices(i));
+            pipelines[i]->updateBoneMatrices(assembly->boneMatrices(i));
         }
     }
 
@@ -635,99 +675,99 @@ namespace controllers
 
     void PrefabRigPreviewController::setRootModelMatrix(const glm::mat4& m)
     {
-        assembly.setRootModelMatrix(m);
+        assembly->setRootModelMatrix(m);
     }
 
     bool PrefabRigPreviewController::forceState(size_t part, const std::string& stateName, float blendDuration)
     {
-        return assembly.forceState(part, stateName, blendDuration);
+        return assembly->forceState(part, stateName, blendDuration);
     }
 
     const animator::AnimatorData* PrefabRigPreviewController::animatorData(size_t part) const
     {
-        return assembly.animatorData(part);
+        return assembly->animatorData(part);
     }
 
     void PrefabRigPreviewController::setBool(size_t part, const std::string& name, bool value)
     {
-        assembly.setBool(part, name, value);
+        assembly->setBool(part, name, value);
     }
 
     void PrefabRigPreviewController::setFloat(size_t part, const std::string& name, float value)
     {
-        assembly.setFloat(part, name, value);
+        assembly->setFloat(part, name, value);
     }
 
     void PrefabRigPreviewController::setInt(size_t part, const std::string& name, int32_t value)
     {
-        assembly.setInt(part, name, value);
+        assembly->setInt(part, name, value);
     }
 
     void PrefabRigPreviewController::setTrigger(size_t part, const std::string& name)
     {
-        assembly.setTrigger(part, name);
+        assembly->setTrigger(part, name);
     }
 
-    void PrefabRigPreviewController::play() { assembly.play(); }
-    void PrefabRigPreviewController::pause() { assembly.pause(); }
-    bool PrefabRigPreviewController::isPaused() const { return assembly.isPaused(); }
+    void PrefabRigPreviewController::play() { assembly->play(); }
+    void PrefabRigPreviewController::pause() { assembly->pause(); }
+    bool PrefabRigPreviewController::isPaused() const { return assembly->isPaused(); }
 
     void PrefabRigPreviewController::stepFrame(size_t part, int frames)
     {
-        assembly.stepFrame(part, frames);
+        assembly->stepFrame(part, frames);
         // Push the freshly re-resolved bone matrices to the affected pipelines so the paused frame
         // shows the stepped pose without waiting for the next update().
         for (size_t i = 0; i < pipelines.size(); ++i)
         {
             if (pipelines[i])
-                pipelines[i]->updateBoneMatrices(assembly.boneMatrices(i));
+                pipelines[i]->updateBoneMatrices(assembly->boneMatrices(i));
         }
     }
 
     void PrefabRigPreviewController::setNormalizedTime(size_t part, float t)
     {
-        assembly.setNormalizedTime(part, t);
+        assembly->setNormalizedTime(part, t);
         for (size_t i = 0; i < pipelines.size(); ++i)
         {
             if (pipelines[i])
-                pipelines[i]->updateBoneMatrices(assembly.boneMatrices(i));
+                pipelines[i]->updateBoneMatrices(assembly->boneMatrices(i));
         }
     }
 
     float PrefabRigPreviewController::normalizedTime(size_t part) const
     {
-        return assembly.normalizedTime(part);
+        return assembly->normalizedTime(part);
     }
 
     void PrefabRigPreviewController::setPartPreviewTransform(size_t part, const glm::mat4& m)
     {
-        assembly.setPartPreviewTransform(part, m);
+        assembly->setPartPreviewTransform(part, m);
     }
 
     const glm::mat4& PrefabRigPreviewController::partPreviewTransform(size_t part) const
     {
-        return assembly.partPreviewTransform(part);
+        return assembly->partPreviewTransform(part);
     }
 
     void PrefabRigPreviewController::resetPreviewTransforms()
     {
-        assembly.resetPreviewTransforms();
+        assembly->resetPreviewTransforms();
     }
 
     glm::mat4 PrefabRigPreviewController::partWorld(size_t part) const
     {
-        return assembly.partWorld(part);
+        return assembly->partWorld(part);
     }
 
     std::vector<services::PrefabRigJoint> PrefabRigPreviewController::jointWorlds(size_t part) const
     {
         std::vector<services::PrefabRigJoint> out;
-        if (!assembly.isSkeletalPart(part))
+        if (!assembly->isSkeletalPart(part))
             return out; // static / out-of-range parts have no joints to pick
 
-        const glm::mat4 world = assembly.partWorld(part);
-        const std::vector<glm::mat4>& bones = assembly.boneMatrices(part);
-        const resource::SkeletonData& skel = assembly.skeleton(part);
+        const glm::mat4 world = assembly->partWorld(part);
+        const std::vector<glm::mat4>& bones = assembly->boneMatrices(part);
+        const resource::SkeletonData& skel = assembly->skeleton(part);
 
         // Same joint formula + valid range as buildOverlayLines():
         //   jointWorld(b) = partWorld * boneMatrices[b] * bindPoses[b] * (0,0,0,1)
@@ -747,30 +787,30 @@ namespace controllers
 
     std::vector<animator::SocketDefinition>& PrefabRigPreviewController::editableSockets(size_t part)
     {
-        return assembly.editableSockets(part);
+        return assembly->editableSockets(part);
     }
 
     const std::vector<animator::SocketDefinition>& PrefabRigPreviewController::editableSockets(size_t part) const
     {
-        return assembly.editableSockets(part);
+        return assembly->editableSockets(part);
     }
 
     std::vector<animator::ik::IKChainConfig>& PrefabRigPreviewController::editableChains()
     {
-        return assembly.editableChains();
+        return assembly->editableChains();
     }
 
     const std::vector<animator::ik::IKChainConfig>& PrefabRigPreviewController::editableChains() const
     {
-        return assembly.editableChains();
+        return assembly->editableChains();
     }
 
     void PrefabRigPreviewController::reresolveSocketBindings()
     {
-        assembly.reresolveSocketBindings();
+        assembly->reresolveSocketBindings();
     }
 
-    size_t PrefabRigPreviewController::partCount() const { return assembly.partCount(); }
+    size_t PrefabRigPreviewController::partCount() const { return assembly->partCount(); }
 
     void* PrefabRigPreviewController::render()
     {
@@ -779,11 +819,11 @@ namespace controllers
             return nullptr;
         }
 
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
+        const uint32_t imageIndex = render::preview::frameSlot(core::RenderManager::getImageIndex(),
+                                                               inFlightFences.size(), offscreenResources->colorImages.size());
 
         vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
-        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
         (void)result;
 
         vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
@@ -832,7 +872,7 @@ namespace controllers
             // only the per-frame model matrix from the assembly's resolved part world.
             render::mesh::SkinnedMeshRenderData renderData =
                 (i < partMaterial.size()) ? partMaterial[i] : render::mesh::SkinnedMeshRenderData{};
-            renderData.modelMatrix = assembly.partWorld(i);
+            renderData.modelMatrix = assembly->partWorld(i);
 
             // Phase 3: apply the window's debug-shading + analytic-lighting selection uniformly to
             // every part. shadingMode defaults to 0 (Lit) and lightingMode to 0 (IBL-only), so an
@@ -885,6 +925,9 @@ namespace controllers
             0, nullptr
         );
 
+        // Only now: a throw while recording must not leave a fence nobody will ever signal.
+        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
+        (void)result;
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
 
         return static_cast<void*>(offscreenResources->colorImages[imageIndex].descriptorSet);

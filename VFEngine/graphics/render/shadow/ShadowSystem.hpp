@@ -82,6 +82,17 @@ namespace render
             };
             std::vector<DynamicCasterBound> dynamicCasterBounds;
 
+            // VK-1741: world-space boxes whose STATIC caster geometry changed in place (a terrain
+            // tile re-uploaded after a sculpt or hole edit). Cached pages re-render only when the
+            // light view moves or the page is dirty, so beginFrame marks the pages these overlap
+            // dirty (applyRegionInvalidations) and then forgets them.
+            struct WorldRegion
+            {
+                glm::vec3 worldMin;
+                glm::vec3 worldMax;
+            };
+            std::vector<WorldRegion> pendingRegionInvalidations;
+
             bool shadowsEnabled = true;
             ShadowQuality globalQuality = ShadowQuality::High;
             bool globalSoftShadows = true;
@@ -241,6 +252,11 @@ namespace render
             // Scene change notification — marks ALL shadow pages dirty
             void notifySceneChanged();
 
+            // VK-1741: static geometry inside this world-space box changed in place. The next
+            // beginFrame marks dirty, in every shadowed light, only the pages the box overlaps, so
+            // the change shows in cached shadows without re-rendering every page.
+            void invalidateWorldRegion(const glm::vec3& worldMin, const glm::vec3& worldMax);
+
             [[nodiscard]] ShadowCacheStats getShadowCacheStats() const;
 
             [[nodiscard]] uint32_t getActiveShadowCasterCount() const;
@@ -349,6 +365,8 @@ namespace render
             void buildPageRenderList();
             void determineDynamicPages();
             void markDynamicPagesForLight(LightShadowData& data);
+            void applyRegionInvalidations();
+            void markRegionPagesDirtyForLight(LightShadowData& data, const WorldRegion& region);
             void buildSingleViewPageRenderList(LightShadowData& data);
             void buildPointPageRenderList(LightShadowData& data);
             void buildClipmapPageRenderList(LightShadowData& data);

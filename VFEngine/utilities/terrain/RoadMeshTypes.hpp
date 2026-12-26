@@ -13,7 +13,7 @@ namespace terrain
     // One renderable piece of road. Vertices are stored RELATIVE to `origin` (the owning terrain
     // tile's world corner) — the spawned entity's transform carries the origin, which keeps float
     // precision sane on large worlds and gives the GPU cull a tight per-submesh AABB
-    // (GPUObjectStreamManager.cpp:326-355 takes obj.aabbMin/Max from the SUBMESH location).
+    // (MergedMeshBuffer::populateObjectData takes obj.aabbMin/Max from the SUBMESH location).
     struct RoadChunk
     {
         glm::ivec2 tile{0};

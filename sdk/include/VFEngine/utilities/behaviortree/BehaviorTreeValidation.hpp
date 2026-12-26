@@ -314,6 +314,33 @@ namespace behaviortree::validation
                 markReachable(childId, adjacency, reachable);
             }
         }
+
+        // An entity has one agent, so two movement tasks at once keep replacing each other's destination.
+        inline void validateParallelMovement(ValidationReport& report,
+                                             const BTGraph& graph,
+                                             const BTNode& node,
+                                             const std::unordered_map<uint32_t, std::vector<uint32_t>>& adjacency)
+        {
+            auto it = adjacency.find(node.id);
+            if (it == adjacency.end()) return;
+
+            const auto moves = [&](uint32_t childId)
+            {
+                std::unordered_set<uint32_t> branch;
+                markReachable(childId, adjacency, branch);
+                return std::any_of(graph.nodes.begin(), graph.nodes.end(), [&branch](const BTNode& candidate)
+                {
+                    return (candidate.type == BTNodeType::MoveTo || candidate.type == BTNodeType::FollowRoute) &&
+                           branch.contains(candidate.id);
+                });
+            };
+            if (std::count_if(it->second.begin(), it->second.end(), moves) > 1)
+            {
+                add(report, Severity::Warning, node.id,
+                    "Parallel can run more than one MoveTo or FollowRoute at once; they share the entity's one agent "
+                    "and keep replacing each other's destination.");
+            }
+        }
     }
 
     inline ValidationReport validateBehaviorTree(const BehaviorTreeData& data,
@@ -613,6 +640,7 @@ namespace behaviortree::validation
             }
             case BTNodeType::Parallel:
                 detail::validateStringEnumProperty(report, node, "policy", "Parallel", detail::isValidParallelPolicy);
+                detail::validateParallelMovement(report, graph, node, adjacency);
                 break;
             case BTNodeType::Log:
                 detail::validateStringEnumProperty(report, node, "level", "Log", detail::isValidLogLevel);

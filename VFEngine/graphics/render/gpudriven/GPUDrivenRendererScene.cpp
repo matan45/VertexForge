@@ -18,6 +18,7 @@
 #include "../../animation/AnimatorStateMachine.hpp"
 #include "../../animation/AnimationLayerStack.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "resource/ResourceManager.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/Types.hpp"
@@ -31,6 +32,7 @@
 #include "memory/GpuAllocationStats.hpp"   // VK-1539: diagnosticsActive gate
 #include "memory/VramAssetSnapshot.hpp"    // VK-1539: per-asset VRAM attribution publish
 #include <algorithm>
+#include <set>
 #include <unordered_map>
 
 namespace render::gpudriven
@@ -49,6 +51,14 @@ namespace render::gpudriven
         // that sees every layer. Water needs a definite answer because RTT views render into their
         // own depth image while set 9 still points at the MAIN view's color copy and depth.
         thread_local bool tlsInRTTContext = false;
+
+        template <typename Matches>
+        bool namesTexture(const mesh::ExtractedPBRValues& pbr, const Matches& matches)
+        {
+            return matches(pbr.albedoTexturePath) || matches(pbr.normalTexturePath) || matches(pbr.ormTexturePath) ||
+                matches(pbr.metallicTexturePath) || matches(pbr.roughnessTexturePath) || matches(pbr.aoTexturePath) ||
+                matches(pbr.emissionTexturePath) || matches(pbr.heightTexturePath);
+        }
     }
 
     void GPUDrivenRenderer::updateScene(
@@ -64,6 +74,9 @@ namespace render::gpudriven
         {
             return;
         }
+
+        if (bindlessTextures)
+            renderTextureSlots.onSceneUpdate([this](const std::string& key) { bindlessTextures->unregisterTexture(key); });
 
         // Advance staging frame indices for double-buffered CPU→GPU uploads
         if (mergedBuffer)
@@ -135,75 +148,24 @@ namespace render::gpudriven
         };
         BoneOffsetResolver boneOffsetResolver = updateAnimationBones();
 
-        // VK-1493: resolve toon shading from the material path (defaultMaterialPath
-        // fallback for the streaming path), reading the same pbrCache as above.
-        ShadingResolver shadingResolver = [this](const std::string& materialPath)
-            -> std::pair<uint8_t, uint8_t> {
-            if (materialPath.empty()) return {0, 0};
-            auto it = materials.pbrCache.find(materialPath);
-            if (it != materials.pbrCache.end())
-                return {it->second.shadingModel, it->second.toonProfileIndex};
-            return {0, 0};
+        // VK-1418: here and not at upload. A render-texture pre-pass uploads this object list again in the next
+        // frame, into staging memory the GPU may still read, so the bytes must not change.
+        RenderTextureResolver renderTextureResolver = [this](rendertexture::RenderTextureId id) -> uint32_t {
+            return renderTextureSlots.find(id);
         };
 
-        // VK-1620/VK-1648: same defaultMaterialPath fallback as shadingResolver, so a blend
-        // authored on the mesh's own material applies on the object-streaming path too — not just
-        // in the editor viewport, which reads pbrCache directly.
-        TerrainBlendResolver terrainBlendResolver = [this](const std::string& materialPath)
-            -> TerrainBlendParams {
-            if (materialPath.empty()) return {};
-            auto it = materials.pbrCache.find(materialPath);
-            if (it == materials.pbrCache.end()) return {};
-            return {it->second.blendToTerrain, it->second.terrainBlendBand,
-                    it->second.terrainBlendContrast};
-        };
-
-        ObjectResolvers resolvers{textureResolver, shaderGroupResolver, boneOffsetResolver,
-                                  shadingResolver, terrainBlendResolver, time, cameraPosition};
-
-        bool useStreaming = objectStreamingEnabled && objectStreamManager
-                           && objectStreamManager->getStats().totalRegistered > 0;
-
-        if (useStreaming)
-        {
-            if (!mergedBuffer->isPersistentMode())
-            {
-                mergedBuffer->setPersistentMode(true);
-            }
-            auto& registry = scene::EntityRegistry::getRegistry();
-            objectStreamManager->update(cameraPosition, resolvers, registry);
-        }
-        else
-        {
-            if (mergedBuffer->isPersistentMode())
-            {
-                mergedBuffer->setPersistentMode(false);
-            }
-            mergedBuffer->updateObjects(opaqueObjects, resolvers);
-        }
+        ObjectResolvers resolvers{textureResolver, shaderGroupResolver, boneOffsetResolver, renderTextureResolver, time};
+        mergedBuffer->updateObjects(opaqueObjects, resolvers);
 
         // VK-1490: the selection bitmask must snapshot the SAME slot rebuild the
         // GPU consumes this frame — slots reshuffle every frame with the
         // camera-culled draw list, so writing the bits any later (e.g. at
         // SelectionMask record time) can pair stale bits with new slots and
-        // highlight the wrong submeshes while the camera moves. The streaming
-        // (persistent-slot) path never resolves selection slots, so it writes an
-        // empty mask.
+        // highlight the wrong submeshes while the camera moves.
         if (selectionMaskPipeline && selectionMaskPipeline->isInitialized())
-        {
-            if (useStreaming)
-            {
-                selectionMaskPipeline->writeSelectionBits({});
-            }
-            else
-            {
-                selectionMaskPipeline->writeSelectionBits(mergedBuffer->getSelectedObjectSlots());
-            }
-        }
+            selectionMaskPipeline->writeSelectionBits(mergedBuffer->getSelectedObjectSlots());
 
-        uint32_t objectCount = useStreaming
-            ? mergedBuffer->getActiveObjectCount()
-            : mergedBuffer->getObjectCount();
+        const uint32_t objectCount = mergedBuffer->getObjectCount();
 
         // VK-1415: the main viewport always renders ALL layers. The per-camera render-layer
         // cullingMask is applied only to RTT/secondary camera cull passes (beginRTTContext),
@@ -263,16 +225,29 @@ namespace render::gpudriven
         stats.totalInstances = mergedBuffer ? mergedBuffer->getInstanceCount() : 0;
 
         // Compute per-(batch, shaderGroup) occupancy so empty sections can skip their
-        // indirect draw. Identity-mapped in edit mode; in play mode slot indices over-mark
-        // inactive slots (safe superset, never under-marks). The RTT/minimap view renders the
-        // same object set via the same batchManager, so this single pass covers it too.
+        // indirect draw. The RTT/minimap view renders the same object set via the same
+        // batchManager, so this single pass covers it too.
         if (batchManager && mergedBuffer)
+            batchManager->recomputeOccupancy(mergedBuffer->getCPUObjectData(), mergedBuffer->getObjectCount());
+    }
+
+    void GPUDrivenRenderer::showRenderTexture(rendertexture::RenderTextureId id, vk::ImageView view,
+                                              vk::Sampler sampler)
+    {
+        if (!bindlessTextures) return;
+        renderTextureSlots.show(id, view, [this, view, sampler](const std::string& key)
+            { return bindlessTextures->registerTexture(key, view, sampler); });
+    }
+
+    void GPUDrivenRenderer::releaseRenderTexture(rendertexture::RenderTextureId id)
+    {
+        if (!bindlessTextures) return;
+        renderTextureSlots.release(id, [this](uint32_t slot)
         {
-            const uint32_t occCount = mergedBuffer->isPersistentMode()
-                ? static_cast<uint32_t>(mergedBuffer->getCPUObjectData().size())
-                : mergedBuffer->getObjectCount();
-            batchManager->recomputeOccupancy(mergedBuffer->getCPUObjectData(), occCount);
-        }
+            if (bindlessTextures->hasDefaultTexture())
+                bindlessTextures->updateTexture(slot, bindlessTextures->getDefaultImageView(),
+                                                bindlessTextures->getDefaultSampler());
+        });
     }
 
     void GPUDrivenRenderer::beginRTTContext(const RTTRenderContext& ctx, const RTTCameraParams& params)
@@ -290,7 +265,7 @@ namespace render::gpudriven
             .cameraPosition = params.cameraPosition,
             .nearPlane = params.nearPlane,
             .farPlane = params.farPlane,
-            .time = 0.0f,
+            .time = params.time,
             .objectCount = mergedBuffer ? mergedBuffer->getObjectCount() : 0,
             .hiZMipLevels = hiZMipLevels,
             .frustumCullingEnabled = culling.frustumCullingEnabled,
@@ -474,14 +449,7 @@ namespace render::gpudriven
         std::vector<std::string> materialsToInvalidate;
         for (const auto& [matPath, pbrValues] : materials.pbrCache)
         {
-            if (pbrValues.albedoTexturePath == texturePath ||
-                pbrValues.normalTexturePath == texturePath ||
-                pbrValues.ormTexturePath == texturePath ||
-                pbrValues.metallicTexturePath == texturePath ||
-                pbrValues.roughnessTexturePath == texturePath ||
-                pbrValues.aoTexturePath == texturePath ||
-                pbrValues.emissionTexturePath == texturePath ||
-                pbrValues.heightTexturePath == texturePath)
+            if (namesTexture(pbrValues, [&texturePath](const std::string& path) { return path == texturePath; }))
             {
                 materialsToInvalidate.push_back(matPath);
             }
@@ -502,6 +470,81 @@ namespace render::gpudriven
         materials.registeredPaths.erase(materialPath);
         materials.pbrCache.erase(materialPath);
         materials.loaded.erase(materialPath);
+    }
+
+    bool GPUDrivenRenderer::usesTextureAsset(const std::string& texturePath) const
+    {
+        return (textureStreamManager && !textureStreamManager->keysOf(texturePath).empty()) ||
+            (materials.textureCache && materials.textureCache->usesTexture(texturePath));
+    }
+
+    void GPUDrivenRenderer::reloadTextureAsset(core::TextureReloadSource& source)
+    {
+        std::set<std::string> cached;
+        std::set<std::string> keys;
+        if (textureStreamManager)
+        {
+            for (std::string& key : textureStreamManager->keysOf(source.getPath())) keys.insert(std::move(key));
+        }
+        if (materials.textureCache)
+        {
+            for (std::string& key : materials.textureCache->keysOf(source.getPath())) cached.insert(std::move(key));
+            keys.insert(cached.begin(), cached.end());
+
+            // Terrain layers take their textures from this cache only, and the RVT pages hold the old one's pixels.
+            if (materials.textureCache->reloadTexture(source)) invalidateTerrainLayerData();
+        }
+
+        for (const std::string& key : keys)
+        {
+            const bool streamed = textureStreamManager && textureStreamManager->reloadTexture(key);
+            const uint32_t slot = bindlessTextures ? bindlessTextures->getTextureIndex(key) : INVALID_TEXTURE_INDEX;
+            // Also for a path the streamer holds but could not read again: its slot may still show the cache's old
+            // view, which is gone.
+            if (!streamed && slot != INVALID_TEXTURE_INDEX && cached.contains(key))
+            {
+                bindlessTextures->updateTexture(slot, materials.textureCache->getViewForPath(key),
+                                                materials.textureCache->getSamplerForPath(key));
+            }
+            renewSVTRegistration(key, slot);
+        }
+
+        // The materials ask for their textures again: one that could not be loaded gets another try, and SVT may page
+        // a file it refused before.
+        for (const auto& [materialPath, pbrValues] : materials.pbrCache)
+        {
+            if (namesTexture(pbrValues, [&source](const std::string& path) { return source.matches(path); }))
+            {
+                materials.registeredPaths.erase(materialPath);
+            }
+        }
+
+        if (shadowSystem) shadowSystem->notifySceneChanged(); // alpha-masked casters
+    }
+
+    void GPUDrivenRenderer::renewSVTRegistration(const std::string& texturePath, uint32_t slot)
+    {
+        if (!svtManager) return;
+
+        // Materials sample the atlas their tag points at. Image ids are reused, so an old tag must not survive.
+        const auto tag = svtTaggedIndices.find(texturePath);
+        const bool wasPaged = tag != svtTaggedIndices.end();
+        const bool srgb = wasPaged && svtManager->isSrgbImage(tag->second);
+        svtManager->unregisterTexture(texturePath);
+        if (wasPaged) svtTaggedIndices.erase(tag);
+
+        if (wasPaged && slot < 4096u)
+        {
+            const uint32_t tagged = svtManager->registerTexture(texturePath, srgb);
+            if (tagged != INVALID_TEXTURE_INDEX)
+            {
+                svtTaggedIndices[texturePath] = tagged;
+                svtManager->setFallbackIndex(tagged & 0x7FFFFFFFu, slot);
+                return;
+            }
+        }
+        // SVT does not page the new file (too small, not BC7), so its coarse tail is no longer enough.
+        if (textureStreamManager) textureStreamManager->promoteToFull(texturePath);
     }
 
     void GPUDrivenRenderer::registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects)
@@ -875,14 +918,6 @@ namespace render::gpudriven
             }
             svtManager.reset();
             svtTaggedIndices.clear();
-
-            // Finding #4: resident streamed objects baked SVT-tagged (bit-31) texture indices at
-            // stream-in. The mesh shaders were just recompiled WITHOUT SVT_ENABLED, which rejects those
-            // tags (index >= 4096) and renders them untextured — re-resolve every resident object so it
-            // picks up the now-plain bindless indices. (Enable needs no requeue: plain indices are still
-            // valid under the SVT shader; the non-streaming path re-resolves every frame via updateObjects.)
-            if (objectStreamManager)
-                objectStreamManager->requeueActiveObjects();
         }
     }
 
@@ -915,8 +950,7 @@ namespace render::gpudriven
 
             // A mesh that uploads no pose this frame but keeps its allocation (animator removed,
             // init failed, empty pose) goes back to its bind pose instead of freezing in the last
-            // one: the allocation stays bound because persistent mode bakes its offset into the
-            // object data. resetToBindPose is a no-op for a mesh without an allocation.
+            // one. resetToBindPose is a no-op for a mesh without an allocation.
             if (!meshComp.animatorRef.isValid())
             {
                 boneMatrixManager->resetToBindPose(entity);
@@ -935,21 +969,15 @@ namespace render::gpudriven
                 }
             }
 
-            // Upload the AnimationLayerStack's composed pose (finalBoneMatrices): it
-            // includes overlay-layer blending AND the IK post-process. The base state
-            // machine's currentBoneMatrices is only the base-layer pose (pre-IK), so
-            // reading it here silently dropped IK / additive layers. Fall back to the
-            // state machine only when the layer-stack pose is unavailable.
-            const animation::AnimationLayerStack* layerStack = animatorSystem.getLayerStack(entity);
-            const std::vector<glm::mat4>& boneMatrices =
-                (layerStack && !layerStack->getBoneMatrices().empty())
-                    ? layerStack->getBoneMatrices()
-                    : animator->getBoneMatrices();
-            if (boneMatrices.empty())
+            // The composed pose: overlay layers and the IK post-process included, which the base state machine's
+            // own palette lacks. Physics reads the same one (VK-1851).
+            const std::vector<glm::mat4>* drawnPalette = animatorSystem.findDrawnPalette(entity);
+            if (!drawnPalette)
             {
                 boneMatrixManager->resetToBindPose(entity);
                 continue;
             }
+            const std::vector<glm::mat4>& boneMatrices = *drawnPalette;
 
             uint32_t boneCount = static_cast<uint32_t>(boneMatrices.size());
             uint32_t boneOffset = boneMatrixManager->allocate(entity, boneCount);
@@ -960,90 +988,14 @@ namespace render::gpudriven
             }
         }
 
-        // Defragmentation pass
+        // Runs before updateObjects reads the offsets of this frame.
         if (boneMatrixManager->shouldDefragment() || boneMatrixManager->isDefragInProgress())
-        {
-            auto moves = boneMatrixManager->defragStep(4);
-            if (!moves.empty())
-                patchBoneOffsetsInGPUData(moves);
-        }
+            boneMatrixManager->defragStep(4);
 
         return [this](entt::entity entity) -> uint32_t
         {
             return boneMatrixManager->getBoneOffset(entity);
         };
-    }
-
-    void GPUDrivenRenderer::patchBoneOffsetsInGPUData(const std::vector<BoneDefragResult>& moves)
-    {
-        if (!mergedBuffer || !mergedBuffer->isPersistentMode())
-            return;
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        for (const auto& move : moves)
-        {
-            if (!registry.valid(move.entity))
-                continue;
-
-            auto* uuidComp = registry.try_get<components::UUIDComponent>(move.entity);
-            if (!uuidComp)
-                continue;
-
-            uint32_t slot = mergedBuffer->getSlotForEntityUUID(uuidComp->id.getValue());
-            if (slot == UINT32_MAX)
-                continue;
-
-            auto& obj = mergedBuffer->getMutableObjectData(slot);
-            obj.meshletLod3.w = move.newOffset;
-            mergedBuffer->markSlotDirty(slot);
-        }
-    }
-
-    void GPUDrivenRenderer::patchRenderTextureMaterialSlots(uint32_t imageIndex)
-    {
-        // Runtime (persistent) path only. The editor live-preview (non-persistent rebuild path)
-        // re-derives texture indices each rebuild and is OUT OF SCOPE here — follow-up if needed.
-        if (!mergedBuffer || !mergedBuffer->isPersistentMode() || !bindlessTextures)
-            return;
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::MaterialComponent, components::UUIDComponent>();
-        for (auto e : view)
-        {
-            const auto& mat = view.get<components::MaterialComponent>(e);
-            if (mat.renderTextureSlotBindings.empty())
-                continue;
-
-            uint32_t slot = mergedBuffer->getSlotForEntityUUID(view.get<components::UUIDComponent>(e).id.getValue());
-            if (slot == UINT32_MAX)
-                continue;
-
-            auto& obj = mergedBuffer->getMutableObjectData(slot);
-            bool dirty = false;
-            for (const auto& [slotKey, binding] : mat.renderTextureSlotBindings)
-            {
-                if (binding.source == entt::null || !registry.valid(binding.source))
-                    continue;
-                const auto* rtt = registry.try_get<components::RenderTextureComponent>(binding.source);
-                if (!rtt || rtt->textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
-                    continue;
-
-                std::string key = "__rtt_" + std::to_string(rtt->textureId) + "__#" + std::to_string(imageIndex);
-                uint32_t idx = bindlessTextures->getTextureIndex(key);
-                if (idx == INVALID_TEXTURE_INDEX)
-                    continue;
-
-                if (slotKey == "albedo")
-                {
-                    obj.textureIndices0.x = idx;
-                    dirty = true;
-                }
-                // Only the albedo slot is RTT-drivable. Any other stored key (e.g. a stale
-                // "emission" binding from an older scene) is intentionally ignored.
-            }
-            if (dirty)
-                mergedBuffer->markSlotDirty(slot);
-        }
     }
 
     void GPUDrivenRenderer::updateClusterGrid(const glm::mat4& projection, float nearPlane, float farPlane)

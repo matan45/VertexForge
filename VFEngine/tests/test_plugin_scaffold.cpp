@@ -8,6 +8,8 @@
 #include <sstream>
 #include <nlohmann/json.hpp>
 
+#include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
+
 // VK-1284: Plugin Scaffolding Tool — CPU-only tests over the header-only
 // generator (name validation, the three emitted files, no-clobber behavior).
 
@@ -84,6 +86,16 @@ TEST_CASE("plugin scaffold: descriptor JSON has engine apiVersion and sane defau
     CHECK(json["capabilities"] == nlohmann::json({"graphics", "input"}));
     CHECK(json["dependencies"].is_array());
     CHECK(json["dependencies"].empty());
+}
+
+TEST_CASE("the plugin guide names the engine's API version")
+{
+    const auto root = repo_scan::findRepoRoot();
+    REQUIRE(root.has_value());
+    const std::string guide = readFile(*root / "docs" / "PLUGIN_SDK.md");
+    const std::string version = std::to_string(plugin::VF_PLUGIN_API_VERSION);
+    CHECK(guide.find("\"apiVersion\": " + version + ",") != std::string::npos);
+    CHECK(guide.find("(currently " + version + ")") != std::string::npos);
 }
 
 TEST_CASE("plugin scaffold: premake one-liner uses vfPluginProject")

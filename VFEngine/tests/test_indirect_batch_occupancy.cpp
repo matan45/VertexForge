@@ -214,34 +214,3 @@ TEST_CASE("SectionOccupancy: recompute and clear reset prior state")
     occ.clear();
     CHECK(countOccupied(occ, 4, 16) == 0);
 }
-
-TEST_CASE("SectionOccupancy: play-mode superset only over-marks, never under-marks")
-{
-    // Play mode iterates the whole persistent slot array (active + stale slots). Over-marking
-    // stale slots is safe: a section that holds at least one real object must stay occupied,
-    // and extra marks never hide geometry. Model this with a slot array where a real opaque
-    // object sits at index 0 (batch 0, group 0) and a stale slot at index 4 (batch 0, group 0).
-    SectionOccupancy editMode;
-    editMode.configure(4, 16);
-    std::vector<GPUObjectData> activeOnly{ makeObject(0) };  // edit mode: just the live object
-    editMode.recompute(activeOnly, 1);
-
-    SectionOccupancy playMode;
-    playMode.configure(4, 16);
-    std::vector<GPUObjectData> slots{
-        makeObject(0),                       // index 0: live object, batch 0 group 0
-        makeObject(0),                       // index 1: stale slot, batch 1 group 0 (over-mark)
-        makeObject(SHADER_GROUP_TRANSPARENT) // index 2: stale slot, batch 2 group transparent
-    };
-    playMode.recompute(slots, static_cast<uint32_t>(slots.size()));
-
-    // Superset property: every section occupied in edit mode is still occupied in play mode.
-    for (uint32_t b = 0; b < 4; ++b)
-        for (uint32_t g = 0; g < 16; ++g)
-            if (editMode.hasCandidates(b, g))
-                CHECK(playMode.hasCandidates(b, g));
-
-    // Play mode may additionally light up stale-slot sections (over-marking) — that is allowed.
-    CHECK(playMode.hasCandidates(1, 0));
-    CHECK(playMode.hasCandidates(2, SHADER_GROUP_TRANSPARENT));
-}

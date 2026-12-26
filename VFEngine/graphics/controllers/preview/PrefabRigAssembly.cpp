@@ -1,6 +1,8 @@
 #include "PrefabRigAssembly.hpp"
 
 #include "../../animation/IKPostProcess.hpp"
+#include "animator/SocketMath.hpp"
+#include "math/TransformUtils.hpp"
 #include "print/Log.hpp"
 #include "asset/AssetRef.hpp"
 #include "resource/ResourceManager.hpp"
@@ -26,41 +28,25 @@ namespace controllers
                                        const std::vector<glm::mat4>& bindPoses,
                                        const animator::SocketDefinition& socket)
         {
-            // Mirror AnimationLayerStackControls.cpp:211-227 exactly.
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(boneMatrices.size()) &&
-                socket.boneIndex < static_cast<int32_t>(bindPoses.size()))
-            {
-                const glm::vec3 boneMeshPos = glm::vec3(
-                    boneMatrices[socket.boneIndex]
-                    * bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-
-                return glm::translate(glm::mat4(1.0f), boneMeshPos + socket.localPosition)
-                       * glm::mat4_cast(socket.localRotation);
-            }
-            return glm::mat4(1.0f);
+            return animator::skinnedSocketModelTransform(boneMatrices, bindPoses, socket);
         }
 
         glm::mat4 composeChildWorld(const glm::mat4& socketWorld,
                                     const glm::vec3& childRotationDeg,
                                     const glm::vec3& childScale)
         {
-            // Mirror SocketAttachmentUpdater::applyModelOffset (SocketAttachmentUpdater.cpp:310-318):
+            // Mirror SocketAttachmentUpdater::applyModelOffset:
             // entityLocal carries rotation + scale only; the socket's translation is the sole
             // positional contribution (the child's own translation is dropped).
-            const glm::mat4 rot = glm::mat4_cast(glm::quat(glm::radians(childRotationDeg)));
+            const glm::mat4 rot = glm::mat4_cast(math::quatFromEulerDegrees(childRotationDeg)); // VK-1890
             const glm::mat4 entityLocal = rot * glm::scale(glm::mat4(1.0f), childScale);
             return socketWorld * entityLocal;
         }
 
         glm::vec3 ikTargetFromSocket(const glm::mat4& targetPartWorld,
-                                     const animator::SocketDefinition& gripSocket)
+                                     const glm::mat4& gripModel)
         {
-            // gripWorld = targetPartWorld * grip.getLocalOffsetMatrix(); the solver target
-            // POSITION is that matrix's translation column.
-            const glm::mat4 gripWorld = targetPartWorld * gripSocket.getLocalOffsetMatrix();
-            return glm::vec3(gripWorld[3]);
+            return glm::vec3(targetPartWorld * gripModel[3]);
         }
     }
 
@@ -85,6 +71,7 @@ namespace controllers
             part.stack.reset();
         parts.clear();
         chainConfigs.clear();
+        loadedChainConfigs.clear();
         chains.clear();
         topoOrder.clear();
         built = false;
@@ -121,9 +108,11 @@ namespace controllers
             // meshes carry a SOK2 block. loadSockets unifies both.
             if (const std::vector<animator::SocketDefinition>* socks = dataCache.loadSockets(src.meshPath))
                 part.sockets = *socks;
+            part.loadedSockets = part.sockets;
 
             const bool wantsAnimator = !src.animatorPath.empty();
             const bool hasSkeleton = !part.skeleton.bones.empty();
+            part.skeletal = hasSkeleton;
 
             if (wantsAnimator && hasSkeleton)
             {
@@ -154,8 +143,7 @@ namespace controllers
                         },
                         part.retarget.get());
 
-                    part.skeletal = part.stack->isInitialized();
-                    if (!part.skeletal)
+                    if (!part.stack->isInitialized())
                     {
                         vfLogWarning("[PrefabRigAssembly] Part {} animator '{}' failed to initialize",
                                      i, src.animatorPath);
@@ -174,9 +162,10 @@ namespace controllers
                              i, src.meshPath, src.animatorPath);
             }
 
-            // Static parts feed an identity bone set to the skinned pipeline (Layer B).
-            if (!part.skeletal)
-                part.identityBones.assign(1, glm::mat4(1.0f));
+            // Parts without an animator feed an identity bone set to the skinned pipeline (Layer B): a skinned mesh
+            // is then drawn in its bind pose.
+            if (!part.stack)
+                part.identityBones.assign(std::max<size_t>(1, part.skeleton.bones.size()), glm::mat4(1.0f));
         }
 
         // Resolve attachment socket indices on the parent part (by name).
@@ -221,6 +210,7 @@ namespace controllers
             }
             chains.push_back(std::move(c));
         }
+        loadedChainConfigs = chainConfigs;
 
         resolveTopologicalOrder();
 
@@ -275,6 +265,42 @@ namespace controllers
         }
     }
 
+    PrefabRigAssembly::AuthoringEdits PrefabRigAssembly::authoringEdits() const
+    {
+        AuthoringEdits edits;
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            if (parts[i].sockets != parts[i].loadedSockets)
+                edits.sockets.push_back({i, parts[i].meshPath, parts[i].sockets});
+        }
+        if (chainConfigs != loadedChainConfigs)
+            edits.chains = chainConfigs;
+        return edits;
+    }
+
+    void PrefabRigAssembly::applyAuthoringEdits(const AuthoringEdits& edits)
+    {
+        for (const AuthoringEdits::PartSockets& edited : edits.sockets)
+        {
+            if (edited.part >= parts.size() || parts[edited.part].meshPath != edited.meshPath)
+                continue;
+
+            Part& part = parts[edited.part];
+            part.sockets = edited.sockets;
+            for (animator::SocketDefinition& socket : part.sockets)
+                socket.boneIndex = part.skeleton.getBoneIndex(socket.targetBoneName); // the new mesh may order them differently
+        }
+        if (!edits.sockets.empty())
+            reresolveSocketBindings();
+
+        const auto sameChain = [](const animator::ik::IKChainConfig& a, const animator::ik::IKChainConfig& b)
+        {
+            return a.chainName == b.chainName;
+        };
+        if (std::equal(edits.chains.begin(), edits.chains.end(), chainConfigs.begin(), chainConfigs.end(), sameChain))
+            chainConfigs = edits.chains;
+    }
+
     bool PrefabRigAssembly::updateTransformsFromDesc(const PrefabRigDesc& desc)
     {
         // Cheap transform-only refresh — see the header. Applies a structure-IDENTICAL desc's
@@ -316,8 +342,8 @@ namespace controllers
         }
 
         // Recompose partWorld now so a same-frame partWorld() read (the gizmo anchor) is consistent.
-        // The per-frame update() also calls this; doing it here is cheap and keeps the read coherent.
-        resolveAttachmentsAndIK();
+        // The per-frame update() resolves too; doing it here is cheap and keeps the read coherent.
+        resolveAgain();
         return true;
     }
 
@@ -421,7 +447,17 @@ namespace controllers
                 part.stack->update(dt);
         }
 
-        // --- 2-4. resolve attachments + feed/apply IK (shared with the scrub paths) -------
+        // --- 2-5. resolve attachments + feed/apply IK (shared with the scrub paths) -------
+        resolveAttachmentsAndIK();
+    }
+
+    void PrefabRigAssembly::resolveAgain()
+    {
+        for (Part& part : parts)
+        {
+            if (part.stack)
+                part.stack->evaluateRestPose(); // composes the last evaluated poses, advances nothing
+        }
         resolveAttachmentsAndIK();
     }
 
@@ -430,48 +466,51 @@ namespace controllers
         if (!built)
             return;
 
-        // --- 2. resolve the attachment chain (topological, parent-before-child) ----------
-        for (size_t idx : topoOrder)
+        // A socket in its part's model space: on its bone, in the live pose or the bind pose of a part without an
+        // animator; on a static part its offset from the mesh origin. One rule for attachments and IK grips (VK-1893: a
+        // grip on a skinned part ignored its bone, and so did a child of a part without an animator).
+        const auto socketModel = [](const Part& owner, const animator::SocketDefinition& socket)
         {
-            Part& part = parts[idx];
+            return owner.skeletal
+                ? prefabrig::socketModelTransform(owner.stack ? owner.stack->getBoneMatrices() : owner.identityBones,
+                                                  owner.skeleton.bindPoses, socket)
+                : socket.getLocalOffsetMatrix();
+        };
 
-            if (part.parentIndex < 0 || part.parentIndex >= static_cast<int>(parts.size()))
+        // --- 2. resolve the attachment chain (topological, parent-before-child) ----------
+        const auto resolveAttachments = [&]
+        {
+            for (size_t idx : topoOrder)
             {
-                // Root part: world = preview/turntable model matrix, then the editor-transient
-                // gizmo transform (so a root gizmo edit moves the WHOLE rig, descendants included),
-                // then the prefab's authored local transform (rotation/scale/position) so the
-                // preview matches the scene viewport.
-                part.partWorld = rootModelMatrix * part.previewTransform * part.localTransform;
-                continue;
-            }
+                Part& part = parts[idx];
 
-            Part& parent = parts[static_cast<size_t>(part.parentIndex)];
-
-            glm::mat4 parentSocketModel(1.0f);
-            if (part.parentSocketIndex >= 0 &&
-                part.parentSocketIndex < static_cast<int>(parent.sockets.size()))
-            {
-                const animator::SocketDefinition& socket = parent.sockets[part.parentSocketIndex];
-                if (parent.stack)
+                if (part.parentIndex < 0 || part.parentIndex >= static_cast<int>(parts.size()))
                 {
-                    // Skeletal parent: bone-socket model transform from the live pose.
-                    parentSocketModel = prefabrig::socketModelTransform(
-                        parent.stack->getBoneMatrices(), parent.skeleton.bindPoses, socket);
+                    // Root part: world = preview/turntable model matrix, then the editor-transient
+                    // gizmo transform (so a root gizmo edit moves the WHOLE rig, descendants included),
+                    // then the prefab's authored local transform (rotation/scale/position) so the
+                    // preview matches the scene viewport.
+                    part.partWorld = rootModelMatrix * part.previewTransform * part.localTransform;
+                    continue;
                 }
-                else
-                {
-                    // Static parent: the local offset matrix IS the model-space transform
-                    // (SocketAttachmentUpdater.cpp:285-287).
-                    parentSocketModel = socket.getLocalOffsetMatrix();
-                }
-            }
 
-            const glm::mat4 socketWorld = parent.partWorld * parentSocketModel;
-            // Attachment compose, then the part's editor-transient gizmo transform in its own local
-            // space (descendants compose off this partWorld, so they follow the gizmo edit too).
-            part.partWorld = prefabrig::composeChildWorld(socketWorld, part.attachRotationDeg, part.attachScale)
-                             * part.previewTransform;
-        }
+                Part& parent = parts[static_cast<size_t>(part.parentIndex)];
+
+                glm::mat4 parentSocketModel(1.0f);
+                if (part.parentSocketIndex >= 0 &&
+                    part.parentSocketIndex < static_cast<int>(parent.sockets.size()))
+                {
+                    parentSocketModel = socketModel(parent, parent.sockets[part.parentSocketIndex]);
+                }
+
+                const glm::mat4 socketWorld = parent.partWorld * parentSocketModel;
+                // Attachment compose, then the part's editor-transient gizmo transform in its own local
+                // space (descendants compose off this partWorld, so they follow the gizmo edit too).
+                part.partWorld = prefabrig::composeChildWorld(socketWorld, part.attachRotationDeg, part.attachScale)
+                                 * part.previewTransform;
+            }
+        };
+        resolveAttachments();
 
         // --- 3. feed each IK chain's runtime target from its bound grip socket ------------
         for (size_t i = 0; i < chains.size(); ++i)
@@ -494,7 +533,7 @@ namespace controllers
             const Part& targetPart = parts[static_cast<size_t>(c.targetPartIndex)];
             const animator::SocketDefinition& grip = targetPart.sockets[c.targetSocketIndex];
 
-            state.targetPosition = prefabrig::ikTargetFromSocket(targetPart.partWorld, grip);
+            state.targetPosition = prefabrig::ikTargetFromSocket(targetPart.partWorld, socketModel(targetPart, grip));
             state.targetRotation = std::nullopt; // grip orientation not driven (matches script feed)
             state.isActive = true;
             // Activation only, like the script feed (IKAdapter::setTarget): applyIK blends by
@@ -534,6 +573,10 @@ namespace controllers
             for (size_t k = 0; k < bodyChainIndices.size(); ++k)
                 chains[bodyChainIndices[k]].runtimeState = bodyStates[k];
         }
+
+        // --- 5. what hangs on a bone that IK moved follows it: the game places attachments after IK ---
+        if (!chains.empty())
+            resolveAttachments();
     }
 
     // ----------------------------------------------------------------------
@@ -563,6 +606,14 @@ namespace controllers
         if (part >= parts.size())
             return empty;
         return parts[part].meshPath;
+    }
+
+    const std::string& PrefabRigAssembly::animatorPath(size_t part) const
+    {
+        static const std::string empty;
+        if (part >= parts.size())
+            return empty;
+        return parts[part].animatorPath;
     }
 
     bool PrefabRigAssembly::isSkeletalPart(size_t part) const
@@ -692,7 +743,7 @@ namespace controllers
         stack->setNormalizedTime(std::clamp(current + normDelta, 0.0f, 1.0f));
 
         // Re-resolve so attached parts and IK follow the new pose immediately.
-        resolveAttachmentsAndIK();
+        resolveAgain();
     }
 
     void PrefabRigAssembly::setNormalizedTime(size_t part, float t)
@@ -701,7 +752,7 @@ namespace controllers
             return;
 
         parts[part].stack->setNormalizedTime(t);
-        resolveAttachmentsAndIK();
+        resolveAgain();
     }
 
     float PrefabRigAssembly::normalizedTime(size_t part) const

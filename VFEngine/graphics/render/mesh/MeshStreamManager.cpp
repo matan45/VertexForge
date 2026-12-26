@@ -43,6 +43,7 @@ namespace render::mesh
         MeshStreamingState state;
         state.referenceCount = 1;
         state.headerParsed = false;
+        state.generation = nextGeneration++;
         meshStates[meshPath] = std::move(state);
     }
 
@@ -121,6 +122,7 @@ namespace render::mesh
             state.referenceCount = 1;
             state.headerParsed = true; // keeps update() from ever calling openMeshStream on it
             state.inMemory = true;
+            state.generation = nextGeneration++;
             meshStates[mesh.meshKey] = std::move(state);
         }
 
@@ -335,6 +337,13 @@ namespace render::mesh
         }
     }
 
+    bool MeshStreamManager::isCurrentRead(const StreamingResult& result) const
+    {
+        std::lock_guard<std::mutex> lock(meshStatesMutex);
+        auto it = meshStates.find(result.meshPath);
+        return it != meshStates.end() && it->second.generation == result.generation;
+    }
+
     void MeshStreamManager::handleCompletedRead(const StreamingResult& result)
     {
         gpudriven::LODUploadData uploadData{
@@ -438,7 +447,11 @@ namespace render::mesh
             {
                 StreamingResult result = it->get();
 
-                if (result.success)
+                if (!isCurrentRead(result))
+                {
+                    // VK-1867: the mesh was released meanwhile; a newer request reads the file again.
+                }
+                else if (result.success)
                 {
                     handleCompletedRead(result);
                 }
@@ -502,14 +515,18 @@ namespace render::mesh
         uint32_t submeshIndex,
         uint32_t lodLevel)
     {
-        resource::LODFileInfo lodInfo;
+        std::shared_ptr<resource::MeshStreamHandle> handle;
+        uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(meshStatesMutex);
             auto it = meshStates.find(meshPath);
+            if (it != meshStates.end())
+                generation = it->second.generation;
             if (it == meshStates.end() || !it->second.handle)
             {
                 std::promise<StreamingResult> promise;
                 StreamingResult result;
+                result.generation = generation;
                 result.meshPath = meshPath;
                 result.submeshName = submeshName;
                 result.submeshIndex = submeshIndex;
@@ -524,6 +541,7 @@ namespace render::mesh
             {
                 std::promise<StreamingResult> promise;
                 StreamingResult result;
+                result.generation = generation;
                 result.meshPath = meshPath;
                 result.submeshName = submeshName;
                 result.submeshIndex = submeshIndex;
@@ -533,19 +551,21 @@ namespace render::mesh
                 return promise.get_future();
             }
 
-            lodInfo = header.submeshes[submeshIndex].lods[lodLevel];
+            handle = it->second.handle;
         }
 
-        return std::async(std::launch::async, [meshPath, submeshName, submeshIndex, lodLevel, lodInfo]()
+        // VK-1903: through the handle, never by path. A reimport may replace the file at any moment, and the
+        // offsets of the old header mean nothing in the new file; the handle keeps reading the old one.
+        return std::async(std::launch::async, [meshPath, submeshName, submeshIndex, lodLevel, handle, generation]()
         {
             StreamingResult result;
+            result.generation = generation;
             result.meshPath = meshPath;
             result.submeshName = submeshName;
             result.submeshIndex = submeshIndex;
             result.lodLevel = lodLevel;
 
-            result.success = resource::MeshStreamResource::readLODFromFile(
-                meshPath, lodInfo, result.vertices, result.indices);
+            result.success = handle->readLODLevel(submeshIndex, lodLevel, result.vertices, result.indices);
 
             return result;
         });

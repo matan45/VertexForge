@@ -10,7 +10,7 @@ layout(push_constant) uniform PushConstants {
 
 // Set 0: Volumetric Grid (VolumetricGridManager)
 layout(std140, set = 0, binding = 0) uniform VolumetricParamsUBO {
-    uvec4 gridDimensions;       // xyz = width, height, depth
+    uvec4 gridDimensions;       // xyz = width, height, depth, w = 1: skip the sun shadow lookup (VK-1805)
     vec4 depthParams;            // x = near, y = far, z = log(far/near), w = 1/log(far/near)
     mat4 invViewProjection;
     mat4 prevViewProjection;
@@ -536,9 +536,11 @@ void main() {
         vec3 lightContrib = light.color * light.intensity * phase;
 
         // Sun shadow from the VSM clipmap -> light shafts. With RT sun shadows active the clipmap pages
-        // are not re-rendered (stale), so the fog stays unshadowed in that mode.
+        // are not re-rendered (stale), so the fog stays unshadowed in that mode. The same holds for a
+        // frame without geometry (VK-1805): no shadow pass ran, flagged by gridDimensions.w == 1.
         float shadowFactor = 1.0;
-        if (light.shadowIndex >= 0 && light.shadowMode == 1 && lightCounts.rtShadowActive == 0u) {
+        if (light.shadowIndex >= 0 && light.shadowMode == 1 && lightCounts.rtShadowActive == 0u
+            && gridDimensions.w == 0u) {
             shadowFactor = sampleDirectionalShadowVolumetric(light.shadowIndex, worldPos);
         }
 

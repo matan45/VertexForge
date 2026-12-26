@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../compute/GPUVFXTypes.hpp"
+#include "../compute/VFXPerFrameContents.hpp"
 #include "VFXMeshMaterialResolver.hpp"
 #include "vfx/VFXBlendMode.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
@@ -53,10 +54,16 @@ namespace render::vfx
         vk::Buffer cameraUBO;
         core::VulkanAllocation cameraUBOAllocation;
         void* cameraUBOMapped = nullptr;
+        GPUVFXCameraUBO camera{}; // recordCommandsInline copies it into the frame's own part of cameraUBO
 
         // VK-1526: per-emitter PBR material SSBO (set 0, binding 5), indexed by emitterIndex. Host-visible
         // mapped; slots are written on setEmitterMaterial/removeEmitter (not per-frame). materialFlags == 0
         // (the zero-initialized default) => the mesh shader takes the legacy single-.vfImage path.
+        // One copy per frame in flight: the slots are written to materialContents, and recordCommandsInline
+        // (const, hence mutable) brings the frame's copy up to date.
+        static constexpr uint32_t MATERIAL_COPY_SIZE = GPUVFXConstants::MAX_EMITTERS * sizeof(VFXMeshMaterialSlots);
+        static_assert(MATERIAL_COPY_SIZE % 256 == 0); // an offset Vulkan accepts, like CAMERA_COPY_SIZE
+        mutable VFXPerFrameContents materialContents;
         vk::Buffer materialSlotsBuffer;
         core::VulkanAllocation materialSlotsAllocation;
         void* materialSlotsMapped = nullptr;
@@ -64,7 +71,7 @@ namespace render::vfx
         vk::Buffer cachedParticleBuffer;
         vk::DeviceSize cachedParticleBufferSize = 0;
 
-        vk::Buffer cachedConfigBuffer;
+        GPUVFXFrameBuffer cachedConfigBuffer;
         vk::DeviceSize cachedConfigBufferSize = 0;
 
         vk::Image defaultTextureImage;
@@ -134,12 +141,12 @@ namespace render::vfx
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                              const glm::vec3& cameraPos, float time,
-                             float nearPlane = 0.1f, float farPlane = 1000.0f) const;
+                             float nearPlane = 0.1f, float farPlane = 1000.0f);
 
         void setSceneDepthImageView(vk::ImageView depthView);
 
         void updateParticleBuffer(vk::Buffer particleBuffer, vk::DeviceSize particleBufferSize);
-        void updateConfigBuffer(vk::Buffer configBuffer, vk::DeviceSize configBufferSize);
+        void updateConfigBuffer(const GPUVFXFrameBuffer& configBuffer, vk::DeviceSize configBufferSize);
 
         void setEmitterMesh(uint32_t emitterIndex, const std::string& meshPath);
         void setEmitterTexture(uint32_t emitterIndex, const std::string& texturePath);
@@ -149,6 +156,8 @@ namespace render::vfx
         void setEmitterRenderingConfig(uint32_t emitterIndex, float alphaClipThreshold, ::vfx::VFXBlendMode blendMode,
                                        const glm::vec3& glowColor = glm::vec3(1.0f), int32_t sortOrder = 0);
         void removeEmitter(uint32_t emitterIndex);
+        // VK-1898: forget the buffers of a mesh the cache is about to destroy, for every emitter that draws it.
+        void detachMesh(const std::string& meshId);
 
         // VK-1481: inject the shared bindless texture table. Must be set BEFORE init() (createPipeline
         // appends its descriptor set layout at set 4).
@@ -166,7 +175,8 @@ namespace render::vfx
         void recordCommandsInline(
             vk::CommandBuffer cmd,
             vk::Buffer drawCommandBuffer,
-            uint32_t emitterCount) const;
+            uint32_t emitterCount,
+            uint32_t frameIndex) const;
 
     private:
         void loadShader();
@@ -183,7 +193,7 @@ namespace render::vfx
 
         // VK-1526: release the bindless refs held by an emitter's material maps and clear the stored paths.
         void releaseMaterialMaps(EmitterRenderConfig& config);
-        // VK-1526: copy a 64-byte material slot into the mapped SSBO at emitterIndex (no-op if out of range).
-        void uploadMaterialSlot(uint32_t emitterIndex, const VFXMeshMaterialSlots& slots) const;
+        // VK-1526: write a 64-byte material slot at emitterIndex (no-op if out of range).
+        void uploadMaterialSlot(uint32_t emitterIndex, const VFXMeshMaterialSlots& slots);
     };
 }

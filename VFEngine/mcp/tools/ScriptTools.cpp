@@ -131,7 +131,8 @@ namespace mcp::tools
             tool.title = "List scripts";
             tool.description =
                 "List mType (.mt) scripts. Paths are relative to the project scripts root "
-                "(<asset root>/scripts): game/** holds the compiled, attachable game scripts; lib/** "
+                "(<MCP root, the project's working directory>/scripts): game/** holds the compiled, attachable "
+                "game scripts; lib/** "
                 "(includeLib=true) is the engine scripting API (lib/engine/*.mt: Log, Entity, Transform, "
                 "Input, Physics...) — read those with script_read to learn the API. Returns "
                 "{scriptsRoot, scripts:[{path, bytes}]}.";

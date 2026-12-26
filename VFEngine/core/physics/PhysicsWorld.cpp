@@ -123,6 +123,8 @@ namespace core::physics
     void PhysicsWorld::step(float deltaTime, int collisionSteps)
     {
         if (!initialized || !physicsSystem) return;
+        ragdollManager.stepRagdollRoots(deltaTime);
+        ragdollManager.stepKinematicBones(deltaTime);
         physicsSystem->Update(deltaTime, collisionSteps, tempAllocator.get(), jobSystem.get());
     }
 
@@ -368,32 +370,31 @@ namespace core::physics
     // Ragdoll forwarding
     bool PhysicsWorld::createRagdoll(uint64_t entityId, const RagdollBuildResult& buildResult) { return ragdollManager.createRagdoll(entityId, buildResult); }
     void PhysicsWorld::destroyRagdoll(uint64_t entityId) { ragdollManager.destroyRagdoll(entityId); }
-    bool PhysicsWorld::hasRagdoll(uint64_t entityId) const { return ragdollManager.hasRagdoll(entityId); }
+    bool PhysicsWorld::isRagdollActive(uint64_t entityId) const { return ragdollManager.isRagdollActive(entityId); }
     void PhysicsWorld::activateRagdoll(uint64_t entityId) { ragdollManager.activateRagdoll(entityId); }
     void PhysicsWorld::deactivateRagdoll(uint64_t entityId) { ragdollManager.deactivateRagdoll(entityId); }
     bool PhysicsWorld::getRagdollPose(uint64_t entityId, JPH::SkeletonPose& outPose) const { return ragdollManager.getRagdollPose(entityId, outPose); }
     void PhysicsWorld::applyRagdollImpulse(uint64_t entityId, const glm::vec3& impulse) { ragdollManager.applyRagdollImpulse(entityId, impulse); }
     void PhysicsWorld::applyRagdollBoneImpulse(uint64_t entityId, int physicsBoneIndex, const glm::vec3& impulse) { ragdollManager.applyRagdollBoneImpulse(entityId, physicsBoneIndex, impulse); }
     void PhysicsWorld::driveRagdollToPose(uint64_t entityId, const JPH::SkeletonPose& targetPose, const std::vector<float>& perBoneStrength, const std::vector<float>& perBoneMaxTorque) { ragdollManager.driveRagdollToPose(entityId, targetPose, perBoneStrength, perBoneMaxTorque); }
-    void PhysicsWorld::driveRagdollRoot(uint64_t entityId, const JPH::SkeletonPose& targetPose, float strength, float deltaTime) { ragdollManager.driveRagdollRoot(entityId, targetPose, strength, deltaTime); }
+    void PhysicsWorld::driveRagdollRoot(uint64_t entityId, const JPH::SkeletonPose& targetPose, float strength) { ragdollManager.driveRagdollRoot(entityId, targetPose, strength); }
     void PhysicsWorld::setRagdollMotorsOff(uint64_t entityId) { ragdollManager.setRagdollMotorsOff(entityId); }
     bool PhysicsWorld::isRagdollBelowVelocityThreshold(uint64_t entityId, float linearThreshold, float angularThreshold) const { return ragdollManager.isRagdollBelowVelocityThreshold(entityId, linearThreshold, angularThreshold); }
 
-    bool PhysicsWorld::createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult, const glm::vec3& entityPosition)
+    bool PhysicsWorld::createKinematicBoneBodies(uint64_t entityId, const RagdollBuildResult& buildResult)
     {
-        return ragdollManager.createKinematicBoneBodies(entityId, buildResult, entityPosition);
+        return ragdollManager.createKinematicBoneBodies(entityId, buildResult);
     }
 
     void PhysicsWorld::destroyKinematicBoneBodies(uint64_t entityId) { ragdollManager.destroyKinematicBoneBodies(entityId); }
 
     void PhysicsWorld::updateKinematicBonePoses(uint64_t entityId, const std::vector<glm::mat4>& boneWorldTransforms,
-                                                 const std::vector<int>& physicsToAnimBoneIndex, float deltaTime)
+                                                 const std::vector<int>& physicsToAnimBoneIndex)
     {
-        ragdollManager.updateKinematicBonePoses(entityId, boneWorldTransforms, physicsToAnimBoneIndex, deltaTime);
+        ragdollManager.updateKinematicBonePoses(entityId, boneWorldTransforms, physicsToAnimBoneIndex);
     }
 
     void PhysicsWorld::transitionToRagdoll(uint64_t entityId, const JPH::SkeletonPose& currentPose) { ragdollManager.transitionToRagdoll(entityId, currentPose); }
-    void PhysicsWorld::transitionToKinematic(uint64_t entityId, const RagdollBuildResult& buildResult, const glm::vec3& entityPosition) { ragdollManager.transitionToKinematic(entityId, buildResult, entityPosition); }
 
     // Character forwarding
     bool PhysicsWorld::addCharacter(uint64_t entityId, const CharacterCreateInfo& info) { return characterManager.addCharacter(entityId, info); }

@@ -1,5 +1,6 @@
 #include "EditorBootstrap.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/ComponentPoolWarmup.hpp"
 #include "../../controllers/CoreInterface.hpp"
 #include "../../controllers/OffScreen.hpp"
 #include "../../adapters/render/OffScreenAdapter.hpp"
@@ -36,7 +37,7 @@
 #include "../../adapters/render/BillboardRenderAdapter.hpp"
 #include "../../adapters/render/DecalRenderAdapter.hpp"
 #include "../../adapters/render/LightStreamingAdapter.hpp"
-#include "../../adapters/render/ObjectStreamingAdapter.hpp"
+#include "../../adapters/render/HLODMeshAdapter.hpp"
 #include "../../adapters/render/GIAdapter.hpp"
 #include "../../adapters/ai/BehaviorTreeAdapter.hpp"
 #include "../../adapters/ai/EQSAdapter.hpp"
@@ -57,6 +58,8 @@ namespace core
     void EditorBootstrap::init()
     {
         scene::EntityRegistry::init();
+        // VK-1825: every engine pool exists before any frame task or the render thread touches the registry.
+        scene::warmComponentPools(scene::EntityRegistry::getRegistry());
         coreInterface->init();
 
         offScreenAdapter = std::make_unique<OffScreenAdapter>(offScreen.get());
@@ -93,7 +96,7 @@ namespace core
         billboardRenderAdapter = std::make_unique<adapters::BillboardRenderAdapter>();
         decalRenderAdapter = std::make_unique<adapters::DecalRenderAdapter>();
         lightStreamingAdapter = std::make_unique<adapters::LightStreamingAdapter>();
-        objectStreamingAdapter = std::make_unique<adapters::ObjectStreamingAdapter>();
+        hlodMeshAdapter = std::make_unique<adapters::HLODMeshAdapter>();
         giAdapter = std::make_unique<adapters::GIAdapter>();
         behaviorTreeAdapter = std::make_unique<BehaviorTreeAdapter>(scriptingAdapter.get());
         // VK-1660: EQS and volumetric navigation existed but were never constructed, so an EQS node or
@@ -108,7 +111,7 @@ namespace core
         billboardRenderAdapter->setOffScreenController(offScreen.get());
         decalRenderAdapter->setOffScreenController(offScreen.get());
         lightStreamingAdapter->setOffScreenController(offScreen.get());
-        objectStreamingAdapter->setOffScreenController(offScreen.get());
+        hlodMeshAdapter->setOffScreenController(offScreen.get());
         giAdapter->setOffScreenController(offScreen.get());
         audioAdapter->init();
         scriptingAdapter->init();

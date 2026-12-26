@@ -94,7 +94,8 @@ namespace render
         const glm::vec3& cameraPosition,
         float nearPlane,
         float farPlane,
-        uint32_t cullingMask)
+        uint32_t cullingMask,
+        float time)
     {
         lastRenderSubmitted = false;
         lastRenderCompleteSemaphore = vk::Semaphore{};
@@ -116,12 +117,20 @@ namespace render
             return nullptr;
         }
 
+        const uint32_t imageIndex = core::RenderManager::getImageIndex();
+        if (!hasResourcesFor(imageIndex))
+        {
+            // VK-1905: the swapchain has more images now than this view was built for. Keep the last picture.
+            return lastRenderedImageIndex < offscreenResources.colorImages.size()
+                ? offscreenResources.colorImages[lastRenderedImageIndex].descriptorSet
+                : vk::DescriptorSet{};
+        }
+
         // VK-1334: lazy-init per-RTT camera buffers + descriptor sets the first time we have a
         // RenderPassHandler in hand. They live for the viewport's lifetime; no shared CameraUBO
         // is ever mutated by RTT.
         ensurePerRTTResources(mainPassHandler);
 
-        uint32_t imageIndex = core::RenderManager::getImageIndex();
         lastRenderedImageIndex = imageIndex;
 
         vk::Result result = device.getLogicalDevice().waitForFences(
@@ -136,7 +145,7 @@ namespace render
             ubo.view = view;
             ubo.projection = projection;
             ubo.cameraPos = cameraPosition;
-            ubo.time = 0.0f;
+            ubo.time = time;
             // RTT passes (e.g. the top-down minimap) sample the primary camera's VSM clipmap,
             // which is centered/oriented for the main view and looks wrong projected onto a
             // tactical map. Default to skipping shadow sampling (flat-lit); the per-RTT
@@ -174,7 +183,8 @@ namespace render
               .farPlane = farPlane,
               .screenWidth = width,
               .screenHeight = height,
-              .cullingMask = cullingMask });
+              .cullingMask = cullingMask,
+              .time = time });
 
         // RAII guard: endRTTContext MUST run before this function returns, even on exception
         // (the new waitForFences after submit at the bottom can throw vk::DeviceLostError, etc.).
@@ -397,12 +407,13 @@ namespace render
 
         commandBuffer.end();
 
-        vk::Semaphore signalSemaphore = renderCompleteSemaphores[imageIndex];
+        const vk::Semaphore signalSemaphore =
+            signalsRenderComplete ? renderCompleteSemaphores[imageIndex] : vk::Semaphore{};
 
         vk::SubmitInfo submitInfo(
             0, nullptr, nullptr,
             1, &commandBuffer,
-            1, &signalSemaphore
+            signalsRenderComplete ? 1u : 0u, &signalSemaphore
         );
 
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
@@ -576,6 +587,12 @@ namespace render
         ensurePerRTTDescriptorResources(mainPassHandler);
     }
 
+    bool RenderTextureViewPort::hasResourcesFor(uint32_t imageIndex) const
+    {
+        return imageIndex < inFlightFences.size() && imageIndex < offscreenResources.colorImages.size() &&
+               (!perRTTResourcesInitialized || imageIndex < rttMeshCameraUBOs.size());
+    }
+
     void RenderTextureViewPort::ensurePerRTTDescriptorResources(RenderPassHandler* mainPassHandler)
     {
         if (!mainPassHandler || !perRTTResourcesInitialized)
@@ -597,7 +614,8 @@ namespace render
 
         cleanupPerRTTDescriptorResources();
 
-        const uint32_t imageCount = swapChain.getImageCount();
+        // Not the swapchain's count: it may have grown since the camera buffers were created.
+        const uint32_t imageCount = static_cast<uint32_t>(rttMeshCameraUBOs.size());
         const auto logicalDevice = device.getLogicalDevice();
 
         // Mesh IBL descriptor pool sized for `imageCount` mirror sets. Each set is

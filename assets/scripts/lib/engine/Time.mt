@@ -34,7 +34,8 @@ public class Time {
         return _native_time_scale();
     }
 
-    // Set the gameplay time scale. Values below 0 are clamped to 0.
+    // Set the gameplay time scale. Values below 0 are clamped to 0. A value that is
+    // not a finite number is ignored (an error is logged).
     public static function setScale(float s): void {
         _native_time_setScale(s);
     }

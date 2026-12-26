@@ -12,8 +12,10 @@
 #include "components/Components.hpp"
 #include <asset/AssetRef.hpp>
 #include <cassert>
+#include <exception>
 #include <filesystem>
 #include <algorithm>
+#include <utility>
 
 namespace services
 {
@@ -33,19 +35,71 @@ namespace services
         // update list rebuilds on demand
         auto& registry = scene::EntityRegistry::getRegistry();
         registry.on_construct<components::ScriptComponent>().connect<&ScriptingServiceImpl::onScriptComponentChanged>(this);
-        registry.on_destroy<components::ScriptComponent>().connect<&ScriptingServiceImpl::onScriptComponentChanged>(this);
+        registry.on_destroy<components::ScriptComponent>().connect<&ScriptingServiceImpl::onScriptComponentDestroyed>(this);
     }
 
     ScriptingServiceImpl::~ScriptingServiceImpl()
     {
         auto& registry = scene::EntityRegistry::getRegistry();
         registry.on_construct<components::ScriptComponent>().disconnect<&ScriptingServiceImpl::onScriptComponentChanged>(this);
-        registry.on_destroy<components::ScriptComponent>().disconnect<&ScriptingServiceImpl::onScriptComponentChanged>(this);
+        registry.on_destroy<components::ScriptComponent>().disconnect<&ScriptingServiceImpl::onScriptComponentDestroyed>(this);
     }
 
     void ScriptingServiceImpl::onScriptComponentChanged(entt::registry&, entt::entity)
     {
         scriptListDirty = true;
+    }
+
+    void ScriptingServiceImpl::onScriptComponentDestroyed(entt::registry& registry, entt::entity entity)
+    {
+        scriptListDirty = true;
+
+        // VK-1835: an instance whose entity goes away another way than detachScript (a scene clear, a sector unload,
+        // a script destroying it) logs its uncounted error repeats now instead of at Stop, and its entries go.
+        // on_destroy runs while the component still exists.
+        for (const auto& entry : registry.get<components::ScriptComponent>(entity).scripts)
+        {
+            if (entry.instanceId != 0)
+            {
+                errorReporter.forget(entry.instanceId);
+            }
+        }
+    }
+
+    template<std::invocable Call>
+    void ScriptingServiceImpl::invokeScriptHook(ScriptHook hook, uint64_t instanceId, std::string_view scriptPath,
+                                                std::string_view entityName, Call&& call)
+    {
+        // Breadcrumb so that an *uncatchable* native fault (e.g. an mType JIT
+        // access violation) inside this hook is still attributed by name in
+        // the crash report written by util::installCrashHandler().
+        // VK-1536: built into a reused member instead of concatenating fresh temporaries —
+        // setCrashLogContext only memcpys into a fixed buffer, so the allocations this used to
+        // do were the entire cost of a diagnostic that is read only if the process faults.
+        crashContextScratch.clear();
+        crashContextScratch += "script ";
+        crashContextScratch += scriptHookName(hook);
+        crashContextScratch += ": ";
+        crashContextScratch += scriptPath;
+        crashContextScratch += " @ '";
+        crashContextScratch += entityName;
+        crashContextScratch += "'";
+        util::setCrashLogContext(crashContextScratch);
+        try
+        {
+            std::forward<Call>(call)();
+        }
+        catch (const std::exception& e)
+        {
+            // Catches only mType *interpreter* errors (surfaced as C++
+            // exceptions). mType *JIT* faults are SEH access violations that
+            // bypass this catch entirely — those are captured by the crash
+            // handler, or avoided by running with JIT off (the editor "Debug"
+            // script button forces the VM into interpreter mode).
+            // VK-1835: reported once per instance and hook, then only as repeat counts, instead of one line per
+            // frame (or, for every hook but onUpdate, nothing at all).
+            errorReporter.report(instanceId, hook, scriptPath, entityName, e.what());
+        }
     }
 
     void ScriptingServiceImpl::registerEventHandlers()
@@ -322,6 +376,9 @@ namespace services
             scriptingProvider->callOnDestroy(entry->instanceId);
         }
 
+        // VK-1835: log this instance's uncounted error repeats now and forget its errors.
+        errorReporter.forget(entry->instanceId);
+
         // Unload from provider
         scriptingProvider->unloadScript(entry->instanceId);
 
@@ -381,15 +438,34 @@ namespace services
             bool wasEnabled = entry->enabled;
             entry->enabled = enabled;
 
-            if (entry->started && entry->playbackState == ScriptPlaybackState::Playing)
+            if (entry->started && entry->playbackState == ScriptPlaybackState::Playing && wasEnabled != enabled)
             {
-                if (!wasEnabled && enabled)
+                // VK-1835: copies for the error report, since the hook may destroy its own entity.
+                std::string entityName;
+                if (const auto* nameComp = registry.try_get<components::NameComponent>(enttEntity))
                 {
-                    scriptingProvider->callOnEnable(entry->instanceId);
+                    entityName = nameComp->name;
                 }
-                else if (wasEnabled && !enabled)
+                const std::string path = entry->scriptPath;
+                const uint64_t instanceId = entry->instanceId;
+
+                // Not invokeScriptHook: a script may toggle another script from inside its own hook, and
+                // re-pointing (then clearing) the crash breadcrumb here would leave that outer hook unattributed.
+                const ScriptHook hook = enabled ? ScriptHook::Enable : ScriptHook::Disable;
+                try
                 {
-                    scriptingProvider->callOnDisable(entry->instanceId);
+                    if (enabled)
+                    {
+                        scriptingProvider->callOnEnable(instanceId);
+                    }
+                    else
+                    {
+                        scriptingProvider->callOnDisable(instanceId);
+                    }
+                }
+                catch (const std::exception& e)
+                {
+                    errorReporter.report(instanceId, hook, path, entityName, e.what());
                 }
             }
         }
@@ -460,7 +536,7 @@ namespace services
             }
 
             // VK-1536: assign() into a reused member rather than a fresh local — this runs for every
-            // script every frame, and the copy is deliberate (see the catch below).
+            // script every frame, and the copy is deliberate (see invokeScriptHook).
             entityNameScratch.clear();
             if (registry.all_of<components::NameComponent>(entity))
             {
@@ -544,7 +620,12 @@ namespace services
                 entry.started = true;
                 if (entry.enabled)
                 {
-                    scriptingProvider->callOnEnable(entry.instanceId);
+                    scriptPathScratch.assign(entry.scriptPath);
+                    invokeScriptHook(ScriptHook::Enable, entry.instanceId, scriptPathScratch, entityNameScratch,
+                                     [this, instanceId = entry.instanceId]()
+                                     {
+                                         scriptingProvider->callOnEnable(instanceId);
+                                     });
                 }
             }
 
@@ -565,36 +646,14 @@ namespace services
             entry.tickFirstDone = tick.firstTickDone;
             if (!tick.shouldTick) continue;
 
-            // Breadcrumb so that an *uncatchable* native fault (e.g. an mType JIT
-            // access violation) inside this script is still attributed by name in
-            // the crash report written by util::installCrashHandler().
-            // VK-1536: built into a reused member instead of concatenating fresh temporaries —
-            // setCrashLogContext only memcpys into a fixed buffer, so the allocations this used to
-            // do were the entire cost of a diagnostic that is read only if the process faults.
-            crashContextScratch.clear();
-            crashContextScratch += "script onUpdate: ";
-            crashContextScratch += entry.scriptPath;
-            crashContextScratch += " @ '";
-            crashContextScratch += entityNameScratch;
-            crashContextScratch += "'";
-            util::setCrashLogContext(crashContextScratch);
-            try
-            {
-                scriptingProvider->callOnUpdate(entry.instanceId, tick.tickDt);
-            }
-            catch (const std::exception& e)
-            {
-                // Catches only mType *interpreter* errors (surfaced as C++
-                // exceptions). mType *JIT* faults are SEH access violations that
-                // bypass this catch entirely — those are captured by the crash
-                // handler, or avoided by running with JIT off (the editor "Debug"
-                // script button forces the VM into interpreter mode).
-                // entityNameScratch is a copy, not a view: the script may have destroyed its own
-                // entity (and its NameComponent) inside callOnUpdate above.
-                vfLogScriptError("[Script] '{}' on '{}' threw in onUpdate: {}",
-                                 entry.scriptPath, entityNameScratch, e.what());
-                continue;
-            }
+            // Both names are copies, not views: the script may destroy its own entity (and its
+            // NameComponent and ScriptComponent) inside onUpdate.
+            scriptPathScratch.assign(entry.scriptPath);
+            invokeScriptHook(ScriptHook::Update, entry.instanceId, scriptPathScratch, entityNameScratch,
+                             [this, instanceId = entry.instanceId, tickDt = tick.tickDt]()
+                             {
+                                 scriptingProvider->callOnUpdate(instanceId, tickDt);
+                             });
         }
 
         // Re-point the breadcrumb away from the last script: a native fault in
@@ -615,21 +674,33 @@ namespace services
 
         for (auto entity : view)
         {
+            // VK-1835: copied for the error report and the breadcrumb, as in updateScripts.
+            entityNameScratch.clear();
             if (registry.all_of<components::NameComponent>(entity))
             {
                 const auto& nameComp = registry.get<components::NameComponent>(entity);
                 if (!nameComp.isActive) continue;
+                entityNameScratch.assign(nameComp.name);
             }
 
             auto& scriptComp = view.get<components::ScriptComponent>(entity);
             for (auto& entry : scriptComp.scripts)
             {
                 if (!entry.enabled || !entry.started || entry.instanceId == 0) continue;
-                scriptingProvider->callOnFixedUpdate(entry.instanceId, fixedDeltaTime);
+                scriptPathScratch.assign(entry.scriptPath);
+                invokeScriptHook(ScriptHook::FixedUpdate, entry.instanceId, scriptPathScratch, entityNameScratch,
+                                 [this, instanceId = entry.instanceId, fixedDeltaTime]()
+                                 {
+                                     scriptingProvider->callOnFixedUpdate(instanceId, fixedDeltaTime);
+                                 });
             }
         }
 
+        // Re-point the breadcrumb away from the last script, as updateScripts does before its coroutine tick.
+        crashContextScratch.assign("script fixed-update coroutines tick");
+        util::setCrashLogContext(crashContextScratch);
         scriptingProvider->tickFixedUpdateCoroutines();
+        util::setCrashLogContext("");
     }
 
     void ScriptingServiceImpl::lateUpdateScripts(float deltaTime)
@@ -639,19 +710,30 @@ namespace services
 
         for (auto entity : view)
         {
+            // VK-1835: copied for the error report and the breadcrumb, as in updateScripts.
+            entityNameScratch.clear();
             if (registry.all_of<components::NameComponent>(entity))
             {
                 const auto& nameComp = registry.get<components::NameComponent>(entity);
                 if (!nameComp.isActive) continue;
+                entityNameScratch.assign(nameComp.name);
             }
 
             auto& scriptComp = view.get<components::ScriptComponent>(entity);
             for (auto& entry : scriptComp.scripts)
             {
                 if (!entry.enabled || !entry.started || entry.instanceId == 0) continue;
-                scriptingProvider->callOnLateUpdate(entry.instanceId, deltaTime);
+                scriptPathScratch.assign(entry.scriptPath);
+                invokeScriptHook(ScriptHook::LateUpdate, entry.instanceId, scriptPathScratch, entityNameScratch,
+                                 [this, instanceId = entry.instanceId, deltaTime]()
+                                 {
+                                     scriptingProvider->callOnLateUpdate(instanceId, deltaTime);
+                                 });
             }
         }
+
+        // A native fault in later frame work must not be attributed to the last onLateUpdate that ran.
+        util::setCrashLogContext("");
     }
 
     void ScriptingServiceImpl::stopAllScripts()
@@ -669,7 +751,18 @@ namespace services
                 {
                     if (entry.enabled)
                     {
-                        scriptingProvider->callOnDisable(entry.instanceId);
+                        // VK-1835: reported here, so a throwing onDisable no longer skips onDestroy and the reset.
+                        entityNameScratch.clear();
+                        if (const auto* nameComp = registry.try_get<components::NameComponent>(entity))
+                        {
+                            entityNameScratch.assign(nameComp->name);
+                        }
+                        scriptPathScratch.assign(entry.scriptPath);
+                        invokeScriptHook(ScriptHook::Disable, entry.instanceId, scriptPathScratch, entityNameScratch,
+                                         [this, instanceId = entry.instanceId]()
+                                         {
+                                             scriptingProvider->callOnDisable(instanceId);
+                                         });
                     }
                     scriptingProvider->callOnDestroy(entry.instanceId);
                 }
@@ -680,6 +773,11 @@ namespace services
             }
         }
 
+        // The last onDisable's breadcrumb must not name a fault in the unload or later work.
+        util::setCrashLogContext("");
+
+        // VK-1835: before the unload, which starts the instance ids again at 1.
+        errorReporter.flush();
         scriptingProvider->unloadAllScripts();
         scriptListDirty = true;
         vfLogInfo("[Script] All scripts stopped");

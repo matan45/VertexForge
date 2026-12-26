@@ -13,8 +13,10 @@
 #include "events/terrain/OceanEvents.hpp"
 #include "events/project/SceneEvents.hpp"
 #include "events/asset/AssetDatabaseEvents.hpp"
+#include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../clipboard/ClipboardManager.hpp"
 #include "../../dragdrop/DragDropManager.hpp"
+#include "../../fileops/ImportJobRunner.hpp"
 #include "Import.hpp"
 #include "launch/EditorStateDirectory.hpp"
 #include <IconsFontAwesome6.h>
@@ -39,7 +41,12 @@ namespace windows
         );
 
         modals->setSelectionProvider([this]() { return getSelectedPaths(); });
-        modals->setImportInFlightProvider([this]() { return importInFlight.load(); });
+        // Asked, not tracked through the import notifications: two imports can overlap, and saving a material
+        // instance publishes ImportCompleted without any import. isImporting() covers the MCP server's imports.
+        modals->setImportInFlightProvider([]()
+        {
+            return ImportJobRunner::instance().isBusy() || controllers::Import::isImporting();
+        });
 
         auto& dispatcher = events::EventDispatcher::instance();
 
@@ -89,55 +96,34 @@ namespace windows
                 }
             });
 
-        // Tracked so Reimport can be greyed out while an import runs: it retargets
-        // the process-wide Import::location, which two concurrent imports would
-        // fight over (VK-1629).
-        importStartedToken = dispatcher.subscribe<events::resource::ImportStartedNotification>(
-            [this](const events::resource::ImportStartedNotification&)
-            {
-                importInFlight.store(true);
-            });
-
+        // VK-1892: the handlers below may run on a file operation's worker thread, so they only note what
+        // changed; applyFileChanges() does the work in the next draw().
         importCompletedToken = dispatcher.subscribe<events::resource::ImportCompletedNotification>(
             [this](const events::resource::ImportCompletedNotification&)
             {
-                importInFlight.store(false);
                 projectResultsStale.store(true);
-                if (fs::exists(currentPath) && fs::is_directory(currentPath))
-                    loadDirectory(currentPath);
+                fileChanges.folderChanged();
             });
 
         assetSavedToken = dispatcher.subscribe<events::resource::AssetSavedNotification>(
             [this](const events::resource::AssetSavedNotification& notification)
             {
                 projectResultsStale.store(true);
-                thumbnailCache.invalidate(notification.filePath);
-                if (fs::exists(currentPath) && fs::is_directory(currentPath))
-                    loadDirectory(currentPath);
+                fileChanges.fileSaved(notification.filePath);
             });
 
         fileMovedToken = dispatcher.subscribe<events::fileops::FileMovedNotification>(
             [this](const events::fileops::FileMovedNotification& notification)
             {
                 projectResultsStale.store(true);
-                thumbnailCache.invalidate(notification.oldPath);
-                if (fs::exists(currentPath) && fs::is_directory(currentPath))
-                {
-                    loadDirectory(currentPath);
-                    clearSelection();
-                }
+                fileChanges.fileGone(notification.oldPath);
             });
 
         fileDeletedToken = dispatcher.subscribe<events::fileops::FileDeletedNotification>(
             [this](const events::fileops::FileDeletedNotification& notification)
             {
                 projectResultsStale.store(true);
-                thumbnailCache.invalidate(notification.path);
-                if (fs::exists(currentPath) && fs::is_directory(currentPath))
-                {
-                    loadDirectory(currentPath);
-                    clearSelection();
-                }
+                fileChanges.fileGone(notification.path);
             });
 
         folderSelectedToken = dispatcher.subscribe<FolderSelectedNotification>(
@@ -149,8 +135,8 @@ namespace windows
         batchCompletedToken = dispatcher.subscribe<events::fileops::FileOpBatchCompletedNotification>(
             [this](const events::fileops::FileOpBatchCompletedNotification&)
             {
-                pendingRefresh.store(true);
                 projectResultsStale.store(true);
+                fileChanges.batchCompleted();
             });
 
         openMeshPreviewToken = dispatcher.subscribe<events::application::OpenMeshPreviewNotification>(
@@ -161,6 +147,14 @@ namespace windows
                     previewManager->openPreview(fs::path(notification.filePath), AssetType::Model);
                 }
             });
+
+        // VK-1900: a material's thumbnail also shows its textures, whose files are not part of its own freshness
+        // check. Published on the main thread, unlike the file operations above.
+        assetReloadToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Texture) thumbnailCache.invalidateRendered();
+            });
     }
 
     ContentBrowser::~ContentBrowser()
@@ -169,7 +163,6 @@ namespace windows
 
         auto& dispatcher = events::EventDispatcher::instance();
         if (projectLoadedToken.isValid()) dispatcher.unsubscribe(projectLoadedToken);
-        if (importStartedToken.isValid()) dispatcher.unsubscribe(importStartedToken);
         if (importCompletedToken.isValid()) dispatcher.unsubscribe(importCompletedToken);
         if (assetSavedToken.isValid()) dispatcher.unsubscribe(assetSavedToken);
         if (fileMovedToken.isValid()) dispatcher.unsubscribe(fileMovedToken);
@@ -177,22 +170,12 @@ namespace windows
         if (folderSelectedToken.isValid()) dispatcher.unsubscribe(folderSelectedToken);
         if (batchCompletedToken.isValid()) dispatcher.unsubscribe(batchCompletedToken);
         if (openMeshPreviewToken.isValid()) dispatcher.unsubscribe(openMeshPreviewToken);
+        if (assetReloadToken.isValid()) dispatcher.unsubscribe(assetReloadToken);
     }
 
     void ContentBrowser::draw()
     {
-        if (pendingRefresh.exchange(false))
-        {
-            if (fs::exists(currentPath) && fs::is_directory(currentPath))
-            {
-                // Batch file ops (mass move/delete) arrive coarse, so drop every
-                // cached thumbnail; the freshness check repopulates what's still
-                // on disk on the next draw.
-                thumbnailCache.invalidateAll();
-                loadDirectory(currentPath);
-                clearSelection();
-            }
-        }
+        applyFileChanges();
 
         // Drive the cache once per frame here (not in drawContentPanel) so it
         // ticks exactly once regardless of which panels render.
@@ -337,14 +320,42 @@ namespace windows
         return resolved;
     }
 
+    void ContentBrowser::applyFileChanges()
+    {
+        const FileChangeInbox::Changes changes = fileChanges.take();
+        if (!changes.reload)
+            return;
+
+        if (changes.allThumbnails)
+        {
+            // Batch file ops (mass move/delete) arrive coarse, so drop every
+            // cached thumbnail; the freshness check repopulates what's still
+            // on disk on the next draw.
+            thumbnailCache.invalidateAll();
+        }
+        else
+        {
+            for (const std::string& path : changes.thumbnails)
+                thumbnailCache.invalidate(path);
+        }
+
+        std::error_code ec;
+        if (!fs::is_directory(currentPath, ec))
+            return;
+        loadDirectory(currentPath);
+        if (changes.clearSelection)
+            clearSelection();
+    }
+
     void ContentBrowser::loadDirectory(const fs::path& path)
     {
         assets.clear();
 
+        // increment(ec): a folder deleted meanwhile must not throw out of draw().
         std::error_code ec;
-        for (auto& entry : fs::directory_iterator(path, ec))
+        for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
         {
-            if (ec) { ec.clear(); continue; }
+            const fs::directory_entry& entry = *it;
 
             try
             {
@@ -353,7 +364,9 @@ namespace windows
                     filename == "prn" || filename == "aux" || filename == "." || filename == "..")
                     continue;
 
-                if (entry.path().extension() == ".vfmeta" || filename == "assetdb.json")
+                // ".tmp": an asset that is being written (resource::AtomicFileWriter).
+                if (entry.path().extension() == ".vfmeta" || entry.path().extension() == ".tmp" ||
+                    filename == "assetdb.json")
                     continue;
 
                 // VK-1682: the editor's own state (the project lock), never project content.

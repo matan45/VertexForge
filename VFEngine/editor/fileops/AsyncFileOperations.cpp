@@ -3,10 +3,30 @@
 #include "events/EventDispatcher.hpp"
 #include "events/project/FileOperationsEvents.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
+#include "impl/project/AssetSidecars.hpp"
 #include "threading/JobSystem.hpp"
 #include <filesystem>
 
 namespace fs = std::filesystem;
+
+namespace
+{
+    // A command that throws is a failed operation: the job must still end its undo batch and reset `busy`.
+    template <typename Command>
+    services::FileOperationResult run(const Command& command)
+    {
+        try
+        {
+            return events::EventDispatcher::instance().execute(command);
+        }
+        catch (const std::exception& e)
+        {
+            services::FileOperationResult failed;
+            failed.errorMessage = e.what();
+            return failed;
+        }
+    }
+}
 
 namespace windows
 {
@@ -26,6 +46,8 @@ namespace windows
             return;
         }
 
+        services::dropSidecarsOfSelectedAssets(sourcePaths);
+
         auto& dispatcher = events::EventDispatcher::instance();
 
         events::fileops::FileOpBatchStartedNotification startNotif;
@@ -40,6 +62,7 @@ namespace windows
                 auto& dispatcher = events::EventDispatcher::instance();
                 uint32_t total = static_cast<uint32_t>(sourcePaths.size());
 
+                // The undo service keeps a batch opened on a job apart from the main thread's edits.
                 if (total > 1)
                 {
                     events::undoredo::BeginBatchCommand batchCmd;
@@ -60,14 +83,14 @@ namespace windows
                         events::fileops::MoveFileCommand cmd;
                         cmd.sourcePath = sourcePaths[i];
                         cmd.destPath = targetFolder;
-                        opResult = dispatcher.execute(cmd);
+                        opResult = run(cmd);
                     }
                     else
                     {
                         events::fileops::CopyFileCommand cmd;
                         cmd.sourcePath = sourcePaths[i];
                         cmd.destPath = targetFolder;
-                        opResult = dispatcher.execute(cmd);
+                        opResult = run(cmd);
                     }
 
                     if (!opResult.success)
@@ -149,7 +172,7 @@ namespace windows
 
                 events::fileops::DeleteFileCommand cmd;
                 cmd.path = path;
-                auto opResult = dispatcher.execute(cmd);
+                auto opResult = run(cmd);
 
                 events::fileops::FileOpBatchProgressNotification progressNotif;
                 progressNotif.currentFile = fs::path(path).filename().string();
@@ -203,11 +226,15 @@ namespace windows
                 std::vector<std::string> conflicts;
                 const uint32_t total = static_cast<uint32_t>(paths.size());
 
+                events::undoredo::BeginBatchCommand batchCmd;
+                batchCmd.description = "Delete " + std::to_string(total) + " items";
+                dispatcher.execute(batchCmd);
+
                 for (uint32_t i = 0; i < total; ++i)
                 {
                     events::fileops::DeleteFileCommand cmd;
                     cmd.path = paths[i];
-                    auto opResult = dispatcher.execute(cmd);
+                    auto opResult = run(cmd);
 
                     if (!opResult.success)
                     {
@@ -222,6 +249,8 @@ namespace windows
                     progressNotif.total = total;
                     dispatcher.publish(progressNotif);
                 }
+
+                dispatcher.execute(events::undoredo::EndBatchCommand{});
 
                 events::fileops::FileOpBatchCompletedNotification completeNotif;
                 completeNotif.success = allSucceeded;

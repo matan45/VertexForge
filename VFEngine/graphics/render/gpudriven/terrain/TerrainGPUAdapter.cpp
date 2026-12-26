@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "TerrainGPUAdapter.hpp"
+#include "TerrainHoleLodPolicy.hpp"
 #include "terrain/TerrainTile.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstring>
@@ -97,6 +98,9 @@ namespace render::gpudriven
             alloc.lodAllocs[lod].meshletPrimitiveOffset = geomLod.meshletPrimitiveOffset;
             alloc.lodAllocs[lod].meshletPrimitiveCount = geomLod.meshletPrimitiveCount;
             alloc.lodAllocs[lod].isAllocated = geomLod.isAllocated;
+            alloc.lodAllocs[lod].surfaceMeshletCount =
+                geomLod.isAllocated ? tile.lodLevels[lod].mainMeshletCount : 0u;
+            alloc.lodAllocs[lod].uploadRevision = geomLod.isAllocated ? ++nextUploadRevision_ : 0u;
         }
 
         alloc.isUploaded = true;
@@ -184,12 +188,18 @@ namespace render::gpudriven
             it->second.lodAllocs[lodLevel].meshletPrimitiveOffset = geomLod.meshletPrimitiveOffset;
             it->second.lodAllocs[lodLevel].meshletPrimitiveCount = geomLod.meshletPrimitiveCount;
             it->second.lodAllocs[lodLevel].isAllocated = geomLod.isAllocated;
+            // VK-1740: recorded with the allocation it describes (see TerrainLODAllocation).
+            it->second.lodAllocs[lodLevel].surfaceMeshletCount = lodData.mainMeshletCount;
+            // VK-1742: new content, even when it landed where the previous upload was.
+            it->second.lodAllocs[lodLevel].uploadRevision = ++nextUploadRevision_;
         }
 
         it->second.isUploaded = it->second.hasAnyAllocation();
         gpuTileDataDirty_ = true;
 
-        // Notify acceleration structure manager about the best available LOD
+        // Notify acceleration structure manager about the best available LOD. An upload of a
+        // coarser LOD repeats the finest LOD's offsets, counts and revision, which the manager
+        // recognises as unchanged geometry.
         if (onTileLODReady)
         {
             // Find best (lowest number) allocated LOD for this tile
@@ -200,7 +210,7 @@ namespace render::gpudriven
                 {
                     std::string asTileKey = std::to_string(key.coordX) + "_" + std::to_string(key.coordZ);
                     onTileLODReady(asTileKey, lodAlloc.vertexOffset, lodAlloc.vertexCount,
-                                   lodAlloc.indexOffset, lodAlloc.indexCount);
+                                   lodAlloc.indexOffset, lodAlloc.indexCount, lodAlloc.uploadRevision);
                     break;
                 }
             }
@@ -225,6 +235,10 @@ namespace render::gpudriven
         if (!it->second.hasAnyAllocation())
         {
             allocations_.erase(it);
+            // The tile has no geometry left on the GPU: its BLAS must not keep it in the TLAS
+            // (clear() does the same for every tile). A later upload builds it again.
+            if (onTileRemoved)
+                onTileRemoved(std::to_string(key.coordX) + "_" + std::to_string(key.coordZ));
         }
         else
         {
@@ -724,9 +738,14 @@ namespace render::gpudriven
         };
         for (uint32_t i = 0; i < TERRAIN_LOD_LEVEL_COUNT; ++i)
         {
-            *meshletPtrs[i] = glm::uvec4(
-                alloc.lodAllocs[i].meshletOffset, alloc.lodAllocs[i].meshletCount,
-                alloc.lodAllocs[i].vertexOffset, tile.lodLevels[i].mainMeshletCount);
+            // VK-1740: .w (the shadow pass's surface count and "LOD available" test) comes from the
+            // allocation like the offsets, so an evicted LOD reads as unavailable.
+            const TerrainLODAllocation& lodAlloc = alloc.lodAllocs[i];
+            const TerrainLodMeshletSlot slot = resolveTerrainLodMeshletSlot(TerrainLodAllocationView{
+                lodAlloc.isAllocated, lodAlloc.meshletOffset, lodAlloc.meshletCount,
+                lodAlloc.vertexOffset, lodAlloc.surfaceMeshletCount});
+            *meshletPtrs[i] = glm::uvec4(slot.meshletOffset, slot.meshletCount,
+                                         slot.baseVertexOffset, slot.surfaceMeshletCount);
         }
 
         gpuTile.lodGeometricErrors = glm::vec4(

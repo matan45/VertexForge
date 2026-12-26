@@ -1,5 +1,6 @@
 #include "AssetDatabase.hpp"
 #include "AssetMetadataSerializer.hpp"
+#include "../launch/ProjectPathRules.hpp"
 #include "../print/Log.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
@@ -163,6 +164,21 @@ namespace asset
         auto it = pathToGuid.find(normalizedPath);
         if (it == pathToGuid.end()) return std::nullopt;
         return it->second;
+    }
+
+    std::optional<AssetGUID> AssetDatabase::getGUIDIgnoringCase(const std::string& path) const
+    {
+        if (const auto exact = getGUID(path)) return exact;
+
+        const std::string normalizedPath = normalizePath(path);
+        const fs::path wanted(normalizedPath);
+        std::shared_lock lock(dbMutex);
+        for (const auto& [known, guid] : pathToGuid)
+        {
+            // Another case has the same length: skips the conversion for nearly every entry.
+            if (known.size() == normalizedPath.size() && launch::componentEquals(fs::path(known), wanted)) return guid;
+        }
+        return std::nullopt;
     }
 
     std::optional<AssetDatabaseEntry> AssetDatabase::getEntry(const AssetGUID& guid) const

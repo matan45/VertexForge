@@ -461,8 +461,9 @@ TEST_SUITE("TerrainAntiTiling")
         CHECK(bake.find("terrain_value_noise.glsl") != std::string::npos);
 
         // Both must bind the anti-tiling block, at the set index each pipeline uses for the
-        // weight-map descriptor set: 1 live, 0 in the bake's compact three-set layout.
-        CHECK(live.find("set = 1, binding = 2) readonly buffer TerrainAntiTilingBuffer") != std::string::npos);
+        // weight-map descriptor set: 11 live (VK-1807 moved it there so the terrain-data set the
+        // task stage reads could take set 1), 0 in the bake's compact three-set layout.
+        CHECK(live.find("set = 11, binding = 2) readonly buffer TerrainAntiTilingBuffer") != std::string::npos);
         CHECK(bake.find("set = 0, binding = 2) readonly buffer TerrainAntiTilingBuffer") != std::string::npos);
     }
 

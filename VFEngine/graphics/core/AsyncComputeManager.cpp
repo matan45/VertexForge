@@ -12,14 +12,16 @@ namespace core
 
     void AsyncComputeManager::init()
     {
-        if (!device.hasAsyncComputeQueue())
+        const auto& indices = device.getQueueFamilyIndices();
+        if (!asyncComputeAllowed(device.hasAsyncComputeQueue(), indices.hasDedicatedComputeFamily()))
         {
-            vfLogInfo("No async compute queue available - async compute disabled");
+            vfLogInfo("Async compute disabled: {}", device.hasAsyncComputeQueue()
+                          ? "the compute queue is in another queue family"
+                          : "no async compute queue available");
             enabled = false;
             return;
         }
 
-        const auto& indices = device.getQueueFamilyIndices();
         uint32_t computeQueueFamily = indices.asyncComputeFamily.value();
 
         // Create per-frame command pools, buffers, and fences
@@ -72,17 +74,10 @@ namespace core
             }
         }
 
-        // Create timeline semaphore for compute->graphics synchronization
-        vk::SemaphoreTypeCreateInfo timelineCreateInfo{};
-        timelineCreateInfo.semaphoreType = vk::SemaphoreType::eTimeline;
-        timelineCreateInfo.initialValue = 0;
-
-        vk::SemaphoreCreateInfo semaphoreInfo{};
-        semaphoreInfo.pNext = &timelineCreateInfo;
-
         try
         {
-            computeTimeline = device.getLogicalDevice().createSemaphore(semaphoreInfo);
+            computeTimeline = createTimeline();
+            graphicsTimeline = createTimeline();
         }
         catch (const vk::SystemError& err)
         {
@@ -111,13 +106,29 @@ namespace core
             }
         }
 
-        if (computeTimeline)
+        for (vk::Semaphore* timeline : {&computeTimeline, &graphicsTimeline})
         {
-            device.getLogicalDevice().destroySemaphore(computeTimeline);
-            computeTimeline = nullptr;
+            if (*timeline)
+            {
+                device.getLogicalDevice().destroySemaphore(*timeline);
+                *timeline = nullptr;
+            }
         }
+        computeValues = {};
+        graphicsValues = {};
 
         enabled = false;
+    }
+
+    vk::Semaphore AsyncComputeManager::createTimeline() const
+    {
+        vk::SemaphoreTypeCreateInfo timelineCreateInfo{};
+        timelineCreateInfo.semaphoreType = vk::SemaphoreType::eTimeline;
+        timelineCreateInfo.initialValue = 0;
+
+        vk::SemaphoreCreateInfo semaphoreInfo{};
+        semaphoreInfo.pNext = &timelineCreateInfo;
+        return device.getLogicalDevice().createSemaphore(semaphoreInfo);
     }
 
     vk::CommandBuffer AsyncComputeManager::beginFrame(uint32_t frameIndex)
@@ -149,57 +160,69 @@ namespace core
         auto& frame = frames[fi];
         frame.commandBuffer->end();
 
-        computeTimelineValue++;
-
-        // No wait semaphores — async compute reads previous-frame GPU buffers by design.
-        // Light culling reads last frame's light positions (imperceptible 1-frame latency).
-        // Atmosphere/clouds read CPU-set uniforms (already visible).
-        // Grass reads terrain tile data (stable between frames).
-        // GI probes read TLAS (rebuilt on graphics queue, stable from previous frame).
-        std::array<vk::Semaphore, 1> signalSemaphores = {computeTimeline};
-        std::array<uint64_t, 1> signalValues = {computeTimelineValue};
+        // The previous scene part still reads what this work overwrites. All commands wait: transfers, compute and ray
+        // queries touch those resources, and none of them could start earlier.
+        const uint64_t waitValue = graphicsValues.submitted();
+        const vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eAllCommands;
+        const uint64_t signalValue = computeValues.next();
 
         vk::TimelineSemaphoreSubmitInfo timelineInfo{};
-        timelineInfo.waitSemaphoreValueCount = 0;
-        timelineInfo.pWaitSemaphoreValues = nullptr;
-        timelineInfo.signalSemaphoreValueCount = static_cast<uint32_t>(signalValues.size());
-        timelineInfo.pSignalSemaphoreValues = signalValues.data();
+        timelineInfo.waitSemaphoreValueCount = 1;
+        timelineInfo.pWaitSemaphoreValues = &waitValue;
+        timelineInfo.signalSemaphoreValueCount = 1;
+        timelineInfo.pSignalSemaphoreValues = &signalValue;
 
         vk::SubmitInfo submitInfo{};
         submitInfo.pNext = &timelineInfo;
-        submitInfo.waitSemaphoreCount = 0;
-        submitInfo.pWaitSemaphores = nullptr;
-        submitInfo.pWaitDstStageMask = nullptr;
+        submitInfo.waitSemaphoreCount = 1;
+        submitInfo.pWaitSemaphores = &graphicsTimeline;
+        submitInfo.pWaitDstStageMask = &waitStage;
         submitInfo.commandBufferCount = 1;
         vk::CommandBuffer cmd = frame.commandBuffer.get();
         submitInfo.pCommandBuffers = &cmd;
-        submitInfo.signalSemaphoreCount = static_cast<uint32_t>(signalSemaphores.size());
-        submitInfo.pSignalSemaphores = signalSemaphores.data();
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = &computeTimeline;
 
         // Submit with per-frame fence — beginFrame waits on this before resetting the buffer.
-        // Lock graphics queue mutex when async compute shares the same queue family,
-        // as concurrent VkQueue operations on queues from the same family require external sync.
-        if (!device.getQueueFamilyIndices().hasDedicatedComputeFamily())
         {
             std::lock_guard lock(device.getGraphicsQueueMutex());
             device.getAsyncComputeQueue().submit(submitInfo, frame.fence);
         }
-        else
-        {
-            device.getAsyncComputeQueue().submit(submitInfo, frame.fence);
-        }
+        computeValues.commit(signalValue);
+    }
+
+    void AsyncComputeManager::signalAfterEarlierViews()
+    {
+        if (!enabled) return;
+
+        // An empty batch: its signal waits for every command submitted to the graphics queue before it.
+        const uint64_t signalValue = graphicsValues.next();
+
+        vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+        timelineInfo.signalSemaphoreValueCount = 1;
+        timelineInfo.pSignalSemaphoreValues = &signalValue;
+
+        vk::SubmitInfo submitInfo{};
+        submitInfo.pNext = &timelineInfo;
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = &graphicsTimeline;
+
+        device.submitGraphics(submitInfo);
+        graphicsValues.commit(signalValue);
     }
 
     void AsyncComputeManager::waitIdle()
     {
-        if (computeTimelineValue > 0 && computeTimeline)
-        {
-            vk::SemaphoreWaitInfo waitInfo{};
-            waitInfo.semaphoreCount = 1;
-            waitInfo.pSemaphores = &computeTimeline;
-            waitInfo.pValues = &computeTimelineValue;
+        if (!computeTimeline || !graphicsTimeline) return;
 
-            static_cast<void>(device.getLogicalDevice().waitSemaphores(waitInfo, UINT64_MAX));
-        }
+        const std::array<vk::Semaphore, 2> timelines = {computeTimeline, graphicsTimeline};
+        const std::array<uint64_t, 2> values = {computeValues.submitted(), graphicsValues.submitted()};
+
+        vk::SemaphoreWaitInfo waitInfo{};
+        waitInfo.semaphoreCount = static_cast<uint32_t>(timelines.size());
+        waitInfo.pSemaphores = timelines.data();
+        waitInfo.pValues = values.data();
+
+        static_cast<void>(device.getLogicalDevice().waitSemaphores(waitInfo, UINT64_MAX));
     }
 }

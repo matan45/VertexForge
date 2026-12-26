@@ -2,10 +2,13 @@
 
 #include "AtomicFileReplace.hpp"
 #include "EndianUtils.hpp"
+#include "Types.hpp"
 #include "VirtualFileSystem.hpp"
+#include "../archive/VFPakFormat.hpp"
 #include "../print/Log.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <sstream>
 
@@ -14,7 +17,8 @@ namespace resource
     namespace
     {
         constexpr uint32_t sidecarMagic = 0x58434656; // 'VFCX' little-endian
-        constexpr uint32_t sidecarVersion = 1;
+        constexpr uint32_t sidecarVersion = 2;
+        constexpr uint32_t sidecarVersionWithoutHash = 1; // before VK-1902
         constexpr uint32_t maxEntryCount = 10'000;
         constexpr uint32_t maxConvexHullCount = 256;
         constexpr uint32_t maxHullVertexCount = 256;
@@ -129,6 +133,26 @@ namespace resource
         return std::filesystem::path(std::string(meshPath) + ".vfCollider");
     }
 
+    uint64_t ConvexDecompositionSidecar::geometryHash(
+        const std::vector<Vertex>& vertices,
+        const std::vector<uint32_t>& indices)
+    {
+        static_assert(sizeof(glm::vec3) == 3 * sizeof(float));
+        std::vector<glm::vec3> positions;
+        positions.reserve(vertices.size());
+        for (const Vertex& vertex : vertices)
+            positions.push_back(vertex.position);
+
+        const auto hashOf = [](const auto& values)
+        {
+            return archive::hashBytes(reinterpret_cast<const uint8_t*>(values.data()),
+                                      values.size() * sizeof(values[0]));
+        };
+        const std::array<uint64_t, 4> parts{vertices.size(), indices.size(), hashOf(positions), hashOf(indices)};
+        const uint64_t hash = hashOf(parts);
+        return hash != 0 ? hash : 1; // 0 means "no hash"
+    }
+
     bool ConvexDecompositionSidecar::load(
         std::string_view meshPath,
         std::vector<ConvexDecompositionSidecarEntry>& outEntries)
@@ -151,7 +175,7 @@ namespace resource
 
         const uint32_t magic = endian::readLE<uint32_t>(file);
         const uint32_t version = endian::readLE<uint32_t>(file);
-        if (magic != sidecarMagic || version != sidecarVersion)
+        if (magic != sidecarMagic || (version != sidecarVersion && version != sidecarVersionWithoutHash))
         {
             vfLogError("ConvexDecompositionSidecar: Unsupported sidecar {} (magic={}, version={})",
                        path.string(), magic, version);
@@ -169,8 +193,16 @@ namespace resource
         for (auto& entry : outEntries)
         {
             entry.submeshIndex = endian::readLE<uint32_t>(file);
+            if (version == sidecarVersion)
+                entry.geometryHash = endian::readLE<uint64_t>(file);
+
             if (!readDecomposition(file, entry.data))
+            {
+                // Nothing of a damaged file is kept: upsert would save the half-read entries again.
+                vfLogError("ConvexDecompositionSidecar: Failed to read {}", path.string());
+                outEntries.clear();
                 return false;
+            }
         }
 
         if (file.fail())
@@ -180,24 +212,6 @@ namespace resource
             return false;
         }
 
-        return true;
-    }
-
-    bool ConvexDecompositionSidecar::loadForSubmesh(
-        std::string_view meshPath,
-        uint32_t submeshIndex,
-        ConvexDecompositionData& outData)
-    {
-        std::vector<ConvexDecompositionSidecarEntry> entries;
-        if (!load(meshPath, entries))
-            return false;
-
-        const auto it = std::find_if(entries.begin(), entries.end(),
-            [submeshIndex](const auto& entry) { return entry.submeshIndex == submeshIndex; });
-        if (it == entries.end() || !it->data.isValid())
-            return false;
-
-        outData = it->data;
         return true;
     }
 
@@ -229,6 +243,7 @@ namespace resource
         for (const auto& entry : entries)
         {
             endian::writeLE<uint32_t>(file, entry.submeshIndex);
+            endian::writeLE<uint64_t>(file, entry.geometryHash);
             writeDecomposition(file, entry.data);
         }
 
@@ -250,7 +265,8 @@ namespace resource
 
     bool ConvexDecompositionSidecar::upsert(
         std::string_view meshPath,
-        const std::vector<ConvexDecompositionSidecarEntry>& entries)
+        const std::vector<ConvexDecompositionSidecarEntry>& entries,
+        uint32_t submeshCount)
     {
         std::vector<ConvexDecompositionSidecarEntry> merged;
         load(meshPath, merged);
@@ -267,6 +283,8 @@ namespace resource
             else
                 *it = entry;
         }
+
+        std::erase_if(merged, [submeshCount](const auto& entry) { return entry.submeshIndex >= submeshCount; });
 
         std::sort(merged.begin(), merged.end(), [](const auto& a, const auto& b) {
             return a.submeshIndex < b.submeshIndex;

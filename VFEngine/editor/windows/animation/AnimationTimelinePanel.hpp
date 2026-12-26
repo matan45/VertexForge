@@ -22,7 +22,8 @@ namespace windows::animation
         int& firstFrame;
         const resource::AnimationData* animationData = nullptr;
         const services::PreviewInstanceId& instanceId;
-        std::vector<animator::AnimationEvent>* events = nullptr;
+        std::vector<animator::AnimationEvent>& events;
+        std::vector<animator::AnimationEvent>& savedEvents; // as the clip's file has them; the save button updates them
         const std::string& animationPath;
     };
 
@@ -51,8 +52,10 @@ namespace windows::animation
         void drawEventMarkers(const std::vector<animator::AnimationEvent>& events,
                               float duration, int firstFrame);
         void drawEventEditor(std::vector<animator::AnimationEvent>& events,
+                             std::vector<animator::AnimationEvent>& savedEvents,
                              const std::string& animationPath);
         void drawEventSaveButton(const std::vector<animator::AnimationEvent>& events,
+                                 std::vector<animator::AnimationEvent>& savedEvents,
                                  const std::string& animationPath);
         void drawEventList(std::vector<animator::AnimationEvent>& events);
         void drawAddEventForm(std::vector<animator::AnimationEvent>& events);

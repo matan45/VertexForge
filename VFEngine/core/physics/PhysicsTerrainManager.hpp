@@ -6,6 +6,7 @@
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <glm/glm.hpp>
 #include "providers/physics/IPhysicsProvider.hpp"
+#include "TerrainColliderBuildTickets.hpp"
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -64,6 +65,7 @@ namespace core::physics
         float friction = 0.5f;
         float restitution = 0.0f;
         uint8_t collisionLayer = 0;
+        uint64_t ticket = 0; // VK-1745: TerrainColliderBuildTickets::issue for this build
     };
 
     struct PhysicsColliderStreamInfo
@@ -156,7 +158,7 @@ namespace core::physics
 
         // Async streaming state
         std::vector<PendingPhysicsCollider> pendingColliders;
-        std::unordered_set<TileCoordKey> pendingColliderKeys;
+        TerrainColliderBuildTickets pendingColliderTickets; // VK-1745: the newest build per tile
         std::unordered_map<TileCoordKey, PhysicsColliderStreamInfo> colliderStreamInfos;
         size_t currentPhysicsMemory = 0;
         size_t pendingMemoryReserved = 0;

@@ -66,7 +66,7 @@ namespace controllers::offscreen
             {
                 const auto& rtt = registry.get<components::RenderTextureComponent>(billboard.renderTextureSource);
                 if (rtt.textureId != rendertexture::INVALID_RENDER_TEXTURE_ID)
-                    renderData.texturePath = "__rtt_" + std::to_string(rtt.textureId) + "__";
+                    renderData.texturePath = rendertexture::textureKey(rtt.textureId);
             }
 
             billboardDrawList.push_back(renderData);

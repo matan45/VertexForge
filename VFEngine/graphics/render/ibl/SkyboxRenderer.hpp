@@ -1,7 +1,9 @@
 #pragma once
 #include "IBLTypes.hpp"
+#include "../common/PerImageBuffer.hpp"
 #include <glm/glm.hpp>
 #include <memory>
+#include <vector>
 
 namespace core
 {
@@ -24,11 +26,11 @@ namespace render::ibl
         vk::Pipeline graphicsPipeline;
         vk::Buffer vertexBuffer;
         core::VulkanAllocation vertexBufferAllocation;
-        vk::Buffer uniformBuffer;
-        core::VulkanAllocation uniformBufferAllocation;
+        // One camera and set per swapchain image: the frames in flight still read the previous one (VK-1906).
+        common::PerImageBuffer uniformBuffers;
         vk::PipelineLayout pipelineLayout;
         vk::DescriptorSetLayout descriptorSetLayout;
-        vk::DescriptorSet descriptorSet;
+        std::vector<vk::DescriptorSet> descriptorSets;
         vk::DescriptorPool descriptorPool;
         ImageData skyboxImage;
 
@@ -44,14 +46,13 @@ namespace render::ibl
         ~SkyboxRenderer() = default;
 
         void init(const ImageData& irradianceCube);
+        // After a swapchain recreation, with the GPU idle: the buffers and sets follow the image count.
+        void recreate();
         void cleanUp();
         void cleanUpShader();
 
-        void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         void renderSkyGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
-        void renderToTarget(const vk::CommandBuffer& commandBuffer,
-                            const SkyboxTargetParams& target) const;
         void renderToTarget(const vk::CommandBuffer& commandBuffer,
                             const SkyboxTargetParams& target,
                             vk::DescriptorSet targetDescriptorSet) const;
@@ -76,6 +77,9 @@ namespace render::ibl
         bool isDisplaying() const { return isDisplay; }
 
     private:
-        void updateUniformBuffer(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix) const;
+        void createFrameResources();
+        void destroyFrameResources();
+        void updateUniformBuffer(uint32_t imageIndex, const glm::mat4& viewMatrix,
+                                 const glm::mat4& projectionMatrix) const;
     };
 }

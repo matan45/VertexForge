@@ -109,24 +109,28 @@ namespace windows
             return;
         }
 
-        // .vfmeta sidecar so the content browser + game export recognise the asset.
+        // .vfmeta sidecar so the content browser + game export recognise the asset. Saving again keeps its GUID.
         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(path);
-        asset::AssetMetadata metadata;
-        metadata.guid = asset::AssetGUID::generate();
-        metadata.type = resource::AssetType::ToonProfile;
-        metadata.importSourcePath = "editor://toonprofile";
-        metadata.formatVersion = 1;
-        auto t = std::time(nullptr);
-        std::tm tm{};
+        const auto existing = asset::AssetMetadataSerializer::load(metaPath);
+        if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
+        {
+            asset::AssetMetadata metadata;
+            metadata.guid = existing ? existing->guid : asset::AssetGUID::generate();
+            metadata.type = resource::AssetType::ToonProfile;
+            metadata.importSourcePath = "editor://toonprofile";
+            metadata.formatVersion = 1;
+            auto t = std::time(nullptr);
+            std::tm tm{};
 #ifdef _WIN32
-        localtime_s(&tm, &t);
+            localtime_s(&tm, &t);
 #else
-        localtime_r(&t, &tm);
+            localtime_r(&t, &tm);
 #endif
-        char buf[32];
-        std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-        metadata.importTimestamp = buf;
-        asset::AssetMetadataSerializer::save(metadata, metaPath);
+            char buf[32];
+            std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+            metadata.importTimestamp = buf;
+            asset::AssetMetadataSerializer::save(metadata, metaPath);
+        }
 
         currentPath = path;
         dirty = false;

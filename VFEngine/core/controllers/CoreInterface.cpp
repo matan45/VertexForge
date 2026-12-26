@@ -1,6 +1,7 @@
 #include "CoreInterface.hpp"
 #include "../core/MainLoop.hpp"
 #include "AnimatorSystemController.hpp"
+#include "../../graphics/core/BlitSource.hpp"
 #include "../../graphics/core/VulkanContext.hpp"
 #include "../../graphics/core/SwapChain.hpp"
 #include "../../graphics/core/Device.hpp"
@@ -111,7 +112,7 @@ namespace controllers {
 		mainLoop->triggerResize();
 	}
 
-	void CoreInterface::setBlitSourceProvider(std::function<void*(uint32_t)> provider)
+	void CoreInterface::setBlitSourceProvider(std::function<core::BlitSource(uint32_t)> provider)
 	{
 		mainLoop->setBlitSourceProvider(std::move(provider));
 	}

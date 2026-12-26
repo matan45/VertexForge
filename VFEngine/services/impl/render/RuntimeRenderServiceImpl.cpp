@@ -5,6 +5,7 @@
 #include "../../events/project/ProjectEvents.hpp"
 #include "DayNightSync.hpp"
 #include "FontFallbackChainResolver.hpp"
+#include "WeatherPostProcessHandler.hpp"
 #include "print/Log.hpp"
 #include <filesystem>
 #include <utility>
@@ -41,15 +42,30 @@ namespace services
 
     ViewportTextureHandle RuntimeRenderServiceImpl::getViewportTexture()
     {
+        return lastViewportHandle;
+    }
+
+    void RuntimeRenderServiceImpl::prepareViewport()
+    {
         if (!offScreenProvider)
         {
-            return ViewportTextureHandle{};
+            return;
         }
 
         frameCounter++;
         prepareCameras();
         prepareSceneData();
         prepareFrameUIImages();
+
+        preparedFrame.markPrepared();
+    }
+
+    void RuntimeRenderServiceImpl::renderPreparedViewport()
+    {
+        if (!offScreenProvider || !preparedFrame.consume())
+        {
+            return;
+        }
 
         void* descriptorSet = preOffscreenRenderCallback
             ? offScreenProvider->render(preOffscreenRenderCallback)
@@ -60,7 +76,7 @@ namespace services
         handle.width = viewportWidth;
         handle.height = viewportHeight;
 
-        return handle;
+        lastViewportHandle = handle;
     }
 
     void RuntimeRenderServiceImpl::resizeViewport(uint32_t width, uint32_t height)
@@ -218,6 +234,9 @@ namespace services
                     postProcessProvider->applyPostProcessSettings(cmd.settings);
                 }
             });
+
+        // VK-1804: the Weather service's narrow per-frame write (shared with the Editor).
+        registerWeatherPostProcessHandler(dispatcher, postProcessProvider);
 
         dispatcher.registerQueryHandler<events::postprocess::GetPostProcessSettingsQuery>(
             [this](const events::postprocess::GetPostProcessSettingsQuery&)

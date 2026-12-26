@@ -7,13 +7,16 @@
 #include "animator/SocketTypes.hpp"
 #include "resource/Types.hpp"
 #include "config/Config.hpp"
+#include "events/EventTypes.hpp"
 #include "ConvexDecompositionRegenerator.hpp"
+#include "resource/ConvexHullSource.hpp"
 #include <math/Frustum.hpp>
 #include <glm/glm.hpp>
 #include "ImGuizmo.h"
 #include <atomic>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,9 +59,14 @@ namespace windows
 
         services::MeshLoadingProgress loadingProgress;
 
+        // VK-1898: a reimport rewrote this mesh; the next draw loads it again.
+        events::SubscriptionToken assetReloadToken;
+        bool reloadRequested = false;
+
         bool hasSkeleton = false;
         std::vector<std::string> boneNames;
         std::vector<animator::SocketDefinition> sockets;
+        std::vector<animator::SocketDefinition> savedSockets; // as the mesh file has them
 
         // VK-1427 Phase 3: static-mesh socket authoring (numeric fields + ImGuizmo).
         // Editing is enabled only for static meshes here; skeletal sockets stay
@@ -78,6 +86,7 @@ namespace windows
         std::string convexRegenStatus;
         int32_t activeConvexRegenSubmesh = -1;
         uint32_t convexRebuiltEntityCount = 0;
+        std::optional<std::vector<resource::ConvexSidecarSubmesh>> colliderSidecar; // empty = read it again
 
         // Preview-only mesh orientation (turntable buttons in the panel). Applied as
         // the render model matrix and composed into the socket gizmo; socket offsets
@@ -95,6 +104,7 @@ namespace windows
 
     private:
         void initRenderer();
+        void startMeshLoad();
         void updateAsyncLoading();
         void drawViewport(float width, float height);
         void drawSubMeshPanel();
@@ -105,7 +115,6 @@ namespace windows
         bool drawConvexRegenerationSettings();
         void drawColliderSidecarSummary();
         void pollConvexRegenerationResult();
-        uint32_t rebuildPhysicsBodiesUsingMesh(int32_t regeneratedSubmesh) const;
         void drawSocketGizmo();
         void drawLoadingIndicator(float width, float height);
         void onLoadingComplete();

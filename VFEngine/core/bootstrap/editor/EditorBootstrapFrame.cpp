@@ -20,6 +20,12 @@ namespace core
                 // Reset per-frame rate limiters for script API
                 NativeAPIRegistry::beginFrame();
 
+                // VK-1673: what plugins queued for a frame that was never rendered
+                if (offScreen)
+                {
+                    offScreen->dropUnrenderedCustomDraws();
+                }
+
                 if (audioAdapter)
                 {
                     audioAdapter->update();
@@ -42,13 +48,6 @@ namespace core
                 if (cb)
                 {
                     cb();
-                }
-
-                // Consume immediate debug draw data and forward to renderer
-                if (debugDrawAdapter)
-                {
-                    auto drawList = debugDrawAdapter->consumeDrawList();
-                    offScreen->updateImmediateDebugDrawList(std::move(drawList));
                 }
             });
         }
@@ -74,7 +73,23 @@ namespace core
 
     std::function<void()> EditorBootstrap::getRenderFn() const
     {
-        return coreInterface ? coreInterface->getRenderFn() : nullptr;
+        auto renderFn = coreInterface ? coreInterface->getRenderFn() : nullptr;
+        if (!renderFn)
+        {
+            return nullptr;
+        }
+
+        // VK-1891: the debug lines are handed over inside the "Render" task, just before it wakes the render
+        // thread: every task that draws lines has finished and nothing reads the vertex buffers yet. After the
+        // frame callback, where this used to be, the render thread is already recording them.
+        return [this, renderFn = std::move(renderFn)]()
+        {
+            if (debugDrawAdapter && offScreen)
+            {
+                offScreen->updateImmediateDebugDrawList(debugDrawAdapter->consumeDrawList());
+            }
+            renderFn();
+        };
     }
 
     void EditorBootstrap::setPreRenderCallback(std::function<void()> callback)

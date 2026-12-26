@@ -3,6 +3,7 @@
 #include "../animation/AnimationLayerStack.hpp"
 #include "../animation/AnimatorStateMachine.hpp"
 #include "../../services/events/project/ResourceEvents.hpp"
+#include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../services/events/scene/ComponentMediaEvents.hpp"
 #include "../../services/events/editor/EditorModeEvents.hpp"
 #include "../../services/events/physics/SocketEvents.hpp"
@@ -36,8 +37,8 @@ namespace controllers
         animation::RuntimeAnimatorSystem::instance().initialize();
 
         // Handlers only enqueue: publishers can be worker threads (MeshDataChanged from the
-        // Scripts task) or run after the frame graph (a fatal-script Stop). RuntimeAnimatorSystem
-        // applies the requests on the main thread in prepareMeshes.
+        // Scripts task). RuntimeAnimatorSystem applies the requests on the main thread in
+        // prepareMeshes.
         auto& dispatcher = events::EventDispatcher::instance();
         forwarders.emplace_back(dispatcher.subscribe<events::resource::AssetSavedNotification>(
             [](const events::resource::AssetSavedNotification& notification)
@@ -55,6 +56,15 @@ namespace controllers
             {
                 animation::RuntimeAnimatorSystem::instance().requestMeshReload(notification.meshPath);
             }));
+        // VK-1870: a mesh or clip was imported again under its old path.
+        forwarders.emplace_back(dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [](const events::lifecycle::AssetReloadedNotification& notification)
+            {
+                if (notification.type == resource::AssetType::Mesh)
+                    animation::RuntimeAnimatorSystem::instance().requestMeshReload(notification.path);
+                else if (notification.type == resource::AssetType::Animation)
+                    animation::RuntimeAnimatorSystem::instance().requestClipReload(notification.path);
+            }));
         forwarders.emplace_back(dispatcher.subscribe<events::scene::MeshDataChangedNotification>(
             [](const events::scene::MeshDataChangedNotification&)
             {
@@ -65,10 +75,14 @@ namespace controllers
             {
                 animation::RuntimeAnimatorSystem::instance().requestModeTransition();
             }));
+
+        registerSnapshotHandlers();
     }
 
     void AnimatorSystemController::cleanUp()
     {
+        // Handlers first: nothing may reach the system once it starts shutting down.
+        unregisterSnapshotHandlers();
         forwarders.clear();
         animation::RuntimeAnimatorSystem::instance().shutdown();
     }
@@ -189,6 +203,25 @@ namespace controllers
         return 0.0f;
     }
 
+    services::AnimatorPlaybackInfo AnimatorSystemController::getPlayback(entt::entity entity) const
+    {
+        services::AnimatorPlaybackInfo info;
+        const auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(entity);
+        if (!animator || !animator->isInitialized())
+            return info;
+
+        const auto* currentState = animator->getCurrentAnimatorState();
+        if (!currentState)
+            return info;
+
+        info.valid = true;
+        info.stateName = currentState->name;
+        info.normalizedTime = animator->getNormalizedStateTime();
+        info.durationSeconds = animator->getCurrentStateDuration();
+        info.loopCount = animator->getMachineState().currentLoopCount;
+        return info;
+    }
+
     bool AnimatorSystemController::hasAnimator(entt::entity entity) const
     {
         return animation::RuntimeAnimatorSystem::instance().hasAnimator(entity);
@@ -198,12 +231,7 @@ namespace controllers
                                                      float blendDuration)
     {
         auto* animator = animation::RuntimeAnimatorSystem::instance().getAnimator(entity);
-        if (animator)
-        {
-            animator->forceTransitionTo(stateName, blendDuration);
-            return true;
-        }
-        return false;
+        return animator && animator->forceTransitionTo(stateName, blendDuration);
     }
 
     void AnimatorSystemController::setRootMotion(entt::entity entity, bool enabled)
@@ -252,7 +280,7 @@ namespace controllers
         const auto& machineState = sm->getMachineState();
         result.currentStateId = machineState.currentStateId;
         result.previousStateId = machineState.previousStateId;
-        result.stateTime = machineState.stateTime;
+        result.stateTime = sm->getStateTimeSeconds();
         result.isBlending = machineState.isBlending;
         result.blendProgress = (machineState.blendDuration > 0.0f)
             ? (machineState.blendElapsed / machineState.blendDuration)

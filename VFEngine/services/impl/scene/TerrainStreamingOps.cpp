@@ -254,10 +254,9 @@ namespace services
 
                     // VK-1579: foliage rides terrain-tile streaming, exactly like billboard
                     // vegetation above. Packed FoliageInstance data is entity-free (no
-                    // MeshComponent), so it is NEVER registered with GPUObjectStreamManager —
-                    // it renders solely via FramePreparationSystem::collectFoliage, which walks
-                    // resident tiles. Streaming a tile out frees it via grid.removeTile() (the
-                    // collector then prunes the tile's GPU cache); no stream-out code is needed.
+                    // MeshComponent): it renders solely via FramePreparationSystem::collectFoliage,
+                    // which walks resident tiles. Streaming a tile out frees it via grid.removeTile()
+                    // (the collector then prunes the tile's GPU cache); no stream-out code is needed.
                     std::string foliageDir = getFoliageDirectory(tc.savePath);
                     std::string foliagePath = std::format("{}/tile_{}_{}.vfFoliage",
                         foliageDir, tileX, tileZ);

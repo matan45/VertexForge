@@ -53,11 +53,8 @@ namespace render
                      core::OffscreenResources& offscreenResources);
         ~IBL();
 
-        void recordCommandBuffer(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
         void recordCommandBufferGraphManaged(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
-        void renderSkyboxToTarget(const vk::CommandBuffer& commandBuffer,
-                                  const ibl::SkyboxTargetParams& target) const;
         void renderSkyboxToTarget(const vk::CommandBuffer& commandBuffer,
                                   const ibl::SkyboxTargetParams& target,
                                   vk::DescriptorSet targetDescriptorSet) const;
@@ -71,6 +68,8 @@ namespace render
         // this runs once; later HDR applies swap the cube's CONTENT via the capture's publish().
         void initSkybox(const ibl::ImageData& envCube);
 
+        // After a swapchain recreation, with the GPU idle.
+        void recreate();
         void remove();
         void cleanUp();
 

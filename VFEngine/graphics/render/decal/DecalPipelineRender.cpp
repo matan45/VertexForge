@@ -1,13 +1,16 @@
 #include "DecalPipeline.hpp"
+#include "DecalTextureKey.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/OffScreen.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureReloadSource.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
+#include <utility>
 
 namespace render::decal
 {
@@ -125,7 +128,13 @@ namespace render::decal
         try
         {
             auto tex = std::make_unique<core::Texture>(device);
-            tex->loadTextureFromFile(path, format, false);
+            // A failed load leaves a texture without a view, which must reach no descriptor. The set then takes the
+            // fallback, and a reimport of the file rebuilds it (reloadTexture).
+            if (!tex->loadTextureFromFile(path, format, false) || !tex->getImageView())
+            {
+                vfLogError("DecalPipeline: Failed to load texture '{}'", path);
+                return nullptr;
+            }
             auto* ptr = tex.get();
             textureCache[path] = std::move(tex);
             return ptr;
@@ -140,7 +149,7 @@ namespace render::decal
     vk::DescriptorSet DecalPipeline::getOrCreateDecalTextureSet(
         const std::string& albedoPath, const std::string& normalPath, const std::string& ormPath)
     {
-        std::string key = albedoPath + "|" + normalPath + "|" + ormPath;
+        std::string key = makeDecalTextureKey(albedoPath, normalPath, ormPath);
         auto it = decalDescriptorCache.find(key);
         if (it != decalDescriptorCache.end()) return it->second;
 
@@ -182,6 +191,35 @@ namespace render::decal
 
         decalDescriptorCache[key] = descSet;
         return descSet;
+    }
+
+    bool DecalPipeline::usesTexture(const std::string& path) const
+    {
+        // The keys and not textureCache: a set whose texture failed to load names it too.
+        return std::any_of(decalDescriptorCache.begin(), decalDescriptorCache.end(),
+            [&path](const auto& entry) { return decalKeyUsesTexture(entry.first, path); });
+    }
+
+    bool DecalPipeline::reloadTexture(core::TextureReloadSource& source)
+    {
+        std::vector<std::unique_ptr<core::Texture>> replaced;
+        for (auto& [path, texture] : textureCache)
+        {
+            if (!source.matches(path)) continue;
+            if (auto fresh = source.create(texture->getRequestedFormat()))
+            {
+                replaced.push_back(std::exchange(texture, std::move(fresh)));
+            }
+        }
+
+        // Before the old textures go. The next draw writes these sets again from what textureCache holds then.
+        const size_t dropped = std::erase_if(decalDescriptorCache, [this, &source](const auto& entry)
+        {
+            if (!decalKeyUsesTexture(entry.first, source.getPath())) return false;
+            device.getLogicalDevice().freeDescriptorSets(textureDescriptorPool, entry.second);
+            return true;
+        });
+        return dropped > 0;
     }
 
     void DecalPipeline::updateDecals(const std::vector<services::DecalRenderData>& decals)

@@ -52,7 +52,7 @@
 #include "interfaces/render/IBillboardRenderService.hpp"
 #include "interfaces/render/IDecalRenderService.hpp"
 #include "interfaces/render/ILightStreamingService.hpp"
-#include "interfaces/render/IObjectStreamingService.hpp"
+#include "interfaces/render/IHLODMeshService.hpp"
 #include "interfaces/render/IGIService.hpp"
 #include "interfaces/ai/IBehaviorTreeService.hpp"
 #include "interfaces/ai/IEQSService.hpp"
@@ -204,7 +204,7 @@ namespace handlers {
 		std::shared_ptr<services::IBillboardRenderService> billboardRenderService;
 		std::shared_ptr<services::IDecalRenderService> decalRenderService;
 		std::shared_ptr<services::ILightStreamingService> lightStreamingService;
-		std::shared_ptr<services::IObjectStreamingService> objectStreamingService;
+		std::shared_ptr<services::IHLODMeshService> hlodMeshService;
 		std::shared_ptr<services::IGIService> giService;
 		std::shared_ptr<services::IBehaviorTreeService> behaviorTreeService;
 		std::unique_ptr<services::BehaviorTreePlayModeHandler> behaviorTreePlayModeHandler;
@@ -234,13 +234,22 @@ namespace handlers {
 		events::SubscriptionToken resizeSubscription;
 		events::SubscriptionToken displaySettingsSubscription;
 
-		// Phase 4c: set by the fixedUpdateScripts callback when a script throws a
-		// fatal (catchable) error. The callback can run on a worker thread (the
-		// PhysicsSync task is not pinned to the main thread), so we cannot dispatch a
-		// mode change from inside it; instead we flag here and request a safe Stop on
-		// the main thread after the frame task graph completes. True SEH/JIT faults
-		// are not catchable here and still route to the crash handler.
+		// Set by the fixedUpdateScripts callback when fixedUpdateScripts itself throws. An
+		// error a script throws in onFixedUpdate never gets that far (VK-1835: it is reported
+		// per script inside), so this is a failure outside the hooks, e.g. in a coroutine the
+		// fixed-update tick resumes, or in the registry. The callback can run on a worker
+		// thread (the PhysicsSync task is not pinned to the main thread), so we cannot
+		// dispatch a mode change from inside it; instead we flag here and the frame callback
+		// applies the Stop at the top of the next frame, on the main thread, with no task in
+		// flight and the render thread idle. True SEH/JIT faults are not catchable here and
+		// still route to the crash handler.
 		std::atomic<bool> playFatalErrorRequested{false};
+
+		// VK-1834: set by the RequestAppQuitCommand handler when a script calls App::quit(code) (the native runs on a
+		// frame-task worker). The frame callback stops Play mode at the top of the next frame; the editor never exits,
+		// the code is only logged.
+		std::atomic<bool> appQuitRequested{false};
+		std::atomic<int> appQuitExitCode{0};
 
 		// VK-1682: handed to the ProjectServiceImpl in initializeServices(); moves the editor lock.
 		services::ProjectServiceImpl::OpenGuard projectOpenGuard;

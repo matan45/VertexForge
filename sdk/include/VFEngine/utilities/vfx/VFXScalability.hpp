@@ -33,7 +33,7 @@ namespace vfx
         float spawnRateScale = 1.0f;   // multiplies the emitter spawn rate
         int   maxParticles = -1;       // <0 => no cap (use asset/emitter default)
         float cullDistance = -1.0f;    // <0 => use the global VFX cull distance
-        int   updateInterval = 1;      // >1 => simulate only every Nth frame
+        int   updateInterval = 1;      // >1 => simulate only every Nth frame, over the time of all N
         bool  rendererEnabled = true;  // false => effect is not spawned/drawn at this tier
     };
 
@@ -53,5 +53,17 @@ namespace vfx
             return VFXScalabilityLevel{};
         const int idx = std::clamp(static_cast<int>(tier), 0, kVFXQualityTierCount - 1);
         return profile.levels[idx];
+    }
+
+    // The longest time a throttled emitter simulates in one go. The simulation takes it as a single step, and in a
+    // longer one particles pass through colliders and overshoot vortices and attractors.
+    inline constexpr float kMaxThrottledStep = 0.1f;
+
+    // Whether a throttled emitter simulates in this tick: in every updateInterval-th one, and earlier when one more
+    // tick would make the step too long. waitingTime is the time not simulated yet, this tick's included.
+    inline bool simulatesOnTick(int updateInterval, uint32_t tick, float waitingTime, float tickLength)
+    {
+        return updateInterval <= 1 || tick % static_cast<uint32_t>(updateInterval) == 0 ||
+               waitingTime + tickLength > kMaxThrottledStep;
     }
 }

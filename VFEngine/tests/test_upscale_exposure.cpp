@@ -75,7 +75,8 @@ TEST_SUITE("UpscaleExposure")
     {
         const std::string code = compactCode(upscalingDir() / "UpscaleManager.cpp");
 
-        // Exactly one assignment, and it disables NGX auto exposure (a creation-time flag in Streamline 2.11.1).
+        // Exactly one assignment, and it disables NGX auto exposure (a creation-time flag in Streamline 2.11.1 and
+        // 2.14.16).
         CHECK(countOccurrences(code, "useAutoExposure=") == 1);
         CHECK(code.find("dlssOptions.useAutoExposure=sl::Boolean::eFalse;") != std::string::npos);
 

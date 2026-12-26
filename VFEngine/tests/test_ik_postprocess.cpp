@@ -202,6 +202,40 @@ TEST_CASE("applyIK: unresolved bone name is a safe no-op (no crash, no change)")
     CHECK(glm::length(translationOf(boneMatrices[2]) - originalTip) < 1e-5f);
 }
 
+TEST_CASE("applyIK: a missing bone is looked up once, not every frame")
+{
+    resource::SkeletonData skeleton = makeArmSkeleton();
+    std::vector<glm::mat4> boneMatrices = makeArmBoneMatrices();
+
+    animator::ik::IKChainConfig chain;
+    chain.chainName = "LeftArm";
+    chain.tipBoneName = "Hand";
+    chain.chainBoneNames = { "Shoulder", "Elbow" };
+    SUBCASE("in the chain") { chain.chainBoneNames[0] = "NoSuchBone"; }
+    SUBCASE("at the tip") { chain.tipBoneName = "NoSuchBone"; }
+
+    std::vector<animator::ik::IKChainConfig> chains = { chain };
+    std::vector<components::IKChainRuntimeState> states;
+    IKPostProcessor::applyIK(boneMatrices, skeleton, chains, states);
+    REQUIRE(states.size() == 1);
+    CHECK(states[0].resolvedTipIndex < 0);
+    CHECK(states[0].resolvedBoneIndices.empty());
+
+    // Every lookup that fails logs a warning, so the next frame must not look again.
+    for (animator::ik::IKChainConfig& c : chains)
+    {
+        c.tipBoneName = "Hand";
+        c.chainBoneNames = { "Shoulder", "Elbow" };
+    }
+    IKPostProcessor::applyIK(boneMatrices, skeleton, chains, states);
+    CHECK(states[0].resolvedTipIndex < 0);
+
+    states[0].resolvedTipIndex = -1; // what IKAdapter does after an edit, and a new animator
+    IKPostProcessor::applyIK(boneMatrices, skeleton, chains, states);
+    CHECK(states[0].resolvedTipIndex == 2);
+    CHECK(states[0].resolvedBoneIndices == std::vector<int32_t>{0, 1, 2});
+}
+
 TEST_CASE("applyIK: world-space target is converted by the entity world matrix")
 {
     // The solver runs in model space, but targets are supplied in world space. For

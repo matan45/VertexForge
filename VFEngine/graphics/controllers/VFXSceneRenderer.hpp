@@ -126,6 +126,11 @@ namespace controllers
         float cullDistanceSqOverride = -1.0f; // <0 => use the global VFX cull distance
         int updateInterval = 1;               // >1 => simulate only every Nth frame
         int updatePhase = 0;                  // frame offset so throttled emitters spread out
+        float waitingTime = 0.0f;             // time and spawns of the ticks since the last simulated one
+        uint32_t waitingSpawns = 0;
+        // The last tick wrote this instance's config and state and wants them simulated. False until the first tick of
+        // a new instance: its slot still holds the last owner's.
+        bool simulatesThisTick = false;
 
         // VK-1503 (M4 slice-c) — significance-cap soft-stop flag. When true the cap has
         // suppressed this instance's emission this frame; existing particles still
@@ -213,6 +218,12 @@ namespace controllers
         // emitter keeps its (persistent, per-emitter) command on frames it skips dispatch,
         // while slots that transitioned to hidden (culled/inactive) are zeroed.
         std::unordered_set<uint32_t> liveDrawSlots;
+        // VK-1898: slots whose mesh was reloaded. Their old draw command still counts the old mesh's indices, so the
+        // next recordComputeCommands clears it even when the emitter is throttled and does not write a new one.
+        // Newly allocated slots too: theirs is the last owner's, or was never written.
+        std::unordered_set<uint32_t> staleDrawSlots;
+        // Slots that got an owner since the last recordComputeCommands, which clears their particles and ribbon heads.
+        std::unordered_set<uint32_t> newSlots;
 
         // VK-1453 (Phase 4) — parsed-config cache (skip re-reading .vfVFX on repeat
         // spawns) + dormant fire-and-forget instance pool for cheap reuse.
@@ -397,6 +408,15 @@ namespace controllers
         // Drop a cached parsed config so the next spawn of `path` re-reads it from disk.
         void invalidateConfigCache(const std::string& path);
 
+        // VK-1898: a reimport rewrote this mesh; every mesh emitter that draws it takes the new file.
+        // Main thread, with the render thread idle.
+        void reloadMesh(const std::string& assetPath);
+
+        // VK-1900: a reimport rewrote this texture; every emitter that samples it takes the new file, on its slot.
+        // Emitters that could not load it before get a slot now.
+        // Main thread, with the render thread idle; waits for the device only when an emitter uses the texture.
+        void reloadTexture(const std::string& assetPath);
+
         struct VFXProxyLight
         {
             glm::vec3 position{0.0f};
@@ -473,6 +493,8 @@ namespace controllers
         // VK-1526: resolve an optional PBR material (.vfMat/.vfMatInstance) and push it to a mesh emitter,
         // or clear it (empty path => the single-.vfImage path). Shared by createInstance + the revive path.
         void applyMeshMaterial(uint32_t emitterIndex, const std::string& materialPath);
+        // VK-1900: every GPU emitter asks again for the textures its effect names.
+        void retryEmitterTextures();
         // VK-1657: push alpha clip / blend / glow / sort to a GPU-driven instance's pipeline slots
         // (billboard always; mesh / ribbon per pipelineRenderMode). Shared by createInstance and
         // applyInstanceOverrides (blendMode / sortOrder overrides). No-op for CPU-simulated instances.
@@ -500,6 +522,7 @@ namespace controllers
         void reviveDormantInstance(VFXRuntimeInstance& instance, const VFXRuntimeParams& params,
                                    const render::vfx::VFXEmitterConfig& baseConfig,
                                    const vfx::VFXScalabilityLevel& level);
+        void clearNewSlot(uint32_t emitterIndex);
         void retireInstanceToDormant(VFXInstanceId id);
 
         // VK-1501: resolve a GPU-driven parent's OnDeath/OnCollision fast-path children into

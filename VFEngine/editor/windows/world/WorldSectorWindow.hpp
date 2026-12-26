@@ -30,7 +30,6 @@ namespace windows
         float loadRadius = 4.0f;
         float prefetchRadius = 0.0f; // VK-1591: 0 = same as loadRadius (no prefetch ring)
         float unloadRadius = 5.0f;
-        bool gpuObjectStreaming = true;
 
         int totalSectors = 0;
         int loadedSectors = 0;

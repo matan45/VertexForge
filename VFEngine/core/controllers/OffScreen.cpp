@@ -34,9 +34,14 @@ namespace controllers {
 		return offScreenController->render(preRenderCallback);
 	}
 
-	void* OffScreen::getColorImage(uint32_t imageIndex) const
+	core::BlitSource OffScreen::getPresentImage(uint32_t imageIndex) const
 	{
-		return offScreenController->getColorImage(imageIndex);
+		return offScreenController->getPresentImage(imageIndex);
+	}
+
+	void OffScreen::dropUnrenderedCustomDraws()
+	{
+		offScreenController->dropUnrenderedCustomDraws();
 	}
 
 	uint64_t OffScreen::requestViewportReadback(uint32_t settleFrames)
@@ -84,9 +89,24 @@ namespace controllers {
 		offScreenController->meshRelease(meshPath);
 	}
 
+	void OffScreen::meshReload(const std::string& meshPath)
+	{
+		offScreenController->meshReload(meshPath);
+	}
+
 	void OffScreen::textureRelease(const std::string& texturePath)
 	{
 		offScreenController->textureRelease(texturePath);
+	}
+
+	void OffScreen::textureReload(const std::string& texturePath)
+	{
+		offScreenController->textureReload(texturePath);
+	}
+
+	void OffScreen::hdrReload(const std::string& hdrPath)
+	{
+		offScreenController->hdrReload(hdrPath);
 	}
 
 	void OffScreen::materialRelease(const std::string& materialPath)

@@ -98,20 +98,6 @@ namespace render
         // full control over all layout transitions.
         // =====================================================================
 
-        // VK-1577: drive the reflection-probe scene capture (at most one cube face, self-contained
-        // submit) before any pass is registered, so a face captured now is visible to the prefilter
-        // pass added further down this same build.
-        //
-        // This lives here rather than at the render-texture hook because that hook only runs in PLAY
-        // MODE with RenderTexture components present (RenderTexturePlayModeHandler::update early-outs
-        // on !rttActive) — probes must bake in the editor viewport too. buildFrameGraph is the one
-        // entry point that runs every frame in BOTH the Editor and the Runtime.
-        //
-        // Recording the main command buffer is in progress here, but this only SUBMITS separate
-        // command buffers (the RTT viewport's, plus a single-time copy) — the same self-contained
-        // pattern HdrEnvironmentCapture::pollSource already uses at this point in the frame.
-        tickReflectionProbes();
-
         // Scoped MSAA: the pre-resolve passes write the multisampled handles; when
         // MSAA is off these aliases ARE the single-sample handles, so the pass
         // declarations below are unconditional. The SceneMeshes pass resolves into
@@ -470,10 +456,8 @@ namespace render
 
         if (offscreenResources.prevFrameDepthCreated)
         {
-            uint32_t currentFrame = imageIndex % core::MAX_FRAMES_IN_FLIGHT;
-
             auto builder = frameGraph->addPass("DepthCopy",
-                [this, currentFrame](vk::CommandBuffer cmd, uint32_t /*idx*/) {
+                [this, writeSlot = prevFrameDepthWriteSlot](vk::CommandBuffer cmd, uint32_t /*idx*/) {
                     vk::ImageSubresourceRange depthStencilRange(
                         vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil, 0, 1, 0, 1);
 
@@ -497,7 +481,8 @@ namespace render
                         preCopyBarriers[0].image = offscreenResources.depthImage.depthImage;
                         preCopyBarriers[0].subresourceRange = depthStencilRange;
 
-                        preCopyBarriers[1].srcStageMask = vk::PipelineStageFlagBits2::eNone;
+                        // The previous frame's simulation read this slot.
+                        preCopyBarriers[1].srcStageMask = vk::PipelineStageFlagBits2::eComputeShader;
                         preCopyBarriers[1].srcAccessMask = vk::AccessFlagBits2::eNone;
                         preCopyBarriers[1].dstStageMask = vk::PipelineStageFlagBits2::eCopy;
                         preCopyBarriers[1].dstAccessMask = vk::AccessFlagBits2::eTransferWrite;
@@ -505,7 +490,7 @@ namespace render
                         preCopyBarriers[1].newLayout = vk::ImageLayout::eTransferDstOptimal;
                         preCopyBarriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                         preCopyBarriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                        preCopyBarriers[1].image = offscreenResources.prevFrameDepth[currentFrame].image;
+                        preCopyBarriers[1].image = offscreenResources.prevFrameDepth[writeSlot].image;
                         preCopyBarriers[1].subresourceRange = depthStencilRange;
 
                         vk::DependencyInfo depInfo{};
@@ -522,7 +507,7 @@ namespace render
                         swapChain.getSwapchainExtent().height, 1);
                     cmd.copyImage(
                         offscreenResources.depthImage.depthImage, vk::ImageLayout::eTransferSrcOptimal,
-                        offscreenResources.prevFrameDepth[currentFrame].image, vk::ImageLayout::eTransferDstOptimal,
+                        offscreenResources.prevFrameDepth[writeSlot].image, vk::ImageLayout::eTransferDstOptimal,
                         region);
 
                     // Post-copy: restore scene depth to DepthAttachmentOptimal (matches write declaration),
@@ -550,7 +535,7 @@ namespace render
                         postCopyBarriers[1].newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
                         postCopyBarriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                         postCopyBarriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                        postCopyBarriers[1].image = offscreenResources.prevFrameDepth[currentFrame].image;
+                        postCopyBarriers[1].image = offscreenResources.prevFrameDepth[writeSlot].image;
                         postCopyBarriers[1].subresourceRange = depthStencilRange;
 
                         vk::DependencyInfo depInfo{};

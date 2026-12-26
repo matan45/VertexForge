@@ -88,7 +88,8 @@ namespace mcp::tools
                 {"portableBuild", schema::boolean("The game keeps its config, saves, logs and crash reports beside "
                                                   "itself instead of in %LOCALAPPDATA%\\<publisher>\\<game> "
                                                   "(default false)")},
-                {"alwaysIncludePatterns", schema::array(schema::string("Glob pattern relative to the asset root"),
+                {"alwaysIncludePatterns", schema::array(schema::string("Glob pattern relative to the MCP root (the "
+                                                                       "project's working directory)"),
                                                         "Assets to ship even when stripUnreferencedAssets drops them")}
             }, {"outputDirectory"});
             tool.affinity = ThreadAffinity::Worker;

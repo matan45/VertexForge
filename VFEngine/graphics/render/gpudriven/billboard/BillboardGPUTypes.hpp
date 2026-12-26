@@ -18,7 +18,7 @@ namespace render::gpudriven
         glm::vec4 positionAndScale;    // xyz = world position, w = uniform scale
         // When FLAG_ANIMATED is NOT set: xy = static UV offset, zw = static UV size.
         // When FLAG_ANIMATED IS set:     xy = scrollU/scrollV (units/sec),
-        //                                z = animStartTime (engine seconds), w unused.
+        //                                z = animStartTime (seconds on Timer::getShaderTime()), w unused.
         glm::vec4 atlasUVRect;
         glm::vec4 colorTint;           // rgba
         uint32_t bindlessTextureIndex; // Index into bindless texture array

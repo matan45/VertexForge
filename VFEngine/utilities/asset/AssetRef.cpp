@@ -39,6 +39,8 @@ namespace asset
                 vfLogInfo("Auto-registered untracked asset from existing meta: {}", resolvedPath);
                 return AssetRef(existingMeta->guid);
             }
+            if (!AssetMetadataSerializer::mayCreate(metaPath))
+                return invalid(); // not registered either, so the next call tries again
 
             auto guid = AssetDatabase::instance().registerAsset(resolvedPath, type);
 
@@ -86,8 +88,11 @@ namespace asset
         }
         else
         {
-            // Don't cache failed lookups — the database may be populated later
-            cachedPath.clear();
+            // Don't cache failed lookups — the database may be populated later.
+            // cacheValid is false only while cachedPath is empty, so this normally writes nothing: several animator
+            // stacks may look up one shared, still-missing clip reference concurrently (VK-1838).
+            if (!cachedPath.empty())
+                cachedPath.clear();
         }
         return cachedPath;
     }

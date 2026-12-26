@@ -110,11 +110,12 @@ namespace render::vfx
             initialized = true;
             vfLogInfo("GPUVFXBufferManager initialized: {} particles, {} emitters, {:.2f} MB total",
                        maxParticles, maxEmitters,
-                       static_cast<float>(getParticleBufferSize() + getConfigBufferSize() +
+                       static_cast<float>(getParticleBufferSize() +
                            getStateBufferSize() + getDrawCommandBufferSize() +
-                           getLUTBufferSize() + getRibbonRingBufferSize() +
+                           getRibbonRingBufferSize() +
                            getRibbonHeadBufferSize() + getEventBufferSize() +
-                           getColliderBufferSize() + getTerrainBufferSize() +
+                           (getConfigBufferSize() + getLUTBufferSize() + getColliderBufferSize() +
+                            getTerrainBufferSize()) * core::MAX_FRAMES_IN_FLIGHT +
                            getSpawnRequestBufferSize() * (1 + core::MAX_FRAMES_IN_FLIGHT) +
                            getChildSpawnBufferSize()) /
                            (1024.0f * 1024.0f));
@@ -162,11 +163,6 @@ namespace render::vfx
     void GPUVFXBufferManager::destroyBuffers()
     {
         auto& vkDevice = device.getLogicalDevice();
-
-        terrainMapped = nullptr;
-        colliderMapped = nullptr;
-        lutMapped = nullptr;
-        configMapped = nullptr;
 
         for (uint32_t i = 0; i < core::MAX_FRAMES_IN_FLIGHT; ++i)
         {

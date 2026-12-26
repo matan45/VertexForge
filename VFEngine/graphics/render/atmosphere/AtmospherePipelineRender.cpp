@@ -5,6 +5,7 @@
 #include "../../core/OffScreen.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include <cstring>
 
 #ifdef MemoryBarrier
@@ -31,11 +32,8 @@ namespace render::atmosphere
             needsInitialTransition = false;
         }
 
-        updateParamsBuffer();
-
-        vk::MemoryBarrier barrier{vk::AccessFlagBits::eHostWrite, vk::AccessFlagBits::eShaderRead};
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eHost, vk::PipelineStageFlagBits::eComputeShader,
-                            {}, barrier, {}, {});
+        common::recordUniformUpdate(cmd, paramsBuffer, buildGPUParams(),
+                                    vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader);
 
         if (paramsDirty)
         {

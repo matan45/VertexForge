@@ -2,6 +2,10 @@
 
 #include <time/Timer.hpp>
 
+#include <chrono>
+#include <limits>
+#include <thread>
+
 // Phase 2 (Play/Pause/Stop): gameplay-delta computation. These tests target the
 // pure helper Timer::computeGameDelta() so they are deterministic - Timer::update()
 // itself reads the wall clock and cannot be driven reproducibly here.
@@ -140,6 +144,97 @@ TEST_CASE("Timer scaled-time accessors (VK-992) round-trip")
         CHECK(Timer::getTimeScale() == doctest::Approx(1.0));
         CHECK(Timer::isFrozen() == false);
         CHECK(Timer::getScaledElapsedTime() == doctest::Approx(0.0));
+    }
+
+    // Leave global state clean for the next case.
+    Timer::resetGameTime();
+}
+
+TEST_CASE("VK-1904: the shader clock follows gameplay time, and resetGameTime() leaves it alone")
+{
+    // Nothing ticks the Timer in Tests, so the first delta would otherwise count from the clock's epoch.
+    Timer::initialize();
+    Timer::resetGameTime();
+    const double start = Timer::getShaderTime();
+
+    SUBCASE("running: the scaled delta, exactly like the gameplay clock")
+    {
+        Timer::setTimeScale(2.0);
+        for (int i = 0; i < 3; ++i)
+        {
+            const double before = Timer::getShaderTime();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            Timer::update();
+            REQUIRE(Timer::getDeltaTime() > 0.001);
+            CHECK(Timer::getShaderTime() - before == doctest::Approx(2.0 * Timer::getDeltaTime()));
+        }
+        CHECK(Timer::getShaderTime() - start == doctest::Approx(Timer::getScaledElapsedTime()));
+
+        // Play resets the gameplay clock; the water must not jump.
+        const double running = Timer::getShaderTime();
+        Timer::resetGameTime();
+        CHECK(Timer::getScaledElapsedTime() == 0.0);
+        CHECK(Timer::getShaderTime() == running);
+    }
+
+    SUBCASE("paused: holds, and a step adds one scaled 60 Hz frame")
+    {
+        Timer::setGamePaused(true);
+        Timer::update();
+        CHECK(Timer::getShaderTime() == start);
+
+        Timer::requestStep();
+        Timer::update();
+        CHECK(Timer::getShaderTime() - start == doctest::Approx(1.0 / 60.0));
+        Timer::update();
+        CHECK(Timer::getShaderTime() - start == doctest::Approx(1.0 / 60.0));
+
+        Timer::setTimeScale(0.5);
+        Timer::requestStep();
+        Timer::update();
+        CHECK(Timer::getShaderTime() - start == doctest::Approx(1.5 / 60.0));
+    }
+
+    SUBCASE("frozen: holds, also with a step pending")
+    {
+        Timer::freeze();
+        Timer::update();
+        Timer::setGamePaused(true);
+        Timer::requestStep();
+        Timer::update();
+        CHECK(Timer::getShaderTime() == start);
+    }
+
+    SUBCASE("a time scale that is not a finite number adds nothing, and does no lasting harm")
+    {
+        using limits = std::numeric_limits<double>;
+        for (const double scale : {limits::infinity(), -limits::infinity(), limits::quiet_NaN()})
+        {
+            Timer::setTimeScale(scale);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            Timer::update();
+            CHECK(Timer::getShaderTime() == start);
+            CHECK(Timer::getScaledElapsedTime() == 0.0);
+        }
+
+        Timer::setTimeScale(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Timer::update();
+        CHECK(Timer::getShaderTime() - start == doctest::Approx(Timer::getDeltaTime()));
+        CHECK(Timer::getScaledElapsedTime() == doctest::Approx(Timer::getDeltaTime()));
+    }
+
+    SUBCASE("restoreShaderTime sets this clock only")
+    {
+        Timer::setGamePaused(true);
+        Timer::requestStep();
+        Timer::update();
+        const double gameplay = Timer::getScaledElapsedTime();
+        REQUIRE(gameplay > 0.0);
+
+        Timer::restoreShaderTime(start);
+        CHECK(Timer::getShaderTime() == start);
+        CHECK(Timer::getScaledElapsedTime() == gameplay);
     }
 
     // Leave global state clean for the next case.

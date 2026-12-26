@@ -44,15 +44,18 @@ namespace types
             return result;
         }
 
-        auto stream = resource::MeshStreamResource::openStream(meshPath);
-        if (!stream)
+        uint32_t submeshCount = 0;
+        if (const auto stream = resource::MeshStreamResource::openStream(meshPath))
+        {
+            submeshCount = stream->getHeader().numSubmeshes;
+        }
+        else
         {
             result.message = "Failed to open mesh stream: " + meshPath;
             return result;
         }
 
-        const auto& header = stream->getHeader();
-        if (header.numSubmeshes == 0)
+        if (submeshCount == 0)
         {
             result.message = "Mesh has no submeshes: " + meshPath;
             return result;
@@ -61,7 +64,7 @@ namespace types
         std::vector<uint32_t> targetSubmeshes;
         if (submeshIndex >= 0)
         {
-            if (static_cast<uint32_t>(submeshIndex) >= header.numSubmeshes)
+            if (static_cast<uint32_t>(submeshIndex) >= submeshCount)
             {
                 result.message = "Submesh index is out of range";
                 return result;
@@ -70,8 +73,8 @@ namespace types
         }
         else
         {
-            targetSubmeshes.reserve(header.numSubmeshes);
-            for (uint32_t i = 0; i < header.numSubmeshes; ++i)
+            targetSubmeshes.reserve(submeshCount);
+            for (uint32_t i = 0; i < submeshCount; ++i)
                 targetSubmeshes.push_back(i);
         }
 
@@ -92,7 +95,13 @@ namespace types
             const uint32_t currentSubmesh = targetSubmeshes[targetIdx];
             std::vector<resource::Vertex> vertices;
             std::vector<uint32_t> indices;
-            if (!stream->readLODLevel(currentSubmesh, 0, vertices, indices))
+
+            // Closed before V-HACD, which can run for minutes: an open mesh file blocks a reimport. A mesh replaced in
+            // that time is noticed by the hash of the geometry these hulls are made from (VK-1902).
+            bool geometryRead = false;
+            if (const auto stream = resource::MeshStreamResource::openStream(meshPath))
+                geometryRead = stream->readLODLevel(currentSubmesh, 0, vertices, indices);
+            if (!geometryRead)
             {
                 vfLogWarning("Convex regeneration skipped submesh {}: failed to read LOD0 geometry from {}",
                              currentSubmesh, meshPath);
@@ -106,6 +115,7 @@ namespace types
                 continue;
             }
 
+            const uint64_t geometryHash = resource::ConvexDecompositionSidecar::geometryHash(vertices, indices);
             auto meshData = makeLODMeshData(std::move(vertices), std::move(indices));
             const float submeshBase = static_cast<float>(targetIdx) / static_cast<float>(targetSubmeshes.size());
             const float submeshScale = 1.0f / static_cast<float>(targetSubmeshes.size());
@@ -132,7 +142,8 @@ namespace types
             result.hullCount += static_cast<uint32_t>(data.hulls.size());
             entries.push_back(resource::ConvexDecompositionSidecarEntry{
                 currentSubmesh,
-                std::move(data)
+                std::move(data),
+                geometryHash
             });
         }
 
@@ -142,7 +153,7 @@ namespace types
             return result;
         }
 
-        if (!resource::ConvexDecompositionSidecar::upsert(meshPath, entries))
+        if (!resource::ConvexDecompositionSidecar::upsert(meshPath, entries, submeshCount))
         {
             result.message = "Failed to write convex decomposition sidecar";
             return result;

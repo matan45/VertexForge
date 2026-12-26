@@ -48,6 +48,10 @@ namespace services
 
         void reset();
 
+        // VK-1828: after a scene clear, which already destroyed the decal entities: forgets them, resets the
+        // collision-sound budget and destroys the timed VFX instances (they are not scene entities).
+        void forgetSceneEntities();
+
     private:
         DestructionEffectsConfig config;
         float collisionSoundTimer = 0.0f;
@@ -67,6 +71,8 @@ namespace services
 
         std::vector<TimedEntity> timedDecals;
         std::vector<TimedVFX> timedVFXInstances;
+
+        void destroyTimedVFX();
 
         void spawnVFX(const asset::AssetRef& vfxRef, const glm::vec3& position);
         void playSound3D(const asset::AssetRef& audioRef, const glm::vec3& position, float volume);

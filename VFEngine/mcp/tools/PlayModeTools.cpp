@@ -1,4 +1,5 @@
 #include "CoreTools.hpp"
+#include "EnvironmentToolSupport.hpp"
 #include "TerrainToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 
@@ -141,8 +142,9 @@ namespace mcp::tools
                 "'unsavedTerrain' decides what happens to unsaved terrain edits: 'refuse' (default) does not start "
                 "Play, 'save' saves them first (like scene_save does), 'discard' starts anyway and they are lost "
                 "on play_stop. A navmesh or volumetric volume bake that was never saved only adds a warning (when the "
-                "scene has a saved navmesh, play_stop reloads it in place of the bake). Returns {mode, paused, "
-                "timeScale} (+ terrainsSaved, warnings).";
+                "scene has a saved navmesh, play_stop reloads it in place of the bake). Refused while a scene load or "
+                "play_stop's restore is still running: retry. Returns {mode, paused, timeScale} (+ terrainsSaved, "
+                "warnings).";
             tool.inputSchema = schema::object({
                 {"withDebugger", schema::boolean("Also start the mType debug server for VS Code. Default false.")},
                 {"unsavedTerrain", schema::enumString("Terrain with unsaved changes: refuse (default), save, discard.",
@@ -159,6 +161,12 @@ namespace mcp::tools
                 if (dispatcher.query(events::editor::IsPlayModeQuery{}))
                 {
                     return ToolResult::ok(playState(), "Already in Play mode.");
+                }
+                // play_stop restores the edited scene on the next frame. Play started before that would take
+                // its snapshot of the finished game, and the edited scene would be lost.
+                if (const std::optional<std::string> blocked = env::editBlocker("start Play mode"))
+                {
+                    return ToolResult::error(*blocked);
                 }
 
                 nlohmann::json terrainsSaved = nlohmann::json::array();

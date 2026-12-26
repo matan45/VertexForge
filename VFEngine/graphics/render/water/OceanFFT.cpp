@@ -3,6 +3,7 @@
 #include "OceanFFTPipelines.hpp"
 #include "OceanFFTReadback.hpp"
 #include "../../core/Device.hpp"
+#include "../../../utilities/water/FoamMath.hpp"
 #include "print/Log.hpp"
 
 // Windows defines MemoryBarrier as a macro, which conflicts with vk::MemoryBarrier
@@ -39,6 +40,7 @@ namespace render::water
         readback->init(config.resolution);
 
         spectrumDirty = true;
+        seaChanged = true;
         firstDispatch = true;
         foamHistoryIndex = 0;
         lastDispatchTime = -1.0f;
@@ -75,7 +77,12 @@ namespace render::water
             newConfig.patchSize != config.patchSize ||
             newConfig.windSpeed != config.windSpeed ||
             newConfig.windDirection != config.windDirection ||
-            newConfig.amplitude != config.amplitude;
+            newConfig.amplitude != config.amplitude ||
+            newConfig.gravity != config.gravity;
+
+        seaChanged = seaChanged || spectrumChanged ||
+            newConfig.choppiness != config.choppiness ||
+            newConfig.foamThreshold != config.foamThreshold;
 
         config = newConfig;
 
@@ -172,7 +179,10 @@ namespace render::water
         float deltaTime = lastDispatchTime >= 0.0f ? glm::clamp(time - lastDispatchTime, 0.0f, 0.1f) : 0.0f;
         lastDispatchTime = time;
 
-        pipelines->dispatchMerge(cmd, config, *resources, deltaTime, foamHistoryIndex);
+        const float foamPersistence = ::water::foamPersistenceFor(config.foamPersistence, deltaTime, seaChanged);
+        seaChanged = false;
+
+        pipelines->dispatchMerge(cmd, config, *resources, deltaTime, foamPersistence, foamHistoryIndex);
         foamHistoryIndex = 1 - foamHistoryIndex;
 
         readback->recordCopy(cmd, resources->getDisplacementImage(), config.resolution);

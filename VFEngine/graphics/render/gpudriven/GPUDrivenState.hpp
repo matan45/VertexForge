@@ -32,6 +32,7 @@
 #include "../material/MaterialPBRExtractor.hpp"
 #include "material/MaterialManager.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
+#include "../../core/GraphicsConstants.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <memory>
@@ -262,11 +263,16 @@ namespace render::gpudriven::detail
         // Palette loader callback (for auto-load on scene load)
         std::function<std::vector<::vegetation::BillboardPaletteEntry>()> billboardPaletteLoader;
 
-        // Instance staging buffer for direct upload
-        vk::Buffer instanceStagingBuffer;
-        core::VulkanAllocation instanceStagingAllocation;
-        void* instanceStagingMapped = nullptr;
-        uint32_t instanceStagingCapacity = 0;
+        // Instance staging for direct upload, one copy per frame in flight (VK-1905): the copy that the previous frame
+        // recorded may not have run yet.
+        struct InstanceStaging
+        {
+            vk::Buffer buffer;
+            core::VulkanAllocation allocation;
+            vk::DeviceSize capacity = 0;
+        };
+        std::array<InstanceStaging, core::MAX_FRAMES_IN_FLIGHT> instanceStaging{};
+        uint32_t instanceStagingSlot = 0;
 
         std::vector<vk::Format> cachedColorFormats;
         vk::Format cachedDepthFormat = vk::Format::eUndefined;

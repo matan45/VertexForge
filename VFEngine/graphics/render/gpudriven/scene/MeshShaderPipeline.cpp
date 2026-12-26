@@ -50,7 +50,9 @@ namespace render::gpudriven
 
         core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
         request.size = sizeof(MeshletCullingStats);
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        // eTransferSrc: copied into the culling stats readback every main-view frame (VK-1813).
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                        vk::BufferUsageFlagBits::eTransferSrc;
         request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
 
         core::BufferUtilities::createBuffer(request, statsBuffer, statsBufferAllocation, device.getMemoryManager());
@@ -940,6 +942,20 @@ namespace render::gpudriven
 
     void MeshShaderPipeline::resetStats(vk::CommandBuffer cmd)
     {
+        // VK-1809: one stats buffer serves every frame in flight and consecutive offscreen submits share no
+        // semaphore, so order every earlier task-stage atomicAdd before the clear (write after write), as
+        // TerrainMeshShaderPipeline::resetStats does.
+        vk::BufferMemoryBarrier beforeClear{};
+        beforeClear.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+        beforeClear.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+        beforeClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.buffer = statsBuffer;
+        beforeClear.offset = 0;
+        beforeClear.size = sizeof(MeshletCullingStats);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTaskShaderEXT, vk::PipelineStageFlagBits::eTransfer,
+                            {}, {}, beforeClear, {});
+
         cmd.fillBuffer(statsBuffer, 0, sizeof(MeshletCullingStats), 0);
 
         vk::BufferMemoryBarrier barrier{};
@@ -958,21 +974,5 @@ namespace render::gpudriven
             {},
             barrier,
             {});
-    }
-
-    MeshletCullingStats MeshShaderPipeline::readStats()
-    {
-        if (!statsBuffer)
-        {
-            return cachedStats;
-        }
-
-        device.waitGraphicsIdle();
-
-        vk::Device vkDevice = device.getLogicalDevice();
-
-        std::memcpy(&cachedStats, statsBufferAllocation.mappedPtr, sizeof(MeshletCullingStats));
-
-        return cachedStats;
     }
 }

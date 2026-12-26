@@ -89,6 +89,8 @@ namespace controllers
         // TextFontCache is created.
         void setFontFallbackChain(std::span<const std::string> fontPaths);
         void invalidateFont(const std::string& fontPath);
+        // VK-1900: the file was rewritten in place. Main thread, no preview frame is being recorded.
+        void reloadTexture(const std::string& texturePath);
 
         // Builds the scoped screen-space draw lists for the bound subtree at the reference
         // extent, records the UI image + text pipelines into the offscreen color image, and

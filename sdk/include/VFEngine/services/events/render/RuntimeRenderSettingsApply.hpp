@@ -43,7 +43,6 @@ namespace services::render
         animCmd.lod0Interval = s.animationLOD.lod0Interval;
         animCmd.lod1Interval = s.animationLOD.lod1Interval;
         animCmd.lod2Interval = s.animationLOD.lod2Interval;
-        animCmd.maxStreamingInitPerFrame = s.animationLOD.maxStreamingInitPerFrame;
         dispatcher.execute(animCmd);
     }
 }

@@ -33,6 +33,16 @@ namespace render
 
     DebugRenderer::~DebugRenderer() = default;
 
+    bool DebugRenderer::usesTexture(const std::string& path) const
+    {
+        return uiCanvasImageRenderer->usesTexture(path);
+    }
+
+    bool DebugRenderer::reloadTexture(core::TextureReloadSource& source)
+    {
+        return uiCanvasImageRenderer->reloadTexture(source);
+    }
+
     void DebugRenderer::init(vk::Format colorFormat, vk::Format depthFormat)
     {
         aabbRenderer->init(colorFormat, depthFormat);

@@ -120,6 +120,9 @@ namespace core
 
         void cleanUp();
 
+        // Stop the render thread and wait for GPU idle. Call before destroying GPU resources.
+        void stopRenderThread();
+
         // === Provider Accessors ===
 
         services::IOffScreenProvider* getOffScreenProvider();
@@ -180,6 +183,10 @@ namespace core
 
         // Set callback called after scene graph update (world transforms are valid)
         void setPostUpdateCallback(std::function<void()> callback);
+
+        // VK-1673: runs on the render thread, after the swapchain image was acquired and its last use waited
+        // for (the twin of EditorBootstrap's). Set it before run().
+        void setPreRenderCallback(std::function<void()> callback);
 
         // Trigger window resize handling
         void triggerResize();

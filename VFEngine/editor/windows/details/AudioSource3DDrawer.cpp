@@ -12,11 +12,14 @@
 #include "asset/AssetRef.hpp"
 #include "resource/VfAudioHeader.hpp"
 #include "resource/Types.hpp"
+#include "scene/EntityRegistry.hpp"
+#include "components/Components.hpp"
+#include "data/EntityConversion.hpp"
+#include "math/TransformUtils.hpp"
 #include <imgui.h>
 #include <fstream>
 #include <cmath>
 #include <algorithm>
-#include <glm/trigonometric.hpp>
 
 namespace windows::details
 {
@@ -577,10 +580,9 @@ namespace windows::details
             }
             else
             {
-                events::scene::GetTransformQuery transformQuery;
-                transformQuery.entity = handle;
-                auto transformOpt = dispatcher.query(transformQuery);
-                glm::vec3 position = transformOpt.has_value() ? transformOpt->position : glm::vec3(0.0f);
+                const auto* world = scene::EntityRegistry::getRegistry().try_get<components::WorldTransformComponent>(
+                    services::internal::fromHandle(handle));
+                glm::vec3 position = world ? glm::vec3(world->worldMatrix[3]) : glm::vec3(0.0f);
 
                 // VK-1520: audition through the same roll the runtime uses, so
                 // hitting Play five times gives five different footsteps. This is
@@ -604,16 +606,7 @@ namespace windows::details
                 playCmd.params.outerConeGain = audioData.outerConeGain;
                 playCmd.params.busName = audioData.busName;
 
-                if (transformOpt.has_value())
-                {
-                    float yawRad = glm::radians(transformOpt->rotation.y);
-                    float pitchRad = glm::radians(transformOpt->rotation.x);
-                    glm::vec3 forward;
-                    forward.x = -std::sin(yawRad) * std::cos(pitchRad);
-                    forward.y = std::sin(pitchRad);
-                    forward.z = -std::cos(yawRad) * std::cos(pitchRad);
-                    playCmd.params.direction = glm::normalize(forward);
-                }
+                if (world) playCmd.params.direction = math::forwardFromWorldMatrix(world->worldMatrix);
 
                 // Empty path == nothing playable (every clip in the pool invalid).
                 if (!pick.path.empty())

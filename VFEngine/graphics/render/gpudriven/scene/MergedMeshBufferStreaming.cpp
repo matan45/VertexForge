@@ -1,4 +1,5 @@
 #include "MergedMeshBuffer.hpp"
+#include "SubmeshAllocation.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/TransferManager.hpp"
@@ -99,16 +100,14 @@ namespace render::gpudriven
         if (it != meshPathToIndex.end())
             return &registeredMeshes[it->second];
 
-        MergedMeshInfo meshInfo;
-        meshInfo.meshPath = meshPath;
-        meshInfo.firstSubmeshIndex = static_cast<uint32_t>(allSubmeshLocations.size());
-        meshInfo.submeshCount = 0;
+        std::vector<SubmeshLocation> submeshes;
+        submeshes.reserve(header.numSubmeshes);
 
         for (uint32_t subIdx = 0; subIdx < header.numSubmeshes; ++subIdx)
         {
             const auto& submeshStreamInfo = header.submeshes[subIdx];
 
-            SubmeshLocation loc;
+            SubmeshLocation loc{};
             loc.meshPath = meshPath;
             loc.submeshName = submeshStreamInfo.name;
             loc.submeshIndex = subIdx;
@@ -120,15 +119,34 @@ namespace render::gpudriven
             {
                 const auto& lodFileInfo = submeshStreamInfo.lods[lodIdx];
                 if (!allocateLODSpace(loc, lodIdx, lodFileInfo.vertexCount, lodFileInfo.indexCount, meshPath))
+                {
+                    // MeshStreamManager tries again on every update, so a failed try must leave nothing behind.
+                    freeSubmeshGeometry(loc, vertexAllocator, indexAllocator);
+                    for (const SubmeshLocation& reserved : submeshes)
+                        freeSubmeshGeometry(reserved, vertexAllocator, indexAllocator);
                     return nullptr;
+                }
             }
 
-            std::string key = makeSubmeshKey(meshPath, submeshStreamInfo.name, subIdx);
-            submeshKeyToIndex[key] = allSubmeshLocations.size();
-            allSubmeshLocations.push_back(std::move(loc));
-            meshInfo.submeshes.push_back(allSubmeshLocations.back());
-            meshInfo.submeshCount++;
+            submeshes.push_back(std::move(loc));
         }
+
+        const size_t firstSubmesh = submeshRuns.take(header.numSubmeshes, allSubmeshLocations.size());
+        if (firstSubmesh == allSubmeshLocations.size())
+            allSubmeshLocations.resize(firstSubmesh + submeshes.size());
+
+        for (size_t i = 0; i < submeshes.size(); ++i)
+        {
+            const SubmeshLocation& loc = submeshes[i];
+            submeshKeyToIndex[makeSubmeshKey(meshPath, loc.submeshName, loc.submeshIndex)] = firstSubmesh + i;
+            allSubmeshLocations[firstSubmesh + i] = loc;
+        }
+
+        MergedMeshInfo meshInfo{};
+        meshInfo.meshPath = meshPath;
+        meshInfo.firstSubmeshIndex = static_cast<uint32_t>(firstSubmesh);
+        meshInfo.submeshCount = header.numSubmeshes;
+        meshInfo.submeshes = std::move(submeshes);
 
         if (!freeMeshSlots.empty())
         {
@@ -258,13 +276,8 @@ namespace render::gpudriven
                 onSubmeshRemoved(meshPath, meshInfo.submeshes[subIdx].submeshName, subIdx);
             }
 
-            for (uint32_t lod = 0; lod < LOD_LEVEL_COUNT; ++lod)
-            {
-                const auto& lodInfo = loc.lods[lod];
-                if (lodInfo.vertexCount > 0) vertexAllocator.free(lodInfo.vertexOffset, lodInfo.vertexCount);
-                if (lodInfo.indexCount > 0) indexAllocator.free(lodInfo.indexOffset, lodInfo.indexCount);
-                loc.lodStates[lod] = LODStreamState::NotRequested;
-            }
+            freeSubmeshGeometry(loc, vertexAllocator, indexAllocator);
+            loc.lodStates.fill(LODStreamState::NotRequested);
 
             submeshKeyToIndex.erase(keyIt);
         }
@@ -272,154 +285,11 @@ namespace render::gpudriven
         totalVertexCount = vertexAllocator.getUsedCount();
         totalIndexCount = indexAllocator.getUsedCount();
 
+        submeshRuns.giveBack(meshInfo.firstSubmeshIndex, meshInfo.submeshCount);
         meshPathToIndex.erase(pathIt);
         meshInfo = MergedMeshInfo{};
         freeMeshSlots.push_back(meshIdx);
 
         vfLogDebug("MergedMeshBuffer::freeMesh: Freed mesh '{}'", meshPath);
-    }
-
-    void MergedMeshBuffer::setPersistentMode(bool enabled)
-    {
-        if (persistentMode == enabled) return;
-        persistentMode = enabled;
-
-        if (enabled)
-            objectAllocator.reset(maxObjectCount);
-        else
-            objectAllocator.reset(0);
-
-        entityToSlot.clear();
-        dirtySlots.clear();
-        activeObjectCount = 0;
-    }
-
-    uint32_t MergedMeshBuffer::allocateObjectSlot()
-    {
-        uint32_t slot = objectAllocator.allocate(1);
-        if (slot != FreeListAllocator::ALLOCATION_FAILED)
-            objectAllocator.markUsed(1);
-        return slot;
-    }
-
-    void MergedMeshBuffer::freeObjectSlot(uint32_t slot)
-    {
-        if (slot < maxObjectCount)
-        {
-            objectAllocator.free(slot, 1);
-            cpuObjectData[slot] = GPUObjectData{};
-        }
-    }
-
-    void MergedMeshBuffer::updateObjectAtSlot(uint32_t slot, const GPUObjectData& data)
-    {
-        if (slot < maxObjectCount)
-        {
-            cpuObjectData[slot] = data;
-            dirtySlots.push_back(slot);
-        }
-    }
-
-    void MergedMeshBuffer::rebuildActiveIndexList()
-    {
-        activeObjectCount = 0;
-        for (const auto& [uuid, slot] : entityToSlot)
-            activeObjectIndices[activeObjectCount++] = slot;
-    }
-
-    void MergedMeshBuffer::uploadDirtyObjects(vk::CommandBuffer cmd)
-    {
-        if (dirtySlots.empty()) return;
-
-        std::sort(dirtySlots.begin(), dirtySlots.end());
-        dirtySlots.erase(std::unique(dirtySlots.begin(), dirtySlots.end()), dirtySlots.end());
-
-        peakObjectCount = std::max(peakObjectCount, static_cast<uint32_t>(entityToSlot.size()));
-
-        std::vector<vk::BufferCopy> copyRegions;
-        uint32_t rangeStart = dirtySlots[0];
-        uint32_t rangeEnd = dirtySlots[0];
-
-        auto& sf = stagingFrames[currentStagingFrame];
-
-        auto emitRange = [&](uint32_t start, uint32_t end) {
-            size_t srcOffset = start * sizeof(GPUObjectData);
-            size_t rangeSize = (end - start + 1) * sizeof(GPUObjectData);
-            std::memcpy(static_cast<uint8_t*>(sf.objectStagingMapped) + srcOffset,
-                        cpuObjectData.data() + start, rangeSize);
-            copyRegions.push_back({srcOffset, srcOffset, rangeSize});
-        };
-
-        for (size_t i = 1; i < dirtySlots.size(); ++i)
-        {
-            if (dirtySlots[i] <= rangeEnd + 4)
-            {
-                rangeEnd = dirtySlots[i];
-            }
-            else
-            {
-                emitRange(rangeStart, rangeEnd);
-                rangeStart = dirtySlots[i];
-                rangeEnd = dirtySlots[i];
-            }
-        }
-        emitRange(rangeStart, rangeEnd);
-
-        if (copyRegions.size() > 32)
-        {
-            uint32_t first = dirtySlots.front();
-            uint32_t last = dirtySlots.back();
-            size_t srcOffset = first * sizeof(GPUObjectData);
-            size_t rangeSize = (last - first + 1) * sizeof(GPUObjectData);
-            std::memcpy(static_cast<uint8_t*>(sf.objectStagingMapped) + srcOffset,
-                        cpuObjectData.data() + first, rangeSize);
-            copyRegions.clear();
-            copyRegions.push_back({srcOffset, srcOffset, rangeSize});
-        }
-
-        cmd.copyBuffer(sf.objectStagingBuffer, objectBuffer,
-                       static_cast<uint32_t>(copyRegions.size()), copyRegions.data());
-
-        vk::BufferMemoryBarrier barrier;
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = objectBuffer;
-        barrier.offset = 0;
-        barrier.size = VK_WHOLE_SIZE;
-
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
-                            {}, {}, barrier, {});
-
-        dirtySlots.clear();
-    }
-
-    void MergedMeshBuffer::uploadActiveIndices(vk::CommandBuffer cmd)
-    {
-        if (activeObjectCount == 0) return;
-
-        auto& sf = stagingFrames[currentStagingFrame];
-
-        size_t copySize = activeObjectCount * sizeof(uint32_t);
-        std::memcpy(sf.activeIndexStagingMapped, activeObjectIndices.data(), copySize);
-
-        vk::BufferCopy copyRegion;
-        copyRegion.srcOffset = 0;
-        copyRegion.dstOffset = 0;
-        copyRegion.size = copySize;
-        cmd.copyBuffer(sf.activeIndexStagingBuffer, activeIndexBuffer, copyRegion);
-
-        vk::BufferMemoryBarrier barrier;
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = activeIndexBuffer;
-        barrier.offset = 0;
-        barrier.size = copySize;
-
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
-                            {}, {}, barrier, {});
     }
 }

@@ -285,7 +285,6 @@ namespace types
         uint32_t lod0Interval = 1;
         uint32_t lod1Interval = 2;
         uint32_t lod2Interval = 6;
-        uint32_t maxStreamingInitPerFrame = 4;
     };
 
     struct LightStreamingSettings

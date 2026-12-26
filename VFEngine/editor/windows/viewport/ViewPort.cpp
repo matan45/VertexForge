@@ -1,5 +1,6 @@
 #include "ViewPort.hpp"
 #include "events/EventDispatcher.hpp"
+#include "math/TransformUtils.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "events/project/SceneEvents.hpp"
 #include "events/editor/EditorModeEvents.hpp"
@@ -216,6 +217,7 @@ namespace windows
         // under a rotating parent reports the correct listener direction too.
         glm::mat4 cameraWorld = glm::inverse(camComp.viewMatrix);
         state.forward = glm::normalize(-glm::vec3(cameraWorld[2]));
+        state.up = glm::normalize(glm::vec3(cameraWorld[1])); // never parallel to forward, unlike the world's up
         return true;
     }
 
@@ -230,7 +232,7 @@ namespace windows
         state.viewMatrix = editorCamera->getViewMatrix();
         state.projectionMatrix = editorCamera->getProjectionMatrix();
         state.position = editorCamera->position;
-        state.forward = editorCamera->getForwardDirection();
+        state.forward = math::forwardFromEulerDegrees(editorCamera->rotation);
         return state;
     }
 
@@ -247,7 +249,9 @@ namespace windows
         meshCameraCmd.viewMatrix = camera.viewMatrix;
         meshCameraCmd.projectionMatrix = camera.projectionMatrix;
         meshCameraCmd.cameraPosition = camera.position;
-        meshCameraCmd.time = static_cast<float>(engineTime::Timer::getElapsedTime());
+        // VK-1904: runs in edit mode, goes on from there in Play, where it follows pause and time scale, and
+        // Stop's scene restore gives it back the value it had when Play started.
+        meshCameraCmd.time = static_cast<float>(engineTime::Timer::getShaderTime());
         dispatcher.execute(meshCameraCmd);
 
         events::render::CameraPositionUpdatedNotification camPosNotif;
@@ -257,7 +261,7 @@ namespace windows
         events::audio::SetListenerPositionCommand listenerCmd;
         listenerCmd.position = camera.position;
         listenerCmd.forward = camera.forward;
-        listenerCmd.up = glm::vec3(0.0f, 1.0f, 0.0f);
+        listenerCmd.up = camera.up;
         dispatcher.execute(listenerCmd);
     }
 
@@ -278,7 +282,7 @@ namespace windows
             }
         }
 
-        return editorCamera->position + editorCamera->getForwardDirection() * 5.0f;
+        return editorCamera->position + math::forwardFromEulerDegrees(editorCamera->rotation) * 5.0f;
     }
 
     void ViewPort::spawnPrefabAt(const std::string& path, const glm::vec3& dropPos)

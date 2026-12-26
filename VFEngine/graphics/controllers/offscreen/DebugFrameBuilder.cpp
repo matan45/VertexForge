@@ -10,6 +10,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "ui/UIRectMath.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
 #include "../../../services/events/render/DebugDrawEvents.hpp"
@@ -81,18 +82,7 @@ namespace controllers::offscreen
             renderData.innerConeAngle = audioComp.innerConeAngle;
             renderData.outerConeAngle = audioComp.outerConeAngle;
             renderData.showDebugCone = audioComp.showDebugCone;
-
-            if (registry.all_of<components::TransformComponent>(entity))
-            {
-                const auto& transform = registry.get<components::TransformComponent>(entity);
-                float yawRad = glm::radians(transform.rotation.y);
-                float pitchRad = glm::radians(transform.rotation.x);
-                glm::vec3 forward;
-                forward.x = -std::sin(yawRad) * std::cos(pitchRad);
-                forward.y = std::sin(pitchRad);
-                forward.z = -std::cos(yawRad) * std::cos(pitchRad);
-                renderData.direction = glm::normalize(forward);
-            }
+            renderData.direction = math::forwardFromWorldMatrix(worldTransform.worldMatrix);
             audioSphereDrawList.push_back(renderData);
         }
 

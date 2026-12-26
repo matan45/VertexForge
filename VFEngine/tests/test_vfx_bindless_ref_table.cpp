@@ -10,7 +10,7 @@
 //   * Teardown is deferred FRAMES_BEFORE_DELETE (3) frames, using unsigned-wrap frame math.
 //   * Re-acquiring a pending key cancels the scheduled teardown (texture stays resident).
 //   * Double / absent release never underflows.
-//   * A failed registration rolls the fresh key back cleanly.
+//   * A failed registration rolls the fresh key back cleanly, and is remembered until the key registers (VK-1900).
 //   * Srgb vs UNORM keys ("s:"/"l:" prefixed by the wrapper) are independent entries.
 //
 // Pure function of VFXBindlessRefTable — no render/GPU types, no Vulkan device.
@@ -20,6 +20,7 @@
 #include <vfx/VFXBindlessRefTable.hpp>
 
 #include <cstdint>
+#include <string>
 
 namespace
 {
@@ -141,6 +142,47 @@ TEST_SUITE("VFXBindlessRefTable")
 
         // A later acquire of the same key is fresh again.
         CHECK(table.acquire("s:broken").needsRegister);
+    }
+
+    TEST_CASE("VK-1900: a failed key is remembered until it registers or is asked for again")
+    {
+        vfx::VFXBindlessRefTable table(kFramesBeforeDelete);
+        const auto isFire = [](const std::string& key) { return key.substr(2) == "fire"; };
+        const auto isSmoke = [](const std::string& key) { return key.substr(2) == "smoke"; };
+
+        table.acquire("s:fire");
+        CHECK_FALSE(table.anyFailed(isFire));
+        table.fail("s:fire");
+        CHECK(table.anyFailed(isFire));
+        CHECK_FALSE(table.anyFailed(isSmoke));
+
+        SUBCASE("a reimport forgets it once")
+        {
+            CHECK_FALSE(table.forgetFailed(isSmoke));
+            CHECK(table.forgetFailed(isFire));
+            CHECK_FALSE(table.forgetFailed(isFire));
+            CHECK_FALSE(table.anyFailed(isFire));
+        }
+        SUBCASE("a later acquire that works ends it")
+        {
+            REQUIRE(table.acquire("s:fire").needsRegister);
+            CHECK(table.anyFailed(isFire)); // not registered yet
+            table.setIndex("s:fire", 7u);
+            CHECK_FALSE(table.anyFailed(isFire));
+        }
+        SUBCASE("the other colour space keeps its own failure")
+        {
+            table.acquire("l:fire");
+            table.fail("l:fire");
+            REQUIRE(table.acquire("s:fire").needsRegister);
+            table.setIndex("s:fire", 7u);
+            CHECK(table.anyFailed(isFire));
+        }
+        SUBCASE("clear() drops it")
+        {
+            table.clear();
+            CHECK_FALSE(table.anyFailed(isFire));
+        }
     }
 
     TEST_CASE("Srgb and UNORM keys for the same path are independent entries")

@@ -1,4 +1,5 @@
 #include "AnimatorStateMachine.hpp"
+#include "PlayheadMath.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
@@ -7,24 +8,26 @@ namespace animation
 {
     float AnimatorStateMachine::getCurrentStateDuration() const
     {
-        return getAnimationDuration(state.currentStateId);
+        return getStateDurationSeconds(state.currentStateId);
     }
 
     float AnimatorStateMachine::getNormalizedStateTime() const
     {
-        float duration = getCurrentStateDuration();
-        if (duration > 0.0f)
-        {
-            return std::fmod(state.stateTime / duration, 1.0f);
-        }
-        return 0.0f;
+        return normalizedPlayhead(state.stateTime, statePeriod(state.currentStateId));
+    }
+
+    float AnimatorStateMachine::getStateTimeSeconds() const
+    {
+        if (hasBlendTree(state.currentStateId))
+            return state.stateTime * getStateDurationSeconds(state.currentStateId);
+        return state.stateTime;
     }
 
     float AnimatorStateMachine::getCurrentClipFrameDuration() const
     {
         // One source frame = one tick, so seconds-per-frame = 1 / ticksPerSecond. Mirror the
-        // tps fallback (24.0f) used by getAnimationDuration for blend-tree / single-clip states,
-        // but expose the per-frame step in the same seconds unit as state.stateTime.
+        // tps fallback (24.0f) of clipTicksPerSecond(), but expose the per-frame step in seconds,
+        // the unit of getCurrentStateDuration().
         if (activeGraph)
         {
             const animator::AnimatorState* animState = activeGraph->findStateById(state.currentStateId);
@@ -62,7 +65,6 @@ namespace animation
             return;
 
         const float clamped = std::clamp(t, 0.0f, 1.0f);
-        const float duration = getCurrentStateDuration();
 
         // Cancel any in-progress blend so the seek maps to the current state alone (a settled
         // state). This mirrors the post-blend resting state without advancing time.
@@ -71,8 +73,8 @@ namespace animation
         state.blendDuration = 0.0f;
         state.blendElapsed = 0.0f;
 
-        // duration is in seconds (data->duration / ticksPerSecond); stateTime is seconds too.
-        state.stateTime = (duration > 0.0f) ? clamped * duration : 0.0f;
+        // The period is in stateTime's own unit: seconds for a clip, cycles for a blend tree.
+        state.stateTime = clamped * statePeriod(state.currentStateId);
 
         // Keep the loop/event bookkeeping consistent with a non-wrapping playhead at this time so
         // a later update() does not see a spurious wrap.
@@ -165,15 +167,15 @@ namespace animation
         loadAnimationForState(state.currentStateId);
     }
 
-    void AnimatorStateMachine::forceTransitionTo(uint32_t stateId, float blendDuration)
+    bool AnimatorStateMachine::forceTransitionTo(uint32_t stateId, float blendDuration)
     {
         if (!activeGraph)
-            return;
+            return false;
 
         const animator::AnimatorState* targetState = activeGraph->findStateById(stateId);
         if (!targetState)
         {
-            return;
+            return false;
         }
 
         animator::AnimatorTransition tempTransition;
@@ -182,20 +184,21 @@ namespace animation
         tempTransition.blendDuration = blendDuration;
 
         startTransition(tempTransition);
+        return true;
     }
 
-    void AnimatorStateMachine::forceTransitionTo(const std::string& stateName, float blendDuration)
+    bool AnimatorStateMachine::forceTransitionTo(const std::string& stateName, float blendDuration)
     {
         if (!activeGraph)
-            return;
+            return false;
 
         const animator::AnimatorState* targetState = activeGraph->findStateByName(stateName);
         if (!targetState)
         {
-            return;
+            return false;
         }
 
-        forceTransitionTo(targetState->id, blendDuration);
+        return forceTransitionTo(targetState->id, blendDuration);
     }
 
     void AnimatorStateMachine::setMachineState(const AnimatorStateMachineState& newState)
@@ -208,16 +211,23 @@ namespace animation
             loadAnimationForState(state.currentStateId);
             if (state.isBlending)
                 loadAnimationForState(state.previousStateId);
+
+            foldRestoredTime(state.currentStateId, state.stateTime);
+            if (state.isBlending)
+                foldRestoredTime(state.previousStateId, state.previousStateTime);
         }
+    }
+
+    void AnimatorStateMachine::foldRestoredTime(uint32_t stateId, float& time) const
+    {
+        if (const animator::AnimatorState* animState = activeGraph->findStateById(stateId))
+            foldPlayhead(time, statePeriod(stateId), animState->loop);
     }
 
     void AnimatorStateMachine::setRootMotionEnabled(bool enabled)
     {
         rootMotionEnabled = enabled;
-        rootMotionFirstFrame = true;
-        previousRootPosition = glm::vec3(0.0f);
         rootMotionDelta = glm::vec3(0.0f);
-        rootMotionLastLoopCount = 0;
     }
 
     glm::vec3 AnimatorStateMachine::consumeRootMotionDelta()
@@ -225,39 +235,5 @@ namespace animation
         glm::vec3 delta = rootMotionDelta;
         rootMotionDelta = glm::vec3(0.0f);
         return delta;
-    }
-
-    void AnimatorStateMachine::computeSocketTransforms(
-        const std::vector<animator::SocketDefinition>& sockets,
-        std::vector<glm::mat4>& outSocketModelTransforms) const
-    {
-        if (!skeletonData || currentBoneMatrices.empty() || sockets.empty())
-        {
-            outSocketModelTransforms.clear();
-            return;
-        }
-
-        outSocketModelTransforms.resize(sockets.size());
-
-        for (size_t i = 0; i < sockets.size(); ++i)
-        {
-            const auto& socket = sockets[i];
-            if (socket.boneIndex >= 0 &&
-                socket.boneIndex < static_cast<int32_t>(currentBoneMatrices.size()) &&
-                socket.boneIndex < static_cast<int32_t>(skeletonData->bindPoses.size()))
-            {
-                glm::vec3 boneMeshPos = glm::vec3(
-                    currentBoneMatrices[socket.boneIndex]
-                    * skeletonData->bindPoses[socket.boneIndex]
-                    * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-
-                outSocketModelTransforms[i] = glm::translate(glm::mat4(1.0f),
-                    boneMeshPos + socket.localPosition);
-            }
-            else
-            {
-                outSocketModelTransforms[i] = glm::mat4(1.0f);
-            }
-        }
     }
 }

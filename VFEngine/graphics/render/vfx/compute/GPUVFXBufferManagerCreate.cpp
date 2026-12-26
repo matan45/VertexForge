@@ -24,7 +24,7 @@ namespace render::vfx
         core::BufferInfoRequest request(
             device.getLogicalDevice(),
             device.getPhysicalDevice(),
-            getConfigBufferSize(),
+            getConfigBufferSize() * core::MAX_FRAMES_IN_FLIGHT,
             vk::BufferUsageFlagBits::eStorageBuffer |
             vk::BufferUsageFlagBits::eTransferSrc,
             vk::MemoryPropertyFlagBits::eHostVisible |
@@ -35,9 +35,8 @@ namespace render::vfx
 
         if (configBuffer && configAllocation)
         {
-            configMapped = configAllocation.mappedPtr;
-
-            std::memset(configMapped, 0, getConfigBufferSize());
+            std::memset(configAllocation.mappedPtr, 0, getConfigBufferSize() * core::MAX_FRAMES_IN_FLIGHT);
+            configContents.reset(getConfigBufferSize());
             return true;
         }
         return false;
@@ -84,6 +83,7 @@ namespace render::vfx
             std::memset(stateStagingMapped[i], 0, getStateBufferSize());
         }
 
+        stateContents.reset(getStateBufferSize());
         return true;
     }
 
@@ -108,7 +108,7 @@ namespace render::vfx
         core::BufferInfoRequest request(
             device.getLogicalDevice(),
             device.getPhysicalDevice(),
-            getLUTBufferSize(),
+            getLUTBufferSize() * core::MAX_FRAMES_IN_FLIGHT,
             vk::BufferUsageFlagBits::eStorageBuffer,
             vk::MemoryPropertyFlagBits::eHostVisible |
             vk::MemoryPropertyFlagBits::eHostCoherent
@@ -118,8 +118,8 @@ namespace render::vfx
 
         if (lutBuffer && lutAllocation)
         {
-            lutMapped = lutAllocation.mappedPtr;
-            std::memset(lutMapped, 0, getLUTBufferSize());
+            std::memset(lutAllocation.mappedPtr, 0, getLUTBufferSize() * core::MAX_FRAMES_IN_FLIGHT);
+            lutContents.reset(getLUTBufferSize());
             return true;
         }
         return false;
@@ -202,7 +202,7 @@ namespace render::vfx
         core::BufferInfoRequest request(
             device.getLogicalDevice(),
             device.getPhysicalDevice(),
-            getColliderBufferSize(),
+            getColliderBufferSize() * core::MAX_FRAMES_IN_FLIGHT,
             vk::BufferUsageFlagBits::eStorageBuffer,
             vk::MemoryPropertyFlagBits::eHostVisible |
             vk::MemoryPropertyFlagBits::eHostCoherent
@@ -212,8 +212,8 @@ namespace render::vfx
 
         if (colliderBuffer && colliderAllocation)
         {
-            colliderMapped = colliderAllocation.mappedPtr;
-            std::memset(colliderMapped, 0, getColliderBufferSize());
+            std::memset(colliderAllocation.mappedPtr, 0, getColliderBufferSize() * core::MAX_FRAMES_IN_FLIGHT);
+            colliderContents.reset(getColliderBufferSize());
             return true;
         }
         return false;
@@ -224,7 +224,7 @@ namespace render::vfx
         core::BufferInfoRequest request(
             device.getLogicalDevice(),
             device.getPhysicalDevice(),
-            getTerrainBufferSize(),
+            getTerrainBufferSize() * core::MAX_FRAMES_IN_FLIGHT,
             vk::BufferUsageFlagBits::eStorageBuffer,
             vk::MemoryPropertyFlagBits::eHostVisible |
             vk::MemoryPropertyFlagBits::eHostCoherent
@@ -234,8 +234,8 @@ namespace render::vfx
 
         if (terrainBuffer && terrainAllocation)
         {
-            terrainMapped = terrainAllocation.mappedPtr;
-            std::memset(terrainMapped, 0, getTerrainBufferSize());
+            std::memset(terrainAllocation.mappedPtr, 0, getTerrainBufferSize() * core::MAX_FRAMES_IN_FLIGHT);
+            terrainContents.reset(getTerrainBufferSize());
             return true;
         }
         return false;
@@ -281,6 +281,7 @@ namespace render::vfx
             std::memset(spawnRequestStagingMapped[i], 0, getSpawnRequestBufferSize());
         }
 
+        spawnRequestContents.reset(getSpawnRequestBufferSize());
         return true;
     }
 

@@ -67,6 +67,7 @@ namespace render::mesh
     {
         if (!loadedMesh) return;
 
+        device.getLogicalDevice().waitIdle(); // a submitted preview frame may still draw it
         destroyMeshGPUBuffers();
         loadedMesh.reset();
     }
@@ -150,6 +151,11 @@ namespace render::mesh
         materialTextureIndices = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
         materialTexturesActive = false;
         // Leave textureDescriptorSet as-is: with all-NONE indices the shader never samples it.
+    }
+
+    bool SkinnedMeshPipeline::usesTexture(const std::string& path) const
+    {
+        return materialTextureCache && materialTextureCache->usesTexture(path);
     }
 
     void SkinnedMeshPipeline::createMeshGPUBuffers(const resource::MeshesData& meshesData)
@@ -342,31 +348,17 @@ namespace render::mesh
     }
 
     void SkinnedMeshPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,
-                                              const glm::vec3& cameraPos, float time) const
+                                              const glm::vec3& cameraPos, float time)
     {
-        if (externalCameraBuffer) return;
-
-        CameraUBO ubo{};
-        ubo.view = view;
-        ubo.projection = projection;
-        ubo.cameraPos = cameraPos;
-        ubo.time = time;
-
-        void* data = cameraUBOAllocation.mappedPtr;
-        if (data)
-        {
-            memcpy(data, &ubo, sizeof(ubo));
-        }
+        camera = CameraUBO{};
+        camera.view = view;
+        camera.projection = projection;
+        camera.cameraPos = cameraPos;
+        camera.time = time;
     }
 
     void SkinnedMeshPipeline::updateBoneMatrices(const std::vector<glm::mat4>& boneMatrices)
     {
-        if (!boneSSBOMapped)
-        {
-            vfLogError("updateBoneMatrices: boneSSBOMapped is null!");
-            return;
-        }
-
         if (boneMatrices.size() > MAX_BONES)
         {
             static bool warnedOnce = false;
@@ -379,14 +371,12 @@ namespace render::mesh
             }
         }
 
-        BoneMatricesSSBO* ssboData = static_cast<BoneMatricesSSBO*>(boneSSBOMapped);
-
         size_t boneCount = std::min(boneMatrices.size(), static_cast<size_t>(MAX_BONES));
         for (size_t i = 0; i < boneCount; ++i)
         {
-            ssboData->boneMatrices[i] = boneMatrices[i];
+            bones.boneMatrices[i] = boneMatrices[i];
         }
-        ssboData->activeBoneCount = static_cast<uint32_t>(boneCount);
+        bones.activeBoneCount = static_cast<uint32_t>(boneCount);
     }
 
     void SkinnedMeshPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer,
@@ -398,6 +388,9 @@ namespace render::mesh
         {
             return;
         }
+
+        cameraBuffers.write(imageIndex, &camera, sizeof(camera));
+        boneBuffers.write(imageIndex, &bones, sizeof(bones));
 
         auto colorAttach = clearAttachments
             ? core::colorClear(
@@ -428,9 +421,9 @@ namespace render::mesh
                                    useWireframe ? wireframePipeline : graphicsPipeline);
 
         std::array<vk::DescriptorSet, 3> descriptorSets = {
-            cameraIBLDescriptorSet,
+            cameraIBLDescriptorSets[imageIndex % cameraIBLDescriptorSets.size()],
             textureDescriptorSet,
-            boneDescriptorSet
+            boneDescriptorSets[imageIndex % boneDescriptorSets.size()]
         };
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout,
                                          0, descriptorSets, nullptr);

@@ -80,9 +80,10 @@ namespace render::text
         // consequence is worth saying, but exactly once per path per session.
         std::unordered_set<std::string> loggedSubstitutions;
 
-        // VK-1638: reimport invalidation. requestInvalidate() may be called from the
-        // importer's detached worker thread, so it only parks the path here; every
-        // Vulkan touch happens on the render thread when processPendingLoads() drains it.
+        // VK-1638: reimport invalidation. requestInvalidate() is called on the main
+        // thread, where a finished import is announced (VK-1892), so it only parks the
+        // path here; every Vulkan touch happens on the render thread when
+        // processPendingLoads() drains it.
         std::mutex invalidateMutex;
         std::vector<std::string> pendingInvalidations;
 
@@ -163,9 +164,9 @@ namespace render::text
         // Call after a reimport, or the editor keeps drawing the pre-reimport glyphs
         // until it is restarted (requestFont early-returns for any resident key).
         //
-        // THREAD-SAFE, and deliberately does no work of its own: the import that
-        // triggers it finishes on a detached worker thread. The teardown happens in
-        // processPendingLoads() on the render thread.
+        // THREAD-SAFE, and deliberately does no work of its own: the main thread calls
+        // it (VK-1892) while the render thread may be drawing with the atlas. The
+        // teardown happens in processPendingLoads() on the render thread.
         void requestInvalidate(std::string fontPath);
 
         // Changes whenever a resident atlas is dropped or replaced. Pipelines compare

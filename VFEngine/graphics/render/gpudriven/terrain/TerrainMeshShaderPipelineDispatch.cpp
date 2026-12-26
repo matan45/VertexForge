@@ -7,6 +7,7 @@
 #include "print/Log.hpp"
 #include "terrain/TerrainMaterialTypes.hpp"
 #include <array>
+#include <cstddef>
 
 namespace render::gpudriven
 {
@@ -123,7 +124,7 @@ namespace render::gpudriven
             : "emptyDescriptorSet5 (set 5)";
         const std::array<std::pair<vk::DescriptorSet, const char*>, 12> descriptors = {{
             {iblDescriptorSet, "iblDescriptorSet (set 0)"},
-            {weightMapDescriptorSet, "weightMapDescriptorSet (set 1)"},
+            {terrainDataDescriptorSet, "terrainDataDescriptorSet (set 1)"},
             {bindlessDescriptorSet, "bindlessDescriptorSet (set 2)"},
             {terrainMeshletDescriptorSet, "terrainMeshletDescriptorSet (set 3)"},
             {terrainVertexDescriptorSet, "terrainVertexDescriptorSet (set 4)"},
@@ -133,7 +134,7 @@ namespace render::gpudriven
             {cullingOutputDescriptorSet, "cullingOutputDescriptorSet (set 8)"},
             {shadowDataDescriptorSet, "shadowDataDescriptorSet (set 9)"},
             {shadowTextureDescriptorSet, "shadowTextureDescriptorSet (set 10)"},
-            {terrainDataDescriptorSet, "terrainDataDescriptorSet (set 11)"}
+            {weightMapDescriptorSet, "weightMapDescriptorSet (set 11)"}
         }};
 
         static bool warnedMissing = false;
@@ -295,12 +296,13 @@ namespace render::gpudriven
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
 
         // Set 5 = RVT sample set when RVT active (VK-1209), else the empty placeholder.
+        // Set 1 = terrain data, set 11 = weight map: the order of createTerrainGraphicsPipeline (VK-1807).
         std::vector<vk::DescriptorSet> currentSets = {
-            iblDescriptorSet, weightMapDescriptorSet, bindlessDescriptorSet,
+            iblDescriptorSet, terrainDataDescriptorSet, bindlessDescriptorSet,
             terrainMeshletDescriptorSet, terrainVertexDescriptorSet,
             (rvtSampleEnabled ? rvtSampleDescriptorSet : emptyDescriptorSet5),
             lightDataDescriptorSet, clusterGridDescriptorSet, cullingOutputDescriptorSet,
-            shadowDataDescriptorSet, shadowTextureDescriptorSet, terrainDataDescriptorSet
+            shadowDataDescriptorSet, shadowTextureDescriptorSet, weightMapDescriptorSet
         };
 
         if (pipelineHasSet12)
@@ -332,17 +334,66 @@ namespace render::gpudriven
 
         cmd.drawMeshTasksEXT(currentTileCount, 1, 1);
         render::FrameDrawStats::count(render::DrawCategory::Terrain);
+
+        // VK-1807: the draw above can be recorded and pass validation while its task stage draws nothing:
+        // the stage did not run, or it could not reach its descriptor sets (VK-1807 itself: at set 11 the
+        // terrain data was invisible to the task stage). The heartbeat is written by the task shader for the
+        // main view only, so render-texture draws (which also come through here, possibly from another
+        // recording thread) neither feed nor mask the canary. A plain read of the mapped word is enough: it
+        // only has to move eventually.
+        if ((viewMode & TERRAIN_MAIN_VIEW_BIT) != 0u && statsBufferAllocation.mappedPtr)
+        {
+            uint32_t heartbeat = 0;
+            std::memcpy(&heartbeat,
+                        static_cast<const uint8_t*>(statsBufferAllocation.mappedPtr)
+                            + offsetof(TerrainCullingStats, mainViewHeartbeat),
+                        sizeof(heartbeat));
+            if (drawCanary.onMainViewDispatch(heartbeat))
+            {
+                vfLogError("TerrainMeshShaderPipeline: the terrain draw was recorded for {} main-view frames but "
+                           "the task stage's heartbeat never reached the stats buffer: the terrain task stage "
+                           "either did not run or could not read its descriptor sets (VK-1807: the terrain data "
+                           "at set 11 was invisible to it). Terrain is probably not being drawn.",
+                           TerrainDrawCanary::kSilentDispatchLimit);
+            }
+        }
     }
 
-    TerrainCullingStats TerrainMeshShaderPipeline::readStats()
+    void TerrainMeshShaderPipeline::resetStats(vk::CommandBuffer cmd)
     {
-        if (!statsBuffer) return cachedStats;
+        if (!statsBuffer) return;
 
-        device.waitGraphicsIdle();
+        // VK-1809: only the counters (totalTiles .. culledByOcclusion). mainViewHeartbeat at offset 48 is the
+        // VK-1807 draw canary: never reset, and dispatch() reads it from the mapped memory without a wait.
+        constexpr vk::DeviceSize kCounterBytes = offsetof(TerrainCullingStats, mainViewHeartbeat);
+        static_assert(kCounterBytes % 4 == 0, "vkCmdFillBuffer needs a size that is a multiple of 4");
 
-        vk::Device vkDevice = device.getLogicalDevice();
-        std::memcpy(&cachedStats, statsBufferAllocation.mappedPtr, sizeof(TerrainCullingStats));
+        // One buffer serves every frame in flight, consecutive offscreen submits share no semaphore, and
+        // render-texture views submit their terrain draws earlier in the frame: order every earlier task-stage
+        // atomicAdd on these words before the clear (write after write).
+        vk::BufferMemoryBarrier beforeClear{};
+        beforeClear.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+        beforeClear.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+        beforeClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        beforeClear.buffer = statsBuffer;
+        beforeClear.offset = 0;
+        beforeClear.size = kCounterBytes;
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTaskShaderEXT, vk::PipelineStageFlagBits::eTransfer,
+                            {}, {}, beforeClear, {});
 
-        return cachedStats;
+        cmd.fillBuffer(statsBuffer, 0, kCounterBytes, 0);
+
+        // The clear before this frame's task-stage atomics (read-modify-write).
+        vk::BufferMemoryBarrier afterClear{};
+        afterClear.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+        afterClear.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+        afterClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        afterClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        afterClear.buffer = statsBuffer;
+        afterClear.offset = 0;
+        afterClear.size = kCounterBytes;
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTaskShaderEXT,
+                            {}, {}, afterClear, {});
     }
 }

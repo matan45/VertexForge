@@ -1,12 +1,16 @@
 #pragma once
 #include "../../interfaces/scripting/IScriptingService.hpp"
 #include "../../providers/scripting/IScriptingProvider.hpp"
+#include "ScriptErrorReporter.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "components/Components.hpp"
 #include "scripting/ScriptTickGovernor.hpp"
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
+#include <concepts>
+#include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace services
 {
@@ -33,9 +37,23 @@ namespace services
         // never again, instead of building fresh temporaries for every script every frame.
         std::string crashContextScratch;
         std::string entityNameScratch;
+        // VK-1835: the script path is copied too before a hook runs, for the same reason as the entity name: the
+        // script may destroy its own entity (and the entry holding the path) inside the hook.
+        std::string scriptPathScratch;
+
+        // VK-1835: script hook errors, logged once per instance and hook, then only as repeat counts.
+        ScriptErrorReporter errorReporter;
 
         void rebuildScriptUpdateList(entt::registry& registry);
+
+        // VK-1835: points the crash breadcrumb at this hook, runs it, and reports a script error it throws.
+        // scriptPath and entityName must be copies that outlive the call. Defined in the .cpp, its only user.
+        template<std::invocable Call>
+        void invokeScriptHook(ScriptHook hook, uint64_t instanceId, std::string_view scriptPath,
+                              std::string_view entityName, Call&& call);
+
         void onScriptComponentChanged(entt::registry& registry, entt::entity entity);
+        void onScriptComponentDestroyed(entt::registry& registry, entt::entity entity);
 
         std::string getManifestPath() const;
 

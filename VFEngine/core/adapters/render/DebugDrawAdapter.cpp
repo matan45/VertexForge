@@ -1,21 +1,34 @@
 #include "DebugDrawAdapter.hpp"
 #include <glm/gtc/constants.hpp>
 #include <cmath>
+#include <cstddef>
 
 #include "print/Log.hpp"
 namespace core
 {
+    // VK-1806: every draw call admits its WHOLE primitive once and then appends all of its lines, so a
+    // primitive that does not fit is left out entirely (the per-line check used to leave the sphere that
+    // crossed the limit half drawn). The vertex count given here must equal what the call appends.
+    bool DebugDrawAdapter::admitPrimitive(std::size_t primitiveVertices)
+    {
+        using Admission = services::DebugDrawBudget::Admission;
+
+        const Admission admission = budget.admit(drawList.lineVertices.size(), primitiveVertices);
+        if (admission == Admission::Draw)
+            return true;
+
+        // Once per overflow episode: the tracker reports DropAndWarn again only after a frame that
+        // dropped nothing.
+        if (admission == Admission::DropAndWarn)
+        {
+            vfLogWarning("Debug draw budget exceeded ({} vertices). Primitives that do not fit are dropped until the overlay shrinks.",
+                         services::DebugDrawBudget::kMaxLineVertices);
+        }
+        return false;
+    }
+
     void DebugDrawAdapter::addLine(const glm::vec3& start, const glm::vec3& end, const glm::vec4& color)
     {
-        if (drawList.lineVertices.size() >= MAX_LINE_VERTICES)
-        {
-            if (!budgetWarned)
-            {
-                vfLogWarning("Debug draw budget exceeded ({} vertices). Additional lines will be dropped this frame.", MAX_LINE_VERTICES);
-                budgetWarned = true;
-            }
-            return;
-        }
         drawList.lineVertices.push_back({start, color});
         drawList.lineVertices.push_back({end, color});
     }
@@ -24,6 +37,7 @@ namespace core
     {
         if (!enabled) return;
         std::lock_guard lock(mutex);
+        if (!admitPrimitive(services::DebugDrawBudget::kVerticesPerLine)) return;
         addLine(start, end, color);
     }
 
@@ -31,6 +45,7 @@ namespace core
     {
         if (!enabled) return;
         std::lock_guard lock(mutex);
+        if (!admitPrimitive(services::DebugDrawBudget::kVerticesPerLine)) return;
         addLine(origin, origin + direction * length, color);
     }
 
@@ -38,6 +53,7 @@ namespace core
     {
         if (!enabled) return;
         std::lock_guard lock(mutex);
+        if (!admitPrimitive(services::DebugDrawBudget::kVerticesPerBox)) return;
 
         const glm::vec3 h = halfExtents;
         // 8 corners
@@ -52,7 +68,7 @@ namespace core
             center + glm::vec3(-h.x,  h.y,  h.z),
         };
 
-        // 12 edges
+        // 12 edges (DebugDrawBudget::kBoxLines)
         // Bottom face
         addLine(corners[0], corners[1], color);
         addLine(corners[1], corners[2], color);
@@ -74,11 +90,12 @@ namespace core
     {
         if (!enabled) return;
         std::lock_guard lock(mutex);
+        if (!admitPrimitive(services::DebugDrawBudget::kVerticesPerSphere)) return;
 
-        constexpr int segments = 32;
+        constexpr int segments = static_cast<int>(services::DebugDrawBudget::kSphereSegments);
         constexpr float step = glm::two_pi<float>() / static_cast<float>(segments);
 
-        // Draw 3 circles (XY, XZ, YZ planes)
+        // Draw 3 circles (XY, XZ, YZ planes): DebugDrawBudget::kSphereCircles lines per segment
         for (int i = 0; i < segments; ++i)
         {
             float a0 = static_cast<float>(i) * step;
@@ -102,7 +119,9 @@ namespace core
         std::lock_guard lock(mutex);
         render::mesh::ImmediateDebugDrawList result = std::move(drawList);
         drawList = render::mesh::ImmediateDebugDrawList{};
-        budgetWarned = false;
+        // VK-1806: once per frame (the bootstrap frame callbacks). It no longer re-arms the warning by
+        // itself: only a frame that dropped nothing does.
+        budget.endFrame();
         return result;
     }
 }

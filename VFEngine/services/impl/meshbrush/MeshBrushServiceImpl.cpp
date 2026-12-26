@@ -391,16 +391,10 @@ namespace services
 
         if (entry.alignToNormal && glm::length(surfaceNormal) > 0.001f)
         {
-            glm::vec3 up(0.0f, 1.0f, 0.0f);
-            glm::vec3 n = glm::normalize(surfaceNormal);
-            float alignAngle = glm::degrees(std::acos(std::clamp(glm::dot(n, up), -1.0f, 1.0f)));
-            glm::vec3 axis = glm::cross(up, n);
-            if (glm::length(axis) > 0.001f)
-            {
-                axis = glm::normalize(axis);
-                rotation.x = alignAngle * axis.x;
-                rotation.z = alignAngle * axis.z;
-            }
+            // Flat ground keeps the random tilt.
+            const glm::vec3 n = glm::normalize(surfaceNormal);
+            if (glm::length(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), n)) > 0.001f)
+                rotation = math::eulerDegreesOnSurface(n, rotY);
         }
 
         if (nextInstanceId == 0 || nextInstanceId == std::numeric_limits<uint64_t>::max())

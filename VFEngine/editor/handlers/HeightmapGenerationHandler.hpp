@@ -13,8 +13,8 @@ namespace handlers
     // Editor only and EventDispatcher is per-binary -- the same shape as ExportHandler.
     //
     // One job at a time, on a std::async worker that touches only ProceduralGen, the file system
-    // and the log. Validation, the .vfmeta GUID lookup and the AssetSavedNotification happen on the
-    // main thread, inside Begin and Poll.
+    // and the log. Validation and the ImportCompletedNotification happen on the main thread, inside
+    // Begin and Poll.
     class HeightmapGenerationHandler
     {
     private:
@@ -45,7 +45,7 @@ namespace handlers
         services::HeightmapJobStart handleBegin(const services::HeightmapGenerationRequest& request);
         services::HeightmapJobStatus handlePoll(uint64_t jobId);
 
-        // Moves a completed job into finishedJobs and publishes its AssetSavedNotification --
+        // Moves a completed job into finishedJobs and publishes its ImportCompletedNotification --
         // exactly once, on whichever main-thread call (Poll, or the next Begin) sees it first.
         void collectFinishedJob();
     };

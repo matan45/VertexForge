@@ -1,35 +1,19 @@
 #include "TextureStreamManager.hpp"
 #include "BindlessTextureManager.hpp"
+#include "TextureMipCheck.hpp"
 #include "../../../core/Device.hpp"
+#include "../../../core/TextureFormat.hpp"
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/ImageUtilities.hpp"
 #include "../../../core/DeferredDeletionQueue.hpp"
 #include "../../virtualtexture/svt/SVTTailMip.hpp" // VK-1480: svtTailStartMip
+#include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
-
-namespace
-{
-    vk::Format resolveVulkanFormat(resource::TextureCompressionFormat compression, vk::Format uncompressedFormat)
-    {
-        switch (compression)
-        {
-            case resource::TextureCompressionFormat::BC7:
-            {
-                if (uncompressedFormat == vk::Format::eR8G8B8A8Srgb ||
-                    uncompressedFormat == vk::Format::eB8G8R8A8Srgb)
-                    return vk::Format::eBc7SrgbBlock;
-                return vk::Format::eBc7UnormBlock;
-            }
-            case resource::TextureCompressionFormat::BC6H:
-                return vk::Format::eBc6HUfloatBlock;
-            default:
-                return uncompressedFormat;
-        }
-    }
-}
+#include <utility>
 
 namespace render::gpudriven
 {
@@ -146,68 +130,16 @@ namespace render::gpudriven
             return INVALID_TEXTURE_INDEX;
         }
 
-        const auto& header = handle->getHeader();
-        format = resolveVulkanFormat(header.compression, format);
-
         StreamableTexture tex;
         tex.path = path;
-        tex.format = format;
-
-        if (residency == TextureResidency::TailOnly)
-        {
-            // VK-1480: keep only the coarse tail (base <= 128px) as a tiny permanent SVT fallback.
-            const uint32_t startMip = svtTailStartMip(header.width, header.height, header.mipLevels);
-            std::vector<resource::MipLevelData> retained;
-            if (!handle->readMipRange(startMip, header.mipLevels - 1, retained) || retained.empty())
-            {
-                vfLogWarning("TextureStreamManager: Failed to read tail-only mips for '{}'", path);
-                return INVALID_TEXTURE_INDEX;
-            }
-            tex.tailOnly = true;
-            tex.width = retained.front().width;   // tail base dims (source mip startMip)
-            tex.height = retained.front().height;
-            tex.totalMipLevels = static_cast<uint32_t>(retained.size()); // levels in the created image
-            tex.lowestLoadedMip = 0;              // fully resident (all retained mips uploaded)
-
-            if (!createTailOnlyImage(tex, startMip, retained))
-            {
-                vfLogWarning("TextureStreamManager: Failed to create tail-only image for '{}'", path);
-                return INVALID_TEXTURE_INDEX;
-            }
-        }
-        else
-        {
-            uint32_t tailStart = (header.mipLevels > config.tailMipCount)
-                                     ? header.mipLevels - config.tailMipCount
-                                     : 0;
-
-            std::vector<resource::MipLevelData> tailMips;
-            if (!handle->readMipRange(tailStart, header.mipLevels - 1, tailMips))
-            {
-                vfLogWarning("TextureStreamManager: Failed to read tail mips for '{}'", path);
-                return INVALID_TEXTURE_INDEX;
-            }
-
-            tex.width = header.width;
-            tex.height = header.height;
-            tex.totalMipLevels = header.mipLevels;
-            tex.lowestLoadedMip = tailStart;
-
-            if (!createStreamableImage(tex, header, tailMips))
-            {
-                vfLogWarning("TextureStreamManager: Failed to create streamable image for '{}'", path);
-                return INVALID_TEXTURE_INDEX;
-            }
-        }
+        tex.requestedFormat = format;
+        if (!createResidentImage(tex, *handle, residency))
+            return INVALID_TEXTURE_INDEX;
 
         tex.bindlessIndex = bindlessTextures.registerTexture(path, tex.view, tex.currentSampler);
         if (tex.bindlessIndex == INVALID_TEXTURE_INDEX)
         {
-            vk::Device vkDevice = device.getLogicalDevice();
-            vkDevice.destroySampler(tex.currentSampler);
-            vkDevice.destroyImageView(tex.view);
-            vkDevice.destroyImage(tex.image);
-            device.getMemoryManager().free(tex.allocation); tex.allocation = {};
+            retireImage(tex);
             return INVALID_TEXTURE_INDEX;
         }
 
@@ -217,34 +149,55 @@ namespace render::gpudriven
         return textures[path].bindlessIndex;
     }
 
-    bool TextureStreamManager::unregisterTexture(const std::string& path)
+    bool TextureStreamManager::createResidentImage(StreamableTexture& tex, resource::TextureStreamHandle& handle,
+                                                   TextureResidency residency)
     {
-        auto it = textures.find(path);
-        if (it == textures.end())
+        const auto& header = handle.getHeader();
+        tex.format = core::resolveTextureFormat(header.compression, tex.requestedFormat);
+        tex.tailOnly = residency == TextureResidency::TailOnly;
+
+        // VK-1480: TailOnly keeps only the coarse tail (base <= 128px) as a tiny permanent SVT fallback.
+        const uint32_t firstMip = tex.tailOnly ? svtTailStartMip(header.width, header.height, header.mipLevels)
+                                               : residentTailStart(header.mipLevels, config.tailMipCount);
+
+        std::vector<resource::MipLevelData> mips;
+        bool usable = handle.readMipRange(firstMip, header.mipLevels - 1, mips) && !mips.empty();
+        for (uint32_t i = 0; usable && i < static_cast<uint32_t>(mips.size()); ++i)
+            usable = isMipOfHeader(header, firstMip + i, mips[i]);
+        if (!usable)
+        {
+            vfLogWarning("TextureStreamManager: Failed to read the resident mips of '{}'", tex.path);
             return false;
-
-        // In-flight async reads capture the raw stream handle pointer; wait them
-        // out before the handle is destroyed below.
-        bool hasInFlightRead = std::any_of(inFlightReads.begin(), inFlightReads.end(),
-            [&path](const auto& key) { return key.first == path; });
-        if (hasInFlightRead)
-        {
-            for (auto& future : pendingReads)
-            {
-                if (future.valid()) future.wait();
-            }
-            processCompletedReads();
         }
 
-        // Drop completed reads queued for upload
+        if (tex.tailOnly)
         {
-            std::lock_guard lock(uploadQueueMutex);
-            std::erase_if(uploadQueue, [&path](const TextureMipReadResult& r) { return r.path == path; });
+            tex.width = mips.front().width;   // tail base dims (source mip firstMip)
+            tex.height = mips.front().height;
+            tex.totalMipLevels = static_cast<uint32_t>(mips.size()); // levels in the created image
+            tex.lowestLoadedMip = 0;          // fully resident (all retained mips uploaded)
+        }
+        else
+        {
+            tex.width = header.width;
+            tex.height = header.height;
+            tex.totalMipLevels = header.mipLevels;
+            tex.lowestLoadedMip = firstMip;
         }
 
-        auto& tex = it->second;
+        const bool created = tex.tailOnly ? createTailOnlyImage(tex, firstMip, mips)
+                                          : createStreamableImage(tex, header, mips);
+        if (!created)
+            vfLogWarning("TextureStreamManager: Failed to create the image of '{}'", tex.path);
+        return created;
+    }
 
-        bindlessTextures.unregisterTexture(path);
+    void TextureStreamManager::retireImage(StreamableTexture& tex)
+    {
+        currentVRAMUsage = (tex.gpuMemoryUsage <= currentVRAMUsage)
+                               ? currentVRAMUsage - tex.gpuMemoryUsage
+                               : 0;
+        tex.gpuMemoryUsage = 0;
 
         // The image may still be referenced by frames in flight — defer destruction
         if (deletionQueue)
@@ -267,14 +220,101 @@ namespace render::gpudriven
             if (tex.allocation) device.getMemoryManager().free(tex.allocation);
         }
 
-        currentVRAMUsage = (tex.gpuMemoryUsage <= currentVRAMUsage)
-                               ? currentVRAMUsage - tex.gpuMemoryUsage
-                               : 0;
+        tex.currentSampler = nullptr;
+        tex.view = nullptr;
+        tex.image = nullptr;
+        tex.allocation = {};
+    }
+
+    void TextureStreamManager::replaceImage(StreamableTexture& current, StreamableTexture&& fresh)
+    {
+        fresh.bindlessIndex = current.bindlessIndex;
+        fresh.distanceToCamera = current.distanceToCamera;
+        fresh.lastAccessFrame = current.lastAccessFrame;
+
+        // The slot stays, so everything that holds its index (materials, terrain layers, SVT fallbacks) stays valid.
+        bindlessTextures.updateDescriptor(fresh.bindlessIndex, fresh.view, fresh.currentSampler);
+        retireImage(current);
+        current = std::move(fresh);
+    }
+
+    void TextureStreamManager::drainReads(const std::string& path)
+    {
+        // In-flight async reads capture the raw stream handle pointer; wait them
+        // out before the handle is destroyed.
+        bool hasInFlightRead = std::any_of(inFlightReads.begin(), inFlightReads.end(),
+            [&path](const auto& key) { return key.first == path; });
+        if (hasInFlightRead)
+        {
+            for (auto& future : pendingReads)
+            {
+                if (future.valid()) future.wait();
+            }
+            processCompletedReads();
+        }
+
+        // Drop completed reads queued for upload
+        {
+            std::lock_guard lock(uploadQueueMutex);
+            std::erase_if(uploadQueue, [&path](const TextureMipReadResult& r) { return r.path == path; });
+        }
+    }
+
+    bool TextureStreamManager::unregisterTexture(const std::string& path)
+    {
+        auto it = textures.find(path);
+        if (it == textures.end())
+            return false;
+
+        drainReads(path);
+        bindlessTextures.unregisterTexture(path);
+        retireImage(it->second);
 
         textures.erase(it);
         streamHandles.erase(path);
 
         vfLogDebug("TextureStreamManager: Unregistered texture '{}'", path);
+        return true;
+    }
+
+    bool TextureStreamManager::reloadTexture(const std::string& path)
+    {
+        auto it = textures.find(path);
+        if (it == textures.end())
+            return false;
+
+        drainReads(path);
+
+        StreamableTexture& current = it->second;
+        StreamableTexture fresh;
+        fresh.path = path;
+        fresh.requestedFormat = current.requestedFormat;
+
+        bool created = false;
+        auto handle = resource::TextureStreamResource::openStream(path);
+        try
+        {
+            created = handle && createResidentImage(fresh, *handle, current.tailOnly ? TextureResidency::TailOnly
+                                                                                     : TextureResidency::Full);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("TextureStreamManager: Reloading '{}' failed: {}", path, e.what());
+        }
+
+        if (!created)
+        {
+            retireImage(fresh);
+            // The old image stays at the mips it has. The old handle's offsets no longer fit the file, so without a
+            // handle nothing more streams in until the next reimport.
+            streamHandles.erase(path);
+            vfLogWarning("TextureStreamManager: '{}' keeps its old image", path);
+            return false;
+        }
+
+        replaceImage(current, std::move(fresh));
+        streamHandles[path] = std::move(handle);
+        vfLogDebug("TextureStreamManager: Reloaded texture '{}'", path);
         return true;
     }
 
@@ -288,68 +328,25 @@ namespace render::gpudriven
 
         auto handleIt = streamHandles.find(path);
         if (handleIt == streamHandles.end())
-            return false;
-
-        const auto& header = handleIt->second->getHeader();
-        uint32_t tailStart = (header.mipLevels > config.tailMipCount)
-                                 ? header.mipLevels - config.tailMipCount
-                                 : 0;
-        std::vector<resource::MipLevelData> tailMips;
-        if (!handleIt->second->readMipRange(tailStart, header.mipLevels - 1, tailMips))
         {
-            vfLogWarning("TextureStreamManager: promoteToFull failed to read tail mips for '{}'", path);
-            return false;
+            // A reload that could not read the new file dropped the handle. The file may be readable by now.
+            auto reopened = resource::TextureStreamResource::openStream(path);
+            if (!reopened)
+                return false;
+            handleIt = streamHandles.emplace(path, std::move(reopened)).first;
         }
-
-        StreamableTexture& oldTex = it->second;
 
         // Build a full-mip streamed image that reuses the SAME bindless slot (no new registration).
         StreamableTexture full;
         full.path = path;
-        full.format = oldTex.format;
-        full.width = header.width;
-        full.height = header.height;
-        full.totalMipLevels = header.mipLevels;
-        full.lowestLoadedMip = tailStart;
-        full.bindlessIndex = oldTex.bindlessIndex;
-        full.distanceToCamera = oldTex.distanceToCamera;
-        full.lastAccessFrame = oldTex.lastAccessFrame;
-        full.tailOnly = false;
-
-        if (!createStreamableImage(full, header, tailMips)) // adds full.gpuMemoryUsage to currentVRAMUsage
+        full.requestedFormat = it->second.requestedFormat;
+        if (!createResidentImage(full, *handleIt->second, TextureResidency::Full))
         {
-            vfLogWarning("TextureStreamManager: promoteToFull failed to create image for '{}'", path);
+            streamHandles.erase(handleIt); // the next try opens the file again
             return false;
         }
 
-        // In-place descriptor swap on the same bindless slot; retire the old tail-only image deferred.
-        bindlessTextures.updateDescriptor(full.bindlessIndex, full.view, full.currentSampler);
-
-        currentVRAMUsage = (oldTex.gpuMemoryUsage <= currentVRAMUsage)
-                               ? currentVRAMUsage - oldTex.gpuMemoryUsage
-                               : 0;
-
-        if (deletionQueue)
-        {
-            if (oldTex.currentSampler) deletionQueue->queueSampler(oldTex.currentSampler);
-            if (oldTex.image)
-            {
-                std::vector<vk::ImageView> views;
-                if (oldTex.view) views.push_back(oldTex.view);
-                deletionQueue->queueImage(oldTex.image, oldTex.allocation, device.getMemoryManager(), views);
-            }
-        }
-        else
-        {
-            vk::Device vkDevice = device.getLogicalDevice();
-            vkDevice.waitIdle();
-            if (oldTex.currentSampler) vkDevice.destroySampler(oldTex.currentSampler);
-            if (oldTex.view) vkDevice.destroyImageView(oldTex.view);
-            if (oldTex.image) vkDevice.destroyImage(oldTex.image);
-            if (oldTex.allocation) device.getMemoryManager().free(oldTex.allocation);
-        }
-
-        it->second = std::move(full);
+        replaceImage(it->second, std::move(full));
         vfLogDebug("TextureStreamManager: promoted tail-only '{}' to full", path);
         return true;
     }
@@ -395,6 +392,16 @@ namespace render::gpudriven
     bool TextureStreamManager::isRegistered(const std::string& path) const
     {
         return textures.contains(path);
+    }
+
+    std::vector<std::string> TextureStreamManager::keysOf(const std::string& path) const
+    {
+        std::vector<std::string> keys;
+        for (const auto& [key, tex] : textures)
+        {
+            if (asset::isSameAsset(key, path)) keys.push_back(key);
+        }
+        return keys;
     }
 
     void TextureStreamManager::resetDistances()

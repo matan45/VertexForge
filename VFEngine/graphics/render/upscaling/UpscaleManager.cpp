@@ -45,6 +45,57 @@ namespace render::upscaling
         return sl::DLSSMode::eMaxQuality;
     }
 
+    // The one place that fills sl::DLSSOptions: applySettings (the full post-process apply) and
+    // refreshSizeDependentOptions (VK-1808, the resize path) both send what this builds.
+    static sl::DLSSOptions makeDLSSOptions(const DLSSRequest& request)
+    {
+        sl::DLSSOptions dlssOptions{};
+        dlssOptions.mode = qualityToDLSSMode(request.quality);
+        dlssOptions.outputWidth = request.outputWidth;
+        dlssOptions.outputHeight = request.outputHeight;
+        dlssOptions.colorBuffersHDR = sl::Boolean::eTrue;
+        // VK-1663: DLSS-SR uses the engine's exposure, not its own. evaluate() tags a 1x1 kBufferTypeExposure
+        // texel every frame holding the LINEAR multiplier the tonemapper applies this frame (DLSS SR guide §3.9:
+        // "typically the same value provided to the renderer's tonemapper"), so DLSS history follows the engine's
+        // eye adaptation and manual exposure. Streamline 2.11.1 and 2.14.16 (re-checked for VK-1831) read this flag
+        // only when they create the NGX feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size
+        // and presets only) and force auto exposure if the exposure tag is missing on that frame, so keep it a
+        // constant: a runtime toggle would silently wait for the next mode / size / preset change. Re-sending
+        // identical options (every full post-process apply does; the Weather service no longer applies them per
+        // frame, VK-1804) is a plain
+        // store. preExposure and exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the
+        // tonemapper applies the exposure after the upscaler). VK-1808: a new output size, sent by the resize
+        // path, is what makes Streamline recreate the feature for the new display size.
+        dlssOptions.useAutoExposure = sl::Boolean::eFalse;
+
+        // Force transformer-based (DLTSS) presets for all quality modes.
+        // Without this, Blackwell GPUs auto-select DLUnified (encoder/decoder)
+        // for Performance/UltraPerf which requires denoiser inputs we don't provide.
+        // VK-1663: presets J and K are also the only ones that read the exposure texel (DLSS SR guide §3.9;
+        // preset L always auto-exposes), so keep K while useAutoExposure is eFalse.
+        dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.qualityPreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.balancedPreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.performancePreset = sl::DLSSPreset::ePresetK;
+        dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetK;
+        return dlssOptions;
+    }
+
+    // The one place that fills sl::DLSSGOptions (applyFrameGenSettings and refreshSizeDependentOptions).
+    // The flags, formats, dynamic-resolution sizes and queue mode keep their Streamline defaults, as before.
+    static sl::DLSSGOptions makeDLSSGOptions(const DLSSGRequest& request)
+    {
+        sl::DLSSGOptions options{};
+        options.mode = request.enabled ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+        options.numFramesToGenerate = request.numFramesToGenerate;
+        options.numBackBuffers = request.numBackBuffers;
+        options.colorWidth = request.colorWidth;
+        options.colorHeight = request.colorHeight;
+        options.mvecDepthWidth = request.mvecDepthWidth;
+        options.mvecDepthHeight = request.mvecDepthHeight;
+        return options;
+    }
+
     static const char* slResultToString(sl::Result r)
     {
         switch (r)
@@ -202,7 +253,12 @@ namespace render::upscaling
 
         deviceSet = true;
         instance = this;
+        validationWrapsHandles = device.validationWrapsHandles();
         queryFeatureSupport();
+        // VK-1830: Streamline wants slReflexSetOptions called at least once before the first slReflexSleep, also
+        // with Reflex Off. Off goes out here, before the render thread starts; the scene's identical Off later is
+        // skipped by the gate.
+        applyReflexSettings({});
 
         vfLogInfo("Streamline Vulkan device set. DLSS={}",
                   dlssSupported ? "supported" : "not supported");
@@ -225,29 +281,17 @@ namespace render::upscaling
                 if (dlssRRSupported)
                     slFreeResources(sl::kFeatureDLSS_RR, sl::ViewportHandle{0});
             }
-            if (reflexActive)
+            // VK-1830: switches an accepted On back to Off; an accepted Off is skipped by the gate.
+            if (reflexOptionsAccepted)
                 applyReflexSettings({});
             slShutdown();
             streamlineAvailable = false;
             streamlineInitialized = false;
             deviceSet = false;
+            reflexOptionsAccepted = false;
+            pclStatsWindowMessage = 0;
             instance = nullptr;
             vfLogInfo("Streamline SDK shut down");
-        }
-#endif
-    }
-
-    void UpscaleManager::freeFeatureResources()
-    {
-#ifdef VF_STREAMLINE_ENABLED
-        if (deviceSet)
-        {
-            slFreeResources(sl::kFeatureDLSS_G, sl::ViewportHandle{0});
-            slFreeResources(sl::kFeatureDLSS, sl::ViewportHandle{0});
-            if (dlssRRSupported)
-                slFreeResources(sl::kFeatureDLSS_RR, sl::ViewportHandle{0});
-            frameGenActive = false;
-            vfLogInfo("Streamline: freed feature resources for resolution change");
         }
 #endif
     }
@@ -273,6 +317,48 @@ namespace render::upscaling
         reflexSupported = (reflexResult == sl::Result::eOk);
         vfLogInfo("Streamline Reflex support query: {} ({})",
                   slResultToString(reflexResult), static_cast<int>(reflexResult));
+
+        // VK-1830: the latency markers (slPCLSetMarker) belong to the PCL feature and are sent every frame
+        // while it is supported, whatever the Reflex mode.
+        sl::Result pclResult = slIsFeatureSupported(sl::kFeaturePCL, adapterInfo);
+        pclSupported = (pclResult == sl::Result::eOk);
+        vfLogInfo("Streamline PCL (latency markers) support query: {} ({})",
+                  slResultToString(pclResult), static_cast<int>(pclResult));
+
+        // VK-1827: Reflex (and DLSS-G, which needs Reflex and paces frames through the same low-latency path)
+        // reached the driver below the validation layer in Streamline 2.11 (NvLowLatencyVk -> NVAPI). With the layer's
+        // handle wrapping still on, the driver dereferences the layer's wrapped handles and crashes on the first Reflex
+        // sleep. Streamline 2.14 tries VK_NV_low_latency2 first, which goes through the Vulkan dispatch chain (and so
+        // through the layer), but NvLowLatencyVk remains its fallback and DLSS-G is closed source, so the guard stays
+        // (VK-1831). core::Device turns the wrapping off; when it could not, both features stay off, and so do the
+        // latency markers (VK-1830), so nothing reaches NVIDIA's low-latency path through wrapped handles.
+        if (validationWrapsHandles && (reflexSupported || dlssGSupported))
+        {
+            reflexSupported = false;
+            dlssGSupported = false;
+            pclSupported = false;
+            vfLogError("Streamline: Reflex, its latency markers and DLSS Frame Generation are disabled because the "
+                       "Vulkan validation layer still wraps handles, which NVIDIA's low-latency driver path cannot "
+                       "use (VK-1827)");
+        }
+
+        // VK-1840: the PC latency ping belongs to Streamline's PCL stats: while an ETW consumer enables PCL, sl.pcl's
+        // ping thread posts this registered message to our foreground window (or to PCLOptions::idThread, which the
+        // engine never sets), and MainLoop answers with PCLMarker::ePCLatencyPing on the frame whose simulation
+        // consumes it. The ping never reaches the driver; a ping sent every frame only skewed the PCL ETW stream.
+        // The engine never calls slPCLSetOptions: sl.reflex copies ReflexOptions::idThread / virtualKey into the PCL
+        // options on every slReflexSetOptions. PCLState's constructor leaves statsWindowMessage unset, so it is read
+        // only when the call succeeded. Reset first, so a re-query cannot keep a stale id.
+        pclStatsWindowMessage = 0;
+        if (pclSupported)
+        {
+            sl::PCLState pclState{};
+            const sl::Result stateResult = slPCLGetState(pclState);
+            if (stateResult == sl::Result::eOk)
+                pclStatsWindowMessage = pclState.statsWindowMessage;
+            vfLogInfo("Streamline PCL stats ping message: 0x{:x} (state query: {} ({}))",
+                      pclStatsWindowMessage, slResultToString(stateResult), static_cast<int>(stateResult));
+        }
 
         // DLSS-D (Ray Reconstruction). Unlike DLSS SR / Frame Gen this does NOT fall back when
         // NGX lacks a valid application identity — the projectId set in initStreamline() is what
@@ -375,45 +461,84 @@ namespace render::upscaling
         // additionally configures its own DLSS-D options per-frame in evaluate(). (VK-1245)
         if (activeMode == ::postprocess::UpscaleMode::DLSS)
         {
-            sl::DLSSOptions dlssOptions{};
+            // Always sent, even when Streamline already holds these options: the state-change branch of the
+            // full post-process apply re-sends on purpose after a recreate. The outcome is recorded so the
+            // resize path (refreshSizeDependentOptions, VK-1808) compares against what Streamline holds.
+            DLSSRequest request{};
+            request.quality = settings.quality;
+            request.outputWidth = outputWidth;
+            request.outputHeight = outputHeight;
 
-            switch (settings.quality)
+            const sl::Result result = slDLSSSetOptions(sl::ViewportHandle{0}, makeDLSSOptions(request));
+            const bool ok = (result == sl::Result::eOk);
+            if (dlssRequestGate.record(request, ok) && !ok)
             {
-            case ::postprocess::UpscaleQuality::Native:          dlssOptions.mode = sl::DLSSMode::eDLAA; break;
-            case ::postprocess::UpscaleQuality::Quality:         dlssOptions.mode = sl::DLSSMode::eMaxQuality; break;
-            case ::postprocess::UpscaleQuality::Balanced:        dlssOptions.mode = sl::DLSSMode::eBalanced; break;
-            case ::postprocess::UpscaleQuality::Performance:     dlssOptions.mode = sl::DLSSMode::eMaxPerformance; break;
-            case ::postprocess::UpscaleQuality::UltraPerformance:dlssOptions.mode = sl::DLSSMode::eUltraPerformance; break;
+                vfLogWarning("DLSS: options for {}x{} refused ({})",
+                             outputWidth, outputHeight, slResultToString(result));
             }
-
-            dlssOptions.outputWidth = outputWidth;
-            dlssOptions.outputHeight = outputHeight;
-            dlssOptions.colorBuffersHDR = sl::Boolean::eTrue;
-            // VK-1663: DLSS-SR uses the engine's exposure, not its own. evaluate() tags a 1x1 kBufferTypeExposure
-            // texel every frame holding the LINEAR multiplier the tonemapper applies this frame (DLSS SR guide §3.9:
-            // "typically the same value provided to the renderer's tonemapper"), so DLSS history follows the engine's
-            // eye adaptation and manual exposure. Streamline 2.11.1 reads this flag only when it creates the NGX
-            // feature (sl.dlss dlssEntry.cpp: its recreate check compares mode, output size and presets only) and
-            // forces auto exposure if the exposure tag is missing on that frame, so keep it a constant: a runtime
-            // toggle would silently wait for the next mode / size / preset change. Re-sending identical options (the
-            // Weather service re-applies the post-process settings every frame) is a plain store. preExposure and
-            // exposureScale keep their 1.0 defaults: the colour input is not pre-exposed (the tonemapper applies the
-            // exposure after the upscaler).
-            dlssOptions.useAutoExposure = sl::Boolean::eFalse;
-
-            // Force transformer-based (DLTSS) presets for all quality modes.
-            // Without this, Blackwell GPUs auto-select DLUnified (encoder/decoder)
-            // for Performance/UltraPerf which requires denoiser inputs we don't provide.
-            // VK-1663: presets J and K are also the only ones that read the exposure texel (DLSS SR guide §3.9;
-            // preset L always auto-exposes), so keep K while useAutoExposure is eFalse.
-            dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.qualityPreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.balancedPreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.performancePreset = sl::DLSSPreset::ePresetK;
-            dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetK;
-
-            slDLSSSetOptions(sl::ViewportHandle{0}, dlssOptions);
         }
+#endif
+    }
+
+    bool UpscaleManager::refreshSizeDependentOptions(uint32_t backBufferCount)
+    {
+#ifdef VF_STREAMLINE_ENABLED
+        if (!deviceSet || activeMode != ::postprocess::UpscaleMode::DLSS) return false;
+
+        // The sizes evaluate() tags with, so the options always agree with the tagged resources.
+        const vk::Extent2D display = resolutionManager.getDisplayResolution();
+        const vk::Extent2D render = resolutionManager.getRenderResolution();
+        if (display.width == 0 || display.height == 0) return false;
+
+        bool outputResized = false;
+
+        DLSSRequest dlssRequest{};
+        dlssRequest.quality = activeQuality;
+        dlssRequest.outputWidth = display.width;
+        dlssRequest.outputHeight = display.height;
+        if (dlssRequestGate.shouldSend(dlssRequest))
+        {
+            const sl::Result result = slDLSSSetOptions(sl::ViewportHandle{0}, makeDLSSOptions(dlssRequest));
+            const bool ok = (result == sl::Result::eOk);
+            if (dlssRequestGate.record(dlssRequest, ok))
+            {
+                if (ok)
+                    vfLogDebug("DLSS: output size {}x{}", display.width, display.height);
+                else
+                    vfLogWarning("DLSS: output size {}x{} refused ({})",
+                                 display.width, display.height, slResultToString(result));
+            }
+            outputResized = ok;
+        }
+
+        // Frame Generation is switched on and off only by the full apply; this only follows the sizes.
+        if (frameGenActive)
+        {
+            const DLSSGRequest dlssGRequest = dlssGRequestFor(appliedFrameGenSettings, backBufferCount,
+                                                              display.width, display.height,
+                                                              render.width, render.height);
+            if (dlssGRequestGate.shouldSend(dlssGRequest))
+            {
+                const sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(dlssGRequest));
+                const bool ok = (result == sl::Result::eOk);
+                if (dlssGRequestGate.record(dlssGRequest, ok))
+                {
+                    if (ok)
+                        vfLogDebug("DLSS Frame Generation: colour {}x{}, depth/motion vectors {}x{}, {} back buffers",
+                                   display.width, display.height, render.width, render.height, backBufferCount);
+                    else
+                        vfLogWarning("DLSS Frame Generation: options for colour {}x{}, depth/motion vectors {}x{} "
+                                     "refused ({})",
+                                     display.width, display.height, render.width, render.height,
+                                     slResultToString(result));
+                }
+            }
+        }
+
+        return outputResized;
+#else
+        (void)backBufferCount;
+        return false;
 #endif
     }
 
@@ -695,12 +820,22 @@ namespace render::upscaling
     void UpscaleManager::applyReflexSettings(const ::postprocess::ReflexSettings& settings)
     {
 #ifdef VF_STREAMLINE_ENABLED
+        // VK-1831: remembered before anything can return, so the next swapchain gets what was asked for last.
+        requestedReflexSettings = settings;
         if (!streamlineAvailable || !deviceSet || !reflexSupported)
         {
             reflexActive = false;
             activeReflexMode = ::postprocess::ReflexMode::Off;
+            reflexRequestGate.reset();
             return;
         }
+
+        // VK-1804: every full post-process apply ends here (OffScreenController::applyPostProcessSettings),
+        // whether Reflex changed or not. Only a request that differs from the one Streamline last accepted
+        // goes to slReflexSetOptions and into the log; reflexActive / activeReflexMode already describe the
+        // accepted request. A refused request is not remembered, so the next apply sends it again.
+        const ReflexRequest request = reflexRequestFor(settings);
+        if (!reflexRequestGate.shouldSend(request)) return;
 
         sl::ReflexOptions options{};
         if (!settings.enabled)
@@ -721,16 +856,37 @@ namespace render::upscaling
         {
             reflexActive = settings.enabled;
             activeReflexMode = settings.enabled ? settings.mode : ::postprocess::ReflexMode::Off;
+            // VK-1830: from now on reflexSleep runs every frame, also with Reflex Off.
+            reflexOptionsAccepted = true;
         }
         else
         {
             reflexActive = false;
             activeReflexMode = ::postprocess::ReflexMode::Off;
         }
-        vfLogInfo("Streamline Reflex: mode={} ({})",
-                  !settings.enabled ? "Off"
-                      : (settings.mode == ::postprocess::ReflexMode::OnBoost ? "On+Boost" : "On"),
-                  slResultToString(result));
+        // VK-1804: an accepted request is always logged; the same request failing again is logged once.
+        if (reflexRequestGate.record(request, result == sl::Result::eOk))
+        {
+            vfLogInfo("Streamline Reflex: mode={} ({})",
+                      !settings.enabled ? "Off"
+                          : (settings.mode == ::postprocess::ReflexMode::OnBoost ? "On+Boost" : "On"),
+                      slResultToString(result));
+        }
+#endif
+    }
+
+    void UpscaleManager::onSwapchainCreated()
+    {
+#ifdef VF_STREAMLINE_ENABLED
+        // VK-1831: Streamline 2.14 drives Reflex through VK_NV_low_latency2 when the device has it. Its sleep mode
+        // belongs to the swapchain Streamline tracks (the last one created), is set only by slReflexSetOptions, and is
+        // never re-applied when a swapchain is created: the startup Off went out before any swapchain existed, and a
+        // recreate dropped the mode. The gate would drop the identical request, so it is marked first; the re-send of
+        // an unchanged mode is not logged. Same conditions as applyReflexSettings' early return, so the mark is always
+        // consumed by the record() inside it.
+        if (!streamlineAvailable || !deviceSet || !reflexSupported) return;
+        reflexRequestGate.markSwapchainReplaced();
+        applyReflexSettings(requestedReflexSettings);
 #endif
     }
 
@@ -783,7 +939,9 @@ namespace render::upscaling
     void UpscaleManager::reflexSleep()
     {
 #ifdef VF_STREAMLINE_ENABLED
-        if (!reflexActive) return;
+        // VK-1830: every frame while Reflex is supported (Streamline's Reflex guide, 2.11.1 and 2.14.16), whatever
+        // the mode, once slReflexSetOptions was accepted.
+        if (!reflexSupported || !reflexOptionsAccepted) return;
         uint32_t index = reflexFrameIndex.load(std::memory_order_acquire) - 1;
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
         if (token)
@@ -798,7 +956,6 @@ namespace render::upscaling
         {
         case UpscaleManager::FrameMarker::InputPing:         return sl::PCLMarker::ePCLatencyPing;
         case UpscaleManager::FrameMarker::SimulationStart:   return sl::PCLMarker::eSimulationStart;
-        case UpscaleManager::FrameMarker::SimulationEnd:     return sl::PCLMarker::eSimulationEnd;
         case UpscaleManager::FrameMarker::RenderSubmitStart: return sl::PCLMarker::eRenderSubmitStart;
         case UpscaleManager::FrameMarker::RenderSubmitEnd:   return sl::PCLMarker::eRenderSubmitEnd;
         case UpscaleManager::FrameMarker::PresentStart:      return sl::PCLMarker::ePresentStart;
@@ -811,7 +968,8 @@ namespace render::upscaling
     void UpscaleManager::setMarkerMain(FrameMarker marker)
     {
 #ifdef VF_STREAMLINE_ENABLED
-        if (!reflexActive) return;
+        // VK-1830: every frame while PCL is supported, whatever the Reflex mode.
+        if (!pclSupported) return;
         uint32_t index = reflexFrameIndex.load(std::memory_order_acquire) - 1;
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
         if (token)
@@ -821,10 +979,28 @@ namespace render::upscaling
 #endif
     }
 
+    void UpscaleManager::markSimulationEnd()
+    {
+#ifdef VF_STREAMLINE_ENABLED
+        // VK-1841: every frame while PCL is supported. MainLoop calls this from the render handoff, before it wakes the
+        // render thread, and again after frameCallback for a frame that kicked no render. reflexFrameIndex counts the
+        // minted tokens (this frame's is reflexFrameIndex-1), so the count tags the frame: only the first call sends.
+        // pclSupported implies beginReflexFrame already ran, so minted is at least 1.
+        if (!pclSupported) return;
+        const uint32_t minted = reflexFrameIndex.load(std::memory_order_acquire);
+        if (simulationEndSentFor.exchange(minted, std::memory_order_acq_rel) == minted) return;
+        auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(minted - 1));
+        if (token)
+            slPCLSetMarker(sl::PCLMarker::eSimulationEnd, *token);
+#endif
+    }
+
     void UpscaleManager::setMarkerRender(FrameMarker marker)
     {
 #ifdef VF_STREAMLINE_ENABLED
-        if (!reflexActive) return;
+        // VK-1830: every frame while PCL is supported. pclSupported is fixed before the render thread starts;
+        // reading the main-thread-written reflexActive here was a data race.
+        if (!pclSupported) return;
         uint32_t index = lastKickedFrameIndex.load(std::memory_order_acquire);
         auto* token = static_cast<sl::FrameToken*>(acquireFrameToken(index));
         if (token)
@@ -878,36 +1054,51 @@ namespace render::upscaling
 #ifdef VF_STREAMLINE_ENABLED
         if (!deviceSet || !dlssGSupported)
         {
-            if (settings.enabled)
+            // VK-1811: every full post-process apply ends here while Frame Generation is requested, so the
+            // warning is written once.
+            if (settings.enabled && !frameGenUnsupportedLogged)
+            {
                 vfLogWarning("DLSS Frame Generation not supported on this GPU");
+                frameGenUnsupportedLogged = true;
+            }
             frameGenActive = false;
+            dlssGRequestGate.reset();
             return;
         }
 
         // Reflex is configured by the caller (OffScreenController) after this call,
         // which forces Reflex On when Frame Gen ends up active. We only configure DLSS-G here.
-        sl::DLSSGOptions options{};
-        options.mode = settings.enabled ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
-        options.numFramesToGenerate = std::clamp(settings.numFramesToGenerate, 1u, 3u);
-        options.numBackBuffers = backBufferCount;
-        options.colorWidth = displayWidth;
-        options.colorHeight = displayHeight;
-        options.mvecDepthWidth = renderWidth;
-        options.mvecDepthHeight = renderHeight;
+        // Always sent, like before; the outcome and the settings are kept for the resize path (VK-1808).
+        const DLSSGRequest request = dlssGRequestFor(settings, backBufferCount,
+                                                     displayWidth, displayHeight, renderWidth, renderHeight);
+        appliedFrameGenSettings = settings;
 
-        sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, options);
-        frameGenActive = (result == sl::Result::eOk && settings.enabled);
+        // VK-1811: asked before the send. False only when Streamline already holds this exact request (an
+        // unchanged full apply, or sizes the resize path already sent), and then the line is not logged again.
+        const bool changed = dlssGRequestGate.shouldSend(request);
 
-        if (settings.enabled)
+        const sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(request));
+        const bool ok = (result == sl::Result::eOk);
+        frameGenActive = ok && settings.enabled;
+
+        // record() always runs (left of &&). It allows the log after every success and after a failure that
+        // is not the one logged last; a success is logged only when the request changed.
+        if (dlssGRequestGate.record(request, ok) && (changed || !ok))
         {
-            vfLogInfo("DLSS Frame Generation: {} ({}), {}x frames",
-                      frameGenActive ? "active" : "failed",
-                      slResultToString(result),
-                      settings.numFramesToGenerate + 1);
-        }
-        else
-        {
-            vfLogInfo("DLSS Frame Generation: disabled");
+            if (!ok)
+            {
+                vfLogWarning("DLSS Frame Generation: switching {} refused ({})",
+                             settings.enabled ? "on" : "off", slResultToString(result));
+            }
+            else if (settings.enabled)
+            {
+                vfLogInfo("DLSS Frame Generation: active ({}), {}x frames",
+                          slResultToString(result), request.numFramesToGenerate + 1);
+            }
+            else
+            {
+                vfLogInfo("DLSS Frame Generation: disabled");
+            }
         }
 #else
         frameGenActive = false;

@@ -278,6 +278,16 @@ namespace render::mesh
         }
     }
 
+    void StaticMeshPipeline::bindCameraSet(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
+    {
+        if (!externalCameraBuffer)
+        {
+            cameraBuffers.write(imageIndex, &camera, sizeof(camera));
+        }
+        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0,
+                                         getIBLDescriptorSet(imageIndex), nullptr);
+    }
+
     void StaticMeshPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer,
                                                  uint32_t imageIndex,
                                                  const std::vector<MeshRenderData>& meshDrawList,
@@ -302,8 +312,7 @@ namespace render::mesh
 
         beginRenderPass(commandBuffer, imageIndex);
 
-        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-                                         pipelineLayout, 0, descriptorSet, nullptr);
+        bindCameraSet(commandBuffer, imageIndex);
 
         vk::DescriptorSet frameTextureDescriptorSet = getTextureDescriptorSet(imageIndex);
         if (textureDescriptorsInitialized && frameTextureDescriptorSet)
@@ -360,8 +369,7 @@ namespace render::mesh
         auto cacheLock = materialCacheManager->acquireSharedLock();
         const auto& materialCache = materialCacheManager->getCache();
 
-        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-                                         pipelineLayout, 0, descriptorSet, nullptr);
+        bindCameraSet(commandBuffer, imageIndex);
 
         vk::DescriptorSet frameTextureDescriptorSet = getTextureDescriptorSet(imageIndex);
         if (textureDescriptorsInitialized && frameTextureDescriptorSet)
@@ -612,8 +620,7 @@ namespace render::mesh
 
         beginRenderPassGraphManaged(commandBuffer, imageIndex);
 
-        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-                                         pipelineLayout, 0, descriptorSet, nullptr);
+        bindCameraSet(commandBuffer, imageIndex);
 
         vk::DescriptorSet frameTextureDescriptorSet = getTextureDescriptorSet(imageIndex);
         if (textureDescriptorsInitialized && frameTextureDescriptorSet)
