@@ -12,6 +12,7 @@
 #include "../../interfaces/physics/IPhysicsService.hpp"
 #include "../../events/scene/ComponentPhysicsLightEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
+#include "../../events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../data/EditorMode.hpp"
 #include "../../data/DTOs.hpp"
@@ -25,6 +26,7 @@
 #include <print/Log.hpp>
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 namespace services
 {
@@ -84,6 +86,8 @@ namespace services
             dispatcher.unsubscribe(sceneClearedToken);
         if (cameraPositionToken.isValid())
             dispatcher.unsubscribe(cameraPositionToken);
+        if (assetReloadedToken.isValid())
+            dispatcher.unsubscribe(assetReloadedToken);
 
         // VK-1828: the handlers capture this, so they must not outlive the service.
         if (handlersRegistered)
@@ -93,6 +97,7 @@ namespace services
             dispatcher.unregisterCommandHandler<::events::destruction::TriggerDestructionCommand>();
             dispatcher.unregisterQueryHandler<::events::destruction::GetHealthQuery>();
             dispatcher.unregisterQueryHandler<::events::destruction::IsDestroyedQuery>();
+            dispatcher.unregisterQueryHandler<::events::destruction::GetDestructionStateQuery>();
         }
     }
 
@@ -143,6 +148,12 @@ namespace services
                 return isDestroyed(query.entity);
             });
 
+        dispatcher.registerQueryHandler<::events::destruction::GetDestructionStateQuery>(
+            [this](const ::events::destruction::GetDestructionStateQuery& query)
+            {
+                return captureState(query.includeDestructibles, query.includeFragments);
+            });
+
         registerCollisionHandler();
 
         modeChangedToken = dispatcher.subscribe<::events::editor::EditorModeChangedNotification>(
@@ -154,6 +165,7 @@ namespace services
                     effectsManager->reset();
                     propagationManager->reset();
                     fragmentOffsetCache.clear();
+                    sourceNames.clear();
                     frameNumber = 0;
                 }
             });
@@ -171,6 +183,14 @@ namespace services
             {
                 cameraPosition = n.position;
             });
+
+        // VK-1844: a mesh fractured again during Play has other pieces.
+        assetReloadedToken = dispatcher.subscribe<::events::lifecycle::AssetReloadedNotification>(
+            [this](const ::events::lifecycle::AssetReloadedNotification& n)
+            {
+                if (n.type == ::resource::AssetType::Mesh)
+                    fragmentOffsetCache.clear();
+            });
     }
 
     void DestructionServiceImpl::forgetScene()
@@ -178,6 +198,7 @@ namespace services
         debrisManager->forgetSceneEntities();
         propagationManager->reset();
         fragmentOffsetCache.clear();
+        sourceNames.clear();
         frameNumber = 0;
         effectsManager->forgetSceneEntities();
     }
@@ -244,23 +265,25 @@ namespace services
         scene::Entity sceneEntity(fromHandle(entity));
         if (!sceneEntity.hasComponent<components::DestructibleComponent>()) return;
 
-        auto& destructible = sceneEntity.getComponent<components::DestructibleComponent>();
-        if (destructible.isDestroyed) return;
+        ::events::destruction::DamageAppliedNotification notification;
+        {
+            auto& destructible = sceneEntity.getComponent<components::DestructibleComponent>();
+            if (destructible.isDestroyed) return;
 
-        if (destructible.damageFilter != components::DamageType::Any &&
-            type != components::DamageType::Any &&
-            destructible.damageFilter != type)
-            return;
+            if (destructible.damageFilter != components::DamageType::Any &&
+                type != components::DamageType::Any &&
+                destructible.damageFilter != type)
+                return;
 
-        // Apply damage
-        destructible.currentHealth -= amount;
-        destructible.currentHealth = std::max(0.0f, destructible.currentHealth);
+            // Apply damage
+            destructible.currentHealth -= amount;
+            destructible.currentHealth = std::max(0.0f, destructible.currentHealth);
+            notification.remainingHealth = destructible.currentHealth;
+        }
 
         // Publish damage notification
-        ::events::destruction::DamageAppliedNotification notification;
         notification.entity = entity;
         notification.damageAmount = amount;
-        notification.remainingHealth = destructible.currentHealth;
         notification.impactPoint = impactPoint;
         notification.impactDirection = impactDir;
         notification.damageType = type;
@@ -268,11 +291,17 @@ namespace services
 
         effectsManager->onDamageApplied(entity, amount, impactPoint, impactDir, type);
 
+        // VK-1844: a subscriber may have deleted the entity, or removed or replaced its Destructible, so the component
+        // is looked up again. The old reference could read another entity's health.
+        if (!isValidHandle(entity, registry)) return;
+        const auto* current = registry.try_get<components::DestructibleComponent>(fromHandle(entity));
+        if (!current) return;
+
         vfLogDebug("Destruction: entity {} took {:.1f} damage, health: {:.1f}/{}",
-                     entity.id, amount, destructible.currentHealth, destructible.maxHealth);
+                     entity.id, amount, current->currentHealth, current->maxHealth);
 
         // Check if destruction threshold reached
-        if (destructible.currentHealth <= destructible.destructionThreshold)
+        if (current->currentHealth <= current->destructionThreshold)
         {
             triggerDestruction(entity, impactPoint, impactDir, amount, propagationDepth);
         }
@@ -361,14 +390,9 @@ namespace services
         EntityHandle entity,
         const glm::vec3& fragmentDir, float force)
     {
-        constexpr uint32_t maxFragments = 100;
-        uint32_t fragmentCount = destructible.fragmentCount > 0
-            ? std::min(maxFragments, destructible.fragmentCount)
+        const uint32_t requestedCount = destructible.fragmentCount > 0
+            ? std::min(maxFragmentsPerEntity, destructible.fragmentCount)
             : 1;
-        float massPerFragment = destructible.fragmentMassTotal / static_cast<float>(fragmentCount);
-
-        std::vector<FragmentSpawnRequest> requests;
-        requests.reserve(fragmentCount);
 
         // Per-fragment centres of mass from the fracture mesh's .vfmeta, read through the VFS (VK-1842), cached
         // per mesh.
@@ -390,25 +414,32 @@ namespace services
             cacheIt = fragmentOffsetCache.emplace(cacheKey, std::move(loaded)).first;
         }
         destruction_internal::FractureCentres& centres = cacheIt->second;
-        if (destruction_internal::needsShortfallWarning(centres, fragmentCount))
+        const uint32_t fragmentCount = destruction_internal::spawnableFragments(centres, requestedCount);
+        if (destruction_internal::needsShortfallWarning(centres, requestedCount))
         {
             centres.shortfallReported = true;
-            vfLogWarning("Destruction: fracture mesh '{}' has {} fragment centre(s) ({}), entity {} asks for {}; the "
-                         "rest spawn at the source's origin",
-                         meshPath, centres.centres.size(), destruction_internal::describe(centres.status), entity.id,
-                         fragmentCount);
-        }
-        std::vector<glm::vec3> fragmentOffsets(fragmentCount, glm::vec3(0.0f));
-        for (uint32_t i = 0; i < fragmentCount && i < centres.centres.size(); ++i)
-        {
-            fragmentOffsets[i] = centres.centres[i];
+            if (fragmentCount < requestedCount)
+            {
+                vfLogWarning("Destruction: fracture mesh '{}' has {} piece(s), entity {} asks for {}; only those spawn",
+                             meshPath, fragmentCount, entity.id, requestedCount);
+            }
+            else
+            {
+                vfLogWarning("Destruction: fracture mesh '{}' has no fragment centres ({}); the {} fragments of entity "
+                             "{} spawn at the source's origin",
+                             meshPath, destruction_internal::describe(centres.status), fragmentCount, entity.id);
+            }
         }
 
+        const float massPerFragment = destructible.fragmentMassTotal / static_cast<float>(fragmentCount);
+        std::vector<FragmentSpawnRequest> requests;
+        requests.reserve(fragmentCount);
         const math::DecomposedTransform placement = worldPlacementOf(transform, sourceWorld); // VK-1874
 
         for (uint32_t i = 0; i < fragmentCount; ++i)
         {
-            glm::vec3 worldPos = glm::vec3(sourceWorld * glm::vec4(fragmentOffsets[i], 1.0f));
+            const glm::vec3 centre = centres.centres.empty() ? glm::vec3(0.0f) : centres.centres[i];
+            glm::vec3 worldPos = glm::vec3(sourceWorld * glm::vec4(centre, 1.0f));
 
             FragmentSpawnRequest req;
             req.position = worldPos;
@@ -427,6 +458,24 @@ namespace services
         return requests;
     }
 
+    void DestructionServiceImpl::rememberSourceName(EntityHandle entity)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        if (sourceNames.size() >= maxSourceNames)
+        {
+            std::unordered_set<uint64_t> referenced;
+            auto view = registry.view<components::FragmentComponent>();
+            for (auto fragment : view)
+                referenced.insert(view.get<components::FragmentComponent>(fragment).sourceEntityId);
+            for (const FragmentSpawnRequest& request : debrisManager->getPendingSpawns())
+                referenced.insert(request.sourceEntityId);
+            std::erase_if(sourceNames, [&referenced](const auto& entry) { return !referenced.contains(entry.first); });
+        }
+
+        const auto* name = registry.try_get<components::NameComponent>(fromHandle(entity));
+        sourceNames[entity.id] = name ? name->name : std::string();
+    }
+
     void DestructionServiceImpl::spawnFragments(EntityHandle entity, const glm::vec3& impactPoint,
                                                  const glm::vec3& impactDir, float force, uint32_t propagationDepth)
     {
@@ -439,11 +488,6 @@ namespace services
         // VK-1874: composed from the local chain, so it does not wait for this frame's Transforms task.
         const glm::mat4 sourceWorld =
             scene::composeWorldMatrix(scene::EntityRegistry::getRegistry(), fromHandle(entity));
-        if (!destructible.fractureAssetRef.isValid())
-        {
-            vfLogWarning("Destruction: entity {} has no fracture asset reference", entity.id);
-            return;
-        }
         MaterialData sourceMaterial;
         if (sourceEntity.hasComponent<components::MaterialComponent>())
         {
@@ -451,20 +495,39 @@ namespace services
             sourceMaterial.defaultMaterialRef = mat.defaultMaterialRef;
             sourceMaterial.subMeshMaterials = mat.subMeshMaterials;
             sourceMaterial.parameterOverrides = mat.parameterOverrides;
+            // VK-1844: a piece has one submesh, whose name none of the source's submesh materials is mapped to. With
+            // no default material it drew without any.
+            if (!sourceMaterial.defaultMaterialRef.isValid())
+            {
+                for (const auto& [submesh, materialRef] : mat.subMeshMaterials)
+                {
+                    if (materialRef.isValid())
+                    {
+                        sourceMaterial.defaultMaterialRef = materialRef;
+                        break;
+                    }
+                }
+            }
         }
         glm::vec3 fragmentDir = glm::length(impactDir) > 0.001f
             ? glm::normalize(impactDir) : glm::vec3(0.0f, 1.0f, 0.0f);
-        auto requests =
-            buildSpawnRequests(destructible, transform, sourceWorld, sourceMaterial, entity, fragmentDir, force);
+        // VK-1844: without a fracture mesh only the pieces are missing. It returned here, which left the entity in the
+        // scene, solid and marked destroyed, so nothing could damage it any more.
+        std::vector<FragmentSpawnRequest> requests;
+        if (destructible.fractureAssetRef.isValid())
+        {
+            requests =
+                buildSpawnRequests(destructible, transform, sourceWorld, sourceMaterial, entity, fragmentDir, force);
+            rememberSourceName(entity);
+        }
+        else
+        {
+            vfLogWarning("Destruction: entity {} has no fracture mesh, so it breaks without pieces", entity.id);
+        }
         uint32_t fragmentCount = static_cast<uint32_t>(requests.size());
 
-        // Hide original entity immediately to prevent visual overlap with fragments
-        ::events::scene::SetEntityActiveCommand hideCmd;
-        hideCmd.entity = entity;
-        hideCmd.isActive = false;
-        dispatcher.execute(hideCmd);
-
-        debrisManager->requestSpawn(std::move(requests));
+        // VK-1844: everything the break needs of the components is read before the commands below, whose subscribers
+        // may remove them.
         auto effectsSnapshot = effectsManager->captureSnapshot(entity);
         if (destructible.propagationRadius > 0.0f)
         {
@@ -477,6 +540,14 @@ namespace services
             propReq.depth = propagationDepth;
             propagationManager->queuePropagation(propReq);
         }
+
+        // Hide original entity immediately to prevent visual overlap with fragments
+        ::events::scene::SetEntityActiveCommand hideCmd;
+        hideCmd.entity = entity;
+        hideCmd.isActive = false;
+        dispatcher.execute(hideCmd);
+
+        debrisManager->requestSpawn(std::move(requests));
         // Remove physics body before deleting entity
         ::events::physics::RemoveRigidBodyCommand removeRbCmd;
         removeRbCmd.entity = entity;

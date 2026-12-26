@@ -1,5 +1,6 @@
 #include "CoreTools.hpp"
 #include "EnvironmentToolSupport.hpp"
+#include "ImportAnnouncer.hpp"
 #include "PathSandbox.hpp"
 #include "SettingsTable.hpp"
 #include "ToolHelpers.hpp"
@@ -9,7 +10,6 @@
 #include "events/EventDispatcher.hpp"
 #include "events/asset/AssetDatabaseEvents.hpp"
 #include "events/project/ProjectEvents.hpp"
-#include "events/project/ResourceEvents.hpp"
 #include "print/Log.hpp"
 
 #include <algorithm>
@@ -20,7 +20,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -245,30 +244,16 @@ namespace mcp::tools
                 }
                 const std::string location = target->string();
 
-                context.runOnMain([sourcePaths]() -> nlohmann::json
-                {
-                    events::resource::ImportStartedNotification notification;
-                    notification.files = sourcePaths;
-                    events::EventDispatcher::instance().publish(notification);
-                    return nullptr;
-                });
+                announceImportStarted(context, sourcePaths);
 
                 controllers::ImportResult result;
                 std::string importError;
                 try
                 {
-                    // Progress is published from the importing thread exactly like the
-                    // editor's import dialog; ImportProgressWindow's handler is thread-safe.
-                    auto progressCallback = [](std::string_view currentFile, uint32_t, uint32_t, float fileProgress)
-                    {
-                        events::resource::ImportProgressNotification notification;
-                        notification.currentFile = std::string(currentFile);
-                        notification.progress = fileProgress;
-                        events::EventDispatcher::instance().publish(notification);
-                    };
                     // Explicit target: the process-wide Import location tracks the
                     // content browser and must not be redirected by an agent import.
-                    result = controllers::Import::importFilesInto(importFiles, location, progressCallback, cancelToken);
+                    result = controllers::Import::importFilesInto(importFiles, location, importProgressPublisher(),
+                                                                  cancelToken);
                 }
                 catch (const std::exception& e)
                 {
@@ -277,41 +262,8 @@ namespace mcp::tools
                 }
 
                 // Always complete, so the progress window ends, the content browser reloads its
-                // folder and the asset database registers whatever was written. Announced on the
-                // main thread, like the editor's own imports (VK-1892).
-                std::vector<services::ImportResult> completed;
-                for (const controllers::ImportFileResult& fileResult : result.fileResults)
-                {
-                    // For the Console, where the progress window sends the user; Import.dll's log does not reach it.
-                    if (!fileResult.success && !fileResult.cancelled)
-                    {
-                        vfLogError("Import of {} failed: {}", fileResult.sourcePath, fileResult.errorMessage);
-                    }
-
-                    services::ImportResult res;
-                    res.sourcePath = fileResult.sourcePath;
-                    res.outputPath = fileResult.outputPath;
-                    // The importer types each output itself: a model's extracted clips are Animation, not Mesh.
-                    res.assetType = fileResult.assetType;
-                    res.success = fileResult.success;
-                    res.errorMessage = fileResult.errorMessage;
-                    completed.push_back(std::move(res));
-                }
-                bool notified = true;
-                try
-                {
-                    context.runOnMain([completed]() -> nlohmann::json
-                    {
-                        events::resource::ImportCompletedNotification notification;
-                        notification.results = completed;
-                        events::EventDispatcher::instance().publish(notification);
-                        return nullptr;
-                    });
-                }
-                catch (const std::exception&)
-                {
-                    notified = false;  // timed out; the task still runs when the main thread frees up
-                }
+                // folder and the asset database registers whatever was written.
+                const AnnouncedImport announced = announceImportCompleted(context, result);
 
                 if (!importError.empty())
                 {
@@ -319,7 +271,7 @@ namespace mcp::tools
                 }
 
                 nlohmann::json results = nlohmann::json::array();
-                for (const services::ImportResult& res : completed)
+                for (const services::ImportResult& res : announced.results)
                 {
                     nlohmann::json item{
                         {"source", res.sourcePath},
@@ -345,9 +297,9 @@ namespace mcp::tools
                     {"failureCount", result.failureCount},
                     {"cancelledCount", result.cancelledCount}
                 };
-                if (!notified)
+                if (!announced.notified)
                 {
-                    out["warning"] = "editor main thread was busy; the asset browser may refresh late";
+                    out["warning"] = lateRefreshWarning;
                 }
                 return ToolResult::ok(std::move(out));
             };

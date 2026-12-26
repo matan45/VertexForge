@@ -1,9 +1,9 @@
 #include <doctest.h>
 
+#include "test_fracture_import_fixture.hpp"
+
 #include <controllers/Import.hpp>
-#include <registry/builtin/BuiltinImporters.hpp>
 #include <types/LegacyFractureSettings.hpp>
-#include <asset/AssetMetadataSerializer.hpp>
 #include <config/Config.hpp>
 #include <destruction/VoronoiFracture.hpp>
 #include <resource/AssetTypes.hpp>
@@ -12,11 +12,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <map>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 // VK-1847: a mesh import's fracture and convex decomposition settings are importer-declared options, so
 // the .vfmeta records them and a reimport replays them. The fractured mesh's own .vfmeta had GUID 0:
@@ -26,86 +23,39 @@
 namespace
 {
     namespace fs = std::filesystem;
-    using Options = std::map<std::string, importConfig::ImportOptionValue>;
+    using namespace fracture_fixture;
 
-    constexpr const char* cubeObj =
-        "o Cube\n"
-        "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n"
-        "v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n"
-        "vt 0 0\n"
-        "vn 0 0 -1\nvn 0 0 1\nvn 0 -1 0\nvn 0 1 0\nvn -1 0 0\nvn 1 0 0\n"
-        "f 1/1/1 4/1/1 3/1/1 2/1/1\n"
-        "f 5/1/2 6/1/2 7/1/2 8/1/2\n"
-        "f 1/1/3 2/1/3 6/1/3 5/1/3\n"
-        "f 4/1/4 8/1/4 7/1/4 3/1/4\n"
-        "f 1/1/5 5/1/5 8/1/5 4/1/5\n"
-        "f 2/1/6 3/1/6 7/1/6 6/1/6\n";
-
-    struct CubeProject
-    {
-        fs::path dir;
-        fs::path source;
-
-        explicit CubeProject(const char* name) : dir(fs::temp_directory_path() / name)
-        {
-            std::error_code ec;
-            fs::remove_all(dir, ec);
-            fs::create_directories(dir);
-            source = dir / "cube.obj";
-            std::ofstream(source, std::ios::binary) << cubeObj;
-        }
-        ~CubeProject()
-        {
-            std::error_code ec;
-            fs::remove_all(dir, ec);
-        }
-        CubeProject(const CubeProject&) = delete;
-        CubeProject& operator=(const CubeProject&) = delete;
-
-        controllers::ImportResult import(const importConfig::ImportConfig& config) const
-        {
-            import::builtin::ensureRegistered();
-            controllers::Import::setLocation(dir.string());
-            return controllers::Import::importFiles({importConfig::ImportFiles(source.string(), config)});
-        }
-
-        controllers::ImportResult import(const Options& options) const
-        {
-            importConfig::ImportConfig config;
-            config.customOptions = options;
-            return import(config);
-        }
-
-        fs::path fractured() const { return dir / "cube_fractured.vfMesh"; }
-
-        std::optional<asset::AssetMetadata> meta(const char* asset) const
-        {
-            return asset::AssetMetadataSerializer::load(asset::AssetMetadataSerializer::getMetaPath(dir / asset));
-        }
-
-        // What a plain Reimport replays.
-        Options recorded() const
-        {
-            const auto metadata = meta("cube.vfMesh");
-            REQUIRE(metadata.has_value());
-            return metadata->importOptions;
-        }
-    };
-
-    // The uint32 numMeshes field of the .vfMesh header (offset 13, see writeFileHeader in Mesh.cpp).
-    uint32_t meshCount(const fs::path& path)
-    {
-        std::ifstream in(path, std::ios::binary);
-        REQUIRE(in.good());
-        in.seekg(13, std::ios::beg);
-        unsigned char b[4] = {};
-        in.read(reinterpret_cast<char*>(b), 4);
-        REQUIRE(in.gcount() == 4);
-        return static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
-               (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
-    }
-
-    int32_t intOf(const Options& options, const char* key) { return std::get<int32_t>(options.at(key)); }
+    // One 2 m cube, placed by two nodes: from -6 to -4 and from 9 to 11 along X.
+    constexpr std::string_view twoCubesDae = R"dae(<?xml version="1.0"?><COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="meter" meter="1"/><up_axis>Y_UP</up_axis></asset>
+  <library_geometries>
+    <geometry id="Box" name="Box"><mesh>
+      <source id="Box-positions">
+        <float_array id="Box-positions-array" count="24">-1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1  -1 -1 1  1 -1 1  1 1 1  -1 1 1</float_array>
+        <technique_common><accessor source="#Box-positions-array" count="8" stride="3">
+          <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+        </accessor></technique_common>
+      </source>
+      <source id="Box-normals">
+        <float_array id="Box-normals-array" count="18">0 0 -1  0 0 1  0 -1 0  0 1 0  -1 0 0  1 0 0</float_array>
+        <technique_common><accessor source="#Box-normals-array" count="6" stride="3">
+          <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+        </accessor></technique_common>
+      </source>
+      <vertices id="Box-vertices"><input semantic="POSITION" source="#Box-positions"/></vertices>
+      <triangles count="12">
+        <input semantic="VERTEX" source="#Box-vertices" offset="0"/>
+        <input semantic="NORMAL" source="#Box-normals" offset="1"/>
+        <p>0 0 3 0 2 0  0 0 2 0 1 0  4 1 5 1 6 1  4 1 6 1 7 1  0 2 1 2 5 2  0 2 5 2 4 2  3 3 7 3 6 3  3 3 6 3 2 3  0 4 4 4 7 4  0 4 7 4 3 4  1 5 2 5 6 5  1 5 6 5 5 5</p>
+      </triangles>
+    </mesh></geometry>
+  </library_geometries>
+  <library_visual_scenes><visual_scene id="Scene" name="Scene">
+    <node id="Left" name="Left"><translate sid="location">-5 0 0</translate><instance_geometry url="#Box"/></node>
+    <node id="Right" name="Right"><translate sid="location">10 0 0</translate><instance_geometry url="#Box"/></node>
+  </visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>)dae";
 }
 
 TEST_SUITE("MeshFractureReimport")
@@ -180,6 +130,20 @@ TEST_SUITE("MeshFractureReimport")
 
         mesh.lodLevels[0].indices.resize(2);
         CHECK_FALSE(destruction::VoronoiFracture::hasUsableGeometry(mesh));
+    }
+
+    TEST_CASE("VK-1844: the pieces of a combined mesh are those of the whole mesh, where its nodes put it")
+    {
+        const CubeProject project("VertexForge_VK1844_Combined", twoCubesDae, "cube.dae");
+        const auto result = project.import(Options{{"combineMeshes", true},
+                                                   {"generateFractureData", true},
+                                                   {"fractureFragmentCount", int32_t{8}},
+                                                   {"fractureRandomSeed", int32_t{7}}});
+        CHECK(result.failureCount == 0);
+        REQUIRE(fs::exists(project.fractured()));
+        checkBounds(boundsOf(project.mesh()), {-6.0f, -1.0f, -1.0f}, {11.0f, 1.0f, 1.0f});
+        // They were those of the first mesh in its own coordinates: one cube around the origin.
+        checkBounds(boundsOfPieces(project), {-6.0f, -1.0f, -1.0f}, {11.0f, 1.0f, 1.0f});
     }
 
     TEST_CASE("VK-1847: a default import records fracture as off and writes no fractured mesh")

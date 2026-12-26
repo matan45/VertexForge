@@ -41,7 +41,9 @@ namespace services
             return;
         }
 
-        const auto& destructible = sceneEntity.getComponent<components::DestructibleComponent>();
+        // VK-1844: a copy, as each effect runs commands whose subscribers may remove the component.
+        const components::DestructibleComponent destructible =
+            sceneEntity.getComponent<components::DestructibleComponent>();
 
         // Spawn damage VFX at impact point
         if (destructible.onDamageVFX.isValid())

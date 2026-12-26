@@ -3,6 +3,7 @@
 #include <asset/AssetMetadataSerializer.hpp>
 #include <resource/VirtualFileSystem.hpp>
 
+#include <algorithm>
 #include <exception>
 #include <filesystem>
 
@@ -61,6 +62,15 @@ namespace services::destruction_internal
     {
         return status == FractureCentresStatus::NoAssetPath || status == FractureCentresStatus::MetaMissing ||
                status == FractureCentresStatus::MetaUnreadable;
+    }
+
+    uint32_t spawnableFragments(const FractureCentres& entry, uint32_t requested)
+    {
+        if (entry.centres.empty())
+        {
+            return requested;
+        }
+        return static_cast<uint32_t>(std::min<size_t>(entry.centres.size(), requested));
     }
 
     bool needsShortfallWarning(const FractureCentres& entry, uint32_t requested)

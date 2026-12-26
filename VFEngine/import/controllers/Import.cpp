@@ -10,6 +10,7 @@
 #include <chrono>
 #include <ctime>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -23,6 +24,8 @@
 #include "../pipeline/stages/FileProcessingStage.hpp"
 #include "../registry/ImporterRegistry.hpp"
 #include "../registry/builtin/BuiltinImporters.hpp"
+#include "../types/ImportFileScope.hpp"
+#include "../types/MeshFracturer.hpp"
 
 namespace controllers
 {
@@ -73,6 +76,7 @@ namespace controllers
         bool createVfMeta(const std::string& outputPath, const std::string& sourcePath,
                           resource::AssetType assetType, const importConfig::ImportConfig& config)
         {
+            const auto lock = types::lockImportOutputs(); // another import may be giving this file new fracture data
             auto metaPath = asset::AssetMetadataSerializer::getMetaPath(outputPath);
             const auto existing = asset::AssetMetadataSerializer::load(metaPath);
             if (!existing && !asset::AssetMetadataSerializer::mayCreate(metaPath))
@@ -182,6 +186,23 @@ namespace controllers
             result.fileResults.push_back(std::move(fileResult));
             ++result.cancelledCount;
         }
+
+        // Tracks a whole synchronous run so waitForIdle() can drain in-flight imports before importers are
+        // unregistered.
+        class ActiveImportScope
+        {
+        public:
+            explicit ActiveImportScope(std::atomic<uint32_t>& activeImports) : counter(activeImports)
+            {
+                counter.fetch_add(1);
+            }
+            ~ActiveImportScope() { counter.fetch_sub(1); }
+            ActiveImportScope(const ActiveImportScope&) = delete;
+            ActiveImportScope& operator=(const ActiveImportScope&) = delete;
+
+        private:
+            std::atomic<uint32_t>& counter;
+        };
     }
 
     ImportResult Import::importFiles(const std::vector<importConfig::ImportFiles>& paths,
@@ -206,13 +227,7 @@ namespace controllers
             initialize();
         }
 
-        // Tracks the whole synchronous run so waitForIdle() can drain
-        // in-flight imports before importers are unregistered.
-        struct ActiveImportScope
-        {
-            ActiveImportScope() { activeImports.fetch_add(1); }
-            ~ActiveImportScope() { activeImports.fetch_sub(1); }
-        } activeScope;
+        const ActiveImportScope activeScope(activeImports);
 
         vfLogInfo("Starting import of {} files", paths.size());
 
@@ -223,6 +238,64 @@ namespace controllers
                                    progressCallback, paths);
 
         vfLogInfo("Import process completed");
+        return result;
+    }
+
+    ImportResult Import::fractureMesh(const std::string& meshPath,
+                                      const std::map<std::string, importConfig::ImportOptionValue>& options,
+                                      ImportProgressCallback progressCallback,
+                                      threading::CancellationToken::Ptr cancelToken)
+    {
+        if (!cancelToken)
+            cancelToken = createCancelToken();
+
+        if (!importPipeline)
+        {
+            initialize(); // the LOD generator uses the JobSystem
+        }
+
+        const ActiveImportScope activeScope(activeImports);
+        vfLogInfo("Fracturing mesh {}", meshPath);
+
+        const std::string meshName = std::filesystem::path(meshPath).filename().string();
+        const auto report = [&progressCallback, &meshName](float progress)
+        {
+            if (progressCallback)
+                progressCallback(meshName, 1, 1, progress);
+        };
+
+        ImportResult result;
+        try
+        {
+            types::ImportFileScope scope(cancelToken);
+            const std::filesystem::path outputPath = types::fractureMeshFile(meshPath, options, report);
+            types::throwIfImportCancelled();
+            const std::vector<std::string> errors = scope.commit();
+            if (!scope.failed(outputPath))
+            {
+                ImportFileResult fileResult;
+                fileResult.success = true;
+                fileResult.sourcePath = meshPath;
+                fileResult.fileName = outputPath.stem().string();
+                fileResult.outputPath = outputPath.string();
+                fileResult.assetType = resource::AssetType::Mesh;
+                result.fileResults.push_back(std::move(fileResult));
+                ++result.successCount;
+            }
+            for (const std::string& error : errors)
+                vfLogError("Fracture of {}: {}", meshPath, error);
+            addFailures(result, meshPath, errors);
+        }
+        catch (const types::ImportCancelled&)
+        {
+            addCancelled(result, meshPath);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("Fracture of {} failed: {}", meshPath, e.what());
+            addFailures(result, meshPath, {e.what()});
+        }
+        report(1.0f);
         return result;
     }
 

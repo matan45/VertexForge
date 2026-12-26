@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include <string>
+#include <map>
 #include <memory>
 #include <functional>
 #include <atomic>
@@ -68,6 +69,15 @@ namespace controllers
                                             std::string_view targetLocation,
                                             ImportProgressCallback progressCallback = nullptr,
                                             threading::CancellationToken::Ptr cancelToken = nullptr);
+        // VK-1844: breaks an existing .vfMesh of the project (absolute path) into <mesh>_fractured.vfMesh beside it, as
+        // a mesh import with "Generate Fracture Data" does from the source file. 'options' are that importer's
+        // fracture options by key, clamped to their ranges; what is not set has its default. When a Reimport of the
+        // mesh is possible its .vfmeta records them, so that the Reimport rebuilds the pieces. Synchronous, cancelled
+        // and waited for like an import; the result has one entry (more when something went wrong after the write).
+        static ImportResult fractureMesh(const std::string& meshPath,
+                                         const std::map<std::string, importConfig::ImportOptionValue>& options,
+                                         ImportProgressCallback progressCallback = nullptr,
+                                         threading::CancellationToken::Ptr cancelToken = nullptr);
         // VK-1892: main thread only, like getLocation(). An import running on another
         // thread takes a copy instead of reading the location itself.
         static void setLocation(std::string_view newLocation);

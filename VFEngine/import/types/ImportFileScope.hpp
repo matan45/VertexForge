@@ -6,6 +6,7 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -50,6 +51,7 @@ namespace types
 
         // Swaps every output in, then runs the actions whose target was swapped. Returns what went wrong, the
         // problems included. A target in use is found before the first swap, and then nothing is replaced.
+        // Holds lockImportOutputs() meanwhile.
         std::vector<std::string> commit();
         // Whether commit() could not replace this target.
         bool failed(const std::filesystem::path& target) const;
@@ -62,6 +64,11 @@ namespace types
         std::vector<std::filesystem::path> failedTargets;
         std::vector<std::string> problems;
     };
+
+    // VK-1844: for whoever rewrites the .vfmeta of an output. Two imports can write the same asset (two runs of the
+    // fracture tool, or one beside a Reimport), and the pieces of one must not end up with the centres of the other.
+    // Not recursive: an afterCommit() action runs under it already.
+    [[nodiscard]] std::unique_lock<std::mutex> lockImportOutputs();
 
     // nullptr outside a scope.
     std::atomic<bool>* importCancelFlag();

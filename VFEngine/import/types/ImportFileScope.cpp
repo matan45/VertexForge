@@ -17,6 +17,7 @@ namespace types
     namespace
     {
         thread_local ImportFileScope* currentScope = nullptr;
+        std::mutex outputsMutex;
 
         // Every path of one import is built from the same folder, so the spelling differs in case at most.
         bool namesSameFile(const std::filesystem::path& a, const std::filesystem::path& b)
@@ -63,6 +64,7 @@ namespace types
 
     std::vector<std::string> ImportFileScope::commit()
     {
+        const auto lock = lockImportOutputs();
         std::vector<resource::AtomicFileWriter> outputs = std::exchange(staged, {});
         const auto pendingActions = std::exchange(actions, {});
 
@@ -108,6 +110,11 @@ namespace types
         {
             return namesSameFile(other, target);
         });
+    }
+
+    std::unique_lock<std::mutex> lockImportOutputs()
+    {
+        return std::unique_lock(outputsMutex);
     }
 
     std::atomic<bool>* importCancelFlag()

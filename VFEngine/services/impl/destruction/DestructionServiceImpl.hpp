@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../data/DestructionStateData.hpp"
 #include "../../interfaces/destruction/IDestructionService.hpp"
 #include "../../events/EventTypes.hpp"
 #include "DebrisManager.hpp"
@@ -7,6 +8,7 @@
 #include <components/CoreComponents.hpp>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 #include <unordered_map>
 
@@ -34,11 +36,17 @@ namespace services
         float getHealth(EntityHandle entity) const override;
         bool isDestroyed(EntityHandle entity) const override;
 
+        size_t getSourceNameCount() const { return sourceNames.size(); }
+
     private:
+        static constexpr uint32_t maxFragmentsPerEntity = 100;
+        static constexpr size_t maxSourceNames = 256;
+
         ::events::SubscriptionToken collisionToken{};
         ::events::SubscriptionToken modeChangedToken{};
         ::events::SubscriptionToken sceneClearedToken{};
         ::events::SubscriptionToken cameraPositionToken{};
+        ::events::SubscriptionToken assetReloadedToken{};
         // VK-1828: only the instance that registered the command/query handlers removes them again.
         bool handlersRegistered = false;
         std::unique_ptr<DebrisManager> debrisManager;
@@ -49,11 +57,18 @@ namespace services
         // hosts' publish, in a task that runs after the Destruction task which reads it, so it needs no lock. Kept
         // through a scene clear: the next frame replaces it.
         std::optional<glm::vec3> cameraPosition;
+        // VK-1844: the name of each broken entity by its id. The entity is deleted when it breaks, and its pieces keep
+        // only the id. At maxSourceNames, the names no piece refers to any more are dropped.
+        std::unordered_map<uint64_t, std::string> sourceNames;
 
         void registerCollisionHandler();
         // VK-1828: on SceneClearedNotification. The clear destroyed every fragment, pooled fragment and decal, so
         // this forgets their ids and the queued work and deletes nothing.
         void forgetScene();
+
+        void rememberSourceName(EntityHandle entity);
+        // DestructionStateCapture.cpp
+        DestructionStateData captureState(bool includeDestructibles, bool includeFragments) const;
 
         void spawnFragments(EntityHandle entity,
                            const glm::vec3& impactPoint, const glm::vec3& impactDir, float force,

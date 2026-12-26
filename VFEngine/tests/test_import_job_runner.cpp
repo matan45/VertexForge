@@ -478,8 +478,9 @@ TEST_SUITE("ImportJobRunner")
         CHECK(contains(errors[1], "tank.fbx failed: reason two"));
         CHECK(contains(errors[2], "crash.fbx failed: reason three"));
 
-        CHECK(contains(repoCode("VFEngine/mcp/tools/AssetTools.cpp"),
+        CHECK(contains(repoCode("VFEngine/mcp/tools/ImportAnnouncer.cpp"),
                        "vfLogError(\"Importof{}failed:{}\",fileResult.sourcePath,fileResult.errorMessage);"));
+        CHECK(contains(repoCode("VFEngine/mcp/tools/AssetTools.cpp"), "announceImportCompleted(context,result)"));
     }
 
     // An import swaps its outputs only after prepareCommit() accepted all of them, so a full disk must show up there.
@@ -494,6 +495,24 @@ TEST_SUITE("ImportJobRunner")
         CHECK(prepare < flush);
         CHECK(flush < commit);
         CHECK(writer.find("FlushFileBuffers", commit) == std::string::npos);
+    }
+
+    // Two runs on one mesh overlap for microseconds, so test_mesh_fracturer alone would rarely notice a missing lock.
+    TEST_CASE("VK-1844: imports swap an asset and rewrite its .vfmeta one after the other")
+    {
+        const std::string scope = repoCode("VFEngine/import/types/ImportFileScope.cpp");
+        const size_t commit = scope.find("ImportFileScope::commit()");
+        REQUIRE(commit != std::string::npos);
+        const size_t commitLock = scope.find("constautolock=lockImportOutputs();", commit);
+        REQUIRE(commitLock != std::string::npos);
+        CHECK(commitLock < scope.find(".prepareCommit()", commit));
+
+        const std::string import = repoCode("VFEngine/import/controllers/Import.cpp");
+        const size_t sidecar = import.find("boolcreateVfMeta(");
+        REQUIRE(sidecar != std::string::npos);
+        const size_t sidecarLock = import.find("constautolock=types::lockImportOutputs();", sidecar);
+        REQUIRE(sidecarLock != std::string::npos);
+        CHECK(sidecarLock < import.find("AssetMetadataSerializer::load(", sidecar));
     }
 
     TEST_CASE("VK-1901: the editor and the MCP server cancel by token, and VK-1903: no importer truncates an asset")
@@ -527,7 +546,8 @@ TEST_SUITE("ImportJobRunner")
         CHECK(token < tools.find("context.runOnMain(", import));
         CHECK(contains(tools, "{\"cancelledCount\",result.cancelledCount}"));
 
-        for (const char* file : {"VFEngine/import/types/Mesh.cpp", "VFEngine/import/types/Animation.cpp",
+        for (const char* file : {"VFEngine/import/types/Mesh.cpp", "VFEngine/import/types/FracturedMeshWriter.cpp",
+                                 "VFEngine/import/types/Animation.cpp",
                                  "VFEngine/import/types/Texture.cpp", "VFEngine/import/types/Audio.cpp",
                                  "VFEngine/import/types/FontSerializer.cpp",
                                  "VFEngine/import/types/BRDFLUTExporter.cpp",

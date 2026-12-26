@@ -31,6 +31,24 @@ namespace mcp
         return future.get();
     }
 
+    std::future<nlohmann::json> MainThreadQueue::post(Task task)
+    {
+        auto item = std::make_shared<Item>();
+        item->task = std::move(task);
+        std::future<nlohmann::json> future = item->promise.get_future();
+
+        std::lock_guard<std::mutex> lock(mutex);
+        if (closed)
+        {
+            item->promise.set_exception(std::make_exception_ptr(QueueShutdown("editor is shutting down")));
+        }
+        else
+        {
+            items.push_back(std::move(item));
+        }
+        return future;
+    }
+
     std::size_t MainThreadQueue::drain(std::chrono::milliseconds budget)
     {
         const auto start = std::chrono::steady_clock::now();

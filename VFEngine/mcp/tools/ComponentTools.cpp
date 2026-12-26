@@ -1,6 +1,7 @@
 #include "CoreTools.hpp"
 #include "ComponentBinding.hpp"
 #include "ToolHelpers.hpp"
+#include "WorldToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/McpUndo.hpp"
 #include "../undo/McpUndoCommands.hpp"
@@ -550,7 +551,8 @@ namespace mcp::tools
                 makeNavmeshAgentBinding(),        // VK-1660
                 makeBehaviorTreeBinding(),
                 makeVolumetricNavVolumeBinding(),
-                makeVolumetricAgentBinding()
+                makeVolumetricAgentBinding(),
+                makeDestructibleBinding()         // VK-1844
             };
             return table;
         }
@@ -658,7 +660,9 @@ namespace mcp::tools
             tool.description =
                 "Add a component to an entity, optionally initialising fields from 'data' (same keys as "
                 "component_set). Fails if the entity already has that component - use component_set instead. "
-                "Undoable. Returns the component's resulting fields." + fieldReference();
+                "Undoable. Returns the component's resulting fields. An entity with a Camera never streams: in World "
+                "mode, in Edit mode, a Camera is refused on a root entity whose sector has a file that is not loaded "
+                "(load it with world_sector_load first)." + fieldReference();
             tool.inputSchema = schema::object({
                 {"entity", schema::entity()},
                 {"type", typeSchema()},
@@ -674,6 +678,16 @@ namespace mcp::tools
                 if (binding.get(entity).has_value())
                 {
                     return ToolResult::error("Entity already has a " + binding.name + " component; use component_set");
+                }
+                // VK-1845: a camera never streams, so the entity would leave its sector.
+                worldtool::SectorExit leaving;
+                if (binding.name == "Camera")
+                {
+                    leaving = worldtool::checkSectorExit(requireEntity(reader, "entity"), "add a Camera to");
+                }
+                if (!leaving.refusal.empty())
+                {
+                    return ToolResult::error(leaving.refusal);
                 }
                 // VK-1656: a binding kept in another component's fields is undone by restoring them.
                 const std::optional<BuiltinHostFields> hostBefore = builtinHostFields(binding.name, entity);
@@ -727,11 +741,16 @@ namespace mcp::tools
                         toId(entity), binding.name, fields.value_or(nlohmann::json::object()), true));
                 }
                 recorder.push();
-                return ToolResult::ok({
+                nlohmann::json out{
                     {"entity", static_cast<uint32_t>(entity.id)},
                     {"type", binding.name},
                     {"data", fields.has_value() ? *fields : nlohmann::json(nullptr)}
-                });
+                };
+                if (!leaving.warning.empty())
+                {
+                    out["warnings"] = nlohmann::json::array({leaving.warning});
+                }
+                return ToolResult::ok(std::move(out));
             };
             registry.add(std::move(tool));
         }

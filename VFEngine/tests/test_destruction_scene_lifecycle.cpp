@@ -5,12 +5,15 @@
 #include <impl/destruction/DestructionServiceImpl.hpp>
 #include <events/EventDispatcher.hpp>
 #include <events/destruction/DestructionEvents.hpp>
+#include <events/editor/EditorModeEvents.hpp>
+#include <events/lifecycle/AssetLifecycleEvents.hpp>
 #include <events/physics/PhysicsEvents.hpp>
 #include <events/render/MaterialEvents.hpp>
 #include <events/render/RenderEvents.hpp>
 #include <events/scene/ComponentMediaEvents.hpp>
 #include <events/scene/EntityTransformEvents.hpp>
 #include <events/scene/ScenePersistenceEvents.hpp>
+#include <data/EditorMode.hpp>
 #include <data/EntityHandle.hpp>
 #include <scene/Entity.hpp>
 #include <scene/EntityRegistry.hpp>
@@ -49,6 +52,12 @@
 //   (nothing was ever evicted, and the distance was measured from the world origin).
 // - VK-1873: a fading fragment shrinks from the scale it spawned with.
 // - VK-1874: fragments, propagation and explosions use WORLD transforms of parented entities.
+// - VK-1844: GetDestructionStateQuery reports the queue, the pieces and the entity each came from. An entity without a
+//   fracture mesh breaks without pieces (it stayed, undamageable); an explosion's centre is its strongest point (it did
+//   nothing there); damage that deletes entities does not disturb the walk over the others; a piece of a mesh with
+//   submesh materials only draws with one of them; pieces lost to a full queue are counted. A break spawns no more
+//   pieces than the fracture mesh has (the others were bodies that drew nothing), and damage reads the Destructible
+//   again after its notification, whose subscribers may remove it.
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -158,6 +167,10 @@ namespace
                 [l](const ::events::material::SetMaterialDataCommand& c)
                 {
                     l->materialCommands.push_back({fromHandle(c.entity), c.materialData.defaultMaterialRef});
+                    auto& material =
+                        scene::EntityRegistry::getRegistry().get_or_emplace<components::MaterialComponent>(
+                            fromHandle(c.entity));
+                    material.defaultMaterialRef = c.materialData.defaultMaterialRef;
                     return true;
                 });
             d.registerCommandHandler<phys::AddRigidBodyCommand>(
@@ -330,6 +343,41 @@ namespace
         }
     };
 
+    // VK-1844. A root entity that breaks into `pieces` pieces of `mesh`.
+    components::DestructibleComponent& makeBreakable(const PlacedEntity& entity, const std::string& name,
+                                                     const asset::AssetRef& mesh, uint32_t pieces)
+    {
+        scene::EntityRegistry::getRegistry().get<components::NameComponent>(entity.handle).name = name;
+        auto& destructible = entity.makeDestructible();
+        destructible.fractureAssetRef = mesh;
+        destructible.fragmentCount = pieces;
+        return destructible;
+    }
+
+    services::DestructionStateData destructionState()
+    {
+        return ::events::EventDispatcher::instance().query(dst::GetDestructionStateQuery{});
+    }
+
+    void breakEntity(entt::entity entity)
+    {
+        dst::TriggerDestructionCommand command;
+        command.entity = toHandle(entity);
+        ::events::EventDispatcher::instance().execute(command);
+    }
+
+    size_t warningsSince(uint64_t firstSequence, const std::string& text)
+    {
+        std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+        return static_cast<size_t>(std::count_if(
+            util::imguiConsoleBuffer.begin(), util::imguiConsoleBuffer.end(),
+            [firstSequence, &text](const util::LogEntry& entry)
+            {
+                return entry.sequenceNumber >= firstSequence && entry.level == util::LogLevel::Warning &&
+                       entry.message.find(text) != std::string::npos;
+            }));
+    }
+
     // How many SetMaterialDataCommands the entity received, and the default material of the last one (invalid when
     // none).
     size_t materialCommandsFor(const StubLog& log, entt::entity entity)
@@ -419,6 +467,7 @@ TEST_SUITE("DestructionSceneLifecycle")
             CHECK_NOTHROW(d.execute(dst::TriggerDestructionCommand{}));
             CHECK(d.query(dst::GetHealthQuery{}) == 0.0f);
             CHECK_FALSE(d.query(dst::IsDestroyedQuery{}));
+            CHECK_NOTHROW(d.query(dst::GetDestructionStateQuery{})); // VK-1844
         }
 
         CHECK_THROWS(d.execute(dst::ApplyDamageCommand{}));
@@ -426,6 +475,7 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK_THROWS(d.execute(dst::TriggerDestructionCommand{}));
         CHECK_THROWS(d.query(dst::GetHealthQuery{}));
         CHECK_THROWS(d.query(dst::IsDestroyedQuery{}));
+        CHECK_THROWS(d.query(dst::GetDestructionStateQuery{}));
     }
 
     TEST_CASE("VK-1828: a faded fragment is pooled once and marked Pooled; its reuse replaces its collider and body "
@@ -918,5 +968,495 @@ TEST_SUITE("DestructionSceneLifecycle")
             service.update(0.016f);
             CHECK(service.getHealth(toHandle(child.handle)) == doctest::Approx(75.0f)); // 100 - 50 / 2
         }
+    }
+
+    TEST_CASE("VK-1844: the state query reports the queued pieces, then the spawned ones with their source")
+    {
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+
+        const asset::AssetRef mesh = fragmentMesh();
+        const asset::AssetRef material = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        const PlacedEntity crate(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        auto& destructible = makeBreakable(crate, "Crate", mesh, 7);
+        destructible.maxHealth = 80.0f;
+        destructible.currentHealth = 60.0f;
+        destructible.destructionThreshold = 10.0f;
+        scene::EntityRegistry::getRegistry().emplace<components::MaterialComponent>(crate.handle).defaultMaterialRef =
+            material;
+        const services::EntityHandle source = toHandle(crate.handle);
+
+        const auto isCrate = [source](const services::DestructibleState& d) { return d.entity == source; };
+        services::DestructionStateData state = destructionState();
+        const auto listed = std::find_if(state.destructibles.begin(), state.destructibles.end(), isCrate);
+        REQUIRE(listed != state.destructibles.end());
+        CHECK(listed->name == "Crate");
+        CHECK(listed->currentHealth == doctest::Approx(60.0f));
+        CHECK(listed->maxHealth == doctest::Approx(80.0f));
+        CHECK(listed->destructionThreshold == doctest::Approx(10.0f));
+        CHECK_FALSE(listed->isDestroyed);
+        CHECK(listed->fractureAssetRef == mesh);
+        CHECK(listed->fragmentCount == 7);
+        CHECK(state.frame == 0);
+        CHECK_FALSE(state.cameraPosition.has_value());
+        CHECK(state.budgets.maxActiveFragments == 500);
+        CHECK(state.budgets.maxSpawnsPerFrame == 5);
+        CHECK(state.budgets.maxQueuedSpawns == 200);
+        CHECK(state.budgets.maxPooledFragments == 100);
+        CHECK(state.budgets.maxFragmentsPerEntity == 100);
+        CHECK(state.budgets.maxQueuedExplosions == 64);
+        CHECK(state.budgets.fadeOutSeconds == doctest::Approx(1.5f));
+
+        // Broken: the entity is gone, its seven pieces wait.
+        breakEntity(crate.handle);
+        CHECK_FALSE(scene::EntityRegistry::getRegistry().valid(crate.handle));
+        state = destructionState();
+        CHECK(std::find_if(state.destructibles.begin(), state.destructibles.end(), isCrate) == state.destructibles.end());
+        CHECK(state.fragments.empty());
+        CHECK(state.spawnQueueLength == 7);
+        CHECK(state.droppedSpawns == 0);
+        REQUIRE(state.queuedSources.size() == 1);
+        CHECK(state.queuedSources[0].sourceEntityId == source.id);
+        CHECK(state.queuedSources[0].sourceName == "Crate");
+        CHECK(state.queuedSources[0].queued == 7);
+
+        // Five spawn per update.
+        service.update(0.016f);
+        state = destructionState();
+        CHECK(state.frame == 1);
+        CHECK(state.fragments.size() == 5);
+        CHECK(state.spawnQueueLength == 2);
+        REQUIRE(state.queuedSources.size() == 1);
+        CHECK(state.queuedSources[0].queued == 2);
+
+        service.update(0.016f);
+        state = destructionState();
+        CHECK(state.spawnQueueLength == 0);
+        CHECK(state.queuedSources.empty());
+        REQUIRE(state.fragments.size() == 7);
+        std::sort(state.fragments.begin(), state.fragments.end(),
+                  [](const services::FragmentStateInfo& a, const services::FragmentStateInfo& b)
+                  { return a.fragmentIndex < b.fragmentIndex; });
+        for (uint32_t i = 0; i < 7; ++i)
+        {
+            CAPTURE(i);
+            const services::FragmentStateInfo& fragment = state.fragments[i];
+            CHECK(fragment.fragmentIndex == i);
+            CHECK(fragment.sourceEntityId == source.id);
+            CHECK(fragment.sourceName == "Crate");
+            CHECK(fragment.state == components::FragmentState::Sleeping); // the stub's bodies sleep at once
+            CHECK(fragment.meshRef == mesh);
+            CHECK(fragment.submeshIndex == static_cast<int32_t>(i));
+            CHECK(fragment.materialRef == material);
+            CHECK(fragment.spawnFrame == (i < 5 ? 1u : 2u));
+            CHECK(fragment.lifetime == doctest::Approx(10.0f)); // the component's default
+        }
+
+        // The light form an action reads before and after itself.
+        dst::GetDestructionStateQuery light;
+        light.includeDestructibles = false;
+        light.includeFragments = false;
+        state = ::events::EventDispatcher::instance().query(light);
+        CHECK(state.destructibles.empty());
+        CHECK(state.fragments.empty());
+        CHECK(state.frame == 2);
+    }
+
+    TEST_CASE("VK-1844: a reused piece reports the entity, name and material of its new source")
+    {
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        auto& registry = scene::EntityRegistry::getRegistry();
+
+        const asset::AssetRef mesh = fragmentMesh();
+        const asset::AssetRef firstMaterial = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        const asset::AssetRef secondMaterial = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        const PlacedEntity first(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        const PlacedEntity second(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        makeBreakable(first, "First", mesh, 1).fragmentLifetime = 0.0f;
+        makeBreakable(second, "Second", mesh, 1);
+        registry.emplace<components::MaterialComponent>(first.handle).defaultMaterialRef = firstMaterial;
+        registry.emplace<components::MaterialComponent>(second.handle).defaultMaterialRef = secondMaterial;
+
+        // Spawned, then a fade of 1.5 s: 0.67 after the second update, over after the third.
+        breakEntity(first.handle);
+        for (int i = 0; i < 3; ++i)
+            service.update(1.0f);
+        services::DestructionStateData state = destructionState();
+        REQUIRE(state.fragments.size() == 1);
+        const services::EntityHandle piece = state.fragments[0].entity;
+        CHECK(state.fragments[0].state == components::FragmentState::Pooled);
+        CHECK(state.fragments[0].sourceName == "First");
+        CHECK(state.fragments[0].materialRef == firstMaterial);
+        CHECK(state.pooled == 1);
+
+        breakEntity(second.handle);
+        service.update(1.0f);
+        state = destructionState();
+        REQUIRE(state.fragments.size() == 1);
+        CHECK(state.fragments[0].entity == piece);
+        CHECK(state.fragments[0].state == components::FragmentState::Sleeping);
+        CHECK(state.fragments[0].sourceEntityId == toHandle(second.handle).id);
+        CHECK(state.fragments[0].sourceName == "Second");
+        CHECK(state.fragments[0].materialRef == secondMaterial);
+        CHECK(state.pooled == 0);
+    }
+
+    TEST_CASE("VK-1844: pieces lost to a full spawn queue are counted and logged until Stop or a scene clear")
+    {
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+
+        const asset::AssetRef mesh = fragmentMesh();
+        const PlacedEntity a(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        const PlacedEntity b(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        const PlacedEntity c(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        uint64_t firstSequence = 0;
+        {
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            firstSequence = util::logSequenceCounter.load();
+        }
+        for (const PlacedEntity* entity : {&a, &b, &c})
+        {
+            makeBreakable(*entity, "Wall", mesh, 100);
+            breakEntity(entity->handle);
+        }
+        services::DestructionStateData state = destructionState();
+        CHECK(state.spawnQueueLength == 200);
+        CHECK(state.droppedSpawns == 100);
+        CHECK(state.queuedSources.size() == 2);
+        CHECK(service.getSourceNameCount() == 3);
+        // One per break, not one per piece. A Release build keeps the engine's warnings out of the log.
+        CHECK(warningsSince(firstSequence, "the spawn queue is full") == (util::engineLogsEnabled ? 1u : 0u));
+
+        SUBCASE("Stop")
+        {
+            ::events::editor::EditorModeChangedNotification notification;
+            notification.previousMode = services::EditorMode::Play;
+            notification.currentMode = services::EditorMode::Edit;
+            d.publish(notification);
+        }
+        SUBCASE("a scene clear")
+        {
+            d.publish(scn::SceneClearedNotification{});
+        }
+        state = destructionState();
+        CHECK(state.spawnQueueLength == 0);
+        CHECK(state.droppedSpawns == 0);
+        CHECK(state.queuedSources.empty());
+        CHECK(state.frame == 0);
+        CHECK(service.getSourceNameCount() == 0);
+    }
+
+    TEST_CASE("VK-1844: a break spawns no more pieces than the fracture mesh has, and says so once per mesh")
+    {
+        nlohmann::json fragments = nlohmann::json::array();
+        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({1.0f, 0.0f, 0.0f})}}));
+        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({0.0f, 2.0f, 0.0f})}}));
+        nlohmann::json meta;
+        meta["guid"] = asset::AssetGUID::generate().toString();
+        meta["type"] = "Mesh";
+        meta["fractureData"] = nlohmann::json::object({{"fragmentCount", 2}, {"fragments", fragments}});
+        packed_game::PackedGameFolder game(L"VertexForge_VK1844_Destruction",
+                                           {{"Assets/Meshes/vk1844_rock.vfMesh.vfmeta", meta.dump()}});
+
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const asset::AssetRef mesh =
+            asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), "Assets/Meshes/vk1844_rock.vfMesh");
+        uint64_t firstSequence = 0;
+        {
+            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+            firstSequence = util::logSequenceCounter.load();
+        }
+        const auto breakRock = [&](uint32_t pieces)
+        {
+            const PlacedEntity rock(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+            makeBreakable(rock, "Rock", mesh, pieces).fragmentMassTotal = 3.0f;
+            dst::TriggerDestructionCommand command;
+            command.entity = toHandle(rock.handle);
+            command.impactDirection = glm::vec3(0.0f, 1.0f, 0.0f);
+            command.force = 1.0f;
+            d.execute(command);
+        };
+        const auto shortfallWarnings = [firstSequence]
+        { return warningsSince(firstSequence, "vk1844_rock.vfMesh' has 2 piece(s)"); };
+        const size_t once = util::engineLogsEnabled ? 1u : 0u; // a Release build drops the engine's warnings
+
+        breakRock(2);
+        CHECK(destructionState().spawnQueueLength == 2);
+        CHECK(shortfallWarnings() == 0);
+        breakRock(5);
+        CHECK(destructionState().spawnQueueLength == 4);
+        breakRock(7);
+        CHECK(destructionState().spawnQueueLength == 6);
+        CHECK(shortfallWarnings() == once);
+
+        // Five of the six spawn in one update. The two of a break share its 3 kg and fly opposite ways.
+        service.update(0.016f);
+        std::vector<BodyCommand> bodies;
+        for (const BodyCommand& command : log.bodyCommands)
+        {
+            if (command.add)
+                bodies.push_back(command);
+        }
+        REQUIRE(bodies.size() == 5);
+        REQUIRE(log.positions.size() == 5);
+        REQUIRE(log.impulses.size() == 5);
+        for (size_t i = 0; i < 5; ++i)
+        {
+            CAPTURE(i);
+            const bool isFirst = i % 2 == 0;
+            CHECK(bodies[i].commandSubmesh == (isFirst ? 0 : 1));
+            CHECK(bodies[i].commandMass == doctest::Approx(1.5f));
+            checkVec3(log.positions[i], isFirst ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 2.0f, 0.0f));
+            checkVec3(log.impulses[i].second, glm::vec3(isFirst ? 0.3f : -0.3f, 1.2f, 0.0f));
+        }
+
+        // Another asset's reload keeps what was read; a mesh's drops it, as the mesh may have other pieces now.
+        ::events::lifecycle::AssetReloadedNotification reloaded;
+        reloaded.path = "Assets/Meshes/vk1844_rock.vfMesh";
+        reloaded.type = resource::AssetType::Texture;
+        d.publish(reloaded);
+        breakRock(5);
+        CHECK(shortfallWarnings() == once);
+        reloaded.type = resource::AssetType::Mesh;
+        d.publish(reloaded);
+        breakRock(5);
+        CHECK(shortfallWarnings() == 2 * once);
+    }
+
+    TEST_CASE("VK-1844: damage reads the Destructible again after its notification")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        auto& registry = scene::EntityRegistry::getRegistry();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const PlacedEntity target(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        makeBreakable(target, "Target", fragmentMesh(), 1);
+        // The last of the pool, so removing the target's Destructible moves this one, without health, into its place.
+        const PlacedEntity other(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        other.makeDestructible().currentHealth = 0.0f;
+
+        int breaks = 0;
+        ::events::ScopedSubscription breakSubscription(d.subscribe<dst::DestructionTriggeredNotification>(
+            [&breaks](const dst::DestructionTriggeredNotification&) { ++breaks; }));
+        std::vector<float> remaining;
+        const auto damageTarget = [&](float amount, const auto& react)
+        {
+            ::events::ScopedSubscription subscription(d.subscribe<dst::DamageAppliedNotification>(
+                [&](const dst::DamageAppliedNotification& n)
+                {
+                    remaining.push_back(n.remainingHealth);
+                    react();
+                }));
+            dst::ApplyDamageCommand damage;
+            damage.entity = toHandle(target.handle);
+            damage.amount = amount;
+            d.execute(damage);
+        };
+
+        SUBCASE("a subscriber removes it")
+        {
+            damageTarget(100.0f, [&] { registry.remove<components::DestructibleComponent>(target.handle); });
+            CHECK(registry.valid(target.handle));
+            CHECK(breaks == 0);
+        }
+        SUBCASE("a subscriber deletes the entity")
+        {
+            damageTarget(100.0f, [&] { registry.destroy(target.handle); });
+            CHECK(breaks == 0);
+        }
+        SUBCASE("a subscriber replaces it by a sound one")
+        {
+            damageTarget(100.0f,
+                         [&]
+                         {
+                             registry.remove<components::DestructibleComponent>(target.handle);
+                             target.makeDestructible();
+                         });
+            CHECK(registry.valid(target.handle));
+            CHECK(service.getHealth(toHandle(target.handle)) == doctest::Approx(100.0f));
+            CHECK(breaks == 0); // the old reference read the other entity's health, 0
+        }
+        SUBCASE("nobody touches it")
+        {
+            damageTarget(100.0f, [] {});
+            CHECK_FALSE(registry.valid(target.handle));
+            CHECK(breaks == 1);
+        }
+        REQUIRE(remaining.size() == 1);
+        CHECK(remaining[0] == doctest::Approx(0.0f));
+        CHECK(destructionState().spawnQueueLength == static_cast<uint32_t>(breaks));
+        CHECK(registry.valid(other.handle));
+    }
+
+    TEST_CASE("VK-1844: the names of broken entities are forgotten once no piece refers to them")
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        registry.clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const asset::AssetRef mesh = fragmentMesh();
+
+        size_t most = 0;
+        for (int i = 0; i < 300; ++i)
+        {
+            const PlacedEntity entity(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+            makeBreakable(entity, i == 0 ? "Kept" : "Gone", mesh, 1);
+            breakEntity(entity.handle);
+            most = std::max(most, service.getSourceNameCount());
+            service.update(0.016f);
+            REQUIRE(log.created.size() == static_cast<size_t>(i) + 1);
+            if (i > 0)
+                registry.destroy(log.created.back());
+        }
+        CHECK(most == 256);
+        // The 257th break drops the 255 names without a piece and keeps the first; 1 + 44 follow (257 to 300).
+        CHECK(service.getSourceNameCount() == 45);
+        const services::DestructionStateData state = destructionState();
+        REQUIRE(state.fragments.size() == 1);
+        CHECK(state.fragments[0].sourceName == "Kept");
+    }
+
+    TEST_CASE("VK-1844: an entity without a fracture mesh breaks without pieces")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const glm::vec3 origin(7000.0f, 0.0f, 0.0f); // far from anything another test left
+        const PlacedEntity barrel(origin, glm::vec3(0.0f), glm::vec3(1.0f));
+        auto& destructible = makeBreakable(barrel, "Barrel", asset::AssetRef{}, 6);
+        destructible.propagationRadius = 10.0f;
+        destructible.propagationDamage = 40.0f;
+        const PlacedEntity neighbour(origin + glm::vec3(5.0f, 0.0f, 0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        neighbour.makeDestructible();
+
+        std::vector<services::EntityHandle> broken;
+        ::events::ScopedSubscription subscription(d.subscribe<dst::DestructionTriggeredNotification>(
+            [&broken](const dst::DestructionTriggeredNotification& n) { broken.push_back(n.entity); }));
+
+        dst::ApplyDamageCommand damage;
+        damage.entity = toHandle(barrel.handle);
+        damage.amount = 100.0f;
+        d.execute(damage);
+        CHECK_FALSE(scene::EntityRegistry::getRegistry().valid(barrel.handle));
+        REQUIRE(broken.size() == 1);
+        CHECK(broken[0] == toHandle(barrel.handle));
+        CHECK(destructionState().spawnQueueLength == 0);
+
+        service.update(0.016f);
+        CHECK(log.created.empty());
+        CHECK(service.getHealth(toHandle(neighbour.handle)) == doctest::Approx(80.0f)); // half of 40 at half the radius
+    }
+
+    TEST_CASE("VK-1844: an explosion acts fully on what stands exactly at its centre")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const glm::vec3 centre(8000.0f, 0.0f, 0.0f);
+        const PlacedEntity target(centre, glm::vec3(0.0f), glm::vec3(1.0f));
+        target.makeDestructible();
+        scene::EntityRegistry::getRegistry().emplace<components::RigidBodyComponent>(target.handle);
+
+        dst::ExplosionDamageCommand explosion;
+        explosion.center = centre;
+        explosion.radius = 5.0f;
+        explosion.damage = 40.0f;
+        explosion.force = 20.0f;
+        explosion.upwardBias = 0.5f;
+        ::events::EventDispatcher::instance().execute(explosion);
+        CHECK(destructionState().queuedExplosions == 1);
+        service.update(0.016f);
+        CHECK(destructionState().queuedExplosions == 0);
+
+        CHECK(service.getHealth(toHandle(target.handle)) == doctest::Approx(60.0f));
+        REQUIRE(log.impulses.size() == 1);
+        checkVec3(log.impulses[0].second, glm::vec3(0.0f, 30.0f, 0.0f)); // up: 20, and 20 * 0.5
+    }
+
+    TEST_CASE("VK-1844: an explosion that deletes entities as it goes still reaches the others")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        auto& registry = scene::EntityRegistry::getRegistry();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const glm::vec3 centre(9000.0f, 0.0f, 0.0f);
+        const PlacedEntity a(centre, glm::vec3(0.0f), glm::vec3(1.0f));
+        const PlacedEntity b(centre + glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        const PlacedEntity c(centre + glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        const PlacedEntity e(centre + glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        const std::vector<entt::entity> all{a.handle, b.handle, c.handle, e.handle};
+        for (const PlacedEntity* entity : {&a, &b, &c, &e})
+            entity->makeDestructible();
+
+        // The first break takes another entity with it, as the delete of a parent takes its children.
+        int breaks = 0;
+        ::events::ScopedSubscription subscription(d.subscribe<dst::DestructionTriggeredNotification>(
+            [&](const dst::DestructionTriggeredNotification&)
+            {
+                if (++breaks > 1)
+                    return;
+                for (const entt::entity entity : all)
+                {
+                    if (registry.valid(entity))
+                    {
+                        registry.destroy(entity);
+                        break;
+                    }
+                }
+            }));
+
+        dst::ExplosionDamageCommand explosion;
+        explosion.center = centre;
+        explosion.radius = 10.0f;
+        explosion.damage = 1000.0f;
+        d.execute(explosion);
+        service.update(0.016f);
+        CHECK(breaks == 3);
+        for (const entt::entity entity : all)
+            CHECK_FALSE(registry.valid(entity));
+    }
+
+    TEST_CASE("VK-1844: the pieces of an entity with submesh materials only draw with one of them")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const asset::AssetRef planks = asset::AssetRef::fromGUID(asset::AssetGUID::generate());
+        const PlacedEntity crate(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        makeBreakable(crate, "Crate", fragmentMesh(), 1);
+        auto& material = scene::EntityRegistry::getRegistry().emplace<components::MaterialComponent>(crate.handle);
+        material.subMeshMaterials["a_empty"] = asset::AssetRef{};
+        material.subMeshMaterials["planks"] = planks;
+
+        breakEntity(crate.handle);
+        service.update(0.016f);
+        REQUIRE(log.created.size() == 1);
+        CHECK(lastMaterialOf(log, log.created[0]) == planks);
     }
 }

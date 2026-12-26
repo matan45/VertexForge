@@ -1,5 +1,6 @@
 #include "MeshClipper.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace destruction
 {
@@ -40,24 +41,39 @@ namespace destruction
         return newIndex;
     }
 
-    uint32_t MeshClipper::ClipContext::getEdgeVertex(uint32_t idx0, uint32_t idx1)
+    uint32_t MeshClipper::ClipContext::getEdgeVertex(uint32_t positive, uint32_t negative)
     {
-        uint64_t key = edgeKey(idx0, idx1);
+        if (distances[positive] == 0.0f) return getVertexIndex(positive);
+        uint64_t key = edgeKey(positive, negative);
         auto it = edgeVertexCache.find(key);
         if (it != edgeVertexCache.end()) return it->second;
-        float d0 = distances[idx0];
-        float d1 = distances[idx1];
+        float d0 = distances[positive];
+        float d1 = distances[negative];
         float t = glm::clamp(d0 / (d0 - d1), 0.0f, 1.0f);
         uint32_t newIndex = static_cast<uint32_t>(result.vertices.size());
-        result.vertices.push_back(interpolateVertex(vertices[idx0], vertices[idx1], t));
+        result.vertices.push_back(interpolateVertex(vertices[positive], vertices[negative], t));
         edgeVertexCache[key] = newIndex;
         return newIndex;
+    }
+
+    void MeshClipper::ClipContext::addTriangle(uint32_t a, uint32_t b, uint32_t c)
+    {
+        if (a == b || b == c || c == a) return;
+        result.indices.push_back(a);
+        result.indices.push_back(b);
+        result.indices.push_back(c);
+    }
+
+    void MeshClipper::ClipContext::addCutEdge(uint32_t from, uint32_t to)
+    {
+        if (from != to) result.cutEdges.emplace_back(from, to);
     }
 
     ClipResult MeshClipper::clipToHalfSpace(
         const std::vector<resource::Vertex>& vertices,
         const std::vector<uint32_t>& indices,
-        const glm::vec4& plane)
+        const glm::vec4& plane,
+        float epsilon)
     {
         ClipResult result;
         result.didClip = false;
@@ -74,8 +90,9 @@ namespace destruction
         for (size_t i = 0; i < vertices.size(); ++i)
         {
             distances[i] = signedDistance(vertices[i].position, plane);
-            if (distances[i] < -EPSILON) allPositive = false;
-            if (distances[i] > EPSILON) allNegative = false;
+            if (std::abs(distances[i]) <= epsilon) distances[i] = 0.0f;
+            if (distances[i] < 0.0f) allPositive = false;
+            if (distances[i] > 0.0f) allNegative = false;
         }
 
         if (allPositive)
@@ -106,9 +123,9 @@ namespace destruction
         {
             uint32_t i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
             if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount) continue;
-            bool p0 = ctx.distances[i0] > -EPSILON;
-            bool p1 = ctx.distances[i1] > -EPSILON;
-            bool p2 = ctx.distances[i2] > -EPSILON;
+            bool p0 = ctx.distances[i0] >= 0.0f;
+            bool p1 = ctx.distances[i1] >= 0.0f;
+            bool p2 = ctx.distances[i2] >= 0.0f;
             int positiveCount = (p0 ? 1 : 0) + (p1 ? 1 : 0) + (p2 ? 1 : 0);
 
             if (positiveCount == 3)
@@ -142,11 +159,8 @@ namespace destruction
         uint32_t newEdge1 = ctx.getEdgeVertex(posIdx, negIdx1);
         uint32_t newEdge2 = ctx.getEdgeVertex(posIdx, negIdx2);
 
-        ctx.result.indices.push_back(newPos);
-        ctx.result.indices.push_back(newEdge1);
-        ctx.result.indices.push_back(newEdge2);
-
-        ctx.result.cutEdges.emplace_back(newEdge1, newEdge2);
+        ctx.addTriangle(newPos, newEdge1, newEdge2);
+        ctx.addCutEdge(newEdge1, newEdge2);
     }
 
     void MeshClipper::clipTriangleTwoPositive(
@@ -164,14 +178,10 @@ namespace destruction
         uint32_t newEdge1 = ctx.getEdgeVertex(posIdx1, negIdx);
         uint32_t newEdge2 = ctx.getEdgeVertex(posIdx2, negIdx);
 
-        ctx.result.indices.push_back(newPos1);
-        ctx.result.indices.push_back(newEdge1);
-        ctx.result.indices.push_back(newPos2);
-
-        ctx.result.indices.push_back(newPos2);
-        ctx.result.indices.push_back(newEdge1);
-        ctx.result.indices.push_back(newEdge2);
-
-        ctx.result.cutEdges.emplace_back(newEdge1, newEdge2);
+        // VK-1844: in the direction of the triangle, newEdge1 -> newPos1 -> newPos2 -> newEdge2. Both halves were
+        // wound the other way round.
+        ctx.addTriangle(newEdge1, newPos1, newPos2);
+        ctx.addTriangle(newEdge1, newPos2, newEdge2);
+        ctx.addCutEdge(newEdge2, newEdge1);
     }
 }
