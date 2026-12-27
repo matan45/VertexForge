@@ -1,0 +1,39 @@
+# Import (CLAUDE.md)
+
+Rules for the import pipeline, reimport, fracture geometry, sidecars and asset files. Split out of the repo-root `CLAUDE.md`, which still applies. Paths are written as there: module folders (`utilities/`, `services/`, `graphics/`, ...) lie under `VFEngine/`, other paths are relative to the repo root, and a few are shortened to their own module.
+
+## Import Pipeline
+
+Asset imports flow through a staged pipeline (`import/pipeline/`):
+
+```
+File → HeaderValidationStage → FileTypeDetectionStage → FileProcessingStage → .vf* output
+```
+
+Each asset type (Mesh, Texture, Audio) has a processor in `import/types/` with progress callback support:
+```cpp
+using MeshProgressCallback = std::function<void(float progress)>;
+meshProcessor.loadFromFile(file, fileName, location, progressCallback);
+```
+
+**Mesh convex-decomposition and fracture settings** (VK-1847, pinned by `test_mesh_fracture_reimport`) are 16 importer-declared options of `MeshImporter`, so the `.vfmeta` records them and a plain Reimport replays them. `resolveMeshOptions` merges them into `meshConfig` (option first, else the struct's value; clamped) and writes the resolved values back. The seed is a uint32 stored as int32.
+- `<name>_fractured.vfMesh` keeps its GUID across reimports and is reported in `outWrittenFiles`. Turning fracture off leaves the old file, since scenes may reference it.
+- `Import::fractureMesh` (VK-1844, `types::fractureMeshFile`, pinned by `test_mesh_fracturer`) breaks the LOD0 of an existing `.vfMesh`, all submeshes together, into `<mesh>_fractured.vfMesh` through the same `writeFracturedMesh` as an import. It never writes the mesh itself; when the mesh has a source of its own, its `.vfmeta` records the options after the new pieces are committed, so a Reimport rebuilds them. It refuses a fractured mesh as input and a target that is an asset of its own. The fracture options and their ranges live in `types/FractureOptions`, shared with `MeshImporter`.
+- With "Combine Meshes" the import fractures what the combined mesh holds, node transforms included (`test_mesh_fracture_reimport`); the split layout still fractures the first mesh only.
+- Imports swap their outputs one after the other (VK-1844, pinned by `test_import_job_runner`): `ImportFileScope::commit()` and `createVfMeta` hold `types::lockImportOutputs()`, so two runs on one mesh cannot mix pieces and centres. Whoever loads, changes and saves the `.vfmeta` of an import output takes it too. It is not recursive, and `afterCommit` actions already run under it.
+- Fracture geometry (VK-1844, `utilities/destruction/{VoronoiFracture,MeshClipper,CutFace}`, pinned by `test_voronoi_fracture`, `test_mesh_clipper`, `test_cut_face`): every piece of a closed mesh is a closed solid wound outward, and the volumes add up to the mesh's.
+  - Cut edges are joined by welded POSITION, never by vertex index (a hard edge has one vertex per face), and their direction comes from the kept triangle. `fillCutFace` turns them into triangles: several outlines, holes and concave outlines included. The cap and the cut triangles use the same corner positions, so later cuts of the cell also cut the earlier caps.
+  - The same mesh and settings give the same bytes: a hash map may be looked up there, never iterated.
+  - An open mesh stays open only where it was. Pieces in assets made before VK-1844 are hollow until the mesh is fractured again.
+- An `Int` option with `minValue == maxValue` has no range (drawn as `InputInt`). Options that depend on another are hidden by the rule table in `ImportOptionsWidgets.cpp`, not by a new `ImportOptionDesc` field (plugins compile against it).
+- A reimport rewrites the file under its old path and GUID, then `AssetLifecycleServiceImpl` publishes `AssetReloadedNotification` (resolved path; Mesh, Animation, Texture or HDR) on the main thread in the AssetLifecycle stage (VK-1867, VK-1870, VK-1900; pinned by `test_asset_reload`, `test_animation_clip_reload`, `test_texture_reload`). Each owner of a copy subscribes and drops its own: the streamed GPU mesh and BLAS, physics shapes (then `RebuildBodiesUsingMeshCommand`), VFX mesh particles, and every open preview (Mesh, Animation, Retargeting, prefab rig, VFX; VK-1898). A subscriber compares paths with `asset::isSameAsset`, since an effect names its mesh project-relative. Animation.dll never subscribes: `AnimatorSystemController` forwards to `requestMeshReload` / `requestClipReload`, which destroy every layer stack BEFORE a clip or skeleton is freed, then rebuild with the playback state kept (a saved `.vfAnimator` resets it).
+  - Textures and HDRs (VK-1900): each owner checks `usesTexture`, waits for the device once, creates the new copy with `getRequestedFormat()`, re-points its slot or descriptor set, then drops the old one; the bindless slot never changes, and a failed reload keeps the old image. A load that began before the rewrite never enters the cache (`reloadGenerations`). One entry in a `ResourceManager` cache holds one lifecycle reference; a scene clear goes through `resetLifecycleReferences`. A tool that writes a texture calls `publishGeneratedTexture`.
+  - Convex colliders (VK-1902, `test_convex_hull_source`, `test_convex_decomposition_sidecar`): hulls in a `.vfCollider` carry a hash of the LOD0 they were made from (`geometryHash`, version 2; version 1 has none and is used as before). Hash only what `MeshStreamHandle::readLODLevel` returned. `resource::ConvexHullSource` alone decides between sidecar and `.vfMesh` hulls; outdated hulls are not used and are logged once as an error until they are regenerated.
+- A reimport keeps what is authored in the editor but stored in the asset: sockets and IK chains of a `.vfMesh` (`types::carryOverAuthoredData`, bones matched by name; `test_mesh_reimport_authored_data`) and the events of a `.vfAnim`. An open preview keeps its unsaved edits of them (`test_animation_preview_reload`).
+- Imports from the dialog and Reimport run through `fileops::ImportJobRunner` (VK-1892, `test_import_job_runner`): the import thread only imports, and `publishCompleted()` announces the result on the main thread at the top of the frame. File operations still publish from a worker, so a subscriber to their notifications only notes the change (`FileChangeInbox`).
+- Every import has its own `threading::CancellationToken` (`Import::createCancelToken`); `requestCancel()` cancels the live ones, never a later one. A cancelled file counts in `cancelledCount`, not as a failure, and long steps call `throwIfImportCancelled()`. Files import on at most two threads of their own, never on JobSystem workers (VK-1901, `test_import_cancel`).
+- Importers write through `types::openOutput` / `finishOutput` (`ImportFileScope`): the outputs of one source file are swapped in together at the end, or none is. An importer throws when it cannot read or write, and the exception text is the import's error (VK-1903, `test_import_failure`).
+- Write assets and `.vfmeta` files with `resource::AtomicFileWriter`. A reader that keeps an asset open uses `resource::openSharedForRead`, because a plain `std::ifstream` blocks every reimport. Never create a GUID while the `.vfmeta` exists but cannot be read (`AssetMetadataSerializer::mayCreate`). Pinned by `test_atomic_file_writer` and `test_unreadable_vfmeta` (VK-1903).
+- Sidecars (`.vfmeta`, `.vfterrainlayers`, `.vfCollider`) follow a move, copy, delete and their undo and redo; undoing a copy removes only the sidecars it created (VK-1902, `test_file_operations_sidecars`).
+- The fractured-mesh writer writes every fragment it counts, or no file: a fragment that fails `VoronoiFracture::hasUsableGeometry` refuses the write (VK-1868).
+- A mesh imported before VK-1847 that has a fractured sibling is recognised by `types::legacyFractureOptions`; its Reimport opens the options dialog instead of guessing silently.
