@@ -289,14 +289,14 @@ namespace services
 
     bool NavmeshTileManager::loadNavmeshTiled(const std::string& directory, types::NavmeshBakeSettings& outSettings)
     {
-        tileCache = std::make_unique<navigation::NavmeshTileCache>(directory);
+        auto loadedCache = std::make_unique<navigation::NavmeshTileCache>(directory);
 
         // Shipped builds read tiles from the pak; nothing can be written back
         if (resource::VirtualFileSystem::instance().isArchiveMode())
             saveOnDemandToCache = false;
 
         navigation::NavmeshTileIndex index;
-        if (!tileCache->loadIndex(index))
+        if (!loadedCache->loadIndex(index))
         {
             vfLogError("NavmeshService: Failed to load navmesh tile index from {}", directory);
             return false;
@@ -311,6 +311,9 @@ namespace services
         }
         tiledNavmeshInitialized = true;
 
+        // The navmesh is empty now, also when these tiles were in it a moment ago (Stop loads the scene again).
+        streamer.clear();
+        tileCache = std::move(loadedCache);
         streamer.setTileCache(tileCache.get());
         streamer.setProvider(navmeshProvider);
         streamer.setSettings(index.settings);
@@ -727,6 +730,7 @@ namespace services
         initialLoadBurst = 0;
         tiledNavmeshInitialized = false;
         streamer.clear();
+        streamer.setTileCache(nullptr);
         tileCache.reset();
     }
 
