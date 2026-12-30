@@ -155,8 +155,8 @@ namespace resource
         {
             const std::string name = "'" + target.string() + "'";
             if (isInUse(error) && !mayBeOpen)
-                return name + " is open, and its drive cannot replace an open file: close the scene, the preview or the "
-                              "program that uses it";
+                return name + " is open, and its drive cannot replace an open file: wait until the scene has loaded it, "
+                              "stop the sound that plays it, or close the program that uses it";
             if (isInUse(error))
                 return name + " is in use by another program";
             if (isReadOnly(target))

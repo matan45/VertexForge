@@ -269,9 +269,9 @@ namespace windows
         if (previousPath.empty())
             return;
 
-        // Best-effort: the streamer may still hold the file open for another frame
-        // (MeshStreamHandle.hpp:70), in which case Windows refuses the delete. That is harmless —
-        // the new revision is already live — so log it rather than treating it as an error.
+        // Best-effort: the streamer holds the file open until it has read every LOD, and Windows may
+        // refuse the delete until then. That is harmless — the new revision is already live — so log
+        // it rather than treating it as an error.
         std::error_code ec;
         std::filesystem::remove(previousPath, ec);
         if (ec)

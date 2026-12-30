@@ -89,7 +89,7 @@ namespace windows
         bool subscribed = false;
 
         // Regenerating a road writes a NEW file rather than overwriting: MeshStreamHandle holds the
-        // file open, so overwriting in place could tear a live stream. Only an import's in-place
+        // file open while the mesh streams in, so overwriting in place could tear that read. Only an import's in-place
         // rewrite is announced to the caches and the renderer (AssetReloadedNotification, VK-1867).
         std::unordered_map<uint64_t, uint32_t> revisionBySpline;
     };

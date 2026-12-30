@@ -412,7 +412,7 @@ namespace render::gpudriven
             meshStreamManager->requestMesh(meshRender.meshPath);
         }
 
-        meshStreamManager->update(cameraPosition);
+        meshStreamManager->update();
     }
 
     void GPUDrivenRenderer::releaseMeshAsset(const std::string& meshPath)

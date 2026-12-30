@@ -72,8 +72,8 @@ namespace resource
         }
         else
         {
-            // The renderer keeps this handle open for as long as the mesh is in the scene: a reimport must
-            // still be able to replace the file (VK-1903).
+            // The renderer keeps this handle open while the mesh streams in: a reimport must still be able to
+            // replace the file (VK-1903).
             file = openSharedForRead(filePath);
         }
 
