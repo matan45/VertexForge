@@ -3,7 +3,7 @@
 #include "../../core/Device.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/Utilities.hpp"
-#include <cstring>
+#include "../common/UniformBufferUpdate.hpp"
 
 namespace render::water
 {
@@ -62,7 +62,6 @@ namespace render::water
 
         if (paramsBuffer)
         {
-            paramsMapped = nullptr;
             core::BufferUtilities::destroyBuffer(vkDevice, paramsBuffer, paramsAllocation, device.getMemoryManager());
             paramsBuffer = nullptr;
             paramsAllocation = {};
@@ -121,24 +120,25 @@ namespace render::water
     {
         core::BufferInfoRequest req(device.getLogicalDevice(), device.getPhysicalDevice());
         req.size = sizeof(WaterExtendedParams);
-        req.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        req.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        req.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        req.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(req, paramsBuffer, paramsAllocation, device.getMemoryManager());
-        paramsMapped = paramsAllocation.mappedPtr;
 
         // Start from the struct defaults so the first frames before updateWater runs (and any
         // frame where the ocean is disabled) read sane, all-features-off values.
-        if (paramsMapped)
-        {
-            WaterExtendedParams defaults{};
-            std::memcpy(paramsMapped, &defaults, sizeof(WaterExtendedParams));
-        }
+        params = {};
+        core::BufferUtilities::copyToBuffer(device.getLogicalDevice(), device.getPhysicalDevice(),
+                                            device.getGraphicsQueue(), device.getStagingCommandPool(), paramsBuffer,
+                                            &params, sizeof(params));
     }
 
-    void WaterRefractionResources::updateParams(const WaterExtendedParams& params)
+    void WaterRefractionResources::recordUpload(vk::CommandBuffer cmd) const
     {
-        if (paramsMapped)
-            std::memcpy(paramsMapped, &params, sizeof(WaterExtendedParams));
+        if (!initialized)
+            return;
+
+        common::recordUniformUpdate(cmd, paramsBuffer, params,
+                                    vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     // NOTE: WaterPipeline::createRefractionDummy() mirrors this layout for the no-refraction /

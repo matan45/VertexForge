@@ -3,6 +3,7 @@
 #include <providers/navmesh/INavmeshProvider.hpp>
 #include <types/NavmeshTypes.hpp>
 
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -53,6 +54,7 @@ namespace
     {
     public:
         int addedTiles = 0;
+        int removedTiles = 0;
 
         bool init() override { return true; }
         void cleanUp() override {}
@@ -85,7 +87,11 @@ namespace
             ++addedTiles;
             return true;
         }
-        bool removeNavmeshTile(int, int) override { return true; }
+        bool removeNavmeshTile(int, int) override
+        {
+            ++removedTiles;
+            return true;
+        }
 
         std::vector<navigation::NavmeshTileData> serializeNavmesh() const override { return {}; }
         bool deserializeNavmesh(const navigation::NavmeshFileHeader&,
@@ -189,6 +195,97 @@ TEST_SUITE("NavmeshPlayIsolation")
         REQUIRE(result.bakeCompleted);
         CHECK_FALSE(result.wroteToDisk); // VK-1422: no .vfNavTile written during play
         CHECK(result.addedTiles == 1);   // but the rebuild still applied in memory
+    }
+
+    TEST_CASE("a tile whose ground cannot be read keeps its navmesh, in memory and on disk")
+    {
+        TempDir dir("vf_test_nav_play_isolation_unreadable");
+        CountingProvider provider;
+        types::NavmeshBakeSettings settings;
+        const auto triangle = makeTriangleGeometry();
+        bool hasOtherGeometry = true;
+        int unreadableTiles = 1;
+        int looks = 0;
+        services::NavmeshTileManager manager(&provider, settings,
+            [&](const navigation::NavmeshTileBounds& bounds, const types::NavmeshBakeSettings& bakeSettings,
+                navigation::NavmeshInputGeometry& outGeometry)
+            {
+                ++looks;
+                if (hasOtherGeometry)
+                    triangle(bounds, bakeSettings, outGeometry);
+                outGeometry.unreadableTerrainTiles = unreadableTiles;
+            });
+        manager.prepareTileCache(dir.path.string());
+
+        SUBCASE("a mesh stands on it") { hasOtherGeometry = true; }
+        SUBCASE("nothing else is there") { hasOtherGeometry = false; }
+        manager.markTileDirty(3, 4);
+        for (int frame = 0; frame < 20; ++frame)
+            REQUIRE(pumpDirtyTileBake(manager));
+        CHECK(looks == 1); // each look collects the whole terrain
+        CHECK_FALSE(manager.bakeSingleTile(3, 4));
+        CHECK_FALSE(manager.submitWorldBakeTile({3, 4}));
+
+        CHECK(manager.getPendingBakeCount() == 0);
+        CHECK(provider.addedTiles == 0);
+        CHECK(provider.removedTiles == 0);
+        CHECK_FALSE(fs::exists(dir.path / "tile_3_4.vfNavTile"));
+
+        // The change is not forgotten.
+        unreadableTiles = 0;
+        for (int i = 0; i < 1000 && provider.addedTiles + provider.removedTiles == 0; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            REQUIRE(pumpDirtyTileBake(manager));
+        }
+        CHECK(provider.addedTiles == (hasOtherGeometry ? 1 : 0));
+        CHECK(provider.removedTiles == (hasOtherGeometry ? 0 : 1));
+    }
+
+    TEST_CASE("a tile that streaming wants is not looked at in every frame while its ground cannot be read")
+    {
+        TempDir dir("vf_test_nav_play_isolation_on_demand");
+        CountingProvider provider;
+        types::NavmeshBakeSettings settings;
+        const float tileWorldSize = settings.tileSize * settings.cellSize;
+        const auto triangle = makeTriangleGeometry();
+        int unreadableTiles = 1;
+        int looks = 0;
+        services::NavmeshTileManager manager(&provider, settings,
+            [&](const navigation::NavmeshTileBounds& bounds, const types::NavmeshBakeSettings& bakeSettings,
+                navigation::NavmeshInputGeometry& outGeometry)
+            {
+                ++looks;
+                triangle(bounds, bakeSettings, outGeometry);
+                outGeometry.unreadableTerrainTiles = unreadableTiles;
+            });
+        manager.prepareTileCache(dir.path.string());
+        manager.getStreamer().setEnabled(true);
+        manager.getStreamer().setProvider(&provider);
+        services::StreamingSource agent;
+        agent.position = glm::vec3(0.5f * tileWorldSize, 0.0f, 0.5f * tileWorldSize); // the middle of tile (0, 0)
+        agent.loadRadiusSq = 1.0f;
+        agent.unloadRadiusSq = 4.0f;
+        manager.setInvokerSources({agent});
+
+        const auto runFrame = [&manager]
+        {
+            manager.updateStreaming();
+            manager.processOnDemandGeneration();
+            manager.pollTileBakeCompletions();
+        };
+        for (int frame = 0; frame < 20; ++frame)
+            runFrame();
+        CHECK(looks == 1);
+        CHECK(provider.addedTiles == 0);
+
+        unreadableTiles = 0;
+        for (int i = 0; i < 1000 && provider.addedTiles == 0; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            runFrame();
+        }
+        CHECK(provider.addedTiles == 1);
     }
 
     TEST_CASE("edit-mode tile rebuild persists the tile to disk (authoring unchanged)")

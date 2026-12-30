@@ -300,6 +300,60 @@ TEST_SUITE("SectorStreamer")
         CHECK(actions[0].coord == world::SectorCoord(5, 0));
     }
 
+    TEST_CASE("VK-1845: a held sector costs no unload budget and is offered again")
+    {
+        world::WorldSectorManager manager(makeSectorConfig());
+        populateGrid(manager, 7);
+        for (const int x : {5, 6, 7})
+            manager.getSector({x, 0})->state = world::SectorState::Loaded;
+
+        world::SectorStreamingConfig config;
+        config.loadRadius = 2.0f;
+        config.unloadRadius = 4.0f;
+        config.maxLoadsPerFrame = 0;
+        config.maxUnloadsPerFrame = 1;
+
+        world::SectorStreamer streamer(config);
+        streamer.setEnabled(true);
+
+        const std::vector<world::StreamingSource> sources{sourceAtSectorCenter(0, 0)};
+        std::vector<world::SectorStreamingAction> actions;
+        std::vector<world::SectorCoord> asked;
+        world::SectorCoord held(7, 0); // the farthest: it used to take the whole budget in every frame
+        const auto isHeld = [&](const world::SectorCoord& coord)
+        {
+            asked.push_back(coord);
+            return coord == held;
+        };
+        const auto step = [&]
+        {
+            asked.clear();
+            streamer.update(sources, manager, actions, nullptr, isHeld);
+            for (const auto& action : actions)
+                manager.getSector(action.coord)->state = world::SectorState::Unloaded;
+        };
+
+        step();
+        REQUIRE(actions.size() == 1);
+        CHECK(actions[0].coord == world::SectorCoord(6, 0));
+        CHECK(actions[0].target == kUnload);
+        // Not (5, 0): the budget is spent, and the answer may be expensive.
+        CHECK(asked == std::vector<world::SectorCoord>{{7, 0}, {6, 0}});
+
+        step();
+        REQUIRE(actions.size() == 1);
+        CHECK(actions[0].coord == world::SectorCoord(5, 0));
+
+        step();
+        CHECK(actions.empty());
+        CHECK(asked == std::vector<world::SectorCoord>{{7, 0}});
+
+        held = {0, 0}; // no reseed needed: a held sector stays tracked
+        step();
+        REQUIRE(actions.size() == 1);
+        CHECK(actions[0].coord == world::SectorCoord(7, 0));
+    }
+
     TEST_CASE("dirty sectors are never auto-unloaded")
     {
         // Pins current behavior: the streamer refuses to unload dirty sectors.
@@ -1646,11 +1700,10 @@ TEST_SUITE("SectorStreamer")
 
     TEST_CASE("VK-1593: a mid-frame setEnabled reseed must not clobber motion tracking")
     {
-        // The edit-mode selected-entity rail calls setEnabled(true) from INSIDE the action loop
-        // (WorldSectorStreamingOps.cpp), i.e. AFTER update() has already recorded this frame's
-        // positions - and it re-fires for as long as the selection sits outside the ring. Hanging
-        // the motion reset off setEnabled therefore silently disabled teleport detection and
-        // truncated any burst window in edit mode. Only resetMotionTracking() may clear it.
+        // The service calls setEnabled(true) after update() has already recorded this frame's
+        // positions, when an entity joins a sector the streamer did not load. Hanging the motion
+        // reset off setEnabled silently disabled teleport detection and truncated any burst window
+        // in edit mode. Only resetMotionTracking() may clear it.
         auto primeFirstFrame = [](world::SectorStreamer& streamer, world::WorldSectorManager& manager,
                                std::vector<world::StreamingSource>& sources,
                                std::vector<world::SectorStreamingAction>& actions)
@@ -1676,7 +1729,7 @@ TEST_SUITE("SectorStreamer")
             std::vector<world::SectorStreamingAction> actions;
             primeFirstFrame(streamer, manager, sources, actions);
 
-            streamer.setEnabled(true); // the rail, mid-frame
+            streamer.setEnabled(true); // the reseed, mid-frame
 
             sources[0] = sourceAtSectorCenter(10, 10);
             sources[0].id = 1;

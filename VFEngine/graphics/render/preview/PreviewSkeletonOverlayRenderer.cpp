@@ -97,7 +97,7 @@ namespace render::preview
         config.device = device.getLogicalDevice();
         config.colorAttachmentFormats = {swapChain.getSceneColorFormat()};
         config.depthAttachmentFormat = swapChain.getSwapchainDepthStencilFormat();
-        config.extent = swapChain.getSwapchainExtent();
+        config.extent = offscreenResources.extent;
         config.shaderStages = shader->getShaderStages();
         config.vertexBindings = {binding};
         config.vertexAttributes = {attributes[0], attributes[1]};
@@ -204,7 +204,7 @@ namespace render::preview
         orderDepthStencilPasses(commandBuffer);
 
         core::DynamicRenderingInfo renderingInfo{};
-        renderingInfo.extent = swapChain.getSwapchainExtent();
+        renderingInfo.extent = offscreenResources.extent;
         renderingInfo.colorAttachments = {core::colorLoad(colorView)};
         renderingInfo.depthAttachment = core::depthLoad(depthView);
 

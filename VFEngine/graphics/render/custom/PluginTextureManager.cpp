@@ -3,6 +3,7 @@
 #include "../../core/Device.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 
 namespace render::custom
@@ -179,7 +180,7 @@ namespace render::custom
         maskUBOData.terrainDimMin = params.terrainDimMin;
         maskUBOData.entityDiscardBelow = params.entityDiscardBelow;
         maskUBOData.flags = packMaskFlags(params, debugForceDisabled);
-        writeMaskParamsUBO();
+        maskParamsDirty = true;
 
         // Bind/unbind is rare — wait so descriptor rewrites don't race in-flight frames.
         device.getLogicalDevice().waitIdle();
@@ -198,7 +199,7 @@ namespace render::custom
 
         boundMaskId = 0;
         maskUBOData.flags &= ~MASK_FLAG_ENABLED;
-        writeMaskParamsUBO();
+        maskParamsDirty = true;
 
         device.getLogicalDevice().waitIdle();
         updateEntityMaskDescriptor();   // repoint at the dummy texture
@@ -215,7 +216,7 @@ namespace render::custom
         maskUBOData.terrainDimMin = params.terrainDimMin;
         maskUBOData.entityDiscardBelow = params.entityDiscardBelow;
         maskUBOData.flags = boundMaskId != 0 ? packMaskFlags(params, debugForceDisabled) : 0;
-        writeMaskParamsUBO();
+        maskParamsDirty = true;
     }
 
     float PluginTextureManager::sampleWorldMask(float worldX, float worldZ) const
@@ -260,7 +261,7 @@ namespace render::custom
         if (!maskResourcesCreated) return;
 
         maskUBOData.flags = boundMaskId != 0 ? packMaskFlags(maskParams, debugForceDisabled) : 0;
-        writeMaskParamsUBO();
+        maskParamsDirty = true;
     }
 
     void PluginTextureManager::flushUploads(const vk::CommandBuffer& commandBuffer)
@@ -291,6 +292,13 @@ namespace render::custom
                 vk::ImageAspectFlagBits::eColor);
 
             entry.dirty = false;
+        }
+
+        if (maskParamsDirty && maskParamsBuffer)
+        {
+            common::recordUniformUpdate(commandBuffer, maskParamsBuffer, maskUBOData,
+                                        vk::PipelineStageFlagBits::eFragmentShader);
+            maskParamsDirty = false;
         }
     }
 
@@ -325,14 +333,15 @@ namespace render::custom
 
         vk::Device vkDevice = device.getLogicalDevice();
 
-        // Params UBO — persistent host-coherent; full-struct writes, no per-frame rebind.
         core::BufferInfoRequest paramsRequest(vkDevice, device.getPhysicalDevice());
         paramsRequest.size = sizeof(WorldMaskUBOData);
-        paramsRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        paramsRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                   vk::MemoryPropertyFlagBits::eHostCoherent;
+        paramsRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        paramsRequest.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(paramsRequest, maskParamsBuffer, maskParamsAllocation,
                                             device.getMemoryManager());
+        core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                            device.getStagingCommandPool(), maskParamsBuffer, &maskUBOData,
+                                            sizeof(maskUBOData));
 
         // 1x1 white R8 dummy — sampled (mask = 1.0 => no effect) whenever no mask is bound.
         core::ImageInfoRequest dummyRequest(
@@ -392,14 +401,6 @@ namespace render::custom
 
         maskResourcesCreated = true;
         needsPipelineRecreate = true;
-    }
-
-    void PluginTextureManager::writeMaskParamsUBO()
-    {
-        if (maskParamsAllocation.mappedPtr)
-        {
-            std::memcpy(maskParamsAllocation.mappedPtr, &maskUBOData, sizeof(WorldMaskUBOData));
-        }
     }
 
     void PluginTextureManager::updateEntityMaskDescriptor()

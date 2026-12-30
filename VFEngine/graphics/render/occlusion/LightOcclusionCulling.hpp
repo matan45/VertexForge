@@ -1,7 +1,9 @@
 #pragma once
+#include "../common/FrameReadback.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <array>
 #include <vector>
 #include <unordered_set>
 #include <memory>
@@ -49,13 +51,6 @@ namespace render::occlusion
     constexpr uint32_t INITIAL_MAX_LIGHTS = 256;
     constexpr uint32_t LIGHT_CULL_WORKGROUP_SIZE = 64;
 
-    enum class ReadbackState : uint8_t
-    {
-        Idle,
-        Pending,
-        Ready
-    };
-
     class LightOcclusionCulling
     {
     private:
@@ -77,14 +72,11 @@ namespace render::occlusion
         vk::Buffer cameraBuffer;
         core::VulkanAllocation cameraAllocation;
 
-        vk::Buffer stagingBuffer;
-        core::VulkanAllocation stagingAllocation;
+        common::FrameReadback visibilityReadback;
+        std::array<std::vector<uint32_t>, core::MAX_FRAMES_IN_FLIGHT> copiedLightIds; // the lights of each copy
 
-        vk::Buffer uploadStagingBuffer;
-        core::VulkanAllocation uploadStagingAllocation;
-        void* uploadStagingMapped = nullptr;
+        std::vector<GPULightBounds> pendingLights;
         bool uploadPending = false;
-        vk::DeviceSize pendingUploadSize = 0;
 
         uint32_t maxLightCount = 0;
         uint32_t currentLightCount = 0;
@@ -92,12 +84,8 @@ namespace render::occlusion
 
         std::vector<uint32_t> lightEntityIds;
 
-        std::vector<uint32_t> cachedVisibility;
         std::unordered_set<uint32_t> visibleLightIds;
         std::unordered_set<uint32_t> occludedLightIds;
-        bool resultsCached = false;
-
-        ReadbackState readbackState = ReadbackState::Idle;
 
         bool initialized = false;
         bool needsDescriptorUpdate = true;
@@ -118,17 +106,14 @@ namespace render::occlusion
         void cull(vk::CommandBuffer cmd);
         void copyResultsToStaging(vk::CommandBuffer cmd);
 
-        // Call after GPU sync (vkQueueWaitIdle/fence) before reading results
-        void markResultsReady();
+        // Once per frame, before cull(). False when no finished result is waiting: the ids below stay as they were.
+        bool readResults();
 
-        const std::unordered_set<uint32_t>& getVisibleLightIds();
+        const std::unordered_set<uint32_t>& getVisibleLightIds() const { return visibleLightIds; }
         const std::unordered_set<uint32_t>& getOccludedLightIds() const { return occludedLightIds; }
         bool isLightVisible(uint32_t entityId) const;
 
         bool hasUploadPending() const { return uploadPending; }
-        bool isReadbackPending() const { return readbackState == ReadbackState::Pending; }
-        ReadbackState getReadbackState() const { return readbackState; }
-        bool hasResults() const { return resultsCached; }
 
         bool isInitialized() const { return initialized; }
         uint32_t getLightCount() const { return currentLightCount; }

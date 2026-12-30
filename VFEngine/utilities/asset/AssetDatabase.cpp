@@ -1,12 +1,14 @@
 #include "AssetDatabase.hpp"
 #include "AssetMetadataSerializer.hpp"
+#include "../launch/EditorStateDirectory.hpp"
 #include "../launch/ProjectPathRules.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -14,13 +16,37 @@ namespace asset
 {
     using json = nlohmann::json;
 
+    namespace
+    {
+        // Both normalized.
+        bool samePath(const std::string& a, const std::string& b)
+        {
+            return launch::componentEquals(fs::path(a), fs::path(b));
+        }
+
+        // Also when a junction or a mapped drive gives one file two paths.
+        bool sameFile(const std::string& a, const std::string& b)
+        {
+            std::error_code ec;
+            return samePath(a, b) || fs::equivalent(fs::path(a), fs::path(b), ec);
+        }
+
+        // Whether `known` is `wanted` or lies below it. "props" is not a folder of "props2/crate.vfMesh".
+        bool liesAt(const std::string& known, const std::string& wanted, const fs::path& wantedPath)
+        {
+            if (known.size() < wanted.size()) return false;
+            if (known.size() > wanted.size() && known[wanted.size()] != '/') return false;
+            return launch::componentEquals(fs::path(known.substr(0, wanted.size())), wantedPath);
+        }
+    }
+
     AssetDatabase& AssetDatabase::instance()
     {
         static AssetDatabase db;
         return db;
     }
 
-    std::string AssetDatabase::normalizePath(const std::string& path) const
+    std::string AssetDatabase::normalizePath(const std::string& path)
     {
         std::string normalized = path;
         std::replace(normalized.begin(), normalized.end(), '\\', '/');
@@ -70,11 +96,11 @@ namespace asset
 
         std::unique_lock lock(dbMutex);
 
-        // Check if already registered
-        auto it = pathToGuid.find(normalizedPath);
-        if (it != pathToGuid.end())
+        // Check if already registered. The path may also lead to an asset elsewhere (getOwnGUID).
+        if (const auto it = pathToGuid.find(normalizedPath); it != pathToGuid.end())
         {
-            return it->second;
+            const auto entry = guidToEntry.find(it->second);
+            if (entry != guidToEntry.end() && samePath(entry->second.path, normalizedPath)) return it->second;
         }
 
         AssetGUID guid = AssetGUID::generate();
@@ -111,6 +137,21 @@ namespace asset
         pathToGuid[normalizedPath] = guid;
     }
 
+    bool AssetDatabase::registerAssetIfOwnedBy(const std::optional<std::string>& owner, const AssetGUID& guid,
+                                               const std::string& path, resource::AssetType type,
+                                               const std::string& importSource, const std::string& pluginTypeId)
+    {
+        AssetDatabaseEntry entry{guid, normalizePath(path), type, importSource, pluginTypeId};
+
+        std::unique_lock lock(dbMutex);
+        const auto current = guidToEntry.find(guid);
+        if (current == guidToEntry.end() ? owner.has_value() : owner != current->second.path) return false;
+
+        pathToGuid[entry.path] = guid;
+        guidToEntry[guid] = std::move(entry);
+        return true;
+    }
+
     void AssetDatabase::unregisterAsset(const AssetGUID& guid)
     {
         std::unique_lock lock(dbMutex);
@@ -118,8 +159,10 @@ namespace asset
         auto it = guidToEntry.find(guid);
         if (it == guidToEntry.end()) return;
 
-        pathToGuid.erase(it->second.path);
+        // Also the paths that addPath() added.
+        std::erase_if(pathToGuid, [&guid](const auto& known) { return known.second == guid; });
         guidToEntry.erase(it);
+        guidsWithoutSavedMeta.erase(guid);
 
         // Clean up dependency graph
         if (auto depIt = dependencies.find(guid); depIt != dependencies.end())
@@ -181,6 +224,78 @@ namespace asset
         return std::nullopt;
     }
 
+    std::optional<AssetGUID> AssetDatabase::getOwnGUID(const std::string& path) const
+    {
+        // When two .vfmeta files held one GUID, both paths lead to it, but it belongs to one of the assets only.
+        const auto known = getGUIDIgnoringCase(path);
+        const auto owner = known ? getPath(*known) : std::nullopt;
+        return owner && sameFile(*owner, normalizePath(path)) ? known : std::nullopt;
+    }
+
+    std::optional<std::string> AssetDatabase::otherAssetWithGUID(const AssetGUID& guid, const std::string& path) const
+    {
+        const auto owner = getPath(guid);
+        std::error_code ec;
+        if (!owner || sameFile(*owner, normalizePath(path)) || !fs::exists(*owner, ec)) return std::nullopt;
+        return owner;
+    }
+
+    AssetGUID AssetDatabase::guidForNewMeta(const std::string& path) const
+    {
+        const auto own = getOwnGUID(path);
+        return own ? *own : AssetGUID::generate();
+    }
+
+    std::vector<AssetDatabaseEntry> AssetDatabase::getAssetsAt(const std::string& path) const
+    {
+        const std::string wanted = normalizePath(path);
+        std::vector<AssetDatabaseEntry> result;
+        if (wanted.empty()) return result;
+
+        const fs::path wantedPath(wanted);
+        std::shared_lock lock(dbMutex);
+        for (const auto& [guid, entry] : guidToEntry)
+        {
+            if (liesAt(entry.path, wanted, wantedPath)) result.push_back(entry);
+        }
+        return result;
+    }
+
+    void AssetDatabase::noteMetaNotSaved(const AssetGUID& guid)
+    {
+        std::unique_lock lock(dbMutex);
+        guidsWithoutSavedMeta.insert(guid);
+    }
+
+    void AssetDatabase::noteMetaSaved(const AssetGUID& guid)
+    {
+        std::unique_lock lock(dbMutex);
+        guidsWithoutSavedMeta.erase(guid);
+    }
+
+    std::vector<AssetDatabaseEntry> AssetDatabase::getAssetsWithoutSavedMeta() const
+    {
+        std::shared_lock lock(dbMutex);
+        std::vector<AssetDatabaseEntry> result;
+        for (const AssetGUID& guid : guidsWithoutSavedMeta)
+        {
+            if (const auto it = guidToEntry.find(guid); it != guidToEntry.end()) result.push_back(it->second);
+        }
+        return result;
+    }
+
+    void AssetDatabase::noteSharedGuid(const std::string& path, const std::string& ownerPath)
+    {
+        std::unique_lock lock(dbMutex);
+        sharedGuids.push_back({path, ownerPath});
+    }
+
+    std::vector<SharedGuid> AssetDatabase::takeSharedGuids()
+    {
+        std::unique_lock lock(dbMutex);
+        return std::exchange(sharedGuids, {});
+    }
+
     std::optional<AssetDatabaseEntry> AssetDatabase::getEntry(const AssetGUID& guid) const
     {
         std::shared_lock lock(dbMutex);
@@ -227,29 +342,39 @@ namespace asset
         auto it = guidToEntry.find(guid);
         if (it == guidToEntry.end()) return false;
 
-        pathToGuid.erase(it->second.path);
+        const auto owner = pathToGuid.find(it->second.path);
+        const bool ownsPath = owner != pathToGuid.end() && owner->second == guid;
+        if (ownsPath)
+            pathToGuid.erase(owner);
         it->second.path = normalizedNew;
-        pathToGuid[normalizedNew] = guid;
+        // Two GUIDs may name one path: the one that it leads to stays the same after a move.
+        if (ownsPath || !pathToGuid.contains(normalizedNew))
+            pathToGuid[normalizedNew] = guid;
 
         return true;
     }
 
-    bool AssetDatabase::updatePathByOldPath(const std::string& oldPath, const std::string& newPath)
+    bool AssetDatabase::addPath(const AssetGUID& guid, const std::string& path)
     {
-        std::string normalizedOld = normalizePath(oldPath);
-        std::string normalizedNew = normalizePath(newPath);
-
+        const std::string normalizedPath = normalizePath(path);
         std::unique_lock lock(dbMutex);
+        // Another thread may have unregistered the asset since the caller asked for it.
+        return guidToEntry.contains(guid) && pathToGuid.emplace(normalizedPath, guid).second;
+    }
 
-        auto it = pathToGuid.find(normalizedOld);
-        if (it == pathToGuid.end()) return false;
+    void AssetDatabase::forgetExtraPathsAt(const std::string& path)
+    {
+        const std::string wanted = normalizePath(path);
+        if (wanted.empty()) return;
 
-        AssetGUID guid = it->second;
-        pathToGuid.erase(it);
-        pathToGuid[normalizedNew] = guid;
-        guidToEntry[guid].path = normalizedNew;
-
-        return true;
+        const fs::path wantedPath(wanted);
+        std::unique_lock lock(dbMutex);
+        std::erase_if(pathToGuid, [&](const auto& known)
+        {
+            const auto entry = guidToEntry.find(known.second);
+            const bool own = entry != guidToEntry.end() && entry->second.path == known.first;
+            return !own && liesAt(known.first, wanted, wantedPath);
+        });
     }
 
     void AssetDatabase::addDependency(const AssetGUID& from, const AssetGUID& to)
@@ -328,57 +453,46 @@ namespace asset
     {
         try
         {
-            fs::path indexPath = fs::path(projectRoot) / "assetdb.json";
-
-            json j;
-            j["version"] = 1;
-
-            json assetsObj = json::object();
+            const fs::path root(projectRoot);
+            json assets = json::object();
             {
                 std::shared_lock lock(dbMutex);
                 for (const auto& [guid, entry] : guidToEntry)
                 {
-                    json assetObj;
-                    assetObj["path"] = entry.path;
-                    assetObj["type"] = resource::assetTypeName(entry.type);
+                    // Two GUIDs may name one path; only the one that the path leads to is worth keeping.
+                    const auto owner = pathToGuid.find(entry.path);
+                    if (owner == pathToGuid.end() || owner->second != guid) continue;
+
+                    // Relative, so that the index still fits after the project folder was moved.
+                    const auto inside = launch::lexicallyRelativeInside(root, fs::path(entry.path));
+
+                    json asset;
+                    asset["path"] = inside ? inside->generic_string() : entry.path;
+                    asset["type"] = resource::assetTypeName(entry.type);
                     if (!entry.importSource.empty())
                     {
-                        assetObj["importSource"] = entry.importSource;
+                        asset["importSource"] = entry.importSource;
                     }
                     if (!entry.pluginTypeId.empty())
                     {
-                        assetObj["pluginTypeId"] = entry.pluginTypeId;
+                        asset["pluginTypeId"] = entry.pluginTypeId;
                     }
-                    assetsObj[guid.toString()] = assetObj;
+                    assets[guid.toString()] = std::move(asset);
                 }
             }
-            j["assets"] = assetsObj;
 
-            // Serialize dependency graph
-            json depsObj = json::object();
-            {
-                std::shared_lock lock(dbMutex);
-                for (const auto& [from, targets] : dependencies)
-                {
-                    json arr = json::array();
-                    for (const auto& to : targets)
-                    {
-                        arr.push_back(to.toString());
-                    }
-                    depsObj[from.toString()] = arr;
-                }
-            }
-            j["dependencies"] = depsObj;
+            const size_t count = assets.size();
+            json index;
+            index["version"] = 2;
+            index["assets"] = std::move(assets);
 
-            std::ofstream file(indexPath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(root / "assetdb.json", index.dump(2), error))
             {
-                vfLogError("Failed to open asset database index for writing: {}", indexPath.string());
+                vfLogError("Failed to save asset database index: {}", error);
                 return false;
             }
-
-            file << j.dump(2);
-            vfLogInfo("Saved asset database index with {} assets", guidToEntry.size());
+            vfLogInfo("Saved asset database index with {} assets", count);
             return true;
         }
         catch (const std::exception& e)
@@ -388,81 +502,50 @@ namespace asset
         }
     }
 
-    bool AssetDatabase::loadIndex(const std::string& projectRoot)
+    std::vector<AssetDatabaseEntry> AssetDatabase::readIndex(const std::string& projectRoot)
     {
         try
         {
-            fs::path indexPath = fs::path(projectRoot) / "assetdb.json";
+            const fs::path root(projectRoot);
+            const fs::path indexPath = root / "assetdb.json";
+            if (!fs::exists(indexPath)) return {};
 
-            if (!fs::exists(indexPath))
+            const json index = resource::readJsonFile(indexPath.string());
+
+            std::vector<AssetDatabaseEntry> entries;
+            std::unordered_map<fs::path::string_type, uint32_t> claims;
+            for (const auto& [guidText, asset] : index.at("assets").items())
             {
-                return false;
+                AssetDatabaseEntry entry;
+                entry.guid = AssetGUID::fromString(guidText);
+                const fs::path stored(asset.at("path").get<std::string>());
+                if (!entry.guid.isValid() || stored.empty()) continue;
+
+                // operator/ keeps an absolute path as it is.
+                entry.path = normalizePath((root / stored).lexically_normal().string());
+                entry.type = AssetMetadataSerializer::stringToAssetType(asset.value("type", ""));
+                entry.importSource = asset.value("importSource", "");
+                entry.pluginTypeId = asset.value("pluginTypeId", "");
+                ++claims[launch::comparisonKey(fs::path(entry.path))];
+                entries.push_back(std::move(entry));
             }
 
-            json j = resource::readJsonFile(indexPath.string());
-            if (j.is_null())
+            std::erase_if(entries, [&claims](const AssetDatabaseEntry& entry)
             {
-                return false;
-            }
-
-            std::unique_lock lock(dbMutex);
-
-            this->projectRoot = normalizePath(projectRoot);   // function arg
-
-            guidToEntry.clear();
-            pathToGuid.clear();
-            dependencies.clear();
-            dependents.clear();
-
-            if (j.contains("assets"))
-            {
-                for (auto& [guidStr, assetObj] : j["assets"].items())
-                {
-                    AssetGUID guid = AssetGUID::fromString(guidStr);
-                    if (!guid.isValid()) continue;
-
-                    AssetDatabaseEntry entry;
-                    entry.guid = guid;
-                    entry.path = normalizePath(assetObj.value("path", ""));
-                    entry.type = AssetMetadataSerializer::stringToAssetType(assetObj.value("type", ""));
-                    entry.importSource = assetObj.value("importSource", "");
-                    entry.pluginTypeId = assetObj.value("pluginTypeId", "");
-
-                    guidToEntry[guid] = entry;
-                    pathToGuid[entry.path] = guid;
-                }
-            }
-
-            if (j.contains("dependencies"))
-            {
-                for (auto& [fromStr, targets] : j["dependencies"].items())
-                {
-                    AssetGUID from = AssetGUID::fromString(fromStr);
-                    if (!from.isValid()) continue;
-
-                    for (const auto& toStr : targets)
-                    {
-                        AssetGUID to = AssetGUID::fromString(toStr.get<std::string>());
-                        if (!to.isValid()) continue;
-
-                        dependencies[from].insert(to);
-                        dependents[to].insert(from);
-                    }
-                }
-            }
-
-            vfLogInfo("Loaded asset database index with {} assets", guidToEntry.size());
-            return true;
+                return claims[launch::comparisonKey(fs::path(entry.path))] > 1;
+            });
+            return entries;
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to load asset database index: {}", e.what());
-            return false;
+            vfLogWarning("Cannot read the asset database index of {}: {}", projectRoot, e.what());
+            return {};
         }
     }
 
-    bool AssetDatabase::rebuildFromMetaFiles(const std::string& searchRoot)
+    bool AssetDatabase::rebuildFromMetaFiles(const std::string& searchRoot, MetaFileProblems* problems)
     {
+        fs::path current = searchRoot;
         try
         {
             std::unique_lock lock(dbMutex);
@@ -471,6 +554,8 @@ namespace asset
             pathToGuid.clear();
             dependencies.clear();
             dependents.clear();
+            guidsWithoutSavedMeta.clear();
+            sharedGuids.clear();
 
             lastSearchRoot = normalizePath(searchRoot);
             projectRoot = lastSearchRoot;
@@ -483,12 +568,22 @@ namespace asset
 
             uint32_t count = 0;
             std::error_code ec;
-            for (const auto& entry : fs::recursive_directory_iterator(
-                     searchRoot, fs::directory_options::skip_permission_denied, ec))
+            for (auto it = fs::recursive_directory_iterator(
+                     searchRoot, fs::directory_options::skip_permission_denied, ec);
+                 it != fs::recursive_directory_iterator(); ++it)
             {
+                const auto& entry = *it;
                 if (ec)
                 {
                     ec.clear();
+                    continue;
+                }
+                current = entry.path();
+
+                // The editor's own state holds no assets.
+                if (entry.is_directory() && launch::isEditorStateDirectory(entry.path()))
+                {
+                    it.disable_recursion_pending();
                     continue;
                 }
 
@@ -497,12 +592,28 @@ namespace asset
                 std::string ext = entry.path().extension().string();
                 if (ext != ".vfmeta") continue;
 
-                auto metadata = AssetMetadataSerializer::load(entry.path());
-                if (!metadata) continue;
+                MetaFileContent content = AssetMetadataSerializer::read(entry.path());
+                if (content.state != MetaFileState::Readable)
+                {
+                    if (problems && content.state != MetaFileState::Missing)
+                    {
+                        problems->unreadable.push_back(entry.path().string());
+                    }
+                    continue;
+                }
+                auto& metadata = content.metadata;
 
                 // Derive asset path by removing .vfmeta extension
                 fs::path assetPath = entry.path();
                 assetPath = assetPath.parent_path() / assetPath.stem();
+
+                if (const auto other = getEntry(metadata->guid))
+                {
+                    // One of the two .vfmeta files may be all that is left of an asset that was moved.
+                    std::error_code existsError;
+                    if (!fs::exists(assetPath, existsError)) continue;
+                    if (problems && fs::exists(other->path, existsError)) problems->displaced.push_back(*other);
+                }
 
                 registerAssetWithGUID(metadata->guid, assetPath.string(),
                                       metadata->type, metadata->importSourcePath,
@@ -536,6 +647,7 @@ namespace asset
         catch (const std::exception& e)
         {
             vfLogError("Failed to rebuild asset database from meta files: {}", e.what());
+            if (problems) problems->failure = "'" + current.string() + "': " + e.what();
             return false;
         }
     }
@@ -583,9 +695,9 @@ namespace asset
                     fs::path assetPath = fileEntry.path().parent_path() / fileEntry.path().stem();
                     std::string pathStr = assetPath.string();
 
-                    registerAssetWithGUID(metadata->guid, pathStr,
-                                          metadata->type, metadata->importSourcePath,
-                                          metadata->pluginTypeId);
+                    if (!registerAssetIfOwnedBy(std::nullopt, guid, pathStr, metadata->type,
+                                                metadata->importSourcePath, metadata->pluginTypeId))
+                        return getPath(guid); // another thread found it, or an undo brought the asset back
 
                     vfLogInfo("Resolved missing asset by meta scan: {} -> {}", guid.toString(), pathStr);
                     return normalizePath(pathStr);
@@ -607,6 +719,8 @@ namespace asset
         pathToGuid.clear();
         dependencies.clear();
         dependents.clear();
+        guidsWithoutSavedMeta.clear();
+        sharedGuids.clear();
         lastSearchRoot.clear();
         projectRoot.clear();
     }

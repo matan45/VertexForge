@@ -231,6 +231,10 @@ namespace core {
         return offScreen ? offScreen->getCullingStats() : services::CullingDebugStats{};
     }
 
+    services::TerrainDrawHealth OffScreenAdapter::getTerrainDrawHealth() const {
+        return offScreen ? offScreen->getTerrainDrawHealth() : services::TerrainDrawHealth{};
+    }
+
     void OffScreenAdapter::applyShadowSettings(const types::RenderSettings& settings) {
         if (offScreen) {
             offScreen->applyShadowSettings(settings);

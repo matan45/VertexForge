@@ -18,6 +18,7 @@
 #include "events/terrain/TerrainAuthoringEvents.hpp"
 #include "events/terrain/TerrainEvents.hpp"
 #include "events/terrain/TerrainMaterialAssetEvents.hpp"
+#include "events/world/WorldInspectionEvents.hpp"
 #include "events/world/WorldSectorEvents.hpp"
 
 #include <algorithm>
@@ -130,6 +131,9 @@ namespace
         fs::path assets;
         bool playMode = false;
         bool worldMode = false;
+        bool worldSaveSucceeds = true;
+        std::string worldSaveRefusal;
+        bool sceneSaveSucceeds = true;
         bool saveLocked = false;
         bool creationPending = false;
         bool saveSucceeds = true;
@@ -233,6 +237,25 @@ namespace
                 [this](const events::editor::IsPlayModeQuery&) { return playMode; });
             d.registerQueryHandler<events::world::IsWorldModeQuery>(
                 [this](const events::world::IsWorldModeQuery&) { return worldMode; });
+            d.registerQueryHandler<events::world::GetWorldFileStatusQuery>(
+                [this](const events::world::GetWorldFileStatusQuery&)
+                {
+                    services::WorldFileStatus status;
+                    status.worldMode = worldMode;
+                    status.filePath = (assets / "worlds" / "Island" / "Island.vfworld").string();
+                    status.saveRefusal = worldSaveRefusal;
+                    return status;
+                });
+            d.registerQueryHandler<events::world::GetWorldStreamingStatusQuery>(
+                [](const events::world::GetWorldStreamingStatusQuery&) { return services::WorldStreamingStatus{}; });
+            d.registerQueryHandler<events::world::GetWorldGridsQuery>(
+                [](const events::world::GetWorldGridsQuery&) { return std::vector<events::world::WorldGridInfo>{}; });
+            d.registerCommandHandler<events::world::SaveWorldCommand>(
+                [this](const events::world::SaveWorldCommand&)
+                {
+                    log.push_back("SaveWorld");
+                    return worldSaveSucceeds;
+                });
             d.registerQueryHandler<authoring::IsTerrainSaveLockedQuery>(
                 [this](const authoring::IsTerrainSaveLockedQuery&) { return saveLocked; });
             d.registerQueryHandler<authoring::IsTerrainCreationPendingQuery>(
@@ -531,7 +554,7 @@ namespace
                 {
                     log.push_back("SaveScene");
                     scenePath = command.filePath;
-                    return true;
+                    return sceneSaveSucceeds;
                 });
             d.registerQueryHandler<events::scripting::IsScriptsCompiledQuery>(
                 [](const events::scripting::IsScriptsCompiledQuery&) { return true; });
@@ -1239,7 +1262,8 @@ TEST_SUITE("McpTerrainTools")
             CHECK(contains(fixture.call("terrain_create", nlohmann::json::object()).text, "Create Terrain window"));
             fixture.engine.creationPending = false;
             fixture.engine.worldMode = true;
-            CHECK(contains(fixture.call("terrain_create", nlohmann::json::object()).text, "World mode"));
+            CHECK(contains(fixture.call("terrain_create", nlohmann::json::object()).text,
+                           "world_convert_to_flat, then terrain_create, then world_create"));
             fixture.engine.worldMode = false;
             fixture.engine.saveLocked = true;
             CHECK(fixture.call("terrain_create", nlohmann::json::object()).isError);
@@ -1623,15 +1647,67 @@ TEST_SUITE("McpTerrainTools")
             CHECK(fixture.engine.log == std::vector<std::string>{"SaveScene"});
         }
 
-        SUBCASE("World mode and empty shells are warnings")
+        // VK-1845: the scene file goes last, because it names both.
+        SUBCASE("terrain, then world, then scene in World mode")
         {
             fixture.engine.worldMode = true;
-            const mcp::ToolResult world = fixture.call("scene_save", args);
-            REQUIRE_FALSE(world.isError);
-            CHECK(contains(world.structured["warnings"].dump(), "World mode"));
-            CHECK(fixture.engine.log == std::vector<std::string>{"SaveScene"});
+            const mcp::ToolResult result = fixture.call("scene_save", args);
+            REQUIRE_FALSE(result.isError);
+            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveWorld", "SaveScene"});
+            CHECK(result.structured["terrains"].size() == 1);
+            CHECK(result.structured["world"]["path"] == "worlds/Island/Island.vfworld");
+            CHECK(result.structured["warnings"].empty());
+        }
 
-            fixture.engine.worldMode = false;
+        SUBCASE("a failed world save aborts")
+        {
+            fixture.engine.worldMode = true;
+            fixture.engine.worldSaveSucceeds = false;
+            const mcp::ToolResult result = fixture.call("scene_save", args);
+            CHECK(result.isError);
+            CHECK(contains(result.text, "Scene NOT saved"));
+            CHECK(contains(result.text, "Already written: terrain 'Terrain' (terrains/Terrain.vfTerrain)"));
+            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveWorld"});
+        }
+
+        SUBCASE("a failed scene save says what was written before it")
+        {
+            fixture.engine.worldMode = true;
+            fixture.engine.sceneSaveSucceeds = false;
+            const mcp::ToolResult result = fixture.call("scene_save", args);
+            CHECK(result.isError);
+            CHECK(contains(result.text, "Already written: terrain 'Terrain' (terrains/Terrain.vfTerrain), world "
+                                        "worlds/Island/Island.vfworld"));
+            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveWorld", "SaveScene"});
+        }
+
+        SUBCASE("a world that cannot be saved stops it before anything is written")
+        {
+            fixture.engine.worldMode = true;
+            fixture.engine.worldSaveRefusal = "an HLOD bake is in progress";
+            const mcp::ToolResult result = fixture.call("scene_save", args);
+            CHECK(result.isError);
+            CHECK(contains(result.text, "nothing was written"));
+            CHECK(contains(result.text, "an HLOD bake is in progress"));
+            CHECK(contains(result.text, "saveWorld:false"));
+            CHECK(fixture.engine.log.empty());
+            CHECK_FALSE(fs::exists(fixture.engine.assets / "scenes"));
+
+            REQUIRE_FALSE(fixture.call("scene_save", withArgs(args, {{"saveWorld", false}})).isError);
+            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveScene"});
+        }
+
+        SUBCASE("saveWorld:false skips the world")
+        {
+            fixture.engine.worldMode = true;
+            const mcp::ToolResult result = fixture.call("scene_save", withArgs(args, {{"saveWorld", false}}));
+            REQUIRE_FALSE(result.isError);
+            CHECK(result.structured["world"].is_null());
+            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveScene"});
+        }
+
+        SUBCASE("empty shells are warnings")
+        {
             fixture.engine.terrains = {terrainSummary(terrainId, "Broken", false)};
             const mcp::ToolResult shell = fixture.call("scene_save", args);
             REQUIRE_FALSE(shell.isError);

@@ -8,8 +8,6 @@ namespace services
     {
         uint32_t totalInstances = 0;
         uint32_t visibleInstances = 0;
-        uint32_t culledByFrustum = 0;
-        uint32_t culledByDistance = 0;
         bool renderingEnabled = true;
     };
 

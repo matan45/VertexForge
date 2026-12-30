@@ -4,9 +4,6 @@
 #include "../../core/BufferUtilities.hpp"
 #include "print/Log.hpp"
 
-#include <cstring>
-#include <algorithm>
-
 namespace render::vt
 {
     namespace
@@ -53,7 +50,7 @@ namespace render::vt
     }
 
     VTFeedbackReadback::VTFeedbackReadback(core::Device& device)
-        : device(device)
+        : device(device), staging(device)
     {
     }
 
@@ -70,7 +67,6 @@ namespace render::vt
         totalEntries = entries == 0 ? 1u : entries;
         wordCount = vtFeedbackWordCount(totalEntries);
         createBuffers();
-        state = VTFeedbackState::Idle;
         initialized = true;
         vfLogInfo("VTFeedbackReadback: {} entries, bit-packed to {} words ({} KB)", totalEntries,
                   wordCount, (sizeof(uint32_t) * wordCount) / 1024);
@@ -85,7 +81,7 @@ namespace render::vt
         logicalDevice.waitIdle();
 
         auto& memManager = device.getMemoryManager();
-        core::BufferUtilities::destroyBuffer(logicalDevice, stagingBuffer, stagingAllocation, memManager);
+        staging.destroy();
         core::BufferUtilities::destroyBuffer(logicalDevice, feedbackBuffer, feedbackAllocation, memManager);
 
         initialized = false;
@@ -107,15 +103,7 @@ namespace render::vt
                 vk::MemoryPropertyFlagBits::eDeviceLocal);
             core::BufferUtilities::createBuffer(request, feedbackBuffer, feedbackAllocation, memManager);
         }
-        {
-            const vk::MemoryPropertyFlags stagingProps =
-                pickStagingMemoryProperties(logicalDevice, physicalDevice, size);
-            core::BufferInfoRequest request(
-                logicalDevice, physicalDevice, size,
-                vk::BufferUsageFlagBits::eTransferDst,
-                stagingProps);
-            core::BufferUtilities::createBuffer(request, stagingBuffer, stagingAllocation, memManager);
-        }
+        staging.create(size, pickStagingMemoryProperties(logicalDevice, physicalDevice, size));
     }
 
     void VTFeedbackReadback::clear(vk::CommandBuffer cmd)
@@ -159,30 +147,17 @@ namespace render::vt
             vk::PipelineStageFlagBits::eTransfer,
             {}, 0, nullptr, 1, &barrier, 0, nullptr);
 
-        vk::BufferCopy copyRegion{};
-        copyRegion.size = sizeof(uint32_t) * wordCount;
-        cmd.copyBuffer(feedbackBuffer, stagingBuffer, copyRegion);
-
-        state = VTFeedbackState::Pending;
-    }
-
-    void VTFeedbackReadback::markReady()
-    {
-        if (state == VTFeedbackState::Pending)
-            state = VTFeedbackState::Ready;
+        staging.recordCopy(cmd, feedbackBuffer, sizeof(uint32_t) * wordCount);
     }
 
     const std::vector<uint32_t>& VTFeedbackReadback::readback()
     {
-        if (state != VTFeedbackState::Ready || !initialized)
+        resultsBuffer.clear(); // keeps the capacity
+        if (const std::optional<uint32_t> slot = staging.takeFinished())
         {
-            resultsBuffer.clear(); // keeps capacity; returns empty when nothing is ready
-            return resultsBuffer;
+            const auto* words = static_cast<const uint32_t*>(staging.data(*slot));
+            resultsBuffer.assign(words, words + wordCount);
         }
-
-        resultsBuffer.resize(wordCount); // no realloc after the first warm frame (wordCount is fixed)
-        std::memcpy(resultsBuffer.data(), stagingAllocation.mappedPtr, sizeof(uint32_t) * wordCount);
-        state = VTFeedbackState::Idle;
         return resultsBuffer;
     }
 }

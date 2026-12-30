@@ -2,9 +2,9 @@
 #include "../print/Log.hpp"
 #include "../uuid/UUID.hpp"
 #include "../asset/AssetRef.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <filesystem>
 #include <format>
 
@@ -479,28 +479,10 @@ namespace material
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create material instance file: {}", path);
-                return false;
-            }
-
-            file << j.dump(4); // Pretty print with 4-space indent
-
-            // Flush to OS buffers before closing to avoid race conditions
-            // where readers might see incomplete/stale data
-            file.flush();
-            if (!file.good())
-            {
-                vfLogError("Failed to flush material instance file: {}", path);
-                return false;
-            }
-
-            file.close();
-            if (file.fail())
-            {
-                vfLogError("Failed to close material instance file: {}", path);
+                vfLogError("Failed to save material instance: {}", error);
                 return false;
             }
 

@@ -625,6 +625,9 @@ namespace render::ibl
     {
         if (!pendingFuture.valid())
             return;
+        // Joins the load that pendingFuture waits for and pulls it forward: this thread is about to wait too.
+        pendingFuture = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(sourcePath),
+            resource::LoadHint{.importance = resource::LoadImportance::Critical});
         auto hdr = pendingFuture.get(); // blocks (first bind / mode toggle only)
         pendingFuture = {};
         promoteSource(hdr);

@@ -6,6 +6,7 @@
 #include "impl/vfx/VFXRuntimeServiceImpl.hpp"
 #include "impl/vfx/VFXEditPreviewHandler.hpp"
 #include "impl/ai/BehaviorTreePlayModeHandler.hpp"
+#include "impl/render/RenderTexturePlayModeHandler.hpp"
 #include "impl/threading/FrameTaskGraph.hpp"
 #include "core/PluginManager.hpp"
 #include "../../core/audio/AudioSceneUpdater.hpp"
@@ -23,6 +24,16 @@
 
 namespace handlers
 {
+    namespace
+    {
+        // Weather and water belong to the world but also run in Edit mode: game time in Play (0 while paused), else
+        // real time.
+        float worldDelta(bool playing)
+        {
+            return static_cast<float>(playing ? engineTime::Timer::getGameDeltaTime() : engineTime::Timer::getDeltaTime());
+        }
+    }
+
     void EditorHandler::buildFrameTaskGraph()
     {
         frameTaskGraph = std::make_unique<services::FrameTaskGraph>();
@@ -74,6 +85,12 @@ namespace handlers
                 float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                 assetLifecycleService->update(dt);
             }
+        });
+
+        // Exclusive stage: destroying a render texture waits for the GPU and frees ImGui descriptors, so the render
+        // thread must be idle and this frame's ImGui not drawn yet. Last, after everything that destroys entities.
+        frameTaskGraph->addExclusiveStage("RenderTextures", [this]() {
+            if (renderTexturePlayModeHandler) renderTexturePlayModeHandler->syncWithComponents();
         });
 
         // Structural: in Play, key and mouse notifications call script onActionPressed/onActionReleased inline
@@ -206,22 +223,23 @@ namespace handlers
         // (ScriptNavigationEventBridge); in edit mode a finished world bake adds the NavmeshComponent.
         frameTaskGraph->addTask("Navmesh", services::RegistryAccess::Structural, [this]() {
             if (navmeshService) {
-                // Streaming/bake run in edit mode on raw dt; only agent simulation is
-                // gameplay-gated, so it follows isGameTimeActive() (pause/step/scale).
-                float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
-                bool simulateAgents = editorModeService && editorModeService->isPlayMode() && engineTime::Timer::isGameTimeActive();
-                navmeshService->update(dt, simulateAgents);
+                // VK-1931: paused Play is still Play (no tile written to disk, no world bake); its game delta of 0
+                // only holds the agents.
+                const bool playing = editorModeService && editorModeService->isPlayMode();
+                const float gameDelta = playing ? static_cast<float>(engineTime::Timer::getGameDeltaTime()) : 0.0f;
+                navmeshService->update(playing, gameDelta);
             }
         });
 
-        // VK-1660: volumetric navigation. Bakes are harvested in every mode on raw dt; flying agents move only
-        // while gameplay runs (like the navmesh agents). After Navmesh, so the behavior trees' destinations of
-        // this frame are in; before Transforms, which propagates the agents' moves. Guarded like EQS.
+        // VK-1660: volumetric navigation. Bakes are harvested in every mode; flying agents move on game time (like
+        // the navmesh agents), a shown path counts down on raw dt. After Navmesh, so the behavior trees' destinations
+        // of this frame are in; before Transforms, which propagates the agents' moves. Guarded like EQS.
         frameTaskGraph->addTask("Volumetric", services::RegistryAccess::Shared, [this]() {
             if (volumetricNavService) {
-                float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
-                bool simulate = editorModeService && editorModeService->isPlayMode() && engineTime::Timer::isGameTimeActive();
-                try { volumetricNavService->update(dt, simulate); }
+                const float realDelta = static_cast<float>(engineTime::Timer::getDeltaTime());
+                const bool playing = editorModeService && editorModeService->isPlayMode();
+                const float gameDelta = playing ? static_cast<float>(engineTime::Timer::getGameDeltaTime()) : 0.0f;
+                try { volumetricNavService->update(realDelta, gameDelta); }
                 catch (const std::exception& e) { vfLogError("[VolumetricNav] update threw: {}", e.what()); }
             }
         });
@@ -258,9 +276,8 @@ namespace handlers
         // Structural: weather state, zone enter/exit and lightning notifications call script callbacks inline
         // (ScriptWeatherEventBridge).
         frameTaskGraph->addTask("Weather", services::RegistryAccess::Structural, [this]() {
-            float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
             events::weather::UpdateWeatherCommand cmd;
-            cmd.deltaTime = dt;
+            cmd.deltaTime = worldDelta(editorModeService && editorModeService->isPlayMode());
             events::EventDispatcher::instance().execute(cmd);
         });
 
@@ -284,9 +301,8 @@ namespace handlers
         });
 
         frameTaskGraph->addTask("Ocean", services::RegistryAccess::Shared, [this]() {
-            float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
             events::ocean::UpdateOceanCommand cmd;
-            cmd.deltaTime = dt;
+            cmd.deltaTime = worldDelta(editorModeService && editorModeService->isPlayMode());
             events::EventDispatcher::instance().execute(cmd);
         });
 

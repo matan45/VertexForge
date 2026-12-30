@@ -46,7 +46,6 @@
 #include "impl/render/DebugDrawServiceImpl.hpp"
 #include "impl/render/BillboardRenderServiceImpl.hpp"
 #include "impl/render/DecalRenderServiceImpl.hpp"
-#include "impl/render/LightStreamingServiceImpl.hpp"
 #include "impl/render/HLODMeshServiceImpl.hpp"
 #include "impl/render/GIServiceImpl.hpp"
 #include "impl/ai/BehaviorTreeServiceImpl.hpp"
@@ -172,7 +171,6 @@ namespace handlers
         decalRenderService = std::make_shared<services::DecalRenderServiceImpl>(bootstrap->getDecalRenderProvider());
         assetLifecycleService = std::make_shared<services::AssetLifecycleServiceImpl>();
         cpuMemoryService = std::make_shared<services::CpuMemoryServiceImpl>();
-        lightStreamingService = std::make_shared<services::LightStreamingServiceImpl>(bootstrap->getLightStreamingProvider());
         hlodMeshService = std::make_shared<services::HLODMeshServiceImpl>(bootstrap->getHLODMeshProvider());
         giService = std::make_shared<services::GIServiceImpl>(bootstrap->getGIProvider());
         worldSectorService = std::make_shared<services::WorldSectorServiceImpl>(bootstrap->getSceneGraphSystem());
@@ -460,7 +458,6 @@ namespace handlers
         foliageBrushModeService->registerEventHandlers();
         billboardRenderService->registerEventHandlers();
         decalRenderService->registerEventHandlers();
-        lightStreamingService->registerEventHandlers();
         hlodMeshService->registerEventHandlers();
         giService->registerEventHandlers();
         behaviorTreeService->registerEventHandlers();

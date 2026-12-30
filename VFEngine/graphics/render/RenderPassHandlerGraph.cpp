@@ -264,7 +264,7 @@ namespace render
             cloudPipeline->setCameraData(currentView, currentProjection,
                                           currentCameraPosition,
                                           currentNearPlane, currentFarPlane,
-                                          currentTime);
+                                          shaderTime);
             if (gpuDrivenRendererInitialized)
             {
                 auto* lbm = gpuDrivenRenderer->getLightBufferManager();

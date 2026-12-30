@@ -390,23 +390,9 @@ namespace render::mesh
         inputAssembly.topology = vk::PrimitiveTopology::eTriangleList;
         inputAssembly.primitiveRestartEnable = VK_FALSE;
 
-        vk::Viewport viewport{};
-        viewport.x = 0.0f;
-        viewport.y = 0.0f;
-        viewport.width = static_cast<float>(swapChain.getSwapchainExtent().width);
-        viewport.height = static_cast<float>(swapChain.getSwapchainExtent().height);
-        viewport.minDepth = 0.0f;
-        viewport.maxDepth = 1.0f;
-
-        vk::Rect2D scissor{};
-        scissor.offset = vk::Offset2D(0, 0);
-        scissor.extent = swapChain.getSwapchainExtent();
-
         vk::PipelineViewportStateCreateInfo viewportState{};
         viewportState.viewportCount = 1;
-        viewportState.pViewports = &viewport;
         viewportState.scissorCount = 1;
-        viewportState.pScissors = &scissor;
 
         vk::PipelineRasterizationStateCreateInfo rasterizer{};
         rasterizer.depthClampEnable = VK_FALSE;
@@ -421,10 +407,12 @@ namespace render::mesh
         multisampling.sampleShadingEnable = VK_FALSE;
         multisampling.rasterizationSamples = vk::SampleCountFlagBits::e1;
 
-        // Dynamic MSAA sample count — set per pass via cmd.setRasterizationSamplesEXT().
-        vk::DynamicState meshDynStates[] = {vk::DynamicState::eRasterizationSamplesEXT};
+        // Dynamic MSAA sample count — set per pass via cmd.setRasterizationSamplesEXT(). The viewport and the scissor
+        // must be dynamic as in the material pipelines: binding a pipeline with fixed ones drops what was set.
+        vk::DynamicState meshDynStates[] = {vk::DynamicState::eRasterizationSamplesEXT, vk::DynamicState::eViewport,
+                                            vk::DynamicState::eScissor};
         vk::PipelineDynamicStateCreateInfo meshDynamicState{};
-        meshDynamicState.dynamicStateCount = 1;
+        meshDynamicState.dynamicStateCount = 3;
         meshDynamicState.pDynamicStates = meshDynStates;
 
         vk::PipelineDepthStencilStateCreateInfo depthStencil{};

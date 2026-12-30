@@ -397,6 +397,54 @@ TEST_SUITE("TerrainHeightLayerStackOps")
             CHECK(undoLog.empty());
         }
 
+        SUBCASE("the user's edits are refused while a save runs, without an exception")
+        {
+            REQUIRE(applyLayer(1, corridorAlongX(5.0f), corridorParams(6.0f, "Main Road")));
+            REQUIRE(applyLayer(2, corridorAlongZ(9.0f), corridorParams(5.0f, "Ridge Cut")));
+            const std::vector<float> before = wholeTerrain(service);
+            for (const glm::vec3& point : corridorAlongX(20.0f))
+            {
+                events::splineTerrain::AddSplinePointCommand add;
+                add.worldPosition = point;
+                dispatcher.execute(add);
+            }
+            undoLog.pushed.clear();
+
+            events::terrain::SetTerrainSaveLockCommand lock;
+            lock.locked = true;
+            dispatcher.execute(lock);
+
+            events::splineTerrain::SetHeightLayerVisibleWithUndoCommand hide;
+            hide.splineId = 1;
+            hide.visible = false;
+            CHECK_FALSE(dispatcher.query(hide));
+            events::splineTerrain::MoveHeightLayerWithUndoCommand move;
+            move.splineId = 1;
+            move.newIndex = 1;
+            CHECK_FALSE(dispatcher.query(move));
+            events::splineTerrain::RenameHeightLayerWithUndoCommand rename;
+            rename.splineId = 1;
+            rename.name = "Coast Highway";
+            CHECK_FALSE(dispatcher.query(rename));
+            events::splineTerrain::DeleteSplineCommand remove;
+            remove.splineId = 1;
+            CHECK_NOTHROW(dispatcher.execute(remove));
+            CHECK_NOTHROW(dispatcher.execute(events::splineTerrain::FinalizeSplineCommand{}));
+
+            CHECK(undoLog.empty());
+            CHECK(stackOf().size() == 2);
+            CHECK(stackOf()[0].name == "Main Road");
+            CHECK(stackOf()[0].visible);
+            CHECK(wholeTerrain(service) == before);
+
+            lock.locked = false;
+            dispatcher.execute(lock);
+            // The points of the spline are still there, so the user can apply it now.
+            CHECK(dispatcher.query(events::splineTerrain::GetActiveSplinePointCountQuery{}) == 2);
+            CHECK(dispatcher.query(hide));
+            CHECK(undoLog.size() == 1);
+        }
+
         SUBCASE("re-authoring a layer is undone back to the PREVIOUS corridor, not to bare ground")
         {
             // The VK-1648 fix. Undo used to be a visibility flip, which reverted past the artist's

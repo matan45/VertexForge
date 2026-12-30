@@ -1,5 +1,6 @@
 #include "AccelerationStructureManager.hpp"
 #include "TerrainBlasPolicy.hpp"
+#include "TlasBuildPlan.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/RenderManager.hpp"
@@ -333,8 +334,9 @@ namespace render::raytracing
                 vk::AccelerationStructureBuildTypeKHR::eDevice, &bi, &triCount, &si);
             maxScratchSize = std::max(maxScratchSize, si.buildScratchSize);
         }
+        auto* scratchDeletion = deletionQueue ? deletionQueue : core::RenderManager::getGlobalDeletionQueue();
         if (maxScratchSize > 0)
-            blasScratchPool.acquire(maxScratchSize, device);
+            blasScratchPool.acquire(maxScratchSize, device, scratchDeletion);
 
         for (const auto& pending : localPending)
         {
@@ -409,7 +411,7 @@ namespace render::raytracing
             entry.blas = vkDevice.createAccelerationStructureKHR(createInfo);
 
             // Acquire scratch memory
-            vk::DeviceAddress scratchAddress = blasScratchPool.acquire(sizeInfo.buildScratchSize, device);
+            vk::DeviceAddress scratchAddress = blasScratchPool.acquire(sizeInfo.buildScratchSize, device, scratchDeletion);
 
             // Record build
             buildInfo.dstAccelerationStructure = entry.blas;
@@ -738,17 +740,6 @@ namespace render::raytracing
         }
     }
 
-    void AccelerationStructureManager::buildTLAS(vk::CommandBuffer cmd,
-                                                  const std::vector<gpudriven::GPUObjectData>& objects,
-                                                  uint32_t objectCount,
-                                                  const gpudriven::MergedMeshBuffer& mergedBuffer)
-    {
-        // VK-1479 A9: forward to buildTLASWithTerrain with an empty terrain list so the mesh
-        // instance-gather logic lives in exactly one place. An empty terrain list + count 0
-        // makes the terrain loop a no-op, so behavior is identical to the original buildTLAS.
-        buildTLASWithTerrain(cmd, objects, objectCount, mergedBuffer, {}, 0);
-    }
-
     void AccelerationStructureManager::ensureInstanceBuffer(vk::DeviceSize requiredSize)
     {
         if (instanceBuffer && instanceBufferCapacity >= requiredSize) return;
@@ -1016,8 +1007,9 @@ namespace render::raytracing
                 vk::AccelerationStructureBuildTypeKHR::eDevice, &bi, &triCount, &si);
             maxScratchSize = std::max(maxScratchSize, si.buildScratchSize);
         }
+        auto* scratchDeletion = deletionQueue ? deletionQueue : core::RenderManager::getGlobalDeletionQueue();
         if (maxScratchSize > 0)
-            blasScratchPool.acquire(maxScratchSize, device);
+            blasScratchPool.acquire(maxScratchSize, device, scratchDeletion);
 
         for (const auto& pending : localPending)
         {
@@ -1075,7 +1067,7 @@ namespace render::raytracing
             createInfo.type = vk::AccelerationStructureTypeKHR::eBottomLevel;
             entry.blas = vkDevice.createAccelerationStructureKHR(createInfo);
 
-            vk::DeviceAddress scratchAddress = blasScratchPool.acquire(sizeInfo.buildScratchSize, device);
+            vk::DeviceAddress scratchAddress = blasScratchPool.acquire(sizeInfo.buildScratchSize, device, scratchDeletion);
 
             buildInfo.dstAccelerationStructure = entry.blas;
             buildInfo.scratchData.deviceAddress = scratchAddress;
@@ -1148,14 +1140,14 @@ namespace render::raytracing
     }
 
     void AccelerationStructureManager::buildTLASWithTerrain(vk::CommandBuffer cmd,
+                                                             uint32_t frameSlot,
                                                              const std::vector<gpudriven::GPUObjectData>& objects,
                                                              uint32_t objectCount,
                                                              const gpudriven::MergedMeshBuffer& mergedBuffer,
                                                              const std::vector<gpudriven::TerrainTileGPUData>& terrainTiles,
                                                              uint32_t terrainTileCount)
     {
-        if (!initialized || (objectCount == 0 && terrainTileCount == 0)) return;
-        if (blasCache.empty() && terrainBlasCache.empty()) return;
+        if (!initialized) return;
 
         // Deferred deletions handled by DeferredDeletionQueue
 
@@ -1253,35 +1245,39 @@ namespace render::raytracing
             instances.push_back(makeInstance(tile.modelMatrix, blasIt->second.deviceAddress, objectCount + i));
         }
 
-        if (instances.empty()) return;
+        const uint32_t instanceCount = static_cast<uint32_t>(instances.size());
+        const TlasBuild plan = planTlasBuild(tlasBuilt, currentInstanceCount, instanceCount, forceNextTlasRebuild);
+        if (plan == TlasBuild::None) return;
 
         // Protect shared TLAS/instance/scratch buffers from cross-frame races
         insertTLASCrossFrameBarrier(cmd);
 
-        // Upload instances, then build/update the TLAS.
-        uint32_t instanceCount = static_cast<uint32_t>(instances.size());
-        vk::DeviceSize instanceDataSize = sizeof(vk::AccelerationStructureInstanceKHR) * instanceCount;
+        // An empty TLAS still needs buffers, and a buffer cannot have size 0.
+        const uint32_t sizedInstances = std::max(instanceCount, 1u);
+        ensureInstanceBuffer(sizeof(vk::AccelerationStructureInstanceKHR) * sizedInstances);
 
-        ensureInstanceBuffer(instanceDataSize);
+        if (instanceCount > 0)
+        {
+            const vk::DeviceSize instanceDataSize = sizeof(vk::AccelerationStructureInstanceKHR) * instanceCount;
+            auto& staging = instanceStagingBuffers[frameSlot];
+            ensureStagingBuffer(staging, instanceDataSize);
 
-        auto& staging = instanceStagingBuffers[currentStagingFrame];
-        ensureStagingBuffer(staging, instanceDataSize);
+            memcpy(staging.allocation.mappedPtr, instances.data(), instanceDataSize);
 
-        memcpy(staging.allocation.mappedPtr, instances.data(), instanceDataSize);
+            vk::BufferCopy copyRegion{};
+            copyRegion.size = instanceDataSize;
+            cmd.copyBuffer(staging.buffer, instanceBuffer, 1, &copyRegion);
 
-        vk::BufferCopy copyRegion{};
-        copyRegion.size = instanceDataSize;
-        cmd.copyBuffer(staging.buffer, instanceBuffer, 1, &copyRegion);
-
-        vk::MemoryBarrier copyBarrier{
-            vk::AccessFlagBits::eTransferWrite,
-            vk::AccessFlagBits::eAccelerationStructureReadKHR
-        };
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-            vk::DependencyFlags{},
-            1, &copyBarrier, 0, nullptr, 0, nullptr);
+            vk::MemoryBarrier copyBarrier{
+                vk::AccessFlagBits::eTransferWrite,
+                vk::AccessFlagBits::eAccelerationStructureReadKHR
+            };
+            cmd.pipelineBarrier(
+                vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                vk::DependencyFlags{},
+                1, &copyBarrier, 0, nullptr, 0, nullptr);
+        }
 
         vk::DeviceAddress instanceAddress = vkDevice.getBufferAddress({instanceBuffer});
 
@@ -1295,7 +1291,7 @@ namespace render::raytracing
 
         // A BLAS compaction this frame replaces a BLAS device address; the TLAS must be
         // rebuilt (not refit) so it picks up the new acceleration structure references.
-        bool canUpdate = tlasBuilt && (currentInstanceCount == instanceCount) && !forceNextTlasRebuild;
+        const bool canUpdate = plan == TlasBuild::Update;
 
         vk::AccelerationStructureBuildGeometryInfoKHR buildInfo{};
         buildInfo.type = vk::AccelerationStructureTypeKHR::eTopLevel;
@@ -1309,7 +1305,7 @@ namespace render::raytracing
         vk::AccelerationStructureBuildSizesInfoKHR sizeInfo{};
         vkDevice.getAccelerationStructureBuildSizesKHR(
             vk::AccelerationStructureBuildTypeKHR::eDevice,
-            &buildInfo, &instanceCount, &sizeInfo);
+            &buildInfo, &sizedInstances, &sizeInfo);
 
         if (!canUpdate)
         {
@@ -1375,8 +1371,6 @@ namespace render::raytracing
 
         // The TLAS build above consumed any compaction-driven rebuild request.
         forceNextTlasRebuild = false;
-
-        currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT;
     }
 
     void AccelerationStructureManager::createDescriptorLayout()

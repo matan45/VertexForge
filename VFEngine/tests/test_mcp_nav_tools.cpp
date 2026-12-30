@@ -1054,6 +1054,32 @@ TEST_SUITE("McpNavigationTools")
         CHECK(distant.at("points").at(2) == point(50, 0, 0));
     }
 
+    // VK-1845: patrols need every marker, and a sector that unloads would take the route away.
+    TEST_CASE("route_create in World mode makes a route that is always loaded")
+    {
+        NavToolFixture fixture("vf_mcp_nav_route_world");
+        fixture.navmesh.mesh = true;
+        const auto spatiallyLoaded = [](uint32_t entity)
+        {
+            events::scene::IsEntitySpatiallyLoadedQuery query;
+            query.entity = handleOf(entity);
+            return events::EventDispatcher::instance().query(query);
+        };
+        CHECK(spatiallyLoaded(fixture.makeRoute("Flat", json::array({point(0, 0, 0), point(6, 0, 0)}))));
+
+        fixture.worldMode = true;
+        const std::size_t stack = fixture.undoStack.size();
+        const uint32_t route = fixture.makeRoute("Patrol", json::array({point(0, 0, 0), point(6, 0, 0)}));
+        CHECK_FALSE(spatiallyLoaded(route));
+
+        // Still one undo step, and redo brings the route back always loaded.
+        REQUIRE(fixture.undoStack.size() == stack + 1);
+        fixture.undoLast();
+        CHECK_FALSE(alive(route));
+        fixture.redoLast();
+        CHECK_FALSE(spatiallyLoaded(NavToolFixture::live(route)));
+    }
+
     TEST_CASE("route_create refusals and bad arguments leave nothing behind")
     {
         NavToolFixture fixture("vf_mcp_nav_route_refusals");
@@ -1062,9 +1088,6 @@ TEST_SUITE("McpNavigationTools")
         fixture.playMode = true;
         CHECK(contains(fixture.failure("route_create", {{"name", "R"}, {"points", square()}}), "Play mode"));
         fixture.playMode = false;
-        fixture.worldMode = true;
-        CHECK(contains(fixture.failure("route_create", {{"name", "R"}, {"points", square()}}), "World mode"));
-        fixture.worldMode = false;
         fixture.loadPending = true;
         CHECK(contains(fixture.failure("route_create", {{"name", "R"}, {"points", square()}}), "scene load"));
         fixture.loadPending = false;
@@ -1181,7 +1204,7 @@ TEST_SUITE("McpNavigationTools")
         CHECK(contains(fixture.failure("route_set", {{"route", route}, {"name", "X"}}), "Play mode"));
         fixture.playMode = false;
         fixture.worldMode = true;
-        CHECK(contains(fixture.failure("route_set", {{"route", route}, {"name", "X"}}), "World mode"));
+        CHECK(fixture.callOk("route_set", {{"route", route}, {"name", "X"}}).at("changed") == true);
     }
 
     TEST_CASE("route_get reports the markers' world points and the followers")

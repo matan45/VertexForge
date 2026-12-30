@@ -204,6 +204,15 @@ TEST_SUITE("AnimationLODAdvance")
         CHECK(evaluations(kLod3, true).size() == 13u); // VK-1410: pinned to LOD0
     }
 
+    TEST_CASE("VK-1944 everything beyond the third distance is LOD3")
+    {
+        const animation::AnimationLODManager manager;
+        CHECK(manager.computeLODLevel(149.0f * 149.0f) == AnimationLODLevel::LOD2);
+        CHECK(manager.computeLODLevel(150.0f * 150.0f) == AnimationLODLevel::LOD3);
+        CHECK(manager.computeLODLevel(301.0f * 301.0f) == AnimationLODLevel::LOD3);
+        CHECK(manager.computeLODLevel(100000.0f * 100000.0f) == AnimationLODLevel::LOD3);
+    }
+
     TEST_CASE("VK-1850 planStep poses an animator again when it comes into view or gets closer")
     {
         const animation::AnimationLODManager manager;

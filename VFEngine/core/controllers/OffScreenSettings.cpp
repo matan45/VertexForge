@@ -176,31 +176,6 @@ namespace controllers {
 		return offScreenController->getGIDebugStats();
 	}
 
-	void OffScreen::setLightStreamingConfig(const render::lighting::LightStreamingConfig& config)
-	{
-		offScreenController->setLightStreamingConfig(config);
-	}
-
-	render::lighting::LightStreamingConfig OffScreen::getLightStreamingConfig() const
-	{
-		return offScreenController->getLightStreamingConfig();
-	}
-
-	render::lighting::LightStreamingStats OffScreen::getLightStreamingStats() const
-	{
-		return offScreenController->getLightStreamingStats();
-	}
-
-	void OffScreen::registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds)
-	{
-		offScreenController->registerSectorLights(sectorId, lightEntityIds);
-	}
-
-	void OffScreen::unregisterSectorLights(uint64_t sectorId)
-	{
-		offScreenController->unregisterSectorLights(sectorId);
-	}
-
 	bool OffScreen::registerHLODMesh(const render::mesh::InMemoryMeshData& mesh)
 	{
 		return offScreenController->registerHLODMesh(mesh);

@@ -223,6 +223,11 @@ namespace events::render {
         std::string_view getName() const override { return "GetCullingStats"; }
     };
 
+    // VK-1816
+    struct GetTerrainDrawHealthQuery : IQuery<services::TerrainDrawHealth> {
+        std::string_view getName() const override { return "GetTerrainDrawHealth"; }
+    };
+
     struct ApplyShadowSettingsCommand : ICommand<> {
         types::RenderSettings settings;
 

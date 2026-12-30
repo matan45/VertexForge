@@ -1,4 +1,5 @@
 #include "MeshImporter.hpp"
+#include "../../types/FractureOptions.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -104,78 +105,17 @@ namespace import::builtin
         // Declared options, so the .vfmeta records them and a reimport replays them. The option keys
         // are stored in sidecars: never rename one.
 
-        template <typename T>
-        struct Range
-        {
-            T min;
-            T max;
-        };
+        using types::Range;
 
         constexpr Range<uint32_t> maxHullsRange{1, 64};
         constexpr Range<uint32_t> maxVerticesPerHullRange{8, 256}; // Jolt's limit is 256
         constexpr Range<uint32_t> resolutionRange{10000, 500000};
         constexpr Range<float> minVolumeErrorRange{0.1f, 10.0f};
         constexpr Range<uint32_t> recursionDepthRange{4, 16};
-        constexpr Range<uint32_t> fragmentCountRange{2, 100};
-        constexpr Range<float> innerUVScaleRange{0.1f, 10.0f};
-        constexpr Range<uint32_t> clusterCountRange{1, 20};
-        constexpr Range<float> clusterRadiusRange{0.01f, 1.0f};
-
-        using OptionValues = std::map<std::string, importConfig::ImportOptionValue>;
-
-        // Each resolve* takes the option when it is set (with the right type), else the value the
-        // caller put into the struct, and stores the value actually used back into the options.
-        void resolveBool(OptionValues& options, const char* key, bool& value)
-        {
-            const auto it = options.find(key);
-            if (it != options.end() && std::holds_alternative<bool>(it->second))
-                value = std::get<bool>(it->second);
-            options[key] = value;
-        }
-
-        void resolveUInt(OptionValues& options, const char* key, uint32_t& value, Range<uint32_t> range)
-        {
-            int64_t resolved = value;
-            const auto it = options.find(key);
-            if (it != options.end() && std::holds_alternative<int32_t>(it->second))
-                resolved = std::get<int32_t>(it->second);
-            value = static_cast<uint32_t>(std::clamp<int64_t>(resolved, range.min, range.max));
-            options[key] = static_cast<int32_t>(value);
-        }
-
-        // Every 32-bit pattern is a valid seed; the option channel holds it as int32_t.
-        void resolveSeed(OptionValues& options, const char* key, uint32_t& value)
-        {
-            const auto it = options.find(key);
-            if (it != options.end() && std::holds_alternative<int32_t>(it->second))
-                value = static_cast<uint32_t>(std::get<int32_t>(it->second));
-            options[key] = static_cast<int32_t>(value);
-        }
-
-        void resolveFloat(OptionValues& options, const char* key, float& value, Range<float> range)
-        {
-            const auto it = options.find(key);
-            if (it != options.end())
-            {
-                if (std::holds_alternative<float>(it->second))
-                    value = std::get<float>(it->second);
-                else if (std::holds_alternative<int32_t>(it->second)) // a hand-written "1" in JSON
-                    value = static_cast<float>(std::get<int32_t>(it->second));
-            }
-            value = std::clamp(value, range.min, range.max);
-            options[key] = value;
-        }
-
-        template <typename TEnum>
-        void resolveEnum(OptionValues& options, const char* key, TEnum& value, TEnum last)
-        {
-            uint32_t index = static_cast<uint32_t>(value);
-            resolveUInt(options, key, index, {0, static_cast<uint32_t>(last)});
-            value = static_cast<TEnum>(index);
-        }
 
         void resolveMeshOptions(importConfig::ImportConfig& config)
         {
+            using namespace types; // resolve*
             auto& options = config.customOptions;
 
             auto& mesh = config.meshConfig;
@@ -188,16 +128,7 @@ namespace import::builtin
             resolveUInt(options, "vhacdMaxRecursionDepth", mesh.maxRecursionDepth, recursionDepthRange);
             resolveBool(options, "vhacdShrinkWrap", mesh.shrinkWrap);
 
-            auto& fracture = mesh.fractureConfig;
-            resolveBool(options, "generateFractureData", fracture.generateFractureData);
-            resolveUInt(options, "fractureFragmentCount", fracture.fragmentCount, fragmentCountRange);
-            resolveEnum(options, "fractureSeedDistribution", fracture.seedDistribution,
-                        importConfig::FractureSeedDistribution::Clustered);
-            resolveSeed(options, "fractureRandomSeed", fracture.randomSeed);
-            resolveFloat(options, "fractureInnerUVScale", fracture.innerUVScale, innerUVScaleRange);
-            resolveBool(options, "fractureConvexHulls", fracture.generateConvexHulls);
-            resolveUInt(options, "fractureClusterCount", fracture.clusterCount, clusterCountRange);
-            resolveFloat(options, "fractureClusterRadius", fracture.clusterRadius, clusterRadiusRange);
+            resolveFractureOptions(options, mesh.fractureConfig);
         }
 
         ImportOptionDesc boolOption(std::string key, std::string label, std::string tooltip, bool defaultValue)
@@ -281,7 +212,7 @@ namespace import::builtin
                 "Also write <name>_fractured.vfMesh, the pre-broken version a Destructible uses",
                 fracture.generateFractureData));
             options.push_back(intOption("fractureFragmentCount", "Fragment Count",
-                "How many pieces to aim for", fracture.fragmentCount, fragmentCountRange));
+                "How many pieces to aim for", fracture.fragmentCount, types::fracturerange::fragmentCount));
             options.push_back(enumOption("fractureSeedDistribution", "Seed Distribution",
                 "Uniform: pieces of similar size. Clustered: small pieces around a few points",
                 static_cast<int32_t>(fracture.seedDistribution), {"Uniform", "Clustered"}));
@@ -289,13 +220,13 @@ namespace import::builtin
             options.push_back(intOption("fractureRandomSeed", "Random Seed",
                 "The same seed and settings always give the same pieces", fracture.randomSeed, {0, 0}));
             options.push_back(floatOption("fractureInnerUVScale", "Inner UV Scale",
-                "Texture scale on the broken surfaces", fracture.innerUVScale, innerUVScaleRange));
+                "Texture scale on the broken surfaces", fracture.innerUVScale, types::fracturerange::innerUVScale));
             options.push_back(boolOption("fractureConvexHulls", "Generate Convex Hulls Per Fragment",
                 "Give every piece its own convex collider", fracture.generateConvexHulls));
             options.push_back(intOption("fractureClusterCount", "Cluster Count",
-                "Number of points the pieces gather around", fracture.clusterCount, clusterCountRange));
+                "Number of points the pieces gather around", fracture.clusterCount, types::fracturerange::clusterCount));
             options.push_back(floatOption("fractureClusterRadius", "Cluster Radius",
-                "Size of each cluster", fracture.clusterRadius, clusterRadiusRange));
+                "Size of each cluster", fracture.clusterRadius, types::fracturerange::clusterRadius));
         }
 
         bool isOBJ(std::span<const unsigned char> header)

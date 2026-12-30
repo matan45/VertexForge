@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 
 namespace resource
 {
@@ -53,4 +54,13 @@ namespace resource
         bool finished = false;
         bool flushed = false;
     };
+
+    // For a caller that has the whole file in memory. False: `error` says why, and the target is as it was.
+    [[nodiscard]] bool writeFileAtomically(const std::filesystem::path& target, std::string_view bytes,
+                                           std::string& error);
+
+    // Writes every "\n" as "\r\n", like a std::ofstream in text mode: the authored JSON files have always had these
+    // line ends.
+    [[nodiscard]] bool writeTextFileAtomically(const std::filesystem::path& target, std::string_view text,
+                                               std::string& error);
 }

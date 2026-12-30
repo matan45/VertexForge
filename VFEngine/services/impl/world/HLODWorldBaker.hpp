@@ -65,7 +65,8 @@ namespace services
         // discarded, and their temp files are removed.
         void cancel();
 
-        // Pumped once per frame from WorldSectorServiceImpl::update() on the main thread.
+        // Pumped once per frame from WorldSectorServiceImpl::update() on the main thread, also without a world: a
+        // bake that a closing world cancelled ends here.
         void update();
 
         [[nodiscard]] bool isRunning() const { return running; }

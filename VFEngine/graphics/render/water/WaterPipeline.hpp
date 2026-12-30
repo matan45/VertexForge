@@ -84,6 +84,7 @@ namespace render::water
         // VK-1604: set 9 binding 2 needs a valid buffer even on the dummy path.
         vk::Buffer refractionDummyParamsBuffer;
         core::VulkanAllocation refractionDummyParamsAllocation;
+        WaterExtendedParams refractionDummyParams{};
         // VK-1605: the dummy set owns its own 1x1 image now. It used to borrow the ocean dummy's,
         // which only exists when no ocean layout was supplied — so the dummy could not be built
         // unconditionally, and on the normal path it was never built at all.
@@ -103,7 +104,7 @@ namespace render::water
         vk::Sampler oceanDummySampler;
         bool initialized = false;
         bool wireframeMode = false;
-        uint32_t lastDescriptorTileCount = 0;
+        vk::Buffer boundTileBuffer;
 
     public:
         explicit WaterPipeline(core::Device& device, core::SwapChain& swapChain);
@@ -115,7 +116,8 @@ namespace render::water
         void recreate(const WaterPipelineLayoutConfig& config);
         void cleanup();
 
-        void updateDescriptors(vk::Buffer tileSSBO, uint32_t tileCount);
+        // Points the tile set at the whole buffer, so a changed tile count needs no descriptor write.
+        void bindTileBuffer(vk::Buffer tileSSBO);
 
         // VK-1605: point the DUMMY set 9's binding 3 at the real shore-depth texture. RTT and
         // reflection-probe views bind the dummy set (they must not sample the main view's scene
@@ -134,7 +136,9 @@ namespace render::water
         // path) silently ran with hex tiling, shoaling, shore waves, ripples AND the water-body clip
         // all off, whatever WATER_VIEW_FLAGS_RTT said it was allowed to keep. The caller is expected
         // to hand over a copy whose flags are already masked to what a dummy-set view may use.
-        void updateDummyParams(const WaterExtendedParams& params);
+        void updateDummyParams(const WaterExtendedParams& params) { refractionDummyParams = params; }
+        // Writes the params above. Outside a render pass, before the water is drawn.
+        void recordDummyParams(vk::CommandBuffer cmd) const;
 
         void render(vk::CommandBuffer cmd, const WaterRenderDescriptors& descriptors,
                     WaterMeshBuffer& meshBuffer, const WaterPushConstants& pushConstants);

@@ -185,7 +185,7 @@ namespace mcp::tools
 
     // The terrain step of scene_save, play_start {unsavedTerrain: "save"} and an argument-less
     // terrain_save: saves every terrain terrainNeedsSave reports, a never-saved one to
-    // defaultTerrainSavePath. No terrain service means nothing to save; World mode is skipped with a
-    // warning (the world's sectors own its terrain); empty shells are skipped with a warning.
+    // defaultTerrainSavePath. No terrain service means nothing to save; empty shells are skipped with a warning.
+    // World mode is no exception: a save pages the unloaded tiles back in first.
     TerrainSaveReport saveUnsavedTerrains();
 }

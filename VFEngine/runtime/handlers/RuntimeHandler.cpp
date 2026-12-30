@@ -691,6 +691,12 @@ namespace {
             }
         });
 
+        // Exclusive stage: destroying a render texture waits for the GPU and frees ImGui descriptors, so the render
+        // thread must be idle and this frame's ImGui not drawn yet. Last, after everything that destroys entities.
+        frameTaskGraph->addExclusiveStage("RenderTextures", [this]() {
+            if (renderTexturePlayModeHandler) renderTexturePlayModeHandler->syncWithComponents();
+        });
+
         // Structural: key and mouse notifications call script action callbacks inline (ScriptInputActionEventBridge).
         frameTaskGraph->addTask("Input", services::RegistryAccess::Structural, [this]() {
             if (inputService) inputService->update();
@@ -772,19 +778,19 @@ namespace {
         // Structural: agent arrival / blocked notifications call scripts inline (ScriptNavigationEventBridge).
         frameTaskGraph->addTask("Navmesh", services::RegistryAccess::Structural, [this]() {
             if (navmeshService) {
-                // Streaming/bake run on raw dt; only agent simulation is gameplay-gated,
-                // so it follows isGameTimeActive() (slow-mo / freeze). Mirrors editor.
-                float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
-                navmeshService->update(dt, engineTime::Timer::isGameTimeActive());
+                // VK-1931: always Play here, also while paused (no tile written to disk); a game delta of 0 only
+                // holds the agents. Mirrors editor.
+                navmeshService->update(true, static_cast<float>(engineTime::Timer::getGameDeltaTime()));
             }
         });
 
-        // VK-1660: volumetric navigation - flying agents move while game time runs (mirrors the editor's task:
-        // after Navmesh, before Transforms; guarded like EQS).
+        // VK-1660: volumetric navigation - flying agents move on game time, a shown path counts down on raw dt
+        // (mirrors the editor's task: after Navmesh, before Transforms; guarded like EQS).
         frameTaskGraph->addTask("Volumetric", services::RegistryAccess::Shared, [this]() {
             if (volumetricNavService) {
-                float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
-                try { volumetricNavService->update(dt, engineTime::Timer::isGameTimeActive()); }
+                const float realDelta = static_cast<float>(engineTime::Timer::getDeltaTime());
+                const float gameDelta = static_cast<float>(engineTime::Timer::getGameDeltaTime());
+                try { volumetricNavService->update(realDelta, gameDelta); }
                 catch (const std::exception& e) { vfLogError("[VolumetricNav] update threw: {}", e.what()); }
             }
         });
@@ -805,7 +811,7 @@ namespace {
         // Structural: weather state, zone enter/exit and lightning notifications call script callbacks inline
         // (ScriptWeatherEventBridge).
         frameTaskGraph->addTask("Weather", services::RegistryAccess::Structural, [this]() {
-            float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
+            float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
             events::weather::UpdateWeatherCommand cmd;
             cmd.deltaTime = dt;
             events::EventDispatcher::instance().execute(cmd);
@@ -814,14 +820,14 @@ namespace {
         // VK-1566: advance the day-night cycle + rotate the sun entity BEFORE the Transforms
         // bake so the sky, sun color, and shadows read the same fresh angles.
         frameTaskGraph->addTask("SunSync", services::RegistryAccess::Shared, [this]() {
-            float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
+            float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
             events::atmosphere::UpdateDayNightCommand cmd;
             cmd.deltaTime = dt;
             events::EventDispatcher::instance().execute(cmd);
         });
 
         frameTaskGraph->addTask("Ocean", services::RegistryAccess::Shared, [this]() {
-            float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
+            float dt = static_cast<float>(engineTime::Timer::getGameDeltaTime());
             events::ocean::UpdateOceanCommand cmd;
             cmd.deltaTime = dt;
             events::EventDispatcher::instance().execute(cmd);

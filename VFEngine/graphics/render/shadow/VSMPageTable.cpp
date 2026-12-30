@@ -170,6 +170,9 @@ namespace render::shadow
         if (dataSize == 0)
             dataSize = sizeof(uint32_t); // at least one entry
 
+        // The ring advances here, never by a call from outside. The table is uploaded at most once per frame, so the
+        // frame that used this slot last has finished.
+        currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT;
         auto& sf = stagingFrames[currentStagingFrame];
 
         std::memcpy(sf.mapped, cpuPageTable.data(), dataSize);

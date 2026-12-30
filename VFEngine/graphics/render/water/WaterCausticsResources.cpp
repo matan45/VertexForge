@@ -2,8 +2,7 @@
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/MemoryUtilities.hpp"
-
-#include <cstring>
+#include "../common/UniformBufferUpdate.hpp"
 
 namespace render::water
 {
@@ -39,14 +38,15 @@ namespace render::water
             causticSampler = vkDevice.createSampler(info);
         }
 
-        // Create params UBO (host-visible, persistently mapped)
+        // Create params UBO
         {
             core::BufferInfoRequest req(vkDevice, device.getPhysicalDevice());
             req.size = sizeof(CausticParams);
-            req.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-            req.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+            req.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+            req.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(req, paramsBuffer, paramsAllocation, device.getMemoryManager());
-            paramsMapped = paramsAllocation.mappedPtr;
+            core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                                device.getStagingCommandPool(), paramsBuffer, &params, sizeof(params));
         }
 
         // Create descriptor set layout (2 bindings, fragment stage)
@@ -124,10 +124,12 @@ namespace render::water
         initialized = true;
     }
 
-    void WaterCausticsResources::updateParams(const CausticParams& params)
+    void WaterCausticsResources::recordUpload(vk::CommandBuffer cmd) const
     {
-        if (paramsMapped)
-            std::memcpy(paramsMapped, &params, sizeof(CausticParams));
+        if (!initialized)
+            return;
+
+        common::recordUniformUpdate(cmd, paramsBuffer, params, vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     void WaterCausticsResources::cleanup()
@@ -143,7 +145,6 @@ namespace render::water
         if (descriptorSetLayout) { vkDevice.destroyDescriptorSetLayout(descriptorSetLayout); descriptorSetLayout = nullptr; }
         if (causticSampler)      { vkDevice.destroySampler(causticSampler); causticSampler = nullptr; }
 
-        paramsMapped = nullptr;
         core::BufferUtilities::destroyBuffer(vkDevice, paramsBuffer, paramsAllocation, device.getMemoryManager());
 
         initialized = false;

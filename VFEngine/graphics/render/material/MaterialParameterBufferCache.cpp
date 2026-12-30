@@ -1,6 +1,7 @@
 #include "MaterialParameterBufferCache.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../../core/GraphicsConstants.hpp"
 #include "material/MaterialTypes.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
@@ -117,13 +118,12 @@ namespace render::mesh
 
         Entry entry;
         entry.alignedSize = alignBlockSize(paramSet.uniformBlockSize);
-        const uint32_t regionCount = imageCount > 0 ? imageCount : 3;
 
         core::BufferInfoRequest bufferRequest(device.getLogicalDevice(), device.getPhysicalDevice());
         bufferRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
         bufferRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
                                    vk::MemoryPropertyFlagBits::eHostCoherent;
-        bufferRequest.size = static_cast<vk::DeviceSize>(entry.alignedSize) * regionCount;
+        bufferRequest.size = static_cast<vk::DeviceSize>(entry.alignedSize) * core::MAX_FRAMES_IN_FLIGHT;
         core::BufferUtilities::createBuffer(bufferRequest, entry.buffer, entry.allocation,
                                             device.getMemoryManager());
 
@@ -164,8 +164,7 @@ namespace render::mesh
         Entry* entry = getOrCreateEntry(materialPath, materialData);
         if (!entry || !entry->allocation.mappedPtr) return false;
 
-        const uint32_t regionCount = imageCount > 0 ? imageCount : 3;
-        const uint32_t region = imageIndex % regionCount;
+        const uint32_t region = imageIndex % core::MAX_FRAMES_IN_FLIGHT;
         const uint32_t dynamicOffset = region * entry->alignedSize;
 
         std::byte* dst = static_cast<std::byte*>(entry->allocation.mappedPtr) + dynamicOffset;

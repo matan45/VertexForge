@@ -1,9 +1,9 @@
 #include "ToonProfileGpuTable.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include "material/ToonProfileManager.hpp"
 #include "print/Log.hpp"
-#include <cstring>
 
 namespace render::gpudriven
 {
@@ -35,11 +35,6 @@ namespace render::gpudriven
                                        vk::MemoryPropertyFlagBits::eDeviceLocal);
         core::BufferUtilities::createBuffer(devReq, deviceBuffer_, deviceAlloc_, device_.getMemoryManager());
 
-        core::BufferInfoRequest stgReq(device_.getLogicalDevice(), device_.getPhysicalDevice(), size,
-                                       vk::BufferUsageFlagBits::eTransferSrc,
-                                       vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-        core::BufferUtilities::createBuffer(stgReq, stagingBuffer_, stagingAlloc_, device_.getMemoryManager());
-
         // Slot 0 = built-in default (also the unknown-ref fallback). Every other slot
         // starts as a copy of the default so a stale index can never read garbage.
         {
@@ -68,7 +63,6 @@ namespace render::gpudriven
         }
 
         core::BufferUtilities::destroyBuffer(device_.getLogicalDevice(), deviceBuffer_, deviceAlloc_, device_.getMemoryManager());
-        core::BufferUtilities::destroyBuffer(device_.getLogicalDevice(), stagingBuffer_, stagingAlloc_, device_.getMemoryManager());
 
         std::lock_guard<std::mutex> lock(mutex_);
         pathToIndex_.clear();
@@ -131,24 +125,8 @@ namespace render::gpudriven
         if (!dirty_ || !initialized_)
             return;
 
-        const vk::DeviceSize bytes = sizeof(ToonProfileGPU) * TOON_PROFILE_TABLE_CAPACITY;
-        std::memcpy(stagingAlloc_.mappedPtr, cpuMirror_.data(), bytes);
-
-        vk::BufferCopy copy{};
-        copy.size = bytes;
-        cmd.copyBuffer(stagingBuffer_, deviceBuffer_, 1, &copy);
-
-        vk::BufferMemoryBarrier barrier{};
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = deviceBuffer_;
-        barrier.offset = 0;
-        barrier.size = bytes;
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eFragmentShader,
-                            {}, 0, nullptr, 1, &barrier, 0, nullptr);
-
+        common::recordBufferUpdate(cmd, deviceBuffer_, cpuMirror_.data(), sizeof(cpuMirror_),
+                                   vk::PipelineStageFlagBits::eFragmentShader, vk::AccessFlagBits::eShaderRead);
         dirty_ = false;
     }
 }

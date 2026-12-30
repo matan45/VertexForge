@@ -191,6 +191,11 @@ namespace serialization
                 billboard.iconType = components::BillboardIconType::SpotLight;
             }
         }
+        if (c.contains("shadowOverride"))
+        {
+            auto& shadowComp = entity.addOrReplaceComponent<components::ShadowOverrideComponent>();
+            deserializeShadowOverride(c["shadowOverride"], shadowComp);
+        }
     }
 
     void SceneSerialization::deserializeEnvironmentComponents(const json& c, scene::Entity& entity,

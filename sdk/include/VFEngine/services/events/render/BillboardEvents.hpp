@@ -5,6 +5,7 @@
 
 namespace events::render
 {
+    // World markers only; plain billboards and editor icons are not affected.
     struct SetBillboardRenderingEnabledCommand : ICommand<>
     {
         bool enabled = true;

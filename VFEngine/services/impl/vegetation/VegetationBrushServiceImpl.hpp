@@ -71,6 +71,7 @@ namespace services
         // Undo support: capture a tile's instances before the stroke mutates it,
         // then build+push one undo command when the stroke finalizes.
         void snapshotTileBefore(const terrain::TileCoord& coord);
+        bool canEditTile(const terrain::TileCoord& coord) const;
         void finalizeStroke();
 
         // Estimate the terrain surface normal at (worldX, worldZ) via finite
@@ -86,7 +87,6 @@ namespace services
 
         terrain::TileCoord worldToTileCoord(float worldX, float worldZ) const;
         vegetation::VegetationSpatialGrid& ensureSpatialGrid(const terrain::TileCoord& coord);
-        bool ensureSpatialGridForTile(const terrain::TileCoord& coord);
 
         using TileInstanceMap = std::unordered_map<terrain::TileCoord,
             std::vector<vegetation::BillboardInstance>, TileCoordHash, TileCoordEqual>;

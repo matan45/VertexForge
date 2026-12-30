@@ -4,6 +4,11 @@
 #include "test_destruction_helpers.hpp"
 #include <glm/gtc/constants.hpp>
 
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 // ============================================================
 // MeshClipper tests
 // ============================================================
@@ -121,6 +126,42 @@ TEST_CASE("clipToHalfSpace: clipping tetrahedron produces valid geometry") {
     for (const auto& v : result.vertices)
     {
         CHECK(v.position.y >= 0.5f - 1e-4f);
+    }
+}
+
+TEST_CASE("clipToHalfSpace: VK-1844: every triangle keeps its direction, and so do the cut edges") {
+    const auto cube = makeUnitCube();
+    const auto& lod = cube.lodLevels[0];
+    const glm::vec4 plane(glm::normalize(glm::vec3(1.0f, 0.3f, 0.2f)), 0.1f);
+    const auto result = destruction::MeshClipper::clipToHalfSpace(lod.vertices, lod.indices, plane);
+    REQUIRE(result.didClip);
+
+    std::vector<std::pair<uint32_t, uint32_t>> edges;
+    for (size_t i = 0; i + 2 < result.indices.size(); i += 3)
+    {
+        const uint32_t a = result.indices[i], b = result.indices[i + 1], c = result.indices[i + 2];
+        const glm::vec3 area = glm::cross(result.vertices[b].position - result.vertices[a].position,
+                                          result.vertices[c].position - result.vertices[a].position);
+        CHECK(glm::dot(area, result.vertices[a].normal) > 0.0f); // two of three were wound the other way round
+        edges.insert(edges.end(), {{a, b}, {b, c}, {c, a}});
+    }
+    REQUIRE_FALSE(result.cutEdges.empty());
+    for (const auto& edge : result.cutEdges)
+        CHECK(std::ranges::find(edges, edge) != edges.end());
+}
+
+TEST_CASE("clipToHalfSpace: VK-1844: a plane through an edge of the mesh leaves no needles") {
+    const auto cube = makeUnitCube();
+    const auto& lod = cube.lodLevels[0];
+    // x = y runs through two edges of the cube, and through the diagonals of its front or back side.
+    const glm::vec4 plane(glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f)), 0.0f);
+    const auto result = destruction::MeshClipper::clipToHalfSpace(lod.vertices, lod.indices, plane);
+    REQUIRE(result.didClip);
+    for (size_t i = 0; i + 2 < result.indices.size(); i += 3)
+    {
+        const glm::vec3 a = result.vertices[result.indices[i]].position;
+        CHECK(glm::length(glm::cross(result.vertices[result.indices[i + 1]].position - a,
+                                     result.vertices[result.indices[i + 2]].position - a)) > 0.1f);
     }
 }
 

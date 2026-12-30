@@ -160,6 +160,27 @@ TEST_SUITE("HLODSerialization")
         CHECK(read.meshletData.meshletPrimitives == written.meshletData.meshletPrimitives);
     }
 
+    TEST_CASE("VK-1845: save replaces the file as a whole")
+    {
+        resetHlodTestRoot();
+        const fs::path path = hlodTestRoot() / "cell_0_0_hlod1.vfHLOD";
+        const fs::path second = hlodTestRoot() / "second name";
+        REQUIRE(world::HLODSerialization::save(path.string(), makeHlodData()));
+        const auto before = slurpHlod(path.string());
+        fs::create_hard_link(path, second); // sees every byte that is written into the old file
+
+        auto changed = makeHlodData();
+        changed.header.tier = 2;
+        REQUIRE(world::HLODSerialization::save(path.string(), changed));
+        CHECK(slurpHlod(second.string()) == before);
+        CHECK(slurpHlod(path.string()) != before);
+
+        const fs::path blocked = hlodTestRoot() / "a folder.vfHLOD";
+        fs::create_directories(blocked);
+        CHECK_FALSE(world::HLODSerialization::save(blocked.string(), changed));
+        CHECK_FALSE(fs::exists(blocked.string() + ".tmp"));
+    }
+
     TEST_CASE("readHeader agrees with the header a full load produced")
     {
         resetHlodTestRoot();

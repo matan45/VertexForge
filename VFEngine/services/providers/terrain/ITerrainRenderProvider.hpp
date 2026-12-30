@@ -25,6 +25,7 @@ namespace services
         terrain::TileIndexEntry indexEntry{};
         bool hasMeshletCache = false;
         bool valid = false;
+        bool askAgain = false; // not valid now, but it can be soon without anything else changing
     };
 
     class ITerrainRenderProvider

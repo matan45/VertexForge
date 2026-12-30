@@ -412,6 +412,7 @@ namespace render::shadow
             uint32_t px = candidate.pageIdx % data.vsmPagesX;
             uint32_t py = candidate.pageIdx / data.vsmPagesX;
             pageTable->unmapPage(data.vsmPageTableOffset, px, py, data.vsmPagesX);
+            ++pagesEvictedThisFrame;
             return tile;
         }
         return vsm::INVALID_TILE;
@@ -623,18 +624,17 @@ namespace render::shadow
                 break;
             }
 
-            info.pagesAllocated = static_cast<uint32_t>(data.vsmPhysicalTiles.size());
-            uint32_t dirty = 0;
-            uint32_t cached = 0;
-            for (size_t i = 0; i < data.vsmPageDirty.size(); ++i)
+            // VK-1816: only pages that hold a tile. The block also spans pages nothing looks at.
+            for (size_t i = 0; i < data.vsmPhysicalTiles.size(); ++i)
             {
-                if (data.vsmPageDirty[i])
-                    ++dirty;
+                if (data.vsmPhysicalTiles[i] == vsm::INVALID_TILE)
+                    continue;
+                ++info.pagesAllocated;
+                if (i >= data.vsmPageDirty.size() || data.vsmPageDirty[i])
+                    ++info.pagesDirty;
                 else
-                    ++cached;
+                    ++info.pagesCached;
             }
-            info.pagesDirty = dirty;
-            info.pagesCached = cached;
             result.push_back(info);
         }
         return result;

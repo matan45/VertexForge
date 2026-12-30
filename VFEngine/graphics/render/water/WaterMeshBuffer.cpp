@@ -1,7 +1,8 @@
 #include "WaterMeshBuffer.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/VulkanContext.hpp"
-#include <cstring>
+#include "../common/UniformBufferUpdate.hpp"
+#include <algorithm>
 
 namespace render::water
 {
@@ -31,7 +32,7 @@ namespace render::water
         if (!device)
             return;
 
-        mappedTileData = nullptr;
+        tileData.clear();
 
         auto* dev = core::VulkanContext::getDeviceRaw();
         auto& memManager = dev->getMemoryManager();
@@ -143,25 +144,24 @@ namespace render::water
 
         core::BufferInfoRequest ssboInfo(
             device, physicalDevice, ssboSize,
-            vk::BufferUsageFlagBits::eStorageBuffer,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
+            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal
         );
         core::BufferUtilities::createBuffer(ssboInfo, tileSSBO, tileSSBOAllocation, memManager);
-
-        mappedTileData = tileSSBOAllocation.mappedPtr;
     }
 
     void WaterMeshBuffer::updateTileData(const std::vector<WaterTileGPUData>& tiles)
     {
-        if (!mappedTileData || tiles.empty())
-        {
-            currentTileCount = 0;
+        if (!initialized)
             return;
-        }
 
-        uint32_t count = static_cast<uint32_t>(std::min(tiles.size(),
-                                                        static_cast<size_t>(MAX_OCEAN_GPU_INSTANCES)));
-        std::memcpy(mappedTileData, tiles.data(), count * sizeof(WaterTileGPUData));
-        currentTileCount = count;
+        const size_t count = std::min(tiles.size(), static_cast<size_t>(MAX_OCEAN_GPU_INSTANCES));
+        tileData.assign(tiles.begin(), tiles.begin() + count);
+    }
+
+    void WaterMeshBuffer::recordUpload(vk::CommandBuffer cmd) const
+    {
+        common::recordBufferUpdate(cmd, tileSSBO, tileData.data(), tileData.size() * sizeof(WaterTileGPUData),
+                                   vk::PipelineStageFlagBits::eVertexShader, vk::AccessFlagBits::eShaderRead);
     }
 }

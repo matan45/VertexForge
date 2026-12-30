@@ -2,8 +2,7 @@
 #include "../../../utilities/vegetation/WindConfig.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
-#include <cstring>
-#include <cmath>
+#include "../common/UniformBufferUpdate.hpp"
 
 namespace render::vegetation
 {
@@ -24,12 +23,11 @@ namespace render::vegetation
         // eUniformBuffer for the grass pipeline's set-2 UBO; eStorageBuffer so the GPU-driven
         // mesh pipeline (VK-1580 foliage wind) can bind the same buffer as an SSBO at set-1
         // binding 7 without a uniform-buffer-update-after-bind device-feature dependency.
-        request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eStorageBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                            vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
+                        vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(request, buffer, allocation, device.getMemoryManager());
-        mapped = allocation.mappedPtr;
 
         // Create descriptor set layout (single UBO binding)
         vk::DescriptorSetLayoutBinding binding{};
@@ -79,30 +77,37 @@ namespace render::vegetation
 
         logicalDevice.updateDescriptorSets(write, {});
 
-        // Initialize buffer with default (zeroed) wind data
-        std::memcpy(mapped, &data, sizeof(GPUWindData));
+        // No wind until the first recordUpload(): a render texture may draw before it.
+        core::BufferUtilities::copyToBuffer(logicalDevice, physicalDevice, device.getGraphicsQueue(),
+                                            device.getStagingCommandPool(), buffer, &data, sizeof(data));
     }
 
-    void WindSystem::update(float time, const ::vegetation::WindConfig& config)
+    void WindSystem::update(double shaderTime, const ::vegetation::WindConfig& config)
     {
         glm::vec3 normalizedDir = glm::length(config.direction) > 0.0f
             ? glm::normalize(config.direction)
             : glm::vec3(1.0f, 0.0f, 0.0f);
 
-        data.directionAndSpeed = glm::vec4(normalizedDir, config.speed);
-        data.gustParams = glm::vec4(
-            config.gustStrength,
-            config.gustFrequency,
-            config.turbulenceScale,
-            // Wrapped to keep the shader's products of the time small. It does not make the time finer: it is
-            // the camera's float, which moves in 2 ms steps after 4.5 hours and in 16 ms steps after 36.
-            std::fmod(time, 10000.0f)
-        );
+        phases.advance(clock.advance(shaderTime), config.speed, config.gustFrequency);
 
-        if (mapped)
+        data.directionAndSpeed = glm::vec4(normalizedDir, config.speed);
+        data.gustParams = glm::vec4(config.gustStrength, config.gustFrequency, config.turbulenceScale, 0.0f);
+        data.windPhases = glm::vec4(static_cast<float>(phases.sway), static_cast<float>(phases.gust),
+                                    static_cast<float>(phases.turbulence), 0.0f);
+    }
+
+    void WindSystem::recordUpload(vk::CommandBuffer cmd) const
+    {
+        if (!device)
         {
-            std::memcpy(mapped, &data, sizeof(GPUWindData));
+            return;
         }
+
+        // The grass reads it as a uniform buffer, the scene meshes as a storage buffer.
+        common::recordBufferUpdate(cmd, buffer, &data, sizeof(data),
+                                   vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT |
+                                   vk::PipelineStageFlagBits::eFragmentShader,
+                                   vk::AccessFlagBits::eUniformRead | vk::AccessFlagBits::eShaderRead);
     }
 
     void WindSystem::cleanup()
@@ -113,8 +118,6 @@ namespace render::vegetation
         }
 
         const auto& logicalDevice = device->getLogicalDevice();
-
-        mapped = nullptr;
 
         if (descriptorPool)
         {

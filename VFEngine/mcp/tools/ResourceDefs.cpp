@@ -106,7 +106,8 @@ namespace mcp::tools
             resource.description =
                 "The last 500 editor console lines (engine + script output), oldest first, one per line as "
                 "'[seq][level] message'. Script runtime errors carry a '[Script]' prefix (compile errors come "
-                "back from scripts_build). For filtering or incremental polling use the logs_read tool.";
+                "back from scripts_build). For filtering or incremental polling use the logs_read tool; "
+                "logs_set_level chooses which lines are logged.";
             resource.mimeType = "text/plain";
             // Only touches the mutex-guarded console buffer, so it never needs the main thread.
             resource.affinity = ThreadAffinity::Worker;
@@ -212,8 +213,8 @@ namespace mcp::tools
                 "(component_*_generic) loaded in this editor. Also how terrain, the lighting environment (sky, "
                 "IBL, GI, fog, weather), character animation (animators, clips, sockets, IK), visual effects "
                 "(effects, per-entity parameters, the edit preview), water (the ocean, lakes and pools, the "
-                "water look), game UI (canvases, widgets, HUD placement, UI prefabs) and AI (behavior trees, the "
-                "navmesh, patrol routes, EQS, flying agents) are edited.";
+                "water look), game UI (canvases, widgets, HUD placement, UI prefabs), AI (behavior trees, the "
+                "navmesh, patrol routes, EQS, flying agents) and destruction (fracture meshes, debris) are edited.";
             resource.mimeType = "text/markdown";
             resource.affinity = ThreadAffinity::Main;
             resource.reader = []() -> ResourceContents
@@ -277,7 +278,8 @@ namespace mcp::tools
                 text += "## Post-processing & render settings\n\n"
                         "Tools: render_settings_get / render_settings_set (tone mapping and exposure, auto exposure, "
                         "bloom, color grading, SSAO, vignette, chromatic aberration, film grain, depth of field, edge "
-                        "detection, FXAA, the DLSS upscaler, MSAA and the shadow quality), postprocess_effect_list / "
+                        "detection, FXAA, the DLSS upscaler, DLSS Frame Generation, Reflex, MSAA and the shadow "
+                        "quality), postprocess_effect_list / "
                         "postprocess_effect_set (post-process effects registered by plugins). A typical pass: "
                         "render_settings_set {postProcess:{enabled:true, toneMapping:{enabled:true, mode:'AgX', "
                         "exposure:1.2}, bloom:{enabled:true, intensity:1.0}}} -> viewport_screenshot.\n\n"
@@ -290,6 +292,11 @@ namespace mcp::tools
                         "{enabled:true, quality:'Native'} is DLAA (full resolution), the other qualities render fewer "
                         "pixels. DLSS needs an NVIDIA RTX GPU; MSAA is ignored while the upscaler runs, FXAA still runs "
                         "after it and only softens the image further.\n"
+                        "- Frame Generation and Reflex: postProcess.frameGen {enabled, numFramesToGenerate 1-3} runs "
+                        "only while DLSS is active and switches Reflex on; postProcess.reflex {enabled, mode On / "
+                        "OnBoost}. Both, like the upscaler, run even while postProcess.enabled is false. "
+                        "render_settings_get's effective.upscaler says what is active and why a feature is "
+                        "unsupported.\n"
                         "- Effect order: SSAO, depth of field and auto exposure work on the HDR scene; tone mapping; "
                         "then color grading, bloom, edge detection, FXAA, chromatic aberration, vignette and film grain. "
                         "Plugin effects run before (stage beforeTonemap) or after (afterTonemap) the tone mapping.\n"
@@ -434,8 +441,8 @@ namespace mcp::tools
                         "- Persistence: scene_save saves the ocean, visible or hidden, and every body with the scene.\n"
                         "- Undo: each water_create_body, water_set_body, water_set_params, ocean_enable and ocean_set_params "
                         "is one undo step (none when nothing changes). They refuse in Play mode and while a scene load is "
-                        "pending, and water_create_body also in World mode; water_get works in any mode. Scripts use the Ocean "
-                        "class and IWaterListener (vf://docs/mtype-api, section 10).\n\n";
+                        "pending; water_get works in any mode. In World mode water_create_body makes the body always loaded. "
+                        "Scripts use the Ocean class and IWaterListener (vf://docs/mtype-api, section 10).\n\n";
 
                 // VK-1659: game UI is a canvas entity with widget entities under it, one section per UI component.
                 text += "## UI\n\n"
@@ -508,9 +515,8 @@ namespace mcp::tools
                         "the first Play frame. It never hovers.\n"
                         "- Undo: each ui_create_canvas, ui_add_widget, ui_set and ui_instantiate_prefab is one undo step "
                         "(none when nothing changes); ui_save_prefab and ui_click are not undoable. The editing tools refuse "
-                        "in Play mode and while a scene load is pending, and ui_create_canvas, ui_add_widget and "
-                        "ui_instantiate_prefab also in World mode (sector streaming would unload the UI); ui_get and "
-                        "ui_list_widget_types work in any mode. The layer open in the editor's UI Layer Builder is the "
+                        "in Play mode and while a scene load is pending; ui_get and ui_list_widget_types work in any mode. "
+                        "UI canvases never stream in World mode. The layer open in the editor's UI Layer Builder is the "
                         "builder's own working copy, not scene UI: ui_get does not list it and the tools refuse it. Scripts "
                         "drive the UI with the UI class and the listener interfaces such as IUIButtonListener "
                         "(vf://docs/mtype-api, section 11).\n\n";
@@ -557,7 +563,71 @@ namespace mcp::tools
                         "navmesh_clear, volumetric_bake and volumetric_clear are not. bt_create, bt_set, bt_edit, "
                         "bt_set_blackboard {path} and eqs_set_query also work in Play mode; bt_assign, bt_unassign, "
                         "bt_set_blackboard {entity}, navmesh_bake, navmesh_clear, route_create, route_set and "
-                        "volumetric_bake refuse in Play mode and while a scene load is pending.\n\n";
+                        "volumetric_bake refuse in Play mode and while a scene load is pending; navmesh_bake and "
+                        "volumetric_bake refuse in World mode too.\n\n";
+
+                // VK-1844: a destructible is a component plus a fracture mesh, the asset with its pieces.
+                text += "## Destruction\n\n"
+                        "An entity with a Mesh and a Destructible component breaks into the pieces of a fracture mesh in "
+                        "Play mode. A typical pass: destruction_fracture_mesh {mesh, fragmentCount:10} -> component_add "
+                        "{type:\"Destructible\", data:{fractureAssetRef:<the returned fractureAsset>}} -> scene_save -> "
+                        "play_start -> destruction_trigger {entity, force:0.3} -> destruction_get_state {source:<entity>} "
+                        "-> viewport_screenshot -> play_stop.\n\n"
+                        "- Fracture mesh: destruction_fracture_mesh writes <mesh>_fractured.vfMesh beside the mesh, one "
+                        "submesh per piece. Running it again replaces the pieces and keeps every reference; it lists the "
+                        "Destructibles whose fragmentCount no longer fits (outdatedDestructibles).\n"
+                        "- Breaking: destruction_damage lowers the health and breaks at destructionThreshold, "
+                        "destruction_trigger breaks at once, destruction_explode damages every Destructible and pushes every "
+                        "rigid body in a radius. The broken entity is deleted; its pieces spawn 5 per frame. Give the ground "
+                        "a Collider, or the pieces fall forever.\n"
+                        "- Speed: a piece starts at about force * pieces / fragmentMassTotal m/s (launchSpeed in the reply). "
+                        "With 1 kg in 10 pieces, force 0.3 gives 3 m/s; the default 10 throws them out of sight.\n"
+                        "- Debris: a piece fades fragmentLifetime seconds after it comes to rest, then waits in a pool "
+                        "(Pooled) for the next object with the same fracture mesh. Pieces draw with the entity's default "
+                        "material.\n"
+                        "- Undo: component_* on Destructible is one undo step and refuses in Play mode. "
+                        "destruction_fracture_mesh is not undoable. destruction_damage, destruction_trigger and "
+                        "destruction_explode work in Play mode only, where play_stop restores the scene.\n\n";
+
+                // VK-1845: a world cuts the scene into sector files that load around the camera.
+                text += "## World mode (open worlds)\n\n"
+                        "A world (.vfworld) cuts the ground into square sectors with one file each. In Play mode the "
+                        "sectors around the camera load and the far ones unload. A typical pass: world_create "
+                        "{name:\"Island\"} -> scene_save {path} -> entity_create ... -> scene_save -> play_start -> "
+                        "world_streaming_control {centre:[2000, 2000]} -> world_streaming_status {waitMs:20000} -> "
+                        "world_sector_get {position:[250, 150]} -> play_stop. Create the terrain before the world, so "
+                        "the sectors align to its tiles.\n\n"
+                        "- What streams: every root entity, with all its children, belongs to the sector under its "
+                        "position. Terrain, ocean, IBL, cameras, UI canvases and entities with spatiallyLoaded false "
+                        "never belong to a sector. entity_set_streaming sets that flag, isStatic (false = it stays "
+                        "alive once it is loaded) and the grid. route_create and water_create_body make always-loaded "
+                        "entities in World mode.\n"
+                        "- Saving: scene_save saves the terrain, then the world, then the scene file, which names the "
+                        "world and keeps everything that is always loaded. world_save writes only the .vfworld and the "
+                        "changed sector files. The scene file can still hold older copies of the entities in loaded "
+                        "sectors, and at the next scene_load those win over what world_save wrote: run scene_save to "
+                        "finish. world_get lists what is unsaved.\n"
+                        "- After a scene_load the entities from the scene file are there, but no sector is loaded, so the "
+                        "world does not see edits to them. world_get counts them (unassignedEntities) and names the "
+                        "sectors: run world_sector_load before you edit. Until then entity_delete refuses, and so does "
+                        "whatever takes such an entity out of its sector: a move to another sector, a new parent, a "
+                        "socket, a Camera, other streaming flags. A move inside the sector works.\n"
+                        "- Edit mode streams nothing by itself: use world_sector_load and world_sector_unload, or "
+                        "world_set_streaming {config:{editModeStreaming:true}}. The streamer never unloads a sector "
+                        "with unsaved edits, so run scene_save before you test streaming.\n"
+                        "- Settings: radii count sectors, not metres. world_set_streaming with scope world changes what "
+                        "world_save writes; scope session is a temporary override that also works in Play mode. "
+                        "world_set_grid adds a grid with another sector size, for example small sectors for clutter.\n"
+                        "- Testing: world_streaming_control moves the streaming centre without moving the camera, and "
+                        "can pause and step the streamer; world_streaming_status {waitMs} waits until nothing is left "
+                        "to load or unload.\n"
+                        "- Not in World mode: terrain_create, navmesh_bake and volumetric_bake. The editor's Navigation "
+                        "window bakes a world's navmesh; its World Sectors window repartitions a grid, bakes HLOD and "
+                        "edits data layers.\n"
+                        "- world_convert_to_flat turns the world back into an ordinary scene; world_clear only closes "
+                        "it and leaves the entities of unloaded sectors in their files.\n"
+                        "- Undo: entity_set_streaming is one undo step (none when nothing changes); the world_* tools "
+                        "are not undoable. Scripts use the Streaming class (vf://docs/mtype-api/engine/Streaming).\n\n";
 
                 text += "## Plugin components\n\n"
                         "Edit with component_add_generic / component_get_generic / component_set_generic / "

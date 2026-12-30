@@ -4,6 +4,7 @@
 #include "TerrainToolSupport.hpp"
 #include "ToolHelpers.hpp"
 #include "WaterToolSupport.hpp"
+#include "WorldToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/McpUndo.hpp"
 #include "../undo/McpUndoCommands.hpp"
@@ -672,8 +673,8 @@ namespace mcp::tools
                 "agitation, ripples; default none = mirror flat), which needs a visible ocean. A body takes the scene's "
                 "water look (water_set_params); physicsEnabled floats dynamic rigid bodies with the drag and "
                 "buoyancyStrength of ocean_set_params physics. Created at the scene root; remove it with entity_delete. "
-                "One undo step. Refused in Play mode, while a scene load is pending and in World mode. Returns {entity, "
-                "body, terrain, footprint {samples, valid, min, max, center, rimMin}, warnings}.";
+                "In World mode a new body is always loaded and only the scene file saves it. One undo step. Refused in "
+                "Play mode and while a scene load is pending. Returns {entity, body, terrain, footprint {samples, valid, min, max, center, rimMin}, warnings}.";
             tool.inputSchema = closedObject(bodyProperties(true), {"center", "halfExtents"});
             tool.timeout = waterTimeout;
             tool.handler = [](const nlohmann::json& args) -> ToolResult
@@ -684,12 +685,6 @@ namespace mcp::tools
                 if (const std::optional<std::string> blocked = env::editBlocker("create a water body"))
                 {
                     return ToolResult::error(*blocked);
-                }
-                if (isWorldModeActive())
-                {
-                    return ToolResult::error("Cannot create a water body in World mode: a body created here would not be "
-                                             "assigned to a world sector (only entities created through the hierarchy "
-                                             "are). Add water in an ordinary scene.");
                 }
 
                 const ArgReader reader(args);
@@ -748,6 +743,8 @@ namespace mcp::tools
                 undo::UndoRecorder recorder("MCP: Create water body (" + name + ")");
                 try
                 {
+                    // VK-1845: a lake may be wider than a sector, and redo must give the same body.
+                    worldtool::pinAlwaysLoaded(created);
                     recorder.add(undo::EntityLifetimeUndo::capture(undo::EntityLifetimeUndo::Kind::Created, created));
                 }
                 catch (...)
@@ -795,8 +792,9 @@ namespace mcp::tools
                 "active. Only the given keys change, and a water_get body passes back unchanged (changed:false). center "
                 "moves the entity; level moves it up or down (the component's own level offset is kept). active:false "
                 "hides the body and stops it floating anything (entity_set_active does not hide water). One undo step, "
-                "none when nothing changes. Refused in Play mode and while a scene load is pending. Returns {entity, "
-                "changed, body, terrain, footprint, warnings}.";
+                "none when nothing changes. Refused in Play mode and while a scene load is pending. In World mode a "
+                "body whose sector has a file that is not loaded cannot move to another sector: load the sector first "
+                "(world_sector_load). Returns {entity, changed, body, terrain, footprint, warnings}.";
             nlohmann::json properties = bodyProperties(false);
             properties["entity"] = schema::entity("Entity with a water body (water_get lists them)");
             tool.inputSchema = closedObject(std::move(properties), {"entity"});
@@ -885,12 +883,24 @@ namespace mcp::tools
                     transform.position.y = *newLevel - data.waterHeight;
                 }
                 const float level = watertool::bodyLevel(transform, data);
-                const std::vector<std::string> warnings = bodyWarnings(level, stats, data, oceanVisible());
+                std::vector<std::string> warnings = bodyWarnings(level, stats, data, oceanVisible());
 
                 const bool transformChanged = !(transform == transformBefore);
                 const bool dataChanged = !watertool::sameBodyData(data, *current);
                 const bool renamed = name != entity.name;
                 const bool changed = transformChanged || dataChanged || renamed;
+                if (transformChanged)
+                {
+                    const worldtool::SectorExit leaving = worldtool::checkSectorExit(entity, "move", transform.position);
+                    if (!leaving.refusal.empty())
+                    {
+                        return ToolResult::error(leaving.refusal);
+                    }
+                    if (!leaving.warning.empty())
+                    {
+                        warnings.push_back(leaving.warning);
+                    }
+                }
                 if (changed)
                 {
                     auto& dispatcher = events::EventDispatcher::instance();

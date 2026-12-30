@@ -7,20 +7,50 @@
 #include "terrain/TerrainTypes.hpp"
 #include "terrain/TerrainTile.hpp"
 #include "terrain/TerrainSerializer.hpp"
-#include "vegetation/VegetationSerializer.hpp"
-#include "foliage/FoliageSerializer.hpp"
-#include "resource/VirtualFileSystem.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include <algorithm>
 #include <filesystem>
-#include <format>
 #include <unordered_set>
 
 namespace services
 {
+    namespace
+    {
+        // What the next tick rebuilds of a tile's meshes.
+        struct MeshMarks
+        {
+            terrain::TileCoord coord;
+            bool isDirty = false;
+            bool edgeSyncDirty = false;
+            uint8_t dirtyLODMask = 0;
+        };
+
+        std::vector<MeshMarks> readMeshMarks(terrain::TerrainGrid& grid)
+        {
+            std::vector<MeshMarks> marks;
+            marks.reserve(grid.getTileCount());
+            for (const terrain::TerrainTile* tile : grid.getAllTiles())
+                marks.push_back({tile->coord, tile->isDirty, tile->edgeSyncDirty, tile->dirtyLODMask});
+            return marks;
+        }
+
+        void restoreMeshMarks(terrain::TerrainGrid& grid, const std::vector<MeshMarks>& marks)
+        {
+            for (const MeshMarks& mark : marks)
+            {
+                if (terrain::TerrainTile* tile = grid.getTile(mark.coord))
+                {
+                    tile->isDirty = mark.isDirty;
+                    tile->edgeSyncDirty = mark.edgeSyncDirty;
+                    tile->dirtyLODMask = mark.dirtyLODMask;
+                }
+            }
+        }
+    }
+
     TileLoadContextResult TerrainService::prepareTileLoadContext(int32_t coordX, int32_t coordZ)
     {
         TileLoadContextResult result;
@@ -36,6 +66,12 @@ namespace services
                 return result;
 
             auto& cache = *cacheIt->second;
+            // During a save its thread reads the index too, and following the file would wait for it.
+            if (isSaveLocked() ? !cache.isIndexCurrent() : !cache.pollIndexCurrent())
+            {
+                result.askAgain = true;
+                return result;
+            }
             const auto& indexMap = cache.getIndexMap();
             auto indexIt = indexMap.find(coord);
             if (indexIt == indexMap.end())
@@ -58,6 +94,11 @@ namespace services
     {
         if (!terrainEntity.isValid())
             return false;
+        if (isSaveLocked()) // the thread of the save walks the tiles
+        {
+            vfLogWarning("TerrainService: No tile can be added while a terrain save or load runs");
+            return false;
+        }
 
         auto gridIt = terrainGrids.find(terrainEntity.id);
         if (gridIt == terrainGrids.end())
@@ -79,6 +120,7 @@ namespace services
         if (cacheIt != fileCaches.end() && cacheIt->second)
         {
             cacheIt->second->addNewTileEntry(coord);
+            plantFiles[terrainEntity.id].tileAddedOrRemoved(coord);
         }
 
         createTileEntity(terrainEntity, tile, tileX, tileZ);
@@ -122,6 +164,11 @@ namespace services
     {
         if (!terrainEntity.isValid())
             return false;
+        if (isSaveLocked())
+        {
+            vfLogWarning("TerrainService: No tile can be removed while a terrain save or load runs");
+            return false;
+        }
 
         auto gridIt = terrainGrids.find(terrainEntity.id);
         if (gridIt == terrainGrids.end())
@@ -162,6 +209,7 @@ namespace services
         if (cacheIt != fileCaches.end() && cacheIt->second)
         {
             cacheIt->second->removeEntry(coord);
+            plantFiles[terrainEntity.id].tileAddedOrRemoved(coord);
         }
 
         // Find and destroy the child tile entity
@@ -232,46 +280,26 @@ namespace services
         // Note: saveDirty is intentionally NOT set here. Streamed-in tiles are
         // transient copies loaded from an already-saved file, not user modifications.
 
-        // Restore vegetation data for the streamed-in tile
+        // VK-1579: foliage rides terrain-tile streaming, exactly like billboard vegetation. Packed
+        // FoliageInstance data is entity-free (no MeshComponent): it renders solely via
+        // FramePreparationSystem::collectFoliage, which walks resident tiles. Streaming a tile out
+        // frees it via grid.removeTile() (the collector then prunes the tile's GPU cache).
+        if (const auto cacheIt = fileCaches.find(terrainEntity.id); cacheIt != fileCaches.end() && cacheIt->second)
         {
-            auto& registry = scene::EntityRegistry::getRegistry();
-            entt::entity ent = internal::fromHandle(terrainEntity);
-            if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            {
-                const auto& tc = registry.get<components::TerrainComponent>(ent);
-                if (!tc.savePath.empty())
-                {
-                    std::string vegDir = getVegetationDirectory(tc.savePath);
-
-                    std::string instancesPath = std::format("{}/tile_{}_{}.vfVegInstances",
-                        vegDir, tileX, tileZ);
-                    if (resource::VirtualFileSystem::instance().exists(instancesPath))
-                    {
-                        vegetation::VegetationSerializer::loadBillboardInstances(instancesPath, tile->billboardInstances);
-                        tile->billboardInstancesDirty = true;
-                        tile->billboardInstancesGPUDirty = true;
-                    }
-
-                    // VK-1579: foliage rides terrain-tile streaming, exactly like billboard
-                    // vegetation above. Packed FoliageInstance data is entity-free (no
-                    // MeshComponent): it renders solely via FramePreparationSystem::collectFoliage,
-                    // which walks resident tiles. Streaming a tile out frees it via grid.removeTile()
-                    // (the collector then prunes the tile's GPU cache); no stream-out code is needed.
-                    std::string foliageDir = getFoliageDirectory(tc.savePath);
-                    std::string foliagePath = std::format("{}/tile_{}_{}.vfFoliage",
-                        foliageDir, tileX, tileZ);
-                    if (resource::VirtualFileSystem::instance().exists(foliagePath))
-                    {
-                        foliage::FoliageSerializer::loadFoliageInstances(foliagePath, tile->foliageInstances);
-                        tile->foliageInstancesDirty = true;
-                        tile->foliageInstancesGPUDirty = true;
-                    }
-
-                }
-            }
+            TerrainPlantFiles& plants = plantFiles[terrainEntity.id];
+            plants.read(PlantKind::Vegetation, *tile, *cacheIt->second);
+            plants.read(PlantKind::Foliage, *tile, *cacheIt->second);
         }
 
-        createTileEntity(terrainEntity, tile, tileX, tileZ);
+        finishStreamedTile(terrainEntity, *tile);
+        return true;
+    }
+
+    void TerrainService::finishStreamedTile(EntityHandle terrainEntity, terrain::TerrainTile& tile)
+    {
+        const int32_t tileX = tile.coord.x;
+        const int32_t tileZ = tile.coord.z;
+        createTileEntity(terrainEntity, &tile, tileX, tileZ);
 
         // Queue physics body creation for after height data is loaded
         auto& registry = scene::EntityRegistry::getRegistry();
@@ -290,8 +318,6 @@ namespace services
         notification.tileZ = tileZ;
         notification.isStreamed = true;
         events::EventDispatcher::instance().publish(notification);
-
-        return true;
     }
 
     bool TerrainService::streamOutTile(EntityHandle terrainEntity, int32_t tileX, int32_t tileZ)
@@ -317,6 +343,8 @@ namespace services
             vfLogWarning("streamOutTile: refusing to unload dirty tile ({}, {})", tileX, tileZ);
             return false;
         }
+        if (!isTileInFile(terrainEntity.id, coord))
+            return false; // VK-1845: it exists only in memory
 
         // Remove physics bodies for this tile (surface + cave)
         if (physicsProvider && physicsProvider->hasTerrainCollider(terrainEntity))
@@ -334,6 +362,7 @@ namespace services
             pendingPhysicsTiles.end());
 
         grid.removeTile(coord);
+        plantFiles[terrainEntity.id].tileUnloaded(coord, *cacheIt->second);
 
         // Note: saveDirty is intentionally NOT set here. Streaming out a tile
         // does not alter the saved file — the tile data remains on disk.
@@ -394,8 +423,21 @@ namespace services
         }
     }
 
+    void TerrainService::dropPendingTileActions(const world::SectorCoord& coord, const world::SectorConfig& config)
+    {
+        const int32_t tps = config.tilesPerSector;
+        const auto isInSector = [&](const PendingTileStreamAction& action)
+        {
+            return action.coord.x >= coord.x * tps && action.coord.x < (coord.x + 1) * tps &&
+                   action.coord.z >= coord.z * tps && action.coord.z < (coord.z + 1) * tps;
+        };
+        std::erase_if(pendingSectorTileActions, isInSector);
+        std::erase_if(unloadsAfterSave, isInSector);
+    }
+
     void TerrainService::onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
+        dropPendingTileActions(coord, config);
         if (terrainGrids.empty())
             return;
 
@@ -425,6 +467,7 @@ namespace services
 
     void TerrainService::onSectorDeactivated(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
+        dropPendingTileActions(coord, config);
         if (terrainGrids.empty())
             return;
 
@@ -432,22 +475,13 @@ namespace services
 
         for (auto& [entityId, grid] : terrainGrids)
         {
-            auto cacheIt = fileCaches.find(entityId);
-
             for (int32_t tx = coord.x * tps; tx < (coord.x + 1) * tps; ++tx)
             {
                 for (int32_t tz = coord.z * tps; tz < (coord.z + 1) * tps; ++tz)
                 {
                     terrain::TileCoord tileCoord{tx, tz};
-                    if (!grid->hasTile(tileCoord))
-                        continue;
-
-                    // Skip dirty tiles
-                    if (cacheIt != fileCaches.end() && cacheIt->second
-                        && cacheIt->second->isTileDirty(tileCoord))
-                        continue;
-
-                    pendingSectorTileActions.push_back({entityId, tileCoord, false});
+                    if (grid->hasTile(tileCoord))
+                        pendingSectorTileActions.push_back({entityId, tileCoord, false});
                 }
             }
         }
@@ -464,7 +498,6 @@ namespace services
         int loadsRemaining = cachedStreamingConfig.maxTerrainLoadsPerFrame;
         int unloadsRemaining = cachedStreamingConfig.maxTerrainUnloadsPerFrame;
 
-        bool anyChanged = false;
         std::unordered_set<uint64_t> changedTerrains;
 
         auto it = pendingSectorTileActions.begin();
@@ -490,6 +523,10 @@ namespace services
                 if (success)
                     --loadsRemaining;
             }
+            else if (hasUnsavedTile(it->terrainEntityId, it->coord))
+            {
+                unloadsAfterSave.push_back(*it);
+            }
             else
             {
                 success = streamOutTile(handle, it->coord.x, it->coord.z);
@@ -498,15 +535,11 @@ namespace services
             }
 
             if (success)
-            {
-                anyChanged = true;
                 changedTerrains.insert(it->terrainEntityId);
-                it = pendingSectorTileActions.erase(it);
-            }
-            else
-            {
-                ++it; // Keep for retry next frame
-            }
+
+            // VK-1845: also when it failed, for no later frame can do better: the tile is there already (or gone), or
+            // lost its terrain. The next event of its sector looks at it again.
+            it = pendingSectorTileActions.erase(it);
         }
 
         for (uint64_t terrainId : changedTerrains)
@@ -523,6 +556,7 @@ namespace services
         worldModeActive = isWorld;
         if (!isWorld)
             return;
+        leftWorldMode = false;
 
         cachedSectorConfig = dispatcher.query(::events::world::GetSectorConfigQuery{});
         cachedStreamingConfig = dispatcher.query(::events::world::GetWorldStreamingStatsQuery{});
@@ -534,10 +568,103 @@ namespace services
         }
     }
 
+    void TerrainService::restoreFlatTerrainStreaming()
+    {
+        leftWorldMode = false;
+
+        std::vector<uint64_t> terrainIds;
+        for (const auto& [entityId, grid] : terrainGrids)
+            terrainIds.push_back(entityId);
+
+        for (const uint64_t entityId : terrainIds)
+        {
+            auto& streamer = worldStreamers[entityId];
+            if (!streamer)
+            {
+                const terrain::TerrainStreamingConfig saved = persistedStreamingConfig(entityId);
+                streamer = std::make_unique<terrain::TerrainWorldStreamer>(terrain::StreamingConfig{
+                    saved.loadRadius, saved.unloadRadius, saved.maxLoadsPerFrame, saved.maxUnloadsPerFrame});
+                streamer->setEnabled(saved.enabled);
+            }
+
+            // A terrain that does not stream has every tile in memory, and the sectors unloaded some.
+            if (!streamer->isEnabled())
+                loadAllTiles(EntityHandle{entityId});
+        }
+    }
+
+    void TerrainService::unloadTilesBroughtInForSave()
+    {
+        bool anyInWorld = false;
+        for (auto& [entityId, plants] : plantFiles)
+        {
+            const std::vector<terrain::TileCoord> coords = plants.takeTilesBroughtInForSave();
+            const auto gridIt = terrainGrids.find(entityId);
+            const auto cacheIt = fileCaches.find(entityId);
+            if (coords.empty() || gridIt == terrainGrids.end() || cacheIt == fileCaches.end() || !cacheIt->second)
+                continue;
+
+            // Streaming can have been switched off during the save, and then every tile stays.
+            const auto streamerIt = worldStreamers.find(entityId);
+            const bool streams = worldModeActive || (streamerIt != worldStreamers.end() && streamerIt->second &&
+                                                     streamerIt->second->isEnabled());
+            const EntityHandle terrainHandle{entityId};
+            anyInWorld = anyInWorld || worldModeActive;
+
+            // prepareSave() built the meshes beside these tiles with the right borders, so they stay as they are.
+            // Rebuilding all of them in this frame would stall it.
+            const std::vector<MeshMarks> marks = readMeshMarks(*gridIt->second);
+            for (const terrain::TileCoord& coord : coords)
+            {
+                terrain::TerrainTile* tile = gridIt->second->getTile(coord);
+                if (!tile)
+                    continue;
+                if (streams && !cacheIt->second->isTileDirty(coord) && streamOutTile(terrainHandle, coord.x, coord.z))
+                    continue;
+                plants.readIfMissing(PlantKind::Vegetation, *tile, *cacheIt->second);
+                plants.readIfMissing(PlantKind::Foliage, *tile, *cacheIt->second);
+                finishStreamedTile(terrainHandle, *tile);
+                if (worldModeActive)
+                    pendingSectorTileActions.push_back({entityId, coord, false}); // its sector is not loaded
+            }
+            restoreMeshMarks(*gridIt->second, marks);
+            commitStreamingChanges(terrainHandle);
+        }
+
+        // A sector that became active during the save found its tiles in memory and asked for none. This also takes back
+        // what was queued above for its tiles.
+        if (anyInWorld)
+            activateTilesForLoadedSectors();
+    }
+
+    bool TerrainService::hasUnsavedTile(uint64_t terrainEntityId, const terrain::TileCoord& coord) const
+    {
+        const auto gridIt = terrainGrids.find(terrainEntityId);
+        if (gridIt == terrainGrids.end() || !gridIt->second->hasTile(coord))
+            return false;
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        return !isTileInFile(terrainEntityId, coord) || cacheIt->second->isTileDirty(coord);
+    }
+
+    bool TerrainService::isTileInFile(uint64_t terrainEntityId, const terrain::TileCoord& coord) const
+    {
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (cacheIt == fileCaches.end() || !cacheIt->second)
+            return false;
+        const auto& index = cacheIt->second->getIndexMap();
+        const auto entryIt = index.find(coord);
+        return entryIt != index.end() && entryIt->second.heightDataOffset != 0;
+    }
+
     void TerrainService::loadAllTiles(EntityHandle terrainEntity)
     {
         if (!terrainEntity.isValid())
             return;
+        if (isSaveLocked())
+        {
+            vfLogWarning("TerrainService: The tiles cannot be loaded while a terrain save or load runs");
+            return;
+        }
 
         auto cacheIt = fileCaches.find(terrainEntity.id);
         if (cacheIt == fileCaches.end() || !cacheIt->second)

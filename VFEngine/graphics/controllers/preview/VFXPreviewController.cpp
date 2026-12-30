@@ -8,6 +8,7 @@
 #include "../../core/RenderManager.hpp"
 #include "../../core/VulkanContext.hpp"
 #include "../../render/preview/PreviewDepthBarrier.hpp"
+#include "../../render/preview/PreviewExtent.hpp"
 #include "../../render/preview/PreviewFrameSlot.hpp"
 #include "../../render/vfx/billboard/VFXBillboardPipeline.hpp"
 #include "../../render/vfx/mesh/VFXMeshPreviewPipeline.hpp"
@@ -186,7 +187,6 @@ namespace controllers
                                             currentParams.emissiveIntensity,
                                             currentParams.uvScrollSpeedU, currentParams.uvScrollSpeedV);
 
-        lastExtent = swapChain.getSwapchainExtent();
         initialized = true;
     }
 
@@ -483,48 +483,11 @@ namespace controllers
         return particleSystem ? particleSystem->isPlaying() : false;
     }
 
-    void VFXPreviewController::recreateOffscreenResources()
-    {
-        device.getLogicalDevice().waitIdle();
-
-        // Remove old ImGui descriptor sets before destroying image views
-        for (auto const& resources : offscreenResources.colorImages)
-        {
-            if (resources.descriptorSet)
-            {
-                ImGui_ImplVulkan_RemoveTexture(resources.descriptorSet);
-            }
-        }
-
-        cleanupOffscreenResources();
-        createOffscreenResources();
-
-        pipeline->recreate();
-
-        if (meshPipeline)
-        {
-            meshPipeline->recreate();
-        }
-
-        if (ribbonPipeline)
-        {
-            ribbonPipeline->recreate();
-        }
-
-        lastExtent = swapChain.getSwapchainExtent();
-    }
-
     void* VFXPreviewController::render()
     {
         if (!initialized || !pipeline || !pipeline->isInitialized())
         {
             return nullptr;
-        }
-
-        vk::Extent2D currentExtent = swapChain.getSwapchainExtent();
-        if (currentExtent.width != lastExtent.width || currentExtent.height != lastExtent.height)
-        {
-            recreateOffscreenResources();
         }
 
         const uint32_t imageIndex = render::preview::frameSlot(core::RenderManager::getImageIndex(),
@@ -554,7 +517,7 @@ namespace controllers
             auto depthAttach = core::depthClear(offscreenResources.depthImage.depthImageView, 1.0f, 0);
 
             core::DynamicRenderingInfo dynInfo{};
-            dynInfo.extent = swapChain.getSwapchainExtent();
+            dynInfo.extent = offscreenResources.extent;
             dynInfo.colorAttachments = {colorAttach};
             dynInfo.depthAttachment = depthAttach;
 
@@ -961,7 +924,8 @@ namespace controllers
         uint32_t imageCount = swapChain.getImageCount();
         offscreenResources.colorImages.resize(imageCount);
 
-        vk::Extent2D extent = swapChain.getSwapchainExtent();
+        offscreenResources.extent = vk::Extent2D{render::preview::PREVIEW_WIDTH, render::preview::PREVIEW_HEIGHT};
+        const vk::Extent2D extent = offscreenResources.extent;
 
         for (uint32_t i = 0; i < imageCount; i++)
         {

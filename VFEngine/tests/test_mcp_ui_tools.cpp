@@ -231,7 +231,7 @@ TEST_SUITE("McpUiTools")
         CHECK(fixture.childrenOf(fixture.rootId()).size() == rootChildren);
     }
 
-    TEST_CASE("ui_create_canvas refuses UI parents, Play mode, a pending load and World mode")
+    TEST_CASE("ui_create_canvas refuses UI parents, Play mode and a pending load, and works in World mode")
     {
         UIToolFixture fixture("VertexForge_McpUi_CanvasRefusals");
         const uint32_t canvas = fixture.makeCanvas();
@@ -247,10 +247,12 @@ TEST_SUITE("McpUiTools")
         fixture.loadPending = true;
         CHECK(contains(fixture.failure("ui_create_canvas", nlohmann::json::object()), "scene load"));
         fixture.loadPending = false;
-        fixture.worldMode = true;
-        CHECK(contains(fixture.failure("ui_create_canvas", nlohmann::json::object()), "World mode"));
-
         CHECK(fixture.undoStack.size() == stack);
+
+        // VK-1845: a canvas never streams, so World mode does not matter.
+        fixture.worldMode = true;
+        CHECK(alive(fixture.makeCanvas("McpUiWorldCanvas")));
+        CHECK(fixture.undoStack.size() == stack + 1);
     }
 
     TEST_CASE("ui_add_widget builds every widget type from its recipe")
@@ -915,7 +917,7 @@ TEST_SUITE("McpUiTools")
         CHECK(fixture.undoStack.size() == stack);
     }
 
-    TEST_CASE("the editing tools refuse in Play mode, World mode and during a scene load")
+    TEST_CASE("the editing tools refuse in Play mode and during a scene load, and work in World mode")
     {
         UIToolFixture fixture("VertexForge_McpUi_Modes");
         const uint32_t canvas = fixture.makeCanvas();
@@ -934,18 +936,17 @@ TEST_SUITE("McpUiTools")
         CHECK(fixture.callOk("ui_list_widget_types", nlohmann::json::object())["widgets"].size() == 11);
         fixture.playMode = false;
 
+        // VK-1845: UI lives under a canvas, which never streams.
         fixture.worldMode = true;
-        CHECK(contains(fixture.failure("ui_add_widget", {{"type", "Label"}, {"parent", canvas}}), "World mode"));
-        CHECK(contains(fixture.failure("ui_instantiate_prefab", {{"path", "ui/Modes.vfPrefab"}, {"parent", canvas}}),
-                       "World mode"));
-        // Editing existing UI is fine in World mode.
+        fixture.callOk("ui_add_widget", {{"type", "Label"}, {"parent", canvas}});
+        fixture.callOk("ui_instantiate_prefab", {{"path", "ui/Modes.vfPrefab"}, {"parent", canvas}});
         CHECK(fixture.callOk("ui_set", {{"entity", button}, {"label", {{"text", "World"}}}})["changed"] == true);
         fixture.worldMode = false;
 
         fixture.loadPending = true;
         CHECK(contains(fixture.failure("ui_add_widget", {{"type", "Label"}, {"parent", canvas}}), "scene load"));
         CHECK(contains(fixture.failure("ui_set", {{"entity", button}, {"label", {{"text", "y"}}}}), "scene load"));
-        CHECK(fixture.undoStack.size() == stack + 1);
+        CHECK(fixture.undoStack.size() == stack + 3);
     }
 
     TEST_CASE("ui_get lists the canvases and reports a subtree")

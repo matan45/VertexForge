@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <optional>
 #include <algorithm>
 #include <entt/entt.hpp>
 #include "../../services/data/ScriptTypes.hpp"
@@ -64,7 +65,9 @@ namespace components
         float pulseAmplitude = 0.0f;    // scale-throb amplitude (0 = no pulse)
         float pulseFrequency = 0.0f;    // scale-throb frequency (rad/sec)
         float spinSpeed = 0.0f;         // spin speed about view normal (rad/sec)
-        float animStartTime = 0.0f;     // animation time origin (seconds on Timer::getShaderTime())
+        // Runtime state, never saved (VK-1932): when the animation started, on Timer::getShaderTime(). None: a
+        // play-once flipbook starts when it is first drawn, a looping one runs on the clock itself.
+        std::optional<float> animStartTime;
         bool loopAnimation = true;      // flipbook: true=loop (mod), false=play once then hold last frame
         bool worldMarker = false;       // Phase 2: route through GPU billboard path
 

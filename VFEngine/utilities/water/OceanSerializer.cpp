@@ -1,7 +1,8 @@
 #include "OceanSerializer.hpp"
+#include "../resource/AtomicFileWriter.hpp"
+#include "../print/Log.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 
 namespace ocean
 {
@@ -114,13 +115,12 @@ namespace ocean
         }
         fft["bands"] = bandsArr;
 
-        std::ofstream file(path);
-        if (!file.is_open())
+        std::string error;
+        if (!resource::writeTextFileAtomically(path, j.dump(4), error))
         {
+            vfLogError("OceanSerializer: {}", error);
             return false;
         }
-
-        file << j.dump(4);
         return true;
     }
 

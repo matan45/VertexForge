@@ -19,11 +19,13 @@
 #include <impl/save/SaveService.hpp>
 #include <impl/scripting/ScriptingServiceImpl.hpp>
 #include <providers/scripting/IScriptingProvider.hpp>
+#include <time/Timer.hpp>
 
 #include <any>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -155,6 +157,7 @@ namespace
 
         explicit RestoreFixture(const std::wstring& name)
         {
+            scene::EntityRegistry::init(); // SaveService finds the billboards of a slot by UUID
             root = fs::temp_directory_path() / (L"VertexForge_SaveRestore_" + name + L"_" + kHebrewWide);
             std::error_code ec;
             fs::remove_all(root, ec);
@@ -417,13 +420,109 @@ TEST_SUITE("SaveRestore")
         CHECK(f.completions.size() == 1);
     }
 
+    TEST_CASE("VK-1932: a slot stores how long a billboard has animated, on any clock")
+    {
+        RestoreFixture f(L"Billboards");
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const auto addBillboard = [&](uint64_t uuid)
+        {
+            scene::Entity e("Billboard");
+            e.addOrReplaceComponent<components::UUIDComponent>(components::UUIDComponent(uuid));
+            e.addComponent<components::BillboardComponent>();
+            f.entities.push_back(e);
+            return e.getHandle();
+        };
+        const auto startOf = [&](entt::entity e) { return registry.get<components::BillboardComponent>(e).animStartTime; };
+        const double savedClock = engineTime::Timer::getShaderTime();
+        engineTime::Timer::restoreShaderTime(500.0);
+
+        const entt::entity running = addBillboard(17260021);
+        const entt::entity waiting = addBillboard(17260022);
+        registry.get<components::BillboardComponent>(running).animStartTime = 497.5f;
+        REQUIRE(f.saves->saveGame("slot1"));
+
+        // The next process: its clock starts again, and the load creates both billboards without a start.
+        engineTime::Timer::restoreShaderTime(1.0);
+        registry.get<components::BillboardComponent>(running).animStartTime.reset();
+        REQUIRE(f.saves->loadGame("slot1"));
+        f.publishCleared();
+        f.publishCompleted(true);
+        REQUIRE(startOf(running).has_value());
+        CHECK(*startOf(running) == doctest::Approx(-1.5f)); // 2.5 s of it have been seen
+        CHECK_FALSE(startOf(waiting).has_value());
+
+        engineTime::Timer::restoreShaderTime(savedClock);
+    }
+
+    TEST_CASE("VK-1932: a bad billboard entry is skipped, the others and the script states are restored")
+    {
+        RestoreFixture f(L"BadBillboards");
+        scene::Entity e("Billboard");
+        e.addOrReplaceComponent<components::UUIDComponent>(components::UUIDComponent(17260031));
+        e.addComponent<components::BillboardComponent>();
+        f.entities.push_back(e);
+
+        const std::string scripts = R"({"version": 1, "instances": [], "billboards": [
+            7, {"entityUUID": 0, "elapsed": 1.0}, {"entityUUID": "x", "elapsed": 1.0}, {"entityUUID": 17260031},
+            {"entityUUID": 17260031, "elapsed": "long"}, {"entityUUID": 17260099, "elapsed": 1.0},
+            {"entityUUID": 17260031, "elapsed": 2.0}, {"entityUUID": 17260031, "elapsed": -4.0}]})";
+        f.writeSlot("slot1", {}, &scripts);
+        REQUIRE(f.saves->loadGame("slot1"));
+        f.publishCleared();
+        f.publishCompleted(true);
+
+        const auto start = e.getComponent<components::BillboardComponent>().animStartTime;
+        REQUIRE(start.has_value());
+        CHECK(*start == doctest::Approx(engineTime::Timer::getShaderTime() - 2.0));
+        f.scripting->updateScripts(0.016f);
+        REQUIRE(f.completions.size() == 1);
+        CHECK(f.completions[0].success);
+    }
+
+    TEST_CASE("VK-1938: a save replaces scripts.json and metadata.json whole, or leaves the old file")
+    {
+        RestoreFixture f(L"Atomic");
+        REQUIRE(f.saves->saveGame("slot1"));
+        const fs::path slot = f.root / L"saves" / L"slot1";
+        const auto textOf = [](const fs::path& path)
+        {
+            std::ifstream file(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+
+        for (const char* name : {"scripts.json", "metadata.json"})
+        {
+            CAPTURE(std::string(name));
+            std::ofstream(slot / name) << "old";
+            fs::create_hard_link(slot / name, f.root / name); // a second name shows what a save does to the old file
+        }
+        REQUIRE(f.saves->saveGame("slot1"));
+        for (const char* name : {"scripts.json", "metadata.json"})
+        {
+            CAPTURE(std::string(name));
+            CHECK(textOf(slot / name).find("\r\n}") != std::string::npos);
+            CHECK(textOf(f.root / name) == "old");
+        }
+
+        const std::string saved = textOf(slot / "scripts.json");
+        fs::permissions(slot / "scripts.json", fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                        fs::perm_options::remove);
+        CHECK_FALSE(f.saves->saveGame("slot1"));
+        CHECK(textOf(slot / "scripts.json") == saved);
+        fs::permissions(slot / "scripts.json", fs::perms::owner_write, fs::perm_options::add);
+    }
+
     TEST_CASE("an unreadable scripts.json refuses the load and keeps the current scene")
     {
         RestoreFixture f(L"Corrupt");
-        const std::string broken = "{ not json";
-        f.writeSlot("slot1", {}, &broken);
-        CHECK_FALSE(f.saves->loadGame("slot1"));
-        CHECK(f.loadedScenes.empty());
-        CHECK(f.completions.empty());
+        // The last two are JSON, but no script states: loading them started the scene with every script reset.
+        for (const std::string broken : {"{ not json", "", "null", "[]"})
+        {
+            CAPTURE(broken);
+            f.writeSlot("slot1", {}, &broken);
+            CHECK_FALSE(f.saves->loadGame("slot1"));
+            CHECK(f.loadedScenes.empty());
+            CHECK(f.completions.empty());
+        }
     }
 }

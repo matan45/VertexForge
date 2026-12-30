@@ -21,8 +21,9 @@ namespace render::mesh
 {
     // Backs the generated set-2 std140 uniform block (see material::emitGlslUniformBlock)
     // with one host-visible buffer per material. The buffer holds one aligned region per
-    // swapchain image and is bound as a dynamic uniform buffer, so values written at record
-    // time never race frames still in flight. Values are rewritten on every bind — they come
+    // frame slot (imageIndex % MAX_FRAMES_IN_FLIGHT, VK-1928) and is bound as a dynamic uniform
+    // buffer, so values written at record time never race the other frame in flight: the
+    // recording viewport has waited for the fence of its own slot. Values are rewritten on every bind — they come
     // straight from the cached MaterialData, which makes live editor tweaks show up without
     // a shader recompile.
     class MaterialParameterBufferCache
@@ -38,7 +39,6 @@ namespace render::mesh
         };
 
         core::Device& device;
-        uint32_t imageCount = 0;
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
         std::unordered_map<std::string, Entry> entries;
@@ -53,12 +53,11 @@ namespace render::mesh
 
         // Creates the set-2 layout; call before the pipeline layout is built.
         void initLayout();
-        void setImageCount(uint32_t count) { imageCount = count; }
 
         vk::DescriptorSetLayout getDescriptorSetLayout() const { return descriptorSetLayout; }
 
         // Writes current parameter values (graph defaults merged with optional overrides)
-        // into the region for imageIndex and binds set 2 with the matching dynamic offset.
+        // into the region of imageIndex's frame slot and binds set 2 with the matching dynamic offset.
         // Returns false when the material exposes no value parameters (nothing bound).
         bool updateAndBind(const vk::CommandBuffer& commandBuffer,
                            vk::PipelineLayout pipelineLayout,

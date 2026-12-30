@@ -1,9 +1,12 @@
 #pragma once
 
 #include "VSMTypes.hpp"
+#include "../common/FrameReadback.hpp"
+#include "../../core/GraphicsConstants.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -15,13 +18,6 @@ namespace core
 
 namespace render::shadow
 {
-    enum class FeedbackReadbackState : uint8_t
-    {
-        Idle,
-        Pending,
-        Ready
-    };
-
     struct alignas(16) FeedbackParams
     {
         glm::mat4 invViewProjection;
@@ -42,16 +38,16 @@ namespace render::shadow
         vk::PipelineLayout pipelineLayout;
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
-        vk::DescriptorSet descriptorSet;
+        // One set per frame in flight: dispatch() writes the next one, because the depth view changes with the viewport.
+        std::array<vk::DescriptorSet, core::MAX_FRAMES_IN_FLIGHT> descriptorSets{};
+        uint32_t nextDescriptorSet = 0;
         std::unique_ptr<core::Shader> shader;
 
         // Feedback buffer (device-local, one uint per possible page entry)
         vk::Buffer feedbackBuffer;
         core::VulkanAllocation feedbackAllocation;
 
-        // Staging buffer for CPU readback
-        vk::Buffer stagingBuffer;
-        core::VulkanAllocation stagingAllocation;
+        common::FrameReadback feedbackReadback;
 
         // Camera/params UBO
         vk::Buffer paramsBuffer;
@@ -61,7 +57,6 @@ namespace render::shadow
         vk::Sampler depthSampler;
 
         uint32_t totalFeedbackEntries = 0;
-        FeedbackReadbackState readbackState = FeedbackReadbackState::Idle;
         bool initialized = false;
 
     public:
@@ -82,12 +77,11 @@ namespace render::shadow
                       const glm::mat4& invViewProjection,
                       uint32_t screenWidth, uint32_t screenHeight);
         void copyResultsToStaging(vk::CommandBuffer cmd);
-        void markResultsReady();
 
+        // Once per frame, before copyResultsToStaging(). Empty when no finished result is waiting.
         [[nodiscard]] std::vector<uint32_t> readbackResults(uint32_t count);
 
         [[nodiscard]] bool isInitialized() const { return initialized; }
-        [[nodiscard]] FeedbackReadbackState getReadbackState() const { return readbackState; }
 
     private:
         void createBuffers();

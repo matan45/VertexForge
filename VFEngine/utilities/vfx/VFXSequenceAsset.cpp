@@ -2,10 +2,10 @@
 #include "../uuid/UUID.hpp"
 #include "VFXSequenceAsset.hpp"
 #include "VFXParamOverrideJson.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include "../serialization/AssetRefSerializationHelper.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -544,14 +544,12 @@ namespace vfx
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create VFX sequence file: {}", path);
+                vfLogError("Failed to save VFX sequence: {}", error);
                 return false;
             }
-
-            file << j.dump(4);
             vfLogInfo("Saved VFX sequence: {} to {}", data.name, path);
             return true;
         }

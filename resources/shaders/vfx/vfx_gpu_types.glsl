@@ -41,8 +41,8 @@ struct GPUEmitterConfig
 
     vec4 gravityDir;
     vec4 windDir;
-    vec4 windNoise;
-    vec4 turbulence;
+    vec4 windNoise;           // x = strength, y = frequency, z = scroll offset
+    vec4 turbulence;          // x = strength, y = frequency, z = scroll offset, w = octaves
     vec4 vortexAxis;
     vec4 vortexCenter;
 
@@ -97,7 +97,7 @@ struct GPUEmitterConfig
     vec4 dragAttractorExtra;  // x = drag linear, y = drag quadratic, z = attractor radius, w = attractor falloff
 
     // Force added in VK-1466 (mirror of C++ GPUEmitterConfig).
-    vec4 curlNoiseParams;     // x = strength, y = frequency, z = scroll speed, w = octaves
+    vec4 curlNoiseParams;     // x = strength, y = frequency, z = scroll offset, w = octaves
 
     // Force added in VK-1467 (mirror of C++ GPUEmitterConfig).
     vec4 killVolumeParams0;   // xyz = center, w = sphere radius

@@ -80,7 +80,6 @@ namespace render::vfx
         ~VFXRibbonPreviewPipeline();
 
         void init();
-        void recreate();
         void cleanUp();
 
         void updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,

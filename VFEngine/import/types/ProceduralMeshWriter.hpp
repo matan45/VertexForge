@@ -46,8 +46,8 @@ namespace types
         // V-HACD never runs. Generated surfaces that need collision should use
         // ColliderShape::TriangleMesh, which reads the LOD chain directly.
         //
-        // Writes to "<outputPath>.tmp" and renames on success, so a failure part-way through
-        // cannot leave a truncated file where a valid asset used to be.
+        // Replaces the file only once it is complete, so a failure part-way through cannot leave
+        // a truncated file where a valid asset used to be.
         static ProceduralMeshWriteResult write(const std::string& outputPath,
                                                const std::vector<ProceduralSubmesh>& submeshes);
     };

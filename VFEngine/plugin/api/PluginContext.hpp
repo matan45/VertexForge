@@ -296,7 +296,8 @@ namespace plugin {
         virtual void saveConfig(const nlohmann::json& config) = 0;
 
         // Load plugin settings from the data directory.
-        // Returns an empty JSON object if no config file exists or if it's corrupt.
+        // Returns an empty JSON object if no config file exists or if it cannot be read. In the second case the next
+        // saveConfig() first copies it to config.unreadable.json.
         virtual nlohmann::json loadConfig() = 0;
 
         // === Logging ===
@@ -512,6 +513,14 @@ namespace plugin {
         // after cache invalidation.
         virtual std::vector<std::string> findAssetPathsByExtension(const std::string& extension) const = 0;
 
+        // === Writing Files (API v30 — VK-1938) ===
+        // Replaces the file at `path` with `bytes`, or leaves it as it was: a full disk, a crash or a program that
+        // holds the file never leaves half of it. Do not write files with std::ofstream, which empties the old file
+        // first. `path` is absolute (see resolveProjectPath) and its folder must exist. False: `error` is a text for
+        // the user. Any thread; waits up to a second for a program that has the file open. An AssetImporter uses
+        // pipeline::ImportContext::writeOutput instead.
+        [[nodiscard]] virtual bool writeFileAtomically(const std::string& path, std::string_view bytes,
+                                                       std::string& error) const = 0;
     };
 
 }

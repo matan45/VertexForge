@@ -103,7 +103,7 @@ namespace controllers {
 
 		using Clock = std::chrono::high_resolution_clock;
 
-		static uint32_t renderThreadId = threading::TaskProfiler::instance().getMaxThreadId() + 1;
+		const uint32_t renderThreadId = threading::profilerLaneId(threading::ProfilerLane::RenderThread);
 
 		std::vector<threading::TaskProfileEntry> entries;
 

@@ -45,6 +45,8 @@ namespace services
             std::map<std::pair<uint64_t, std::string>, std::deque<std::string>> states;
             std::size_t savedCount = 0;
             std::size_t appliedCount = 0;
+            // Entity UUID -> seconds since its billboard's animation started. Applied when the scene has loaded.
+            std::vector<std::pair<uint64_t, double>> billboardAges;
         };
 
         std::shared_ptr<scene::SceneGraphSystem> sceneGraph;
@@ -100,6 +102,7 @@ namespace services
         std::string getSavesDirectory() const;
         std::string getSlotDirectory(const std::string& slotName) const;
         static bool isValidSlotName(const std::string& slotName);
+        // scripts.json: the scripts' states, and the ages of the running billboard animations (VK-1932).
         bool saveScriptStates(const std::string& slotDir);
         // Reads <slotDir>/scripts.json into `restore`; false when it exists but cannot be parsed.
         static bool readScriptStates(const std::string& slotDir, PendingRestore& restore);

@@ -24,12 +24,10 @@ namespace services
         // Falls back to the database before minting: a rescan can have registered the asset
         // without the caller ever holding its GUID, and minting a second one would leave the
         // layer sidecar pointing at an identity the .vfmeta then contradicts.
-        if (const auto known = asset::AssetDatabase::instance().getGUID(terrainPath))
-            return *known;
-
+        const auto& db = asset::AssetDatabase::instance();
         if (!asset::AssetMetadataSerializer::mayCreate(metaPath))
-            return asset::AssetGUID::invalid();
-        return asset::AssetGUID::generate();
+            return db.getGUID(terrainPath).value_or(asset::AssetGUID::invalid());
+        return db.guidForNewMeta(terrainPath);
     }
 
     asset::AssetGUID refreshTerrainSidecar(const std::string& terrainPath, asset::AssetGUID minted)
@@ -53,7 +51,7 @@ namespace services
         }
         else
         {
-            metadata.guid = asset::AssetGUID::generate();
+            metadata.guid = db.guidForNewMeta(terrainPath);
         }
         metadata.type = resource::AssetType::Terrain;
         metadata.importSourcePath = terrainPath;

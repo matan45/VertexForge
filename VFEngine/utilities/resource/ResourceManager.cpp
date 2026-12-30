@@ -262,86 +262,26 @@ namespace resource
             return make_ready_future(std::shared_ptr<std::vector<ShaderModel>>(nullptr));
         }
 
+        // Routed through the scheduler like asset loads (priority handling, dedup, profiler visibility). Critical
+        // importance dispatches at once past the concurrency cap: pipeline creation blocks on these futures.
+        constexpr LoadImportance importance = LoadImportance::Critical;
+        uint64_t raiseId = 0;
+        std::optional<std::future<std::shared_ptr<std::vector<ShaderModel>>>> joined;
         {
             std::scoped_lock lock(cacheMutex);
-            auto cacheIt = shaderCache.find(key);
-            if (cacheIt != shaderCache.end()) {
-                if (auto resource = cacheIt->second.lock())
-                    return make_ready_future(resource);
-            }
-            auto pendingIt = pendingShaderLoads.find(key);
-            if (pendingIt != pendingShaderLoads.end()) {
-                return std::async(std::launch::deferred, [sf = pendingIt->second]() mutable { return sf.get(); });
-            }
+            joined = findOrJoin(key, shaderCache, pendingShaderLoads, importance, raiseId);
         }
-
-        // Routed through the scheduler like asset loads (priority handling,
-        // dedup, profiler visibility). Critical importance dispatches
-        // immediately past the concurrency cap — pipeline creation blocks on
-        // these futures.
-        auto sharedPromise = std::make_shared<std::promise<std::shared_ptr<std::vector<ShaderModel>>>>();
-        auto resultFuture = sharedPromise->get_future();
-        auto sharedResultPromise = std::make_shared<std::promise<std::shared_ptr<std::vector<ShaderModel>>>>();
-        std::shared_future<std::shared_ptr<std::vector<ShaderModel>>> sharedFuture =
-            sharedResultPromise->get_future().share();
-        {
-            std::scoped_lock lock(cacheMutex);
-            pendingShaderLoads[key] = sharedFuture;
+        if (joined) {
+            raiseLoad(raiseId, importance);
+            return std::move(*joined);
         }
-
-        pendingAsyncOps.fetch_add(1, std::memory_order_relaxed);
 
         LoadRequest request;
-        request.hint.importance = LoadImportance::Critical;
+        request.hint.importance = importance;
         request.debugName = key;
-        request.progress = LoadProgress::create();
-        request.computedPriority = ResourceLoadScheduler::computePriority(request.hint, {0.0f, 0.0f, 0.0f});
-        request.executeLoad = [key, sharedPromise, sharedResultPromise,
-            progress = request.progress]() mutable {
-            struct AsyncGuard { ~AsyncGuard() { pendingAsyncOps.fetch_sub(1, std::memory_order_release); } } guard;
-            try {
-                if (shuttingDown.load(std::memory_order_acquire)) {
-                    progress->setStage(LoadStage::Cancelled);
-                    std::scoped_lock lock(cacheMutex);
-                    pendingShaderLoads.erase(key);
-                    sharedResultPromise->set_value(nullptr);
-                    sharedPromise->set_value(nullptr);
-                    return;
-                }
-
-                auto resource = std::make_shared<std::vector<ShaderModel>>(ShaderResource::readShaderFile(key));
-
-                {
-                    std::scoped_lock lock(cacheMutex);
-                    pendingShaderLoads.erase(key);
-                    if (resource && !shuttingDown.load(std::memory_order_acquire))
-                        shaderCache[key] = resource;
-                }
-
-                sharedResultPromise->set_value(resource);
-                sharedPromise->set_value(resource);
-            }
-            catch (const std::exception& e) {
-                progress->setStage(LoadStage::Failed);
-                std::scoped_lock lock(cacheMutex);
-                pendingShaderLoads.erase(key);
-                vfLogError("Exception loading shader '{}': {}", key, e.what());
-                sharedResultPromise->set_value(nullptr);
-                sharedPromise->set_value(nullptr);
-            }
-            catch (...) {
-                progress->setStage(LoadStage::Failed);
-                std::scoped_lock lock(cacheMutex);
-                pendingShaderLoads.erase(key);
-                vfLogError("Unknown exception loading shader: {}", key);
-                sharedResultPromise->set_value(nullptr);
-                sharedPromise->set_value(nullptr);
-            }
-        };
-
-        ResourceLoadScheduler::instance().submit(std::move(request));
-
-        return resultFuture;
+        return startOrJoin(key, key, shaderCache, pendingShaderLoads, std::move(request), nullptr,
+            [key]() { return ShaderResource::readShaderFile(key); },
+            [key](const std::shared_ptr<std::vector<ShaderModel>>& resource, LoadProgress&) { shaderCache[key] = resource; });
     }
 
     std::future<std::shared_ptr<FontData>> ResourceManager::loadFontAsync(const asset::AssetRef& ref, const LoadHint& hint, CancellationToken::Ptr cancellation)
@@ -382,7 +322,6 @@ namespace resource
     {
         running = true;
         shuttingDown = false;
-        pendingAsyncOps = 0;
         ResourceLoadScheduler::instance().init();
         cleanupThread = std::jthread(&ResourceManager::periodicCleanup);
     }
@@ -518,10 +457,10 @@ namespace resource
         terrainMaterialCache.erase(ref.getGUID());
     }
 
-    uint64_t ResourceManager::reloadGeneration(const asset::AssetGUID& guid)
+    void ResourceManager::raiseLoad(uint64_t requestId, LoadImportance importance)
     {
-        const auto it = reloadGenerations.find(guid);
-        return it != reloadGenerations.end() ? it->second : 0;
+        if (requestId != 0)
+            ResourceLoadScheduler::instance().raiseImportance(requestId, importance);
     }
 
     template <typename T>
@@ -534,8 +473,8 @@ namespace resource
         if (!guid.isValid()) return;
 
         std::scoped_lock lock(cacheMutex);
-        ++reloadGenerations[guid];
-        // The next load must read the new file instead of joining one that began before the rewrite.
+        // The next load must read the new file instead of joining one that began before the rewrite. That one still
+        // answers its callers, but no longer finds itself here when it ends, so it does not enter the cache.
         pendingLoads.erase(guid);
         // A cache entry holds one lifecycle reference. The periodic cleanup gives it back only for entries it still sees.
         if (cache.erase(guid) > 0)

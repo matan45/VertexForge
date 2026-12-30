@@ -1,5 +1,7 @@
 #include <doctest.h>
 
+#include "test_unloaded_sector_stub.hpp"
+
 #include "dispatch/MainThreadQueue.hpp"
 #include "protocol/ArgReader.hpp"
 #include "protocol/ToolRegistry.hpp"
@@ -10,6 +12,7 @@
 #include "asset/AssetRef.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/animation/AnimationAuthoringEvents.hpp"
+#include "events/editor/EditorModeEvents.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
 #include "events/physics/SocketEvents.hpp"
 #include "events/scene/ComponentMediaEvents.hpp"
@@ -763,6 +766,34 @@ TEST_SUITE("McpAnimationSocketTools")
         const nlohmann::json same = f.callOk("animation_set_socket_active", {{"child", swordId}, {"active", true}});
         CHECK(same["changed"] == false);
         CHECK(f.scene.log.empty());
+    }
+
+    TEST_CASE("an entity whose sector file is not loaded is not put on a socket (VK-1845)")
+    {
+        SocketToolFixture f;
+        test_unloaded_sector::openWorld();
+        auto& d = events::EventDispatcher::instance();
+        d.registerQueryHandler<events::editor::IsPlayModeQuery>(
+            [](const events::editor::IsPlayModeQuery&) { return false; });
+        d.registerQueryHandler<events::scene::GetRootEntityQuery>(
+            [](const events::scene::GetRootEntityQuery&) { return handleOf(rootId); });
+        f.scene.entities.at(swordId).localTransform.position = glm::vec3(250.0f, 0.0f, 150.0f);
+
+        const mcp::ToolResult attach =
+            f.call("animation_attach_to_socket", {{"child", swordId}, {"parent", heroId}, {"socket", "hand_r"}});
+        CHECK(attach.isError);
+        CHECK(contains(attach.text, "Cannot attach 'Sword': its sector [2, 1] is not loaded"));
+
+        f.scene.links[swordId] = FakeSocketScene::Link{heroId, "hand_r", false};
+        const mcp::ToolResult activate = f.call("animation_set_socket_active", {{"child", swordId}, {"active", true}});
+        CHECK(activate.isError);
+        CHECK(contains(activate.text, "world_sector_load {sector:[2, 1]}"));
+        CHECK(f.scene.log.empty());
+
+        // Switching off moves nothing, and a child streams with its root.
+        f.scene.links[swordId].active = true;
+        f.callOk("animation_set_socket_active", {{"child", swordId}, {"active", false}});
+        f.attach(gemId, heroId, "hand_r");
     }
 
     TEST_CASE("an unresolved parent is reported as null and its link can still be detached")

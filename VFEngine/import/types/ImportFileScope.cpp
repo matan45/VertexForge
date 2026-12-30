@@ -17,19 +17,43 @@ namespace types
     namespace
     {
         thread_local ImportFileScope* currentScope = nullptr;
+        std::mutex outputsMutex;
 
-        // Every path of one import is built from the same folder, so the spelling differs in case at most.
-        bool namesSameFile(const std::filesystem::path& a, const std::filesystem::path& b)
+        int compareFileNames(const std::filesystem::path& a, const std::filesystem::path& b)
         {
             const std::wstring first = a.lexically_normal().native();
             const std::wstring second = b.lexically_normal().native();
             return CompareStringOrdinal(first.c_str(), static_cast<int>(first.size()), second.c_str(),
-                                        static_cast<int>(second.size()), TRUE) == CSTR_EQUAL;
+                                        static_cast<int>(second.size()), TRUE);
+        }
+
+        bool namesSameFile(const std::filesystem::path& a, const std::filesystem::path& b)
+        {
+            return compareFileNames(a, b) == CSTR_EQUAL;
         }
     }
 
-    ImportFileScope::ImportFileScope(threading::CancellationToken::Ptr cancelToken)
+    bool FileNameLess::operator()(const std::filesystem::path& a, const std::filesystem::path& b) const
+    {
+        return compareFileNames(a, b) == CSTR_LESS_THAN;
+    }
+
+    const std::string* ImportOutputClaims::ownerOf(const std::filesystem::path& target) const
+    {
+        const auto it = owners.find(target);
+        return it == owners.end() ? nullptr : &it->second;
+    }
+
+    void ImportOutputClaims::claim(const std::filesystem::path& target, const std::string& source)
+    {
+        owners.try_emplace(target, source);
+    }
+
+    ImportFileScope::ImportFileScope(threading::CancellationToken::Ptr cancelToken,
+                                     std::shared_ptr<ImportOutputClaims> claims, std::string source)
         : token(std::move(cancelToken))
+          , outputClaims(std::move(claims))
+          , sourcePath(std::move(source))
           , previous(std::exchange(currentScope, this))
     {
     }
@@ -61,19 +85,35 @@ namespace types
         actions.emplace_back(std::move(target), std::move(action));
     }
 
-    std::vector<std::string> ImportFileScope::commit()
+    std::string ImportFileScope::findObstacle(std::vector<resource::AtomicFileWriter>& outputs) const
     {
-        std::vector<resource::AtomicFileWriter> outputs = std::exchange(staged, {});
-        const auto pendingActions = std::exchange(actions, {});
+        for (const resource::AtomicFileWriter& output : outputs)
+        {
+            const std::string* owner = outputClaims ? outputClaims->ownerOf(output.target()) : nullptr;
+            if (owner && *owner != sourcePath)
+                return "'" + output.target().filename().string() + "' was already written by '" + *owner +
+                    "' in the same import. Rename one of the files or import it into another folder.";
+        }
 
         for (resource::AtomicFileWriter& output : outputs)
         {
-            if (output.prepareCommit())
-                continue;
+            if (!output.prepareCommit())
+                return output.error();
+        }
+        return {};
+    }
 
-            for (const resource::AtomicFileWriter& other : outputs)
-                failedTargets.push_back(other.target());
-            return {output.error()};
+    std::vector<std::string> ImportFileScope::commit()
+    {
+        const auto lock = lockImportOutputs();
+        std::vector<resource::AtomicFileWriter> outputs = std::exchange(staged, {});
+        const auto pendingActions = std::exchange(actions, {});
+
+        if (std::string obstacle = findObstacle(outputs); !obstacle.empty())
+        {
+            for (const resource::AtomicFileWriter& output : outputs)
+                failedTargets.push_back(output.target());
+            return {std::move(obstacle)};
         }
 
         std::vector<std::string> errors = std::exchange(problems, {});
@@ -83,6 +123,10 @@ namespace types
             {
                 errors.push_back(output.error());
                 failedTargets.push_back(output.target());
+            }
+            else if (outputClaims)
+            {
+                outputClaims->claim(output.target(), sourcePath);
             }
         }
 
@@ -108,6 +152,11 @@ namespace types
         {
             return namesSameFile(other, target);
         });
+    }
+
+    std::unique_lock<std::mutex> lockImportOutputs()
+    {
+        return std::unique_lock(outputsMutex);
     }
 
     std::atomic<bool>* importCancelFlag()

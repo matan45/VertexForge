@@ -64,6 +64,8 @@ namespace render::gpudriven {
 
         texturePathToIndex.clear();
         freeIndices.clear();
+        releasedSlots = {};
+        tableFullLogged = false;
         nextTextureIndex = 1;
         initialized = false;
         defaultTextureSet = false;
@@ -84,7 +86,9 @@ namespace render::gpudriven {
         std::array<vk::DescriptorBindingFlags, 1> bindingFlags = {
             vk::DescriptorBindingFlagBits::ePartiallyBound |
             vk::DescriptorBindingFlagBits::eVariableDescriptorCount |
-            vk::DescriptorBindingFlagBits::eUpdateAfterBind
+            vk::DescriptorBindingFlagBits::eUpdateAfterBind |
+            // VK-1926: a new slot is written while submitted frames use the others.
+            vk::DescriptorBindingFlagBits::eUpdateUnusedWhilePending
         };
 
         vk::DescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{};
@@ -175,7 +179,10 @@ namespace render::gpudriven {
         }
         else {
             if (nextTextureIndex >= effectiveMaxTextures) {
-                vfLogError("BindlessTextureManager: Maximum texture count ({}) exceeded", effectiveMaxTextures);
+                // Whoever got no slot asks again every frame.
+                if (!tableFullLogged)
+                    vfLogError("BindlessTextureManager: Maximum texture count ({}) exceeded", effectiveMaxTextures);
+                tableFullLogged = true;
                 return INVALID_TEXTURE_INDEX;
             }
             index = nextTextureIndex++;
@@ -225,9 +232,45 @@ namespace render::gpudriven {
 
         freeIndices.push_back(index);
         texturePathToIndex.erase(it);
+        tableFullLogged = false;
 
         vfLogDebug("BindlessTextureManager: Unregistered texture '{}' at index {} (free slots: {})",
                   path, index, freeIndices.size());
+    }
+
+    void BindlessTextureManager::releaseTexture(const std::string& path)
+    {
+        if (!initialized) {
+            return;
+        }
+
+        std::lock_guard lock(textureMutex);
+
+        auto it = texturePathToIndex.find(path);
+        if (it == texturePathToIndex.end()) {
+            return;
+        }
+
+        releasedSlots.hold(it->second);
+        texturePathToIndex.erase(it);
+    }
+
+    void BindlessTextureManager::onSceneUpdate()
+    {
+        if (!initialized) {
+            return;
+        }
+
+        std::lock_guard lock(textureMutex);
+
+        releasedSlots.onSceneUpdate([this](uint32_t index)
+        {
+            if (defaultTextureSet) {
+                updateDescriptor(index, defaultImageView, defaultSampler);
+            }
+            freeIndices.push_back(index);
+            tableFullLogged = false;
+        });
     }
 
     uint32_t BindlessTextureManager::getTextureIndex(const std::string& path) const

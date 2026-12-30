@@ -403,10 +403,10 @@ private:
         if (!ctx->hasCapability(std::string(plugin::capability::editor)))
             return;
         ImGui::SetCurrentContext(ctx->getImGuiContext());
-        abilityWindow = std::make_shared<gas::AbilityEditorWindow>();
-        effectWindow = std::make_shared<gas::EffectEditorWindow>();
-        cueWindow = std::make_shared<gas::CueEditorWindow>();
-        tagWindow = std::make_shared<gas::TagTableEditorWindow>();
+        abilityWindow = std::make_shared<gas::AbilityEditorWindow>(*ctx);
+        effectWindow = std::make_shared<gas::EffectEditorWindow>(*ctx);
+        cueWindow = std::make_shared<gas::CueEditorWindow>(*ctx);
+        tagWindow = std::make_shared<gas::TagTableEditorWindow>(*ctx);
         debuggerWindow = std::make_shared<gas::GASDebuggerWindow>();
         ctx->registerEditorWindow(abilityWindow, "GAS Ability Editor");
         ctx->registerEditorWindow(effectWindow, "GAS Effect Editor");

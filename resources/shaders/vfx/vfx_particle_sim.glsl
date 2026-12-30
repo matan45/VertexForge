@@ -565,7 +565,7 @@ float curlPotential(vec3 q, vec3 offset, int octaves)
     return sum;
 }
 
-void applyForces(inout GPUParticle p, GPUEmitterConfig config, float time)
+void applyForces(inout GPUParticle p, GPUEmitterConfig config)
 {
     vec3 totalForce = vec3(0.0);
 
@@ -580,7 +580,7 @@ void applyForces(inout GPUParticle p, GPUEmitterConfig config, float time)
 
         if (config.windNoise.x > 0.0)
         {
-            vec3 noisePos = p.position * config.windNoise.y + vec3(time);
+            vec3 noisePos = p.position * config.windNoise.y + vec3(config.windNoise.z);
             float noiseX = simplexNoise3D(noisePos);
             float noiseY = simplexNoise3D(noisePos + vec3(100.0));
             float noiseZ = simplexNoise3D(noisePos + vec3(200.0));
@@ -593,7 +593,7 @@ void applyForces(inout GPUParticle p, GPUEmitterConfig config, float time)
     if ((config.modifierFlags & FORCE_TURBULENCE) != 0u)
     {
         vec3 noisePos = p.position * config.turbulence.y;
-        noisePos += vec3(time * config.turbulence.z);
+        noisePos += vec3(config.turbulence.z);
 
         vec3 turbForce;
         int octaves = int(config.turbulence.w);
@@ -659,7 +659,7 @@ void applyForces(inout GPUParticle p, GPUEmitterConfig config, float time)
 
     if ((config.modifierFlags & FORCE_CURL_NOISE) != 0u)
     {
-        vec3 q = p.position * config.curlNoiseParams.y + vec3(time * config.curlNoiseParams.z);
+        vec3 q = p.position * config.curlNoiseParams.y + vec3(config.curlNoiseParams.z);
         int octaves = int(config.curlNoiseParams.w);
         float inv2h = 1.0 / (2.0 * CURL_EPSILON);
         vec3 dx = vec3(CURL_EPSILON, 0.0, 0.0);
@@ -1312,8 +1312,7 @@ void main()
         }
         else
         {
-            float time = float(pc.frameNumber) * 0.016;
-            applyForces(p, config, time);
+            applyForces(p, config);
 
             p.position += p.velocity * config.deltaTime;
             p.rotation += p.angularVelocity * config.deltaTime;

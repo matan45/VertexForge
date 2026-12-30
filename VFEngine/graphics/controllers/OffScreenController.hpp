@@ -13,7 +13,6 @@
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "cloud/CloudSettings.hpp"
 #include "types/RenderSettings.hpp"
-#include "../render/lighting/LightStreamManager.hpp"
 #include "../render/tools/ImmediateDebugTypes.hpp"
 #include "../../services/providers/render/IDecalRenderProvider.hpp"
 #include <functional>
@@ -64,6 +63,7 @@ namespace services
     class IOceanRenderProvider;
     class IGrassRenderProvider;
     class IVegetationRenderProvider;
+    struct BillboardRenderStats;
 }
 
 namespace controllers::offscreen
@@ -186,6 +186,8 @@ namespace controllers
         bool getShowBillboardIcons() const { return showBillboardIcons; }
         bool loadBillboardAtlas(const std::string& atlasPath);
         void setBillboardRenderingEnabled(bool enabled);
+        // Zeros while the renderer draws no billboards; renderingEnabled is the renderer's own flag.
+        services::BillboardRenderStats getBillboardStats() const;
 
         void setDecalRenderingEnabled(bool enabled);
         void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
@@ -208,6 +210,7 @@ namespace controllers
         services::ViewportReadbackResult takeViewportReadback(uint64_t ticket);
 
         services::CullingDebugStats getCullingStats() const;
+        services::TerrainDrawHealth getTerrainDrawHealth() const; // VK-1816
 
         void applyShadowSettings(const types::RenderSettings& settings);
         // Applies whatever it can right now; returns true only once the shadow system is
@@ -363,13 +366,6 @@ namespace controllers
         // Weather surface effects
         void setSnowAccumulation(float value);
         void setWetness(float value);
-
-        // Light streaming settings
-        void setLightStreamingConfig(const render::lighting::LightStreamingConfig& config);
-        render::lighting::LightStreamingConfig getLightStreamingConfig() const;
-        render::lighting::LightStreamingStats getLightStreamingStats() const;
-        void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
-        void unregisterSectorLights(uint64_t sectorId);
 
         // VK-1594: baked HLOD proxy geometry pushed into MergedMeshBuffer from memory
         bool registerHLODMesh(const render::mesh::InMemoryMeshData& meshData);

@@ -221,6 +221,12 @@ namespace services
                 return offScreenProvider ? offScreenProvider->getCullingStats() : services::CullingDebugStats{};
             });
 
+        dispatcher.registerQueryHandler<events::render::GetTerrainDrawHealthQuery>(
+            [this](const events::render::GetTerrainDrawHealthQuery&)
+            {
+                return offScreenProvider ? offScreenProvider->getTerrainDrawHealth() : services::TerrainDrawHealth{};
+            });
+
         dispatcher.registerQueryHandler<events::render::GetGPUPipelineStatusQuery>(
             [this](const events::render::GetGPUPipelineStatusQuery&)
             {

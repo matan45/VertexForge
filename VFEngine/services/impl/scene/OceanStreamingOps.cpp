@@ -107,19 +107,25 @@ namespace services
         }
     }
 
+    void OceanService::leaveWorldMode()
+    {
+        worldModeActive = false;
+        if (waterTileGrid)
+            waterTileGrid->clear();
+        std::lock_guard<std::mutex> lock(pendingActionsMutex);
+        pendingSectorTileActions.clear();
+    }
+
     void OceanService::activateWaterTilesForLoadedSectors()
     {
         auto& dispatcher = ::events::EventDispatcher::instance();
 
-        bool isWorld = dispatcher.query(::events::world::IsWorldModeQuery{});
-        worldModeActive = isWorld;
-
-        if (!isWorld)
+        if (!dispatcher.query(::events::world::IsWorldModeQuery{}))
         {
-            if (waterTileGrid)
-                waterTileGrid->clear();
+            leaveWorldMode();
             return;
         }
+        worldModeActive = true;
 
         if (!waterTileGrid)
             waterTileGrid = std::make_unique<water::WaterTileGrid>();

@@ -235,6 +235,60 @@ TEST_SUITE("EditorLaunch")
         CHECK(launch::editorUsage().find("[--console]") != std::string_view::npos);
     }
 
+    // VK-1819
+    TEST_CASE("--streamline-log takes off, default or verbose")
+    {
+        using launch::StreamlineLogLevel;
+
+        CHECK(parse({"--mcp"}).args.streamlineLog == StreamlineLogLevel::Off);
+
+        const auto verbose = parse({"--streamline-log", "verbose", "A.vfproj"});
+        REQUIRE(verbose.ok());
+        CHECK(verbose.args.streamlineLog == StreamlineLogLevel::Verbose);
+        CHECK(verbose.args.projectPath == "A.vfproj");
+
+        const auto standard = parse({"--streamline-log", "default"});
+        REQUIRE(standard.ok());
+        CHECK(standard.args.streamlineLog == StreamlineLogLevel::Default);
+
+        const auto off = parse({"--streamline-log", "off"});
+        REQUIRE(off.ok());
+        CHECK(off.args.streamlineLog == StreamlineLogLevel::Off);
+
+        const auto unknown = parse({"--streamline-log", "loud"});
+        CHECK(hasErrorContaining(unknown, "--streamline-log loud: not one of off, default, verbose"));
+        CHECK(unknown.args.streamlineLog == StreamlineLogLevel::Off);
+
+        CHECK(hasErrorContaining(parse({"--streamline-log"}), "--streamline-log needs a value"));
+
+        // The next flag is no value.
+        const auto beforeFlag = parse({"--streamline-log", "--mcp"});
+        CHECK(hasErrorContaining(beforeFlag, "--streamline-log needs a value"));
+        CHECK(beforeFlag.args.mcpEnable);
+
+        const auto repeated = parse({"--streamline-log", "verbose", "--streamline-log", "off"});
+        CHECK(hasErrorContaining(repeated, "--streamline-log is given more than once"));
+        CHECK(repeated.args.streamlineLog == StreamlineLogLevel::Verbose);
+
+        CHECK(launch::editorUsage().find("[--streamline-log <off|default|verbose>]") != std::string_view::npos);
+        // The launcher never passes it, so the contract revision stays.
+        CHECK(launch::editorLaunchContract == 2);
+    }
+
+    TEST_CASE("the Streamline log level names round-trip")
+    {
+        using launch::StreamlineLogLevel;
+        for (const StreamlineLogLevel level :
+             {StreamlineLogLevel::Off, StreamlineLogLevel::Default, StreamlineLogLevel::Verbose})
+        {
+            const auto parsed = launch::parseStreamlineLogLevel(launch::streamlineLogLevelName(level));
+            REQUIRE(parsed.has_value());
+            CHECK(*parsed == level);
+        }
+        CHECK_FALSE(launch::parseStreamlineLogLevel("Verbose").has_value());
+        CHECK_FALSE(launch::parseStreamlineLogLevel("").has_value());
+    }
+
     // VK-1683: engine.json's launchContract. tools/engine_version.lua (vfReadEditorLaunchContract)
     // reads the constant's source line with the Lua pattern "int%s+editorLaunchContract%s*=%s*(%d+)%s*;".
     TEST_CASE("the launch contract revision is written where engine_version.lua reads it")

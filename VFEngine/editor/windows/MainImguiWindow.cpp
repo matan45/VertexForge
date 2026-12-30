@@ -36,7 +36,6 @@ namespace windows
         menuBar.setAtmosphereConfigWindow(&atmosphereConfigWindow);
         menuBar.setCloudConfigWindow(&cloudConfigWindow);
         menuBar.setWeatherEditorWindow(&weatherEditorWindow);
-        menuBar.setLightStreamingDebugWindow(&lightStreamingDebugWindow);
         menuBar.setPluginManagerWindow(&pluginManagerWindow);
         menuBar.setTaskGraphWindow(&taskGraphWindow);
         menuBar.setInputActionMappingWindow(&inputActionMappingWindow);
@@ -105,7 +104,6 @@ namespace windows
                 cloudConfigWindow.notifySceneLoaded();
                 weatherEditorWindow.notifySceneLoaded();
                 giConfigWindow.notifySceneLoaded();
-                lightStreamingDebugWindow.notifySceneLoaded();
                 pluginManagerWindow.notifySceneLoaded();
             });
 
@@ -251,7 +249,6 @@ namespace windows
             volumetricFogConfigWindow.draw();
             atmosphereConfigWindow.draw();
             cloudConfigWindow.draw();
-            lightStreamingDebugWindow.draw();
             pluginManagerWindow.draw();
             // VK-1529: must be called unconditionally, not just while visible — its draw()
             // edge-detects the window closing to stop per-pass GPU timestamp capture.

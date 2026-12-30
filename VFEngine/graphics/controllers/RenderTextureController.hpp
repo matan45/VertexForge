@@ -63,6 +63,7 @@ namespace controllers
         void setEnabled(bool e) { enabled = e; }
         void setUpdateMode(rendertexture::UpdateMode mode) { desc.updateMode = mode; }
         rendertexture::UpdateMode getUpdateMode() const { return desc.updateMode; }
+        void setPriority(uint32_t priority) { desc.priority = priority; }
         uint32_t getPriority() const { return desc.priority; }
         void* getLastRenderedHandle() const { return lastRenderedHandle; }
         // At least once at this size. The handle above cannot tell: it is ImGui's, and the Runtime has no ImGui.

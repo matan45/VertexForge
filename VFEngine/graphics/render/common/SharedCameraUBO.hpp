@@ -19,7 +19,7 @@ namespace render::common
         core::Device& device;
         vk::Buffer buffer;
         core::VulkanAllocation allocation;
-        void* mapped = nullptr;
+        CameraUBO data{};
 
     public:
         explicit SharedCameraUBO(core::Device& device);
@@ -36,6 +36,8 @@ namespace render::common
                     float snowAccumulation = 0.0f, float wetness = 0.0f,
                     const glm::vec4& iblTintIntensity = glm::vec4(1.0f),          // VK-1574
                     const glm::vec4& iblRotation = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+        // Writes the camera of the last update(). Outside a render pass, before anything of the frame reads it.
+        void recordUpload(vk::CommandBuffer cmd) const;
 
         vk::Buffer getBuffer() const { return buffer; }
     };

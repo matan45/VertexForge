@@ -1,14 +1,15 @@
 #include "TerrainCreationWindow.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/terrain/TerrainEvents.hpp"
-#include "threading/JobSystem.hpp"
 #include "print/Log.hpp"
 #include <imgui.h>
+#include <optional>
 
 namespace windows
 {
     void TerrainCreationWindow::draw()
     {
+        pollSave(); // also after the user closed the window: the end of the save unlocks the terrain
         if (!visible)
             return;
 
@@ -98,9 +99,8 @@ namespace windows
             {
                 promptSaveAfterCreation();
             }
-            else if (saveInProgress)
+            else if (saveJob.isRunning())
             {
-                pollSaveResult();
                 ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()),
                                    ImVec2(-1, 0), "Saving terrain...");
             }
@@ -401,65 +401,32 @@ namespace windows
             return;
         }
 
-        saveInProgress = true;
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        events::terrain::SetTerrainSaveLockCommand lockCmd;
-        lockCmd.locked = true;
-        dispatcher.execute(lockCmd);
-
-        events::terrain::PrepareTerrainSaveCommand prepCmd;
-        prepCmd.terrainEntity = createdTerrainEntity;
-        prepCmd.incremental = false;
-        dispatcher.execute(prepCmd);
-
-        auto handle = createdTerrainEntity;
-        pendingSave = threading::JobSystem::instance().submit(
-            [handle, path]()
-            {
-                events::terrain::SaveTerrainCommand cmd;
-                cmd.terrainEntity = handle;
-                cmd.path = path;
-                cmd.incremental = false;
-                return events::EventDispatcher::instance().execute(cmd);
-            },
-            threading::JobPriority::LOW);
+        if (!saveJob.start(createdTerrainEntity, path))
+            finishSave(false);
     }
 
-    void TerrainCreationWindow::pollSaveResult()
+    void TerrainCreationWindow::pollSave()
     {
-        if (!pendingSave.valid()) return;
+        if (const std::optional<bool> saved = saveJob.poll())
+            finishSave(*saved);
+    }
 
-        if (pendingSave.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+    void TerrainCreationWindow::finishSave(bool saved)
+    {
+        if (saved)
         {
-            bool success = pendingSave.get();
-            saveInProgress = false;
+            events::terrain::SetTerrainStreamingEnabledCommand streamCmd;
+            streamCmd.terrainEntity = createdTerrainEntity;
+            streamCmd.enabled = true;
+            events::EventDispatcher::instance().execute(streamCmd);
 
-            auto& dispatcher = events::EventDispatcher::instance();
-
-            // VK-1648. Same contract as TerrainDrawer::pollSaveResult(): the save ran on a
-            // JobSystem worker and parked its TerrainComponent writes for the main thread.
-            dispatcher.execute(events::terrain::FlushTerrainSaveResultsCommand{});
-
-            events::terrain::SetTerrainSaveLockCommand lockCmd;
-            lockCmd.locked = false;
-            dispatcher.execute(lockCmd);
-
-            if (success)
-            {
-                events::terrain::SetTerrainStreamingEnabledCommand streamCmd;
-                streamCmd.terrainEntity = createdTerrainEntity;
-                streamCmd.enabled = true;
-                dispatcher.execute(streamCmd);
-
-                vfLogInfo("Terrain saved and streaming enabled from file.");
-            }
-            else
-            {
-                vfLogError("Failed to save terrain after creation.");
-            }
-
-            visible = false;
+            vfLogInfo("Terrain saved and streaming enabled from file.");
         }
+        else
+        {
+            vfLogError("Failed to save terrain after creation.");
+        }
+
+        visible = false;
     }
 }

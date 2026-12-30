@@ -288,6 +288,16 @@ namespace render::mesh
                                          getIBLDescriptorSet(imageIndex), nullptr);
     }
 
+    void StaticMeshPipeline::setViewportToImages(const vk::CommandBuffer& commandBuffer) const
+    {
+        const vk::Extent2D extent = offscreenResources.extent;
+        const vk::Viewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
+                                    0.0f, 1.0f};
+        const vk::Rect2D scissor{{0, 0}, extent};
+        commandBuffer.setViewport(0, viewport);
+        commandBuffer.setScissor(0, scissor);
+    }
+
     void StaticMeshPipeline::recordCommandBuffer(const vk::CommandBuffer& commandBuffer,
                                                  uint32_t imageIndex,
                                                  const std::vector<MeshRenderData>& meshDrawList,
@@ -312,6 +322,7 @@ namespace render::mesh
 
         beginRenderPass(commandBuffer, imageIndex);
 
+        setViewportToImages(commandBuffer);
         bindCameraSet(commandBuffer, imageIndex);
 
         vk::DescriptorSet frameTextureDescriptorSet = getTextureDescriptorSet(imageIndex);
@@ -369,6 +380,7 @@ namespace render::mesh
         auto cacheLock = materialCacheManager->acquireSharedLock();
         const auto& materialCache = materialCacheManager->getCache();
 
+        setViewportToImages(commandBuffer);
         bindCameraSet(commandBuffer, imageIndex);
 
         vk::DescriptorSet frameTextureDescriptorSet = getTextureDescriptorSet(imageIndex);
@@ -428,22 +440,15 @@ namespace render::mesh
 
             ExtractedPBRValues pbr = MaterialPBRExtractor::extractPBRFromMaterial(*matData);
 
-            if (!pbr.albedoTexturePath.empty())
-                textureCache->loadTexture(pbr.albedoTexturePath, vk::Format::eR8G8B8A8Srgb);
-            if (!pbr.normalTexturePath.empty())
-                textureCache->loadTexture(pbr.normalTexturePath);
-            if (!pbr.ormTexturePath.empty())
-                textureCache->loadTexture(pbr.ormTexturePath);
-            if (!pbr.metallicTexturePath.empty())
-                textureCache->loadTexture(pbr.metallicTexturePath);
-            if (!pbr.roughnessTexturePath.empty())
-                textureCache->loadTexture(pbr.roughnessTexturePath);
-            if (!pbr.aoTexturePath.empty())
-                textureCache->loadTexture(pbr.aoTexturePath);
-            if (!pbr.emissionTexturePath.empty())
-                textureCache->loadTexture(pbr.emissionTexturePath, vk::Format::eR8G8B8A8Srgb);
-            if (!pbr.heightTexturePath.empty())
-                textureCache->loadTexture(pbr.heightTexturePath);
+            // An empty path loads nothing. Albedo and emission are colours.
+            textureCache->loadTexture({pbr.albedoTexturePath, true});
+            textureCache->loadTexture({pbr.normalTexturePath, false});
+            textureCache->loadTexture({pbr.ormTexturePath, false});
+            textureCache->loadTexture({pbr.metallicTexturePath, false});
+            textureCache->loadTexture({pbr.roughnessTexturePath, false});
+            textureCache->loadTexture({pbr.aoTexturePath, false});
+            textureCache->loadTexture({pbr.emissionTexturePath, true});
+            textureCache->loadTexture({pbr.heightTexturePath, false});
         };
 
         for (const auto& meshData : meshDrawList)
@@ -504,7 +509,7 @@ namespace render::mesh
         vk::ImageView depthView = offscreenResources.depthImage.depthImageView;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView) };
         info.depthAttachment = core::depthClear(depthView);
 
@@ -531,7 +536,7 @@ namespace render::mesh
 
         vk::RenderingInfo renderingInfo{};
         renderingInfo.renderArea.offset = vk::Offset2D{0, 0};
-        renderingInfo.renderArea.extent = swapChain.getSwapchainExtent();
+        renderingInfo.renderArea.extent = offscreenResources.extent;
         renderingInfo.layerCount = 1;
         renderingInfo.colorAttachmentCount = 1;
         renderingInfo.pColorAttachments = &colorAttach;
@@ -559,7 +564,7 @@ namespace render::mesh
         vk::ImageView depthView = offscreenResources.depthImage.depthImageView;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView) };
         info.depthAttachment = core::depthReadOnly(depthView);
 
@@ -578,7 +583,7 @@ namespace render::mesh
         vk::ImageView depthView = offscreenResources.depthImage.depthImageView;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView) };
         info.depthAttachment = core::depthLoad(depthView);
 
@@ -620,6 +625,7 @@ namespace render::mesh
 
         beginRenderPassGraphManaged(commandBuffer, imageIndex);
 
+        setViewportToImages(commandBuffer);
         bindCameraSet(commandBuffer, imageIndex);
 
         vk::DescriptorSet frameTextureDescriptorSet = getTextureDescriptorSet(imageIndex);
@@ -674,7 +680,7 @@ namespace render::mesh
         vk::ImageView resolveDepth = msaa ? offscreenResources.depthImage.depthImageView : nullptr;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView, resolveColor) };
         info.depthAttachment = core::depthClear(depthView, 1.0f, 0, resolveDepth);
 
@@ -706,7 +712,7 @@ namespace render::mesh
 
         vk::RenderingInfo renderingInfo{};
         renderingInfo.renderArea.offset = vk::Offset2D{0, 0};
-        renderingInfo.renderArea.extent = swapChain.getSwapchainExtent();
+        renderingInfo.renderArea.extent = offscreenResources.extent;
         renderingInfo.layerCount = 1;
         renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorAttachments.size());
         renderingInfo.pColorAttachments = colorAttachments.data();
@@ -742,7 +748,7 @@ namespace render::mesh
         vk::ImageView depthView = offscreenResources.depthImage.depthImageView;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView) };
         info.depthAttachment = core::depthReadOnly(depthView);
 
@@ -768,7 +774,7 @@ namespace render::mesh
         vk::ImageView depthView = offscreenResources.depthImage.depthImageView;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView) };
         info.depthAttachment = core::depthReadOnly(depthView);
 
@@ -788,7 +794,7 @@ namespace render::mesh
         vk::ImageView depthView = offscreenResources.depthImage.depthImageView;
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = { core::colorLoad(colorView) };
         info.depthAttachment = core::depthLoad(depthView);
 

@@ -16,6 +16,11 @@
 #include <string>
 #include <unordered_set>
 
+namespace components
+{
+    struct NavmeshObstacleComponent;
+}
+
 namespace services
 {
     class NavmeshServiceImpl : public INavmeshService
@@ -75,7 +80,7 @@ namespace services
         void removeAgent(EntityHandle entity) override;
         void setAgentDestination(EntityHandle entity, const glm::vec3& target) override;
         void stopAgent(EntityHandle entity) override;
-        void update(float deltaTime, bool simulateAgents) override;
+        void update(bool playMode, float gameDelta) override;
 
         void getNavmeshDebugMesh(std::vector<glm::vec3>& outVertices,
                                  std::vector<uint32_t>& outIndices) const override;
@@ -100,6 +105,7 @@ namespace services
         // stale crowd index is read back as a position. Agents re-register on their next destination. (A
         // bake uses agentManager.beginCrowdRebuild instead, which also keeps the moves in progress.)
         void resetCrowdBookkeeping();
+        void unloadNavmesh(); // clearNavmesh() without the reference in the scene
         bool navmeshDebugVisible();
         void attachNavmeshAssetToSceneRoot(const std::string& assetPath);
         std::string sceneNavmeshAssetPath() const;
@@ -115,8 +121,16 @@ namespace services
                                     navigation::OffMeshConnectionsMap& outMap);
 
         // Obstacle support
+        struct TrackedObstacle
+        {
+            glm::vec3 position{0.0f};
+            int agentIndex = -1; // of an AvoidanceOnly obstacle; its component is gone when the entity was deleted
+        };
         void trackObstacleTransforms();
         void drawObstacleDebug();
+        void placeObstacleAgent(components::NavmeshObstacleComponent& obstacle, TrackedObstacle& tracked,
+                                const glm::vec3& worldPos);
+        void releaseObstacleAgent(TrackedObstacle& tracked);
         void cleanupPhantomAgents();
         void setObstacleActive(EntityHandle entity, bool active);
 
@@ -131,7 +145,7 @@ namespace services
 
         // Track entity positions for dirty tile marking
         std::unordered_map<uint64_t, glm::vec3> lastOffMeshLinkPositions;
-        std::unordered_map<uint64_t, glm::vec3> lastObstaclePositions;
+        std::unordered_map<uint64_t, TrackedObstacle> lastObstaclePositions;
         std::unordered_map<uint64_t, glm::vec3> lastModifierVolumePositions;
     };
 }

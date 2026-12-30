@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FracturedMeshPath.hpp"
+
 #include <config/Config.hpp>
 
 #include <algorithm>
@@ -12,13 +14,6 @@
 
 namespace types
 {
-    // The file generateAndSaveFracturedMesh writes beside <name>.vfMesh.
-    inline std::filesystem::path fracturedMeshPathFor(const std::filesystem::path& meshPath)
-    {
-        return meshPath.parent_path() /
-            (meshPath.stem().string() + "_fractured" + meshPath.extension().string());
-    }
-
     // VK-1847: a mesh imported before its fracture settings were recorded. Returns the options to
     // start a reimport from, or an empty map when `storedOptions` already records them or the mesh
     // has no fractured version.

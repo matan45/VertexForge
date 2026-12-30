@@ -143,7 +143,8 @@ namespace core
 
     void Texture::loadHDRFromFile(std::string_view filePath, bool isEditor)
     {
-        auto textureData = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(std::string(filePath)));
+        auto textureData = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(std::string(filePath)),
+            resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
         auto texturePtr = textureData.get();
 
         if (!texturePtr || texturePtr->mipData.empty())
@@ -224,8 +225,11 @@ namespace core
         }
         else
         {
+            // Critical because this thread waits for it: any other load may stay queued behind the concurrency
+            // limit or the memory gate (ResourceLoadScheduler::dispatchPending).
             texturePtr = resource::ResourceManager::loadTextureAsync(
-                asset::AssetRef::fromPath(std::string(filePath))).get();
+                asset::AssetRef::fromPath(std::string(filePath)),
+                resource::LoadHint{.importance = resource::LoadImportance::Critical}).get();
         }
 
         if (!texturePtr || texturePtr->mipData.empty())

@@ -1,4 +1,5 @@
 #include "ThumbnailRenderAdapter.hpp"
+#include "ThumbnailMaterialRelease.hpp"
 #include "../../services/events/EventDispatcher.hpp"
 #include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../graphics/controllers/preview/MeshPreviewController.hpp"
@@ -344,6 +345,7 @@ namespace core
             ensureControllers();
             materialController->init();
             materialController->setMaterialParams(toControllerParams(it->second.materialParams));
+            ++drawnMaterials;
 
             glm::mat4 view, proj;
             glm::vec3 camPos;
@@ -390,10 +392,27 @@ namespace core
         }
     }
 
+    void ThumbnailRenderAdapter::releaseMaterialsWhenIdle()
+    {
+        if (activeMaterial)
+        {
+            idleMaterialFrames = 0;
+            return;
+        }
+
+        idleMaterialFrames = materialQueue.empty() ? idleMaterialFrames + 1 : 0;
+        if (!releasesThumbnailMaterials(drawnMaterials, idleMaterialFrames)) return;
+
+        materialController->releaseMaterials();
+        drawnMaterials = 0;
+        idleMaterialFrames = 0;
+    }
+
     void ThumbnailRenderAdapter::process()
     {
         processMeshSlot();
         processMaterialSlot();
+        releaseMaterialsWhenIdle();
 
         // Reclaim finished jobs the cache never picked up (e.g. its entry was
         // evicted before it observed completion), releasing any orphaned texture.
@@ -430,6 +449,8 @@ namespace core
         handleOwner.clear();
         activeMesh = nullptr;
         activeMaterial = nullptr;
+        drawnMaterials = 0;
+        idleMaterialFrames = 0;
         // Controller destructors wait for GPU idle and free their snapshots.
         materialController.reset();
         meshController.reset();

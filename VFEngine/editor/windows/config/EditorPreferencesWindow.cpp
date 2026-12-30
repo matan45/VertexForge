@@ -5,6 +5,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorSettingsEvents.hpp"
 #include "events/editor/EditorKeybindingEvents.hpp"
+#include "events/editor/LogLevelEvents.hpp"
 #include "events/save/ConfigEvents.hpp"
 #include "string/StringUtil.hpp"
 #include <imgui.h>
@@ -39,6 +40,7 @@ namespace windows
         savedSettings = settings;
         settingsLoaded = true;
         isDirty = false;
+        resetPending = false;
 
         refreshThemeList();
         editingCustomTheme = false;
@@ -83,6 +85,13 @@ namespace windows
         cmd.settings = settings;
         dispatcher.execute(cmd);
 
+        // The level may already have been the default, which the command above does not see as a change.
+        if (resetPending)
+        {
+            dispatcher.execute(events::editor::SetSessionLogLevelCommand{});
+            resetPending = false;
+        }
+
         savedSettings = settings;
         isDirty = false;
         themePreviewActive = false;
@@ -97,6 +106,7 @@ namespace windows
     {
         settings = config::EditorPreferences::createDefault();
         isDirty = true;
+        resetPending = true;
         editingCustomTheme = false;
         ThemeManager::applyTheme(settings.appearance);
         themePreviewActive = true;
@@ -269,6 +279,7 @@ namespace windows
         {
             settings = savedSettings;
             isDirty = false;
+            resetPending = false;
             visible = false;
         }
 
@@ -367,6 +378,7 @@ namespace windows
         {
             settings = savedSettings;
             isDirty = false;
+            resetPending = false;
             revertThemePreview();
         }
     }

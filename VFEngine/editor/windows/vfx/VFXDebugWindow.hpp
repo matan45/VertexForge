@@ -82,6 +82,7 @@ namespace windows
 
         // VK-1503 (M4 slice-c) — editable significance-cap budget lever (0 = unlimited).
         int significanceBudgetInput = 0;
+        bool significanceBudgetEditing = false; // last frame's state of the field (VK-1818)
 
     public:
         VFXDebugWindow() = default;

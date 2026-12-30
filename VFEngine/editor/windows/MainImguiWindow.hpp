@@ -31,7 +31,6 @@
 #include "config/VolumetricFogConfigWindow.hpp"
 #include "config/AtmosphereConfigWindow.hpp"
 #include "config/CloudConfigWindow.hpp"
-#include "config/LightStreamingDebugWindow.hpp"
 #include "plugin/PluginManagerWindow.hpp"
 #include "debug/TaskGraphWindow.hpp"
 #include "config/InputActionMappingWindow.hpp"
@@ -101,7 +100,6 @@ namespace windows
         VolumetricFogConfigWindow volumetricFogConfigWindow;
         AtmosphereConfigWindow atmosphereConfigWindow;
         CloudConfigWindow cloudConfigWindow;
-        LightStreamingDebugWindow lightStreamingDebugWindow;
         PluginManagerWindow pluginManagerWindow;
         TaskGraphWindow taskGraphWindow;
         InputActionMappingWindow inputActionMappingWindow;

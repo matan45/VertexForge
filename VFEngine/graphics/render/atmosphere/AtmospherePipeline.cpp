@@ -76,7 +76,6 @@ namespace render::atmosphere
 
         if (paramsBuffer) { core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager()); }
 
-        compositeParamsMapped = nullptr;
         if (compositeParamsBuffer) { core::BufferUtilities::destroyBuffer(dev, compositeParamsBuffer, compositeParamsAllocation, device.getMemoryManager()); }
 
         if (lutSampler) { dev.destroySampler(lutSampler); lutSampler = nullptr; }
@@ -149,10 +148,9 @@ namespace render::atmosphere
 
         core::BufferInfoRequest compositeReq(dev, device.getPhysicalDevice());
         compositeReq.size = sizeof(AtmosphereCompositeParams);
-        compositeReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        compositeReq.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        compositeReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        compositeReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(compositeReq, compositeParamsBuffer, compositeParamsAllocation, device.getMemoryManager());
-        compositeParamsMapped = compositeParamsAllocation.mappedPtr;
     }
 
     AtmosphereGPUParams AtmospherePipeline::buildGPUParams() const
@@ -188,8 +186,9 @@ namespace render::atmosphere
         float moonPhase = 0.5f * (1.0f - glm::dot(sunDir, moonDir));
         gpu.moonParams = glm::vec4(settings.moonBrightness, moonPhase, settings.nightSkyBrightness, 0.0f);
 
-        // Stars (wrap time to avoid float precision loss after long sessions)
-        gpu.starParams = glm::vec4(settings.starDensity, settings.starBrightness, settings.starTwinkleSpeed, std::fmod(cachedTime, 10000.0f));
+        // The sky turns by starTime * 0.0001 rad, so the time wraps after a whole turn. The twinkle skips there once.
+        constexpr float starTurnSeconds = 62831.853f; // 2 pi / 0.0001
+        gpu.starParams = glm::vec4(settings.starDensity, settings.starBrightness, settings.starTwinkleSpeed, std::fmod(cachedTime, starTurnSeconds));
 
         return gpu;
     }

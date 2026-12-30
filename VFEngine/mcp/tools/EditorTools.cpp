@@ -1,15 +1,18 @@
 #include "CoreTools.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../protocol/McpServer.hpp"
+#include "ContentHelpers.hpp"
 #include "McpAssetFolder.hpp"
 #include "PathSandbox.hpp"
 #include "TerrainToolSupport.hpp"
 
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorModeEvents.hpp"
+#include "events/editor/LogLevelEvents.hpp"
 #include "events/project/ProjectEvents.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
 #include "events/scene/ScenePersistenceEvents.hpp"
+#include "launch/StreamlineLog.hpp"
 
 #include <filesystem>
 #include <optional>
@@ -63,7 +66,9 @@ namespace mcp::tools
             tool.description =
                 "Snapshot of the editor: loaded project (name, .vfproject path, working directory), current "
                 "scene file path (empty = never saved/loaded), mode ('edit' | 'play'), paused flag, selected "
-                "entity ids and MCP server info. Call this first to orient yourself.";
+                "entity ids and MCP server info. Call this first to orient yourself. 'log' is the current minimum log "
+                "level (logs_set_level changes it); 'streamlineLog' is the level Editor.exe was started with "
+                "(--streamline-log <off|default|verbose>) and how many NVIDIA Streamline lines arrived since then.";
             tool.inputSchema = schema::object(nlohmann::json::object());
             tool.readOnly = true;
             tool.handler = [](const nlohmann::json&) -> ToolResult
@@ -113,6 +118,21 @@ namespace mcp::tools
                     }
                 }
                 info["selection"] = std::move(selection);
+
+                nlohmann::json logLevel = nullptr;
+                if (const auto level = tryQuery(events::editor::GetLogLevelStateQuery{}))
+                {
+                    logLevel = {
+                        {"level", logLevelName(level->effective)},
+                        {"sessionOverride", level->sessionOverride}
+                    };
+                }
+                info["log"] = std::move(logLevel);
+                // More than 0 messages with "off": one of Streamline's own overrides (SL_LOG_LEVEL) turned its log on.
+                info["streamlineLog"] = {
+                    {"requested", std::string(launch::streamlineLogLevelName(launch::streamlineLogLevel()))},
+                    {"messages", launch::streamlineLogMessageCount()}
+                };
 
                 info["mcp"] = {
                     {"server", "vertexforge-editor"},

@@ -29,7 +29,7 @@ namespace render::gpudriven
 
         maxBoneMatrices = MAX_BONES_PER_OBJECT * MAX_ANIMATED_OBJECTS;
         cpuBoneMatrices.resize(maxBoneMatrices, glm::mat4(1.0f));
-        boneAllocator.reset(maxBoneMatrices);
+        ranges.reset(maxBoneMatrices);
 
         vfLogDebug("BoneMatrixManager: Initializing with {} max bone matrices ({} MB)",
                    maxBoneMatrices, (maxBoneMatrices * sizeof(glm::mat4)) / (1024 * 1024));
@@ -72,8 +72,9 @@ namespace render::gpudriven
 
         destroyBuffers();
 
-        allocations.clear();
+        ranges.reset(0);
         dirtyEntities.clear();
+        reportedEntities.clear();
         cpuBoneMatrices.clear();
 
         initialized = false;
@@ -236,91 +237,37 @@ namespace render::gpudriven
             return INVALID_BONE_OFFSET;
         }
 
-        auto it = allocations.find(entity);
-        if (it != allocations.end())
+        if (const AnimatedObjectBoneData* data = ranges.allocate(entity, boneCount))
         {
-            if (it->second.boneCount == boneCount)
-            {
-                return it->second.boneMatrixOffset;
-            }
-            free(entity);
+            return data->boneMatrixOffset;
         }
 
-        if (boneCount == 0 || boneCount > MAX_BONES_PER_OBJECT)
+        // Asked again every frame.
+        if (reportedEntities.insert(entity).second)
         {
-            vfLogWarning("BoneMatrixManager: Invalid bone count {} (max {})",
-                          boneCount, MAX_BONES_PER_OBJECT);
-            return INVALID_BONE_OFFSET;
-        }
-
-        uint32_t offset = boneAllocator.allocate(boneCount);
-        if (offset == FreeListAllocator::ALLOCATION_FAILED)
-        {
-            vfLogError("BoneMatrixManager: Failed to allocate {} bone matrices", boneCount);
-            return INVALID_BONE_OFFSET;
-        }
-
-        boneAllocator.markUsed(boneCount);
-
-        AnimatedObjectBoneData data{};
-        data.boneMatrixOffset = offset;
-        data.boneCount = boneCount;
-        data.dirty = true;
-
-        allocations[entity] = data;
-
-        vfLogDebug("BoneMatrixManager: Allocated {} bones at offset {} for entity {}",
-                   boneCount, offset, static_cast<uint32_t>(entity));
-
-        return offset;
-    }
-
-    void BoneMatrixManager::free(entt::entity entity)
-    {
-        auto it = allocations.find(entity);
-        if (it == allocations.end())
-        {
-            return;
-        }
-
-        boneAllocator.free(it->second.boneMatrixOffset, it->second.boneCount);
-        allocations.erase(it);
-
-        auto dirtyIt = std::find(dirtyEntities.begin(), dirtyEntities.end(), entity);
-        if (dirtyIt != dirtyEntities.end())
-        {
-            dirtyEntities.erase(dirtyIt);
-        }
-
-        vfLogDebug("BoneMatrixManager: Freed bone allocation for entity {}",
-                   static_cast<uint32_t>(entity));
-    }
-
-    bool BoneMatrixManager::hasAllocation(entt::entity entity) const
-    {
-        return allocations.find(entity) != allocations.end();
-    }
-
-    uint32_t BoneMatrixManager::getBoneOffset(entt::entity entity) const
-    {
-        auto it = allocations.find(entity);
-        if (it != allocations.end())
-        {
-            return it->second.boneMatrixOffset;
+            vfLogWarning("BoneMatrixManager: No room for the {} bones of entity {} (at most {} per object and {} in "
+                         "total), so it is drawn in its bind pose",
+                         boneCount, static_cast<uint32_t>(entity), MAX_BONES_PER_OBJECT, maxBoneMatrices);
         }
         return INVALID_BONE_OFFSET;
     }
 
+    uint32_t BoneMatrixManager::getBoneOffset(entt::entity entity) const
+    {
+        const AnimatedObjectBoneData* data = ranges.find(entity);
+        return data ? data->boneMatrixOffset : INVALID_BONE_OFFSET;
+    }
+
     void BoneMatrixManager::updateBoneMatrices(entt::entity entity, const std::vector<glm::mat4>& matrices)
     {
-        auto it = allocations.find(entity);
-        if (it == allocations.end())
+        AnimatedObjectBoneData* found = ranges.find(entity);
+        if (!found)
         {
             vfLogWarning("BoneMatrixManager: No allocation for entity {}", static_cast<uint32_t>(entity));
             return;
         }
 
-        AnimatedObjectBoneData& data = it->second;
+        AnimatedObjectBoneData& data = *found;
 
         if (matrices.size() > data.boneCount)
         {
@@ -341,14 +288,14 @@ namespace render::gpudriven
 
     void BoneMatrixManager::resetToBindPose(entt::entity entity)
     {
-        auto it = allocations.find(entity);
-        if (it == allocations.end())
+        AnimatedObjectBoneData* found = ranges.find(entity);
+        if (!found)
         {
             return;
         }
 
         // Once per pose loss: the identity palette stays in place until a pose is uploaded again.
-        AnimatedObjectBoneData& data = it->second;
+        AnimatedObjectBoneData& data = *found;
         if (data.atBindPose)
         {
             return;
@@ -386,10 +333,10 @@ namespace render::gpudriven
 
         for (entt::entity entity : dirtyEntities)
         {
-            auto it = allocations.find(entity);
-            if (it == allocations.end()) continue;
+            AnimatedObjectBoneData* found = ranges.find(entity);
+            if (!found) continue;
 
-            AnimatedObjectBoneData& data = it->second;
+            AnimatedObjectBoneData& data = *found;
             uint32_t offset = data.boneMatrixOffset;
             uint32_t count = data.boneCount;
 
@@ -433,97 +380,5 @@ namespace render::gpudriven
         );
 
         dirtyEntities.clear();
-    }
-
-    bool BoneMatrixManager::shouldDefragment() const
-    {
-        if (defragActive || defragCooldown > 0 || allocations.empty())
-            return false;
-        return boneAllocator.getFragmentationPercent() > DEFRAG_THRESHOLD;
-    }
-
-    std::vector<BoneDefragResult> BoneMatrixManager::defragStep(uint32_t maxMoves)
-    {
-        std::vector<BoneDefragResult> results;
-
-        // Tick cooldown
-        if (defragCooldown > 0)
-        {
-            --defragCooldown;
-            return results;
-        }
-
-        // Initialize defrag pass
-        if (!defragActive)
-        {
-            sortedAllocations.clear();
-            sortedAllocations.reserve(allocations.size());
-            for (const auto& [entity, data] : allocations)
-                sortedAllocations.emplace_back(data.boneMatrixOffset, entity);
-
-            std::sort(sortedAllocations.begin(), sortedAllocations.end(),
-                [](const auto& a, const auto& b) { return a.first < b.first; });
-
-            defragCursor = 0;
-            defragWriteHead = 0;
-            defragActive = true;
-
-            vfLogInfo("BoneMatrixManager: Defrag started, {} allocations, {:.1f}% fragmented",
-                      allocations.size(), boneAllocator.getFragmentationPercent());
-        }
-
-        // Process up to maxMoves entities
-        uint32_t moved = 0;
-        while (defragCursor < sortedAllocations.size() && moved < maxMoves)
-        {
-            auto [currentOffset, entity] = sortedAllocations[defragCursor];
-            ++defragCursor;
-
-            // Entity may have been freed mid-defrag
-            auto it = allocations.find(entity);
-            if (it == allocations.end())
-                continue;
-
-            auto& data = it->second;
-            uint32_t boneCount = data.boneCount;
-
-            if (data.boneMatrixOffset == defragWriteHead)
-            {
-                // Already in position, no move needed
-                defragWriteHead += boneCount;
-                continue;
-            }
-
-            // Slide bone matrices leftward
-            std::memmove(
-                &cpuBoneMatrices[defragWriteHead],
-                &cpuBoneMatrices[data.boneMatrixOffset],
-                boneCount * sizeof(glm::mat4));
-
-            uint32_t oldOffset = data.boneMatrixOffset;
-            data.boneMatrixOffset = defragWriteHead;
-            data.dirty = true;
-
-            dirtyEntities.push_back(entity);
-
-            results.push_back({entity, oldOffset, defragWriteHead});
-            defragWriteHead += boneCount;
-            ++moved;
-        }
-
-        // Finalize when all allocations processed
-        if (defragCursor >= sortedAllocations.size())
-        {
-            float oldFrag = boneAllocator.getFragmentationPercent();
-            boneAllocator.rebuildCompacted(defragWriteHead);
-            defragActive = false;
-            defragCooldown = DEFRAG_COOLDOWN_FRAMES;
-            sortedAllocations.clear();
-
-            vfLogInfo("BoneMatrixManager: Defrag complete, {:.1f}% -> {:.1f}%",
-                      oldFrag, boneAllocator.getFragmentationPercent());
-        }
-
-        return results;
     }
 }

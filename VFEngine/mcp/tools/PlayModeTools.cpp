@@ -1,6 +1,7 @@
 #include "CoreTools.hpp"
 #include "EnvironmentToolSupport.hpp"
 #include "TerrainToolSupport.hpp"
+#include "WorldToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 
 #include "events/EventDispatcher.hpp"
@@ -10,6 +11,7 @@
 #include "events/volumetric/VolumetricNavEvents.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <optional>
@@ -32,9 +34,9 @@ namespace mcp::tools
                                                         std::vector<std::string>& warnings)
         {
             const std::optional<std::vector<services::TerrainSummary>> terrains = tryListTerrains();
-            if (!terrains.has_value() || isWorldModeActive())
+            if (!terrains.has_value())
             {
-                return std::nullopt; // no terrain service, or World mode (its sectors own the terrain)
+                return std::nullopt; // no terrain service
             }
 
             std::string pending;
@@ -117,6 +119,30 @@ namespace mcp::tools
             }
         }
 
+        // VK-1845: Play entry keeps the entities of a sector with unsaved edits alive, and the streamer never
+        // unloads such a sector, so a streaming test would wait for it in vain.
+        void addUnsavedSectorWarning(std::vector<std::string>& warnings)
+        {
+            if (!isWorldModeActive())
+            {
+                return;
+            }
+            try
+            {
+                const std::size_t sectors = worldtool::dirtySectorCount(worldtool::worldFileStatus(true));
+                if (sectors > 0)
+                {
+                    warnings.push_back(worldtool::countText(sectors, "sector has", "sectors have") +
+                                       " unsaved edits: they stay loaded during Play and do not stream. To test "
+                                       "streaming, run scene_save first (world_save alone leaves older copies of their "
+                                       "entities in the scene file).");
+                }
+            }
+            catch (const std::exception&)
+            {
+            }
+        }
+
         nlohmann::json playState()
         {
             auto& dispatcher = events::EventDispatcher::instance();
@@ -142,9 +168,9 @@ namespace mcp::tools
                 "'unsavedTerrain' decides what happens to unsaved terrain edits: 'refuse' (default) does not start "
                 "Play, 'save' saves them first (like scene_save does), 'discard' starts anyway and they are lost "
                 "on play_stop. A navmesh or volumetric volume bake that was never saved only adds a warning (when the "
-                "scene has a saved navmesh, play_stop reloads it in place of the bake). Refused while a scene load or "
-                "play_stop's restore is still running: retry. Returns {mode, paused, timeScale} (+ terrainsSaved, "
-                "warnings).";
+                "scene has a saved navmesh, play_stop reloads it in place of the bake); so do world sectors with unsaved "
+                "edits, which do not stream during Play. Refused while a scene load or play_stop's restore is still "
+                "running: retry. Returns {mode, paused, timeScale} (+ terrainsSaved, warnings).";
             tool.inputSchema = schema::object({
                 {"withDebugger", schema::boolean("Also start the mType debug server for VS Code. Default false.")},
                 {"unsavedTerrain", schema::enumString("Terrain with unsaved changes: refuse (default), save, discard.",
@@ -176,6 +202,7 @@ namespace mcp::tools
                     return ToolResult::error(*refusal);
                 }
                 addUnsavedNavigationWarnings(warnings);
+                addUnsavedSectorWarning(warnings);
 
                 // SetEditorModeCommand builds on its own when needed but only logs the
                 // errors; building here first lets the model see them.

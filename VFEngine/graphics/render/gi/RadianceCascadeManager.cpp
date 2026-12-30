@@ -50,7 +50,7 @@ namespace render::gi
 
             probeStorage = std::make_unique<ProbeStorageBuffer>(device);
             probeStorage->init(totalProbeCount, static_cast<uint32_t>(cascades.size()));
-            probeStorage->uploadCascadeInfo(cascades);
+            probeStorage->setCascadeInfo(cascades);
         }
 
         initialized = true;
@@ -179,7 +179,15 @@ namespace render::gi
 
         if (probeStorage)
         {
-            probeStorage->uploadCascadeInfo(cascades);
+            probeStorage->setCascadeInfo(cascades);
+        }
+    }
+
+    void RadianceCascadeManager::recordCascadeInfo(vk::CommandBuffer cmd) const
+    {
+        if (probeStorage)
+        {
+            probeStorage->recordCascadeInfo(cmd);
         }
     }
 

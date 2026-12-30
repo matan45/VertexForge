@@ -13,6 +13,7 @@
 #include "events/world/WorldSectorEvents.hpp"
 #include "events/editor/EditorModeEvents.hpp"
 #include "print/Log.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "string/FileNameSanitize.hpp"
 #include "nfd/FileDialog.hpp"
 #include "imgui.h"
@@ -70,19 +71,11 @@ namespace windows
 
         [[nodiscard]] bool writeWholeFile(const std::string& path, const std::vector<uint8_t>& data)
         {
-            std::ofstream file(path, std::ios::binary | std::ios::trunc);
-            if (!file.is_open())
-                return false;
-            if (!data.empty())
-                file.write(reinterpret_cast<const char*>(data.data()),
-                           static_cast<std::streamsize>(data.size()));
-
-            // Close explicitly, THEN check. ofstream buffers, so the final flush happens in the
-            // destructor - testing good() before that reports success for a write that then failed
-            // to reach the disk (full volume, dropped network share), and the caller counts a file
-            // it does not have.
-            file.close();
-            return file.good();
+            std::string error;
+            if (::resource::writeFileAtomically(path, {reinterpret_cast<const char*>(data.data()), data.size()}, error))
+                return true;
+            vfLogError("Data layer export: {}", error);
+            return false;
         }
 
         // Layer names are free-form map keys (settable from a plugin, and read verbatim as msgpack

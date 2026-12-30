@@ -8,6 +8,7 @@
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/Utilities.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 #include <cmath>
 #include <cstring>
@@ -232,7 +233,7 @@ namespace render::water
             waterShader.reset();
         }
 
-        lastDescriptorTileCount = 0;
+        boundTileBuffer = nullptr;
         initialized = false;
     }
 
@@ -682,15 +683,14 @@ namespace render::water
         {
             core::BufferInfoRequest req(vkDevice, device.getPhysicalDevice());
             req.size = sizeof(WaterExtendedParams);
-            req.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-            req.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+            req.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+            req.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(req, refractionDummyParamsBuffer,
                                                 refractionDummyParamsAllocation, device.getMemoryManager());
-            if (refractionDummyParamsAllocation.mappedPtr)
-            {
-                WaterExtendedParams defaults{};
-                std::memcpy(refractionDummyParamsAllocation.mappedPtr, &defaults, sizeof(WaterExtendedParams));
-            }
+            refractionDummyParams = {};
+            core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                                device.getStagingCommandPool(), refractionDummyParamsBuffer,
+                                                &refractionDummyParams, sizeof(refractionDummyParams));
         }
 
         // Bindings 0/1/3/4 just need a valid image to prevent validation errors. Bindings 3 and 4 are
@@ -746,12 +746,13 @@ namespace render::water
         updateDummyBinding(4, rippleView, rippleSampler);
     }
 
-    void WaterPipeline::updateDummyParams(const WaterExtendedParams& params)
+    void WaterPipeline::recordDummyParams(vk::CommandBuffer cmd) const
     {
-        // Persistently mapped, host-coherent, single-buffered — the same per-frame update model
-        // WaterRefractionResources::updateParams uses for the real set 9 binding 2.
-        if (refractionDummyParamsAllocation.mappedPtr)
-            std::memcpy(refractionDummyParamsAllocation.mappedPtr, &params, sizeof(WaterExtendedParams));
+        if (!refractionDummyParamsBuffer)
+            return;
+
+        common::recordUniformUpdate(cmd, refractionDummyParamsBuffer, refractionDummyParams,
+                                    vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     void WaterPipeline::updateDummyBinding(uint32_t binding, vk::ImageView view, vk::Sampler sampler)
@@ -825,18 +826,15 @@ namespace render::water
         pipelineLayout = result.pipelineLayout;
     }
 
-    void WaterPipeline::updateDescriptors(vk::Buffer tileSSBO, uint32_t tileCount)
+    void WaterPipeline::bindTileBuffer(vk::Buffer tileSSBO)
     {
-        if (!tileSSBO || tileCount == 0)
-            return;
-
-        if (tileCount == lastDescriptorTileCount)
+        if (!tileSSBO || tileSSBO == boundTileBuffer)
             return;
 
         vk::DescriptorBufferInfo bufferInfo{};
         bufferInfo.buffer = tileSSBO;
         bufferInfo.offset = 0;
-        bufferInfo.range = tileCount * sizeof(WaterTileGPUData);
+        bufferInfo.range = MAX_OCEAN_GPU_INSTANCES * sizeof(WaterTileGPUData);
 
         vk::WriteDescriptorSet write{};
         write.dstSet = waterTileDescriptorSet;
@@ -847,7 +845,7 @@ namespace render::water
         write.pBufferInfo = &bufferInfo;
 
         device.getLogicalDevice().updateDescriptorSets(write, nullptr);
-        lastDescriptorTileCount = tileCount;
+        boundTileBuffer = tileSSBO;
     }
 
     void WaterPipeline::render(vk::CommandBuffer cmd, const WaterRenderDescriptors& descriptors,

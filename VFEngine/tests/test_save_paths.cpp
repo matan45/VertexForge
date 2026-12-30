@@ -8,11 +8,18 @@
 #include "impl/save/SaveService.hpp"
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 // ============================================================
 // VK-1684: SaveService and ConfigService keep their files in a state folder under the .vfproj's folder
@@ -188,6 +195,68 @@ TEST_SUITE("SavePaths")
         services::ConfigService again{root};
         CHECK(again.getInt("answer", 0) == 42);
 
+        fs::remove_all(root, ec);
+    }
+
+    TEST_CASE("VK-1938: a config that cannot be written leaves the old config.json whole")
+    {
+        DispatcherScope dispatcherScope;
+        const fs::path root = fs::temp_directory_path() / (L"VertexForge_SavePaths_Atomic_" + kHebrewWide);
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const fs::path file = root / L"config.json";
+
+        services::ConfigService config{root};
+        config.setInt("answer", 41);
+        fs::create_hard_link(file, root / L"old.json"); // a second name shows what a save does to the old file
+        config.setInt("answer", 42);
+        CHECK(services::ConfigService{root}.getInt("answer", 0) == 42);
+        fs::remove(file);
+        fs::rename(root / L"old.json", file);
+        CHECK(services::ConfigService{root}.getInt("answer", 0) == 41);
+
+        fs::permissions(file, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                        fs::perm_options::remove);
+        config.setInt("answer", 43); // logs an error
+        CHECK(services::ConfigService{root}.getInt("answer", 0) == 41);
+        fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
+        fs::remove_all(root, ec);
+    }
+
+    TEST_CASE("VK-1938: a config.json that cannot be read is kept before a set replaces it")
+    {
+        DispatcherScope dispatcherScope;
+        const fs::path root = fs::temp_directory_path() / (L"VertexForge_SavePaths_Unreadable_" + kHebrewWide);
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const fs::path file = root / L"config.json";
+        const fs::path copy = root / L"config.unreadable.json";
+        const auto textOf = [](const fs::path& path)
+        {
+            std::ifstream stream(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(stream), {});
+        };
+
+        const std::string broken = "{\"volume\": 0.5, \"answer\": }";
+        fs::create_directories(root);
+        std::ofstream(file, std::ios::binary) << broken;
+        services::ConfigService config{root};
+        CHECK(config.getInt("answer", 7) == 7);
+        // Another program holds the file without sharing, so it cannot be copied.
+        const HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        REQUIRE(lock != INVALID_HANDLE_VALUE);
+        config.setInt("answer", 41); // logs an error
+        CloseHandle(lock);
+        CHECK(textOf(file) == broken);
+        CHECK_FALSE(fs::exists(copy));
+        CHECK(config.getInt("answer", 7) == 41); // still valid for this session
+
+        config.setInt("answer", 42);
+        CHECK(textOf(copy) == broken);
+        CHECK(services::ConfigService{root}.getInt("answer", 0) == 42);
+
+        config.setInt("answer", 43); // the file is good now
+        CHECK(textOf(copy) == broken);
         fs::remove_all(root, ec);
     }
 

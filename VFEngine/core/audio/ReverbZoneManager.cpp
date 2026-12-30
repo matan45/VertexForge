@@ -2,6 +2,7 @@
 #include "AudioSystem.hpp"
 #include "ReverbPresets.hpp"
 #include "components/Components.hpp"
+#include "scene/EditorSandbox.hpp"
 #include <AL/al.h>
 #include <AL/efx.h>
 #include "print/Log.hpp"
@@ -78,6 +79,7 @@ namespace core::audio
                 const auto& nameComp = registry.get<components::NameComponent>(entity);
                 if (!nameComp.isActive) continue;
             }
+            if (scene::isInEditorSandbox(registry, entity)) continue;
 
             glm::vec3 zonePos = glm::vec3(worldTransform.worldMatrix[3]);
             float signedDist = 0.0f;

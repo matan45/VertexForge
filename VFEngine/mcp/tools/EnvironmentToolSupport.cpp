@@ -463,6 +463,14 @@ namespace mcp::tools::env
             {
                 return upscaleTable().name;
             }
+            else if constexpr (std::is_same_v<S, FrameGenSettings>)
+            {
+                return frameGenTable().name;
+            }
+            else if constexpr (std::is_same_v<S, ReflexSettings>)
+            {
+                return reflexTable().name;
+            }
             else if constexpr (std::is_same_v<S, ShadowQualitySettings>)
             {
                 return shadowTable().name;
@@ -589,15 +597,19 @@ namespace mcp::tools::env
 
     std::optional<std::string> editBlocker(std::string_view action)
     {
-        auto& dispatcher = events::EventDispatcher::instance();
-        if (dispatcher.query(events::editor::IsPlayModeQuery{}))
+        if (events::EventDispatcher::instance().query(events::editor::IsPlayModeQuery{}))
         {
             return "Cannot " + std::string(action) + " in Play mode; call play_stop first.";
         }
+        return sceneLoadBlocker(action);
+    }
+
+    std::optional<std::string> sceneLoadBlocker(std::string_view action)
+    {
         bool loading = false;
         try
         {
-            loading = dispatcher.query(events::scene::IsSceneLoadPendingQuery{});
+            loading = events::EventDispatcher::instance().query(events::scene::IsSceneLoadPendingQuery{});
         }
         catch (const std::runtime_error&)
         {

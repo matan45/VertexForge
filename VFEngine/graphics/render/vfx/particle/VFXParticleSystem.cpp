@@ -652,8 +652,8 @@ namespace render::vfx
     {
         // Divergence-free curl noise. Single tested kernel shared with the divergence
         // doctest; the GPU mirror lives in vfx_particle_sim.glsl. Like Turbulence, the
-        // CPU uses glm::simplex + timeAccumulator while the GPU uses its own simplex +
-        // frameNumber*0.016 (same basis, matches to float rounding).
+        // CPU uses glm::simplex + timeAccumulator while the GPU uses its own simplex + the
+        // scroll offset VFXSceneRenderer sums from the same tick deltas.
         particle.velocity += ::vfx::evalCurlNoise(force.strength, force.frequency, force.scrollSpeed,
                                                   force.octaves, particle.position, timeAccumulator) *
                              deltaTime;

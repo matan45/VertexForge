@@ -2,6 +2,7 @@
 #include "../../events/editor/EditorKeybindingEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "print/Log.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include <nlohmann/json.hpp>
 #include <imgui.h>
 #include <fstream>
@@ -224,8 +225,12 @@ namespace services
                 j[name] = bindings;
             }
 
-            std::ofstream file(path);
-            file << j.dump(2);
+            std::string error;
+            if (!::resource::writeTextFileAtomically(path, j.dump(2), error))
+            {
+                vfLogError("[EditorKeybindingService] Failed to save: {}", error);
+                return false;
+            }
             return true;
         }
         catch (const std::exception& e)

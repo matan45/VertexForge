@@ -15,7 +15,11 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/vegetation/GrassEvents.hpp"
 #include <filesystem>
-#include <format>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace services
 {
@@ -116,87 +120,123 @@ namespace services
         return true;
     }
 
-    std::string TerrainService::getVegetationDirectory(const std::string& terrainPath)
+    TerrainPlantFiles::SaveResult TerrainService::saveTilePlants(PlantKind kind, uint64_t terrainEntityId,
+                                                                 const std::string& terrainPath) const
     {
-        namespace fs = std::filesystem;
-        fs::path p(terrainPath);
-        return (p.parent_path() / (p.stem().string() + "_vegetation")).string();
+        static const TerrainPlantFiles nothingMissing;
+        const auto plantsIt = plantFiles.find(terrainEntityId);
+        const TerrainPlantFiles& plants = plantsIt != plantFiles.end() ? plantsIt->second : nothingMissing;
+        return plants.save(kind, terrainGrids.at(terrainEntityId)->getAllTiles(), terrainPath);
     }
 
-    bool TerrainService::saveVegetation(uint64_t terrainEntityId, const std::string& terrainPath)
+    uint32_t TerrainService::loadTilePlants(PlantKind kind, uint64_t terrainEntityId)
     {
-        if (resource::VirtualFileSystem::instance().isArchiveMode())
-            return false;
+        const auto gridIt = terrainGrids.find(terrainEntityId);
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (gridIt == terrainGrids.end() || cacheIt == fileCaches.end() || !cacheIt->second)
+            return 0;
 
-        auto gridIt = terrainGrids.find(terrainEntityId);
-        if (gridIt == terrainGrids.end())
-            return false;
-
-        namespace fs = std::filesystem;
-        std::string vegDir = getVegetationDirectory(terrainPath);
-
-        auto allTiles = gridIt->second->getAllTiles();
-        bool anyData = false;
-
-        for (const auto* tile : allTiles)
+        TerrainPlantFiles& plants = plantFiles[terrainEntityId];
+        uint32_t loadedCount = 0;
+        for (terrain::TerrainTile* tile : gridIt->second->getAllTiles())
         {
-            if (!tile || tile->billboardInstances.empty()) continue;
+            if (tile && plants.read(kind, *tile, *cacheIt->second) &&
+                (kind == PlantKind::Vegetation ? tile->hasBillboardInstances() : tile->hasFoliageInstances()))
+                loadedCount++;
+        }
+        return loadedCount;
+    }
 
-            anyData = true;
-            std::string instancesPath = std::format("{}/tile_{}_{}.vfVegInstances",
-                vegDir, tile->coord.x, tile->coord.z);
-            if (!vegetation::VegetationSerializer::saveBillboardInstances(instancesPath, tile->billboardInstances))
+    bool TerrainService::canEditPlants(PlantKind kind, uint64_t terrainEntityId, terrain::TerrainTile& tile)
+    {
+        if (saveInProgress.load(std::memory_order_acquire))
+            return false;
+
+        const auto plantsIt = plantFiles.find(terrainEntityId);
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (plantsIt == plantFiles.end() || cacheIt == fileCaches.end() || !cacheIt->second)
+            return true; // never saved, so everything is in memory
+        return plantsIt->second.readForEdit(kind, tile, *cacheIt->second);
+    }
+
+    terrain::TerrainTile* TerrainService::findTileForPlantEdit(PlantKind kind, const terrain::TileCoord& coord,
+                                                               uint64_t& terrainEntityId)
+    {
+        for (const auto& [entityId, grid] : terrainGrids)
+        {
+            if (terrain::TerrainTile* tile = grid->getTile(coord))
             {
-                vfLogError("TerrainService: Failed to save billboard instances for tile ({}, {})",
-                           tile->coord.x, tile->coord.z);
+                terrainEntityId = entityId;
+                return canEditPlants(kind, entityId, *tile) ? tile : nullptr;
             }
         }
+        return nullptr;
+    }
+
+    void TerrainService::onPlantsEdited(PlantKind kind, uint64_t terrainEntityId, terrain::TerrainTile& tile)
+    {
+        if (kind == PlantKind::Vegetation)
+        {
+            tile.billboardInstancesDirty = true;
+            tile.billboardInstancesGPUDirty = true;
+        }
+        else
+        {
+            tile.foliageInstancesDirty = true;
+            tile.foliageInstancesGPUDirty = true;
+        }
+
+        if (const auto cacheIt = fileCaches.find(terrainEntityId); cacheIt != fileCaches.end() && cacheIt->second)
+            cacheIt->second->markPlantsDirty(tile.coord);
+
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
+        if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
+            registry.get<components::TerrainComponent>(ent).saveDirty = true;
+    }
+
+    void TerrainService::throwWhileSaving() const
+    {
+        if (isSaveLocked())
+            throw std::runtime_error("The terrain cannot be changed while a terrain save or load runs");
+    }
+
+    bool TerrainService::saveVegetation(uint64_t terrainEntityId, const std::string& terrainPath,
+                                        TerrainPlantFiles::SaveResult& tiles) const
+    {
+        if (resource::VirtualFileSystem::instance().isArchiveMode() || !terrainGrids.contains(terrainEntityId))
+            return false;
+
+        const std::string vegDir = TerrainPlantFiles::directory(PlantKind::Vegetation, terrainPath);
+        tiles = saveTilePlants(PlantKind::Vegetation, terrainEntityId, terrainPath);
+        bool anyData = tiles.wroteAny;
+        bool allSaved = tiles.saved;
 
         // Save billboard palette alongside instance data
+        std::vector<vegetation::BillboardPaletteEntry> palette;
         try {
-            auto palette = events::EventDispatcher::instance().query(
-                events::vegetation::GetBillboardPaletteQuery{});
-            if (!palette.empty())
-            {
-                vegetation::VegetationSerializer::saveBillboardPalette(
-                    vegDir + "/billboard_palette.vfBillboard", palette);
-                anyData = true;
-            }
+            palette = events::EventDispatcher::instance().query(events::vegetation::GetBillboardPaletteQuery{});
         } catch (...) {}
+        if (!palette.empty())
+        {
+            anyData = true;
+            if (!vegetation::VegetationSerializer::saveBillboardPalette(vegDir + "/billboard_palette.vfBillboard", palette))
+                allSaved = false;
+        }
 
-        if (anyData)
+        if (anyData && allSaved)
             vfLogInfo("TerrainService: Saved vegetation data to {}", vegDir);
 
-        return true;
+        return allSaved;
     }
 
     bool TerrainService::loadVegetation(uint64_t terrainEntityId, const std::string& terrainPath)
     {
-        auto gridIt = terrainGrids.find(terrainEntityId);
-        if (gridIt == terrainGrids.end())
+        if (!terrainGrids.contains(terrainEntityId))
             return false;
 
-        std::string vegDir = getVegetationDirectory(terrainPath);
-
-        auto allTiles = gridIt->second->getAllTiles();
-        uint32_t loadedCount = 0;
-
-        for (auto* tile : allTiles)
-        {
-            if (!tile) continue;
-
-            std::string instancesPath = std::format("{}/tile_{}_{}.vfVegInstances",
-                vegDir, tile->coord.x, tile->coord.z);
-            if (resource::VirtualFileSystem::instance().exists(instancesPath))
-            {
-                if (vegetation::VegetationSerializer::loadBillboardInstances(instancesPath, tile->billboardInstances))
-                {
-                    tile->billboardInstancesDirty = true;
-                    tile->billboardInstancesGPUDirty = true;
-                    loadedCount++;
-                }
-            }
-        }
+        const std::string vegDir = TerrainPlantFiles::directory(PlantKind::Vegetation, terrainPath);
+        const uint32_t loadedCount = loadTilePlants(PlantKind::Vegetation, terrainEntityId);
 
         // Load billboard palette
         std::string palettePath = vegDir + "/billboard_palette.vfBillboard";
@@ -227,57 +267,24 @@ namespace services
         return true;
     }
 
-    std::string TerrainService::getFoliageDirectory(const std::string& terrainPath)
+    bool TerrainService::saveFoliage(uint64_t terrainEntityId, const std::string& terrainPath,
+                                     TerrainPlantFiles::SaveResult& tiles) const
     {
-        namespace fs = std::filesystem;
-        fs::path p(terrainPath);
-        return (p.parent_path() / (p.stem().string() + "_foliage")).string();
-    }
-
-    bool TerrainService::saveFoliage(uint64_t terrainEntityId, const std::string& terrainPath)
-    {
-        if (resource::VirtualFileSystem::instance().isArchiveMode())
-            return false;
-
-        auto gridIt = terrainGrids.find(terrainEntityId);
-        if (gridIt == terrainGrids.end())
+        if (resource::VirtualFileSystem::instance().isArchiveMode() || !terrainGrids.contains(terrainEntityId))
             return false;
 
         namespace fs = std::filesystem;
-        std::string foliageDir = getFoliageDirectory(terrainPath);
-
-        auto allTiles = gridIt->second->getAllTiles();
-        bool anyData = false;
-
-        for (const auto* tile : allTiles)
-        {
-            if (!tile) continue;
-
-            std::string instancesPath = std::format("{}/tile_{}_{}.vfFoliage",
-                foliageDir, tile->coord.x, tile->coord.z);
-
-            if (tile->foliageInstances.empty())
-            {
-                // Tile fully erased: drop any stale sidecar so a later load doesn't resurrect it.
-                std::error_code ec;
-                if (fs::exists(instancesPath)) fs::remove(instancesPath, ec);
-                continue;
-            }
-
-            anyData = true;
-            if (!foliage::FoliageSerializer::saveFoliageInstances(instancesPath, tile->foliageInstances))
-            {
-                vfLogError("TerrainService: Failed to save foliage instances for tile ({}, {})",
-                           tile->coord.x, tile->coord.z);
-            }
-        }
+        const std::string foliageDir = TerrainPlantFiles::directory(PlantKind::Foliage, terrainPath);
+        tiles = saveTilePlants(PlantKind::Foliage, terrainEntityId, terrainPath);
+        bool anyData = tiles.wroteAny;
+        bool allSaved = tiles.saved;
 
         // Save the foliage palette (lives on TerrainService, not on a component).
         if (!foliagePalette.empty())
         {
-            foliage::FoliageSerializer::saveFoliagePalette(
-                foliageDir + "/foliage_palette.json", foliagePalette);
             anyData = true;
+            if (!foliage::FoliageSerializer::saveFoliagePalette(foliageDir + "/foliage_palette.json", foliagePalette))
+                allSaved = false;
         }
 
         // Save the procedural foliage scatter profile (VK-1585) as a sidecar alongside the palette.
@@ -285,43 +292,24 @@ namespace services
         {
             std::error_code ec;
             fs::create_directories(foliageDir, ec);
-            vegetation::saveScatterProfileFile(foliageDir + "/foliage_scatter.json", foliageScatterProfile);
             anyData = true;
+            if (!vegetation::saveScatterProfileFile(foliageDir + "/foliage_scatter.json", foliageScatterProfile))
+                allSaved = false;
         }
 
-        if (anyData)
+        if (anyData && allSaved)
             vfLogInfo("TerrainService: Saved foliage data to {}", foliageDir);
 
-        return true;
+        return allSaved;
     }
 
     bool TerrainService::loadFoliage(uint64_t terrainEntityId, const std::string& terrainPath)
     {
-        auto gridIt = terrainGrids.find(terrainEntityId);
-        if (gridIt == terrainGrids.end())
+        if (!terrainGrids.contains(terrainEntityId))
             return false;
 
-        std::string foliageDir = getFoliageDirectory(terrainPath);
-
-        auto allTiles = gridIt->second->getAllTiles();
-        uint32_t loadedCount = 0;
-
-        for (auto* tile : allTiles)
-        {
-            if (!tile) continue;
-
-            std::string instancesPath = std::format("{}/tile_{}_{}.vfFoliage",
-                foliageDir, tile->coord.x, tile->coord.z);
-            if (resource::VirtualFileSystem::instance().exists(instancesPath))
-            {
-                if (foliage::FoliageSerializer::loadFoliageInstances(instancesPath, tile->foliageInstances))
-                {
-                    tile->foliageInstancesDirty = true;
-                    tile->foliageInstancesGPUDirty = true;
-                    loadedCount++;
-                }
-            }
-        }
+        const std::string foliageDir = TerrainPlantFiles::directory(PlantKind::Foliage, terrainPath);
+        const uint32_t loadedCount = loadTilePlants(PlantKind::Foliage, terrainEntityId);
 
         // Load the foliage palette onto TerrainService (drives the render collector).
         std::string palettePath = foliageDir + "/foliage_palette.json";

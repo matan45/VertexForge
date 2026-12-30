@@ -224,6 +224,9 @@ namespace render
         std::unique_ptr<decal::DecalPipeline> decalPipeline;
         bool decalRenderingEnabled = true;
 
+        // The switch of the billboard service; world markers only.
+        bool billboardRenderingEnabled = true;
+
         std::unique_ptr<vfx::DistortionResources> distortionResources;
         std::unique_ptr<vfx::VFXDistortionComposite> distortionComposite;
         bool distortionInitialized = false;
@@ -279,6 +282,7 @@ namespace render
         float currentNearPlane = 0.1f;
         float currentFarPlane = 1000.0f;
         float currentTime = 0.0f;
+        double shaderTime = 0.0; // the same clock in double, for phases that are integrated (VK-1935)
 
         services::IVFXRuntimeProvider* vfxRuntimeProvider = nullptr;
         // VK-1502: frames elapsed since prevFrameDepth was (re)created; the sim binds the real depth (vs the
@@ -553,10 +557,10 @@ namespace render
         void setDeletionQueue(core::DeferredDeletionQueue* queue);
         void setGPUDrivenCameraData(const glm::vec3& cameraPos, float nearPlane, float farPlane, float time = 0.0f);
         float getCurrentTime() const { return currentTime; }
+        void setShaderTime(double time);
 
         void updateSharedCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                                    const glm::vec3& cameraPos, float time);
-        vk::Buffer getSharedCameraBuffer() const;
 
         void setSnowAccumulation(float value) { currentSnowAccumulation = value; }
         void setWetness(float value) { currentWetness = value; }
@@ -830,6 +834,7 @@ namespace render
         void capturePreTransparencyColor(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
         // Render graph
+        bool hasBillboardsToDraw() const;
         void importFrameResources(uint32_t imageIndex);
         void buildFrameGraph(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex);
 

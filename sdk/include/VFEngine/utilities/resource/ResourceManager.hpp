@@ -6,6 +6,7 @@
 #include <string>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <chrono>
 #include <thread>
 
@@ -25,11 +26,9 @@ namespace fs = std::filesystem;
 #include "CancellationToken.hpp"
 #include "ResourceLoadScheduler.hpp"
 #include "ResourceLoadEstimate.hpp"
+#include "PendingLoads.hpp"
 
 namespace resource {
-	template <typename Key, typename T, typename Hash = std::hash<Key>>
-	using PendingLoadMap = std::unordered_map<Key, std::shared_future<std::shared_ptr<T>>, Hash>;
-
 	class ResourceManager
 	{
 	private:
@@ -47,8 +46,7 @@ namespace resource {
 		inline static std::unordered_map<asset::AssetGUID, std::weak_ptr<retargeting::HumanoidRigData>, asset::AssetGUID::Hash> humanoidRigCache;
 		inline static std::unordered_map<asset::AssetGUID, std::weak_ptr<retargeting::RetargetMapData>, asset::AssetGUID::Hash> retargetMapCache;
 
-		// In-flight async loads — second caller for the same resource subscribes
-		// to the existing shared_future instead of launching a duplicate load.
+		// In-flight async loads: a second caller for the same resource joins the load instead of starting another.
 		inline static PendingLoadMap<asset::AssetGUID, TextureData, asset::AssetGUID::Hash> pendingTextureLoads;
 		inline static PendingLoadMap<asset::AssetGUID, HDRData, asset::AssetGUID::Hash> pendingHDRLoads;
 		inline static PendingLoadMap<asset::AssetGUID, AudioData, asset::AssetGUID::Hash> pendingAudioLoads;
@@ -57,17 +55,13 @@ namespace resource {
 		inline static PendingLoadMap<asset::AssetGUID, AnimationData, asset::AssetGUID::Hash> pendingAnimationLoads;
 		inline static PendingLoadMap<std::string, std::vector<ShaderModel>> pendingShaderLoads;
 
-		// VK-1900: how often each file was rewritten in place (an invalidate below). A load remembers the number it
-		// started with: when it finishes with an older one it read the previous file, so it must not enter the cache.
-		// Guarded by cacheMutex, never cleared.
-		inline static std::unordered_map<asset::AssetGUID, uint64_t, asset::AssetGUID::Hash> reloadGenerations;
-
+		// Never call the scheduler and never answer a load's callers while holding it: the scheduler's mutex comes first.
 		inline static std::mutex cacheMutex;
 		inline static std::jthread cleanupThread;
 		inline static std::condition_variable cleanupCondition;
 		inline static std::atomic<bool> running;
 		inline static std::atomic<bool> shuttingDown{ false };
-		inline static std::atomic<int32_t> pendingAsyncOps{ 0 };
+		inline static std::atomic<int32_t> pendingAsyncOps{ 0 }; // loads whose callers have no answer yet
 
 	public:
 		static FileType readHeaderFile(const fs::path& filePath);
@@ -124,9 +118,6 @@ namespace resource {
 		static void notifyThread();
 		static void releaseResources();
 
-		// Caller holds cacheMutex.
-		static uint64_t reloadGeneration(const asset::AssetGUID& guid);
-
 		template <typename T>
 		static void dropRewritten(
 			const asset::AssetRef& ref,
@@ -144,6 +135,31 @@ namespace resource {
 			const LoadHint& hint = {},
 			CancellationToken::Ptr cancellation = nullptr);
 
+		// The data from the cache, or a place in the load in flight. Empty: the caller has to start a load. Caller
+		// holds cacheMutex, and passes raiseId to raiseLoad() once it let go of it.
+		template <typename Key, typename T, typename Hash>
+		static std::optional<std::future<std::shared_ptr<T>>> findOrJoin(
+			const Key& key,
+			const std::unordered_map<Key, std::weak_ptr<T>, Hash>& cache,
+			const PendingLoadMap<Key, T, Hash>& pendingLoads,
+			LoadImportance importance,
+			uint64_t& raiseId);
+
+		// 0 = nothing to raise. Never with cacheMutex held: the load may run right here, and it takes that mutex.
+		static void raiseLoad(uint64_t requestId, LoadImportance importance);
+
+		// load() reads the data on a worker thread, store(data, progress) puts it into the cache under cacheMutex.
+		template <typename Key, typename T, typename Hash, typename LoadFunc, typename StoreFunc>
+		static std::future<std::shared_ptr<T>> startOrJoin(
+			const Key& key,
+			std::string name,
+			std::unordered_map<Key, std::weak_ptr<T>, Hash>& cache,
+			PendingLoadMap<Key, T, Hash>& pendingLoads,
+			LoadRequest request,
+			CancellationToken::Ptr caller,
+			LoadFunc load,
+			StoreFunc store);
+
 		template <typename T>
 		static std::future<T> make_ready_future(T value) {
 			std::promise<T> promise;
@@ -151,6 +167,122 @@ namespace resource {
 			return promise.get_future();
 		}
 	};
+
+	template <typename Key, typename T, typename Hash>
+	inline std::optional<std::future<std::shared_ptr<T>>> ResourceManager::findOrJoin(
+		const Key& key,
+		const std::unordered_map<Key, std::weak_ptr<T>, Hash>& cache,
+		const PendingLoadMap<Key, T, Hash>& pendingLoads,
+		LoadImportance importance,
+		uint64_t& raiseId)
+	{
+		if (const auto cached = cache.find(key); cached != cache.end()) {
+			if (auto resource = cached->second.lock())
+				return make_ready_future(std::move(resource));
+		}
+
+		const auto it = pendingLoads.find(key);
+		if (it == pendingLoads.end())
+			return std::nullopt;
+
+		PendingLoad<T>& pending = *it->second;
+		if (importance < pending.importance) { // Critical is 0
+			pending.importance = importance;
+			raiseId = pending.requestId;
+		}
+		return pending.addCaller();
+	}
+
+	template <typename Key, typename T, typename Hash, typename LoadFunc, typename StoreFunc>
+	inline std::future<std::shared_ptr<T>> ResourceManager::startOrJoin(
+		const Key& key,
+		std::string name,
+		std::unordered_map<Key, std::weak_ptr<T>, Hash>& cache,
+		PendingLoadMap<Key, T, Hash>& pendingLoads,
+		LoadRequest request,
+		CancellationToken::Ptr caller,
+		LoadFunc load,
+		StoreFunc store)
+	{
+		const LoadImportance importance = request.hint.importance;
+		// The load's own token: the scheduler cancels it when it drops the load, and the first caller's token must not
+		// end a load that others have joined.
+		const auto token = CancellationToken::create();
+		request.cancellation = token;
+		request.progress = LoadProgress::create();
+		request.computedPriority = ResourceLoadScheduler::computePriority(request.hint, {0.0f, 0.0f, 0.0f});
+
+		const auto pending = std::make_shared<PendingLoad<T>>();
+		pending->importance = importance;
+		auto result = pending->addCaller();
+		auto delivery = std::make_shared<LoadDelivery<Key, T, Hash>>(
+			pendingLoads, key, pending, cacheMutex, pendingAsyncOps);
+
+		uint64_t raiseId = 0;
+		std::optional<std::future<std::shared_ptr<T>>> joined;
+		{
+			std::scoped_lock lock(cacheMutex);
+			// Once more: another thread may have started this load since the caller looked.
+			joined = findOrJoin(key, cache, pendingLoads, importance, raiseId);
+			if (!joined)
+				pendingLoads[key] = pending;
+		}
+		if (joined) {
+			raiseLoad(raiseId, importance);
+			return std::move(*joined);
+		}
+
+		request.executeLoad = [delivery = std::move(delivery), token, caller = std::move(caller),
+			progress = request.progress, name = std::move(name), load = std::move(load), store = std::move(store)]() {
+			bool wanted = false;
+			{
+				std::scoped_lock lock(cacheMutex);
+				// A caller that cancels gives up only its own wait. Decided and closed under one lock, so nobody can
+				// join in between.
+				const bool givenUp = caller && caller->isCancelled() && !delivery->isShared();
+				wanted = !givenUp && !token->isCancelled() && !shuttingDown.load(std::memory_order_acquire);
+				if (!wanted)
+					delivery->close();
+			}
+			if (!wanted) {
+				token->cancel(); // the scheduler records the load as cancelled
+				progress->setStage(LoadStage::Cancelled);
+				delivery->deliver(nullptr);
+				return;
+			}
+
+			std::shared_ptr<T> resource;
+			try {
+				resource = std::make_shared<T>(load());
+				std::scoped_lock lock(cacheMutex);
+				if (delivery->close() && !shuttingDown.load(std::memory_order_acquire))
+					store(resource, *progress);
+			}
+			catch (const std::exception& e) {
+				progress->setStage(LoadStage::Failed);
+				vfLogError("Exception loading resource '{}': {}", name, e.what());
+				resource = nullptr;
+			}
+			catch (...) {
+				progress->setStage(LoadStage::Failed);
+				vfLogError("Unknown exception loading resource '{}'", name);
+				resource = nullptr;
+			}
+			delivery->deliver(std::move(resource));
+		};
+
+		const uint64_t requestId = ResourceLoadScheduler::instance().submit(std::move(request));
+		LoadImportance strongest = importance;
+		{
+			std::scoped_lock lock(cacheMutex);
+			pending->requestId = requestId;
+			strongest = pending->importance;
+		}
+		// Somebody joined before the id was known, and could not raise the load.
+		if (strongest < importance)
+			raiseLoad(requestId, strongest);
+		return result;
+	}
 
 	template<typename T, typename LoaderFunc, typename MemoryEstimator>
 	inline std::future<std::shared_ptr<T>> ResourceManager::loadResourceAsync(
@@ -166,24 +298,16 @@ namespace resource {
 			return make_ready_future(std::shared_ptr<T>(nullptr));
 		}
 
+		// Before resolve(), which may have to search the disk
+		uint64_t raiseId = 0;
+		std::optional<std::future<std::shared_ptr<T>>> joined;
 		{
 			std::scoped_lock lock(cacheMutex);
-
-			// Check completed cache first
-			auto cacheIt = cache.find(guid);
-			if (cacheIt != cache.end()) {
-				if (auto resource = cacheIt->second.lock()) {
-					return make_ready_future(resource);
-				}
-			}
-
-			// Subscribe to an already in-flight load instead of launching a duplicate
-			auto pendingIt = pendingLoads.find(guid);
-			if (pendingIt != pendingLoads.end()) {
-				return std::async(std::launch::deferred, [sf = pendingIt->second]() mutable {
-					return sf.get();
-				});
-			}
+			joined = findOrJoin(guid, cache, pendingLoads, hint.importance, raiseId);
+		}
+		if (joined) {
+			raiseLoad(raiseId, hint.importance);
+			return std::move(*joined);
 		}
 
 		std::string path = ref.resolve();
@@ -192,102 +316,28 @@ namespace resource {
 			return make_ready_future(std::shared_ptr<T>(nullptr));
 		}
 
-		if (!cancellation)
-			cancellation = CancellationToken::create();
-
-		// Create a shared promise/future pair for the result
-		auto sharedPromise = std::make_shared<std::promise<std::shared_ptr<T>>>();
-		auto resultFuture = sharedPromise->get_future();
-
-		// Register a shared_future in pendingLoads for deduplication
-		auto sharedResultPromise = std::make_shared<std::promise<std::shared_ptr<T>>>();
-		std::shared_future<std::shared_ptr<T>> sharedFuture = sharedResultPromise->get_future().share();
-		uint64_t generation = 0;
-		{
-			std::scoped_lock lock(cacheMutex);
-			pendingLoads[guid] = sharedFuture;
-			generation = reloadGeneration(guid);
-		}
-
-		pendingAsyncOps.fetch_add(1, std::memory_order_relaxed);
-
-		// Package the I/O work as a LoadRequest for the scheduler
 		LoadRequest request;
 		request.guid = guid;
 		request.hint = hint;
-		request.cancellation = cancellation;
-		request.progress = LoadProgress::create();
-		request.computedPriority = ResourceLoadScheduler::computePriority(hint, {0.0f, 0.0f, 0.0f});
-		// VK-1434: tag the request for the CPU pre-load memory gate. Computed here
-		// (path still valid before the move below); the estimate is throttle-only —
+		// VK-1434: tag the request for the CPU pre-load memory gate. The estimate is throttle-only —
 		// the real decoded size is recorded by AssetLifecycleManager after decode.
 		request.assetType = assetType;
 		request.estimatedBytes = estimatePreDecodeBytes(assetType, path);
-		request.executeLoad = [path = std::move(path), guid, generation, loader, &cache, &pendingLoads,
-			assetType, memEstimator, sharedPromise, sharedResultPromise, cancel = cancellation,
-			progress = request.progress]() mutable {
-			struct AsyncGuard { ~AsyncGuard() { pendingAsyncOps.fetch_sub(1, std::memory_order_release); } } guard;
-			// Under cacheMutex. False when the file was rewritten since this load began: the pending entry and the
-			// cache then belong to a newer load.
-			const auto finishPending = [&pendingLoads, &guid, generation]() {
-				if (reloadGeneration(guid) != generation) return false;
-				pendingLoads.erase(guid);
-				return true;
-			};
-			try {
-				if (shuttingDown.load(std::memory_order_acquire) || (cancel && cancel->isCancelled())) {
-					progress->setStage(LoadStage::Cancelled);
-					std::scoped_lock lock(cacheMutex);
-					finishPending();
-					sharedResultPromise->set_value(nullptr);
-					sharedPromise->set_value(nullptr);
-					return;
+
+		return startOrJoin(guid, path, cache, pendingLoads, std::move(request), std::move(cancellation),
+			[loader, path]() { return loader(path); },
+			[guid, assetType, memEstimator, &cache](const std::shared_ptr<T>& resource, LoadProgress& progress) {
+				const bool replacesExpired = cache.contains(guid);
+				cache[guid] = resource;
+				if (assetType == AssetType::COUNT) return;
+				// The entry had not been cleaned up yet, and one entry holds one reference.
+				if (replacesExpired) AssetLifecycleManager::instance().release(guid);
+				size_t memBytes = 0;
+				if constexpr (!std::is_null_pointer_v<MemoryEstimator>) {
+					memBytes = memEstimator(*resource);
 				}
-
-				auto resource = std::make_shared<T>(loader(path));
-
-				{
-					std::scoped_lock lock(cacheMutex);
-					const bool current = finishPending();
-					if (current && resource && !shuttingDown.load(std::memory_order_acquire)) {
-						const bool replacesExpired = cache.contains(guid);
-						cache[guid] = resource;
-						if (assetType != AssetType::COUNT) {
-							// The entry had not been cleaned up yet, and one entry holds one reference.
-							if (replacesExpired) AssetLifecycleManager::instance().release(guid);
-							size_t memBytes = 0;
-							if constexpr (!std::is_null_pointer_v<MemoryEstimator>) {
-								memBytes = memEstimator(*resource);
-							}
-							progress->setBytes(memBytes);
-							AssetLifecycleManager::instance().acquire(guid, assetType, memBytes);
-						}
-					}
-				}
-
-				sharedResultPromise->set_value(resource);
-				sharedPromise->set_value(resource);
-			}
-			catch (const std::exception& e) {
-				progress->setStage(LoadStage::Failed);
-				std::scoped_lock lock(cacheMutex);
-				finishPending();
-				vfLogError("Exception loading resource '{}': {}", path, e.what());
-				sharedResultPromise->set_value(nullptr);
-				sharedPromise->set_value(nullptr);
-			}
-			catch (...) {
-				progress->setStage(LoadStage::Failed);
-				std::scoped_lock lock(cacheMutex);
-				finishPending();
-				vfLogError("Unknown exception loading resource: {}", path);
-				sharedResultPromise->set_value(nullptr);
-				sharedPromise->set_value(nullptr);
-			}
-		};
-
-		ResourceLoadScheduler::instance().submit(std::move(request));
-
-		return resultFuture;
+				progress.setBytes(memBytes);
+				AssetLifecycleManager::instance().acquire(guid, assetType, memBytes);
+			});
 	}
 }

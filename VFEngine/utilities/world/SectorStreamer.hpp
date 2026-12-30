@@ -4,6 +4,7 @@
 #include "WorldTypes.hpp"
 #include "WorldSectorManager.hpp"
 #include <glm/glm.hpp>
+#include <functional>
 #include <limits>
 #include <vector>
 #include <unordered_map>
@@ -102,10 +103,16 @@ namespace world
         void setConfig(const SectorStreamingConfig& config);
         [[nodiscard]] const SectorStreamingConfig& getConfig() const { return config; }
 
+        // VK-1845: unreadable = sectors whose file could not be read. They get no action, or the nearest one would
+        // take the whole activation budget every frame.
+        // isHeld = asked for each sector that would be unloaded now, farthest first. A held one stays tracked and costs
+        // no budget, or one selected sector would keep every nearer one resident.
         void update(
             const std::vector<StreamingSource>& sources,
             const WorldSectorManager& manager,
-            std::vector<SectorStreamingAction>& outActions);
+            std::vector<SectorStreamingAction>& outActions,
+            const std::unordered_set<SectorCoord, SectorCoordHash>* unreadable = nullptr,
+            const std::function<bool(const SectorCoord&)>& isHeld = {});
 
         [[nodiscard]] bool isEnabled() const { return enabled; }
         void setEnabled(bool value);
@@ -115,10 +122,10 @@ namespace world
         // which resets nextStreamingSourceId to 1, so without it a freshly registered source would
         // inherit the last position of the id-1 source from the previous world and read as a jump.
         //
-        // Deliberately NOT hung off setEnabled(): that is called MID-FRAME from the edit-mode
-        // selected-entity unload rail (WorldSectorStreamingOps.cpp), after update() has already
-        // recorded this frame's positions. Resetting there silently disables teleport detection
-        // and truncates the burst for as long as a selected entity sits outside the ring.
+        // Deliberately NOT hung off setEnabled(): that is called MID-FRAME when an entity joins a
+        // sector the streamer did not load (assignToResidentSector, WorldSectorStreamingOps.cpp),
+        // after update() has already recorded this frame's positions. Resetting there would
+        // silently disable teleport detection and truncate the burst.
         void resetMotionTracking();
 
         // VK-1593: true on the frames the camera-jump burst budget was applied by the most
@@ -136,9 +143,8 @@ namespace world
         // the first executed frame afterwards: a pause-long position delta is not a teleport, and
         // treating it as one would open a burst window that spans the following steps.
         //
-        // Deliberately NOT folded into setEnabled(): that is a mid-frame reseed hook called from
-        // the edit-mode selected-entity unload rail (WorldSectorStreamingOps.cpp), and it sets
-        // needsSeed. Pausing must not reseed.
+        // Deliberately NOT folded into setEnabled(): that is a mid-frame reseed hook (see
+        // resetMotionTracking), and it sets needsSeed. Pausing must not reseed.
         void setPaused(bool value) { paused = value; }
         [[nodiscard]] bool isPaused() const { return paused; }
 

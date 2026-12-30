@@ -86,6 +86,7 @@ namespace spatial
         std::vector<EntryT> queryRadius(const glm::vec3& center, float radius) const
         {
             std::vector<EntryT> result;
+            if (cells.empty()) return result; // a big circle spans very many cells
             const float radiusSq = radius * radius;
             const int minX = static_cast<int>(std::floor((center.x - radius) / cellSize));
             const int maxX = static_cast<int>(std::floor((center.x + radius) / cellSize));

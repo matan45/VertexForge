@@ -2,6 +2,7 @@
 #include "VulkanMemoryManager.hpp"
 #include "ValidationLayerSettings.hpp"
 #include "StreamlineValidationFilter.hpp"
+#include "ValidationMessages.hpp"
 #include "VulkanLoader.hpp"
 #include "print/Log.hpp"
 #include "../window/Window.hpp"
@@ -48,75 +49,56 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
     void* pUserData)
 {
-    // Suppress known harmless Streamline SDK interposer validation artifacts.
-    // The interposer wraps Vulkan handles (descriptor sets, images) and manages
-    // internal resource copies (nv.sl.common.clone.tagVolatile.* since Streamline 2.12) that the validation layer
-    // doesn't understand.
-    if (pCallbackData->pMessageIdName)
+    // Known Streamline artifacts are dropped: it copies resources internally (nv.sl.common.clone.tagVolatile.* since
+    // Streamline 2.12) and creates objects of its own. Which ones, and why, is the rule table in ValidationMessages.hpp,
+    // which also counts them (VK-1819).
+    const auto textOf = [](const char* text)
+    { return text != nullptr ? std::string_view(text) : std::string_view{}; };
+
+    std::vector<core::streamlinevalidation::ObjectName> objects;
+    if (pCallbackData->pObjects != nullptr)
     {
-        std::string_view vuid(pCallbackData->pMessageIdName);
-        // Streamline DLSS-G fake-swapchain-buffer: creates UNORM images but engine uses SRGB views,
-        // and adds STORAGE_IMAGE usage which SRGB doesn't support. Only triggered by DLSS-G's
-        // nv.sl.dlss_g.tex2d.fake-swapchain-buffer images.
-        if (vuid == "VUID-VkImageViewCreateInfo-usage-02275" ||
-            vuid == "VUID-VkImageViewCreateInfo-image-01762" ||
-            // Streamline injects VK_EXT_buffer_device_address which conflicts with Vulkan 1.2 core
-            vuid == "VUID-VkDeviceCreateInfo-pNext-04748" ||
-            vuid == "VUID-vkCmdBindDescriptorSets-pDescriptorSets-parameter" ||
-            vuid == "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563" ||
-            vuid == "VUID-vkCmdDrawIndexed-None-08600" ||
-            vuid == "VUID-vkCmdDraw-None-09600" ||
-            vuid == "VUID-VkImageMemoryBarrier-oldLayout-01197" ||
-            vuid == "VUID-VkImageMemoryBarrier-image-03320" ||
-            vuid == "VUID-vkDestroyDevice-device-05137")
-        {
-            return VK_FALSE;
-        }
-    }
-    // VK-1843: DLSS-G's frame pacer signals one present semaphore for every present (NVIDIA-RTX/Streamline issue #112).
-    // Dropped only when the signaled semaphore carries a DLSS-G name: the engine names no Vulkan object, so its own
-    // semaphore misuse still reports. The layer still counts these toward its per-VUID duplicate limit, which an engine
-    // VUID-vkQueueSubmit2-semaphore-03868 shares.
-    if (pCallbackData->pMessageIdName != nullptr && pCallbackData->pObjects != nullptr)
-    {
-        std::vector<core::streamlinevalidation::ObjectName> objects;
         objects.reserve(pCallbackData->objectCount);
         for (uint32_t i = 0; i < pCallbackData->objectCount; ++i)
         {
             const VkDebugUtilsObjectNameInfoEXT& object = pCallbackData->pObjects[i];
-            const std::string_view name =
-                object.pObjectName != nullptr ? std::string_view(object.pObjectName) : std::string_view{};
-            objects.push_back({static_cast<int>(object.objectType), name});
-        }
-        if (core::streamlinevalidation::isDlssGSemaphoreSignalError(pCallbackData->pMessageIdName, objects))
-        {
-            return VK_FALSE;
-        }
-    }
-    // Suppress Streamline object tracking messages (proxy handles). VK-1843: the 2.11.1 object names this also matched
-    // ("sl.tag.", "sl.dlssg.fake-swapchain-buffer", "SL_present_semaphore") match nothing since Streamline 2.12, which
-    // names every object "nv." + plugin + "." + detail.
-    if (pCallbackData->pMessage)
-    {
-        std::string_view msg(pCallbackData->pMessage);
-        if (msg.find("Couldn't find VkDescriptorSet Object") != std::string_view::npos ||
-            msg.find("Object Tracking") != std::string_view::npos)
-        {
-            return VK_FALSE;
+            objects.push_back({static_cast<int>(object.objectType), textOf(object.pObjectName)});
         }
     }
 
+    using core::validationmessages::Action;
+    using core::validationmessages::Severity;
+
+    Severity severity = Severity::Info;
     if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
     {
-        vfLogWarning("Validation layer warning: {}", pCallbackData->pMessage);
+        severity = Severity::Warning;
     }
     else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
     {
-        vfLogError("Validation layer error: {}", pCallbackData->pMessage);
+        severity = Severity::Error;
     }
-    else
+
+    const std::string_view message = textOf(pCallbackData->pMessage);
+    const Action action = static_cast<core::validationmessages::MessageLog*>(pUserData)
+                              ->record(severity, textOf(pCallbackData->pMessageIdName), objects, message);
+    if (action == Action::Drop)
     {
-        vfLogInfo("Validation layer message: {}", pCallbackData->pMessage);
+        return VK_FALSE;
+    }
+
+    const char* note = action == Action::LogSuppressed ? " (normally suppressed)" : "";
+    switch (severity)
+    {
+    case Severity::Warning:
+        vfLogWarning("Validation layer warning{}: {}", note, message);
+        break;
+    case Severity::Error:
+        vfLogError("Validation layer error{}: {}", note, message);
+        break;
+    case Severity::Info:
+        vfLogInfo("Validation layer message{}: {}", note, message);
+        break;
     }
     return VK_FALSE;
 }
@@ -249,7 +231,9 @@ namespace core
         validationFeatures.pDisabledValidationFeatures = &uniqueHandlesFeature;
 
         validationHandleWrapping = false;
-        if (debug)
+        // VK-1940: checked first, because vkCreateInstance fails when it is asked for a layer that is not installed.
+        validationLayerEnabled = debug && checkValidationLayerSupport();
+        if (validationLayerEnabled)
         {
             createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
             createInfo.ppEnabledLayerNames = validationLayers.data();
@@ -325,11 +309,6 @@ namespace core
             vfLogError("Failed to enumerate Vulkan instance version. Error code: {}", vk::to_string(result));
         }
 
-        if (!checkValidationLayerSupport())
-        {
-            vfLogError("Validation layers requested, but not available!");
-        }
-        
         if (window)
         {
             surface = window->createWindowSurface(instance);
@@ -371,6 +350,7 @@ namespace core
             vk::DebugUtilsMessageSeverityFlagBitsEXT::eError;
         createInfo.messageType = eGeneral | eValidation | ePerformance;
         createInfo.pfnUserCallback = reinterpret_cast<vk::PFN_DebugUtilsMessengerCallbackEXT>(debugCallback);
+        createInfo.pUserData = &validationMessages;
 
         try
         {
@@ -381,6 +361,20 @@ namespace core
             vfLogError("Failed to set up debug messenger: {}", err.what());
             throw;
         }
+    }
+
+    ValidationReport Device::validationReport() const
+    {
+        ValidationReport report;
+        report.compiledIn = debug;
+        report.active = validationLayerEnabled && static_cast<bool>(debugMessenger);
+        report.messages = validationMessages.snapshot();
+        return report;
+    }
+
+    bool Device::setLogSuppressedValidation(bool enabled)
+    {
+        return validationMessages.setLogSuppressed(enabled);
     }
 
     void Device::pickPhysicalDevice()
@@ -426,6 +420,8 @@ namespace core
     void Device::createLogicalDevice()
     {
         queueFamilyIndices = Utilities::findQueueFamiliesFromDevice(physicalDevice, surface);
+        bufferQueueSharing = bufferSharing(queueFamilyIndices);
+        asyncImageQueueSharing = asyncImageSharing(queueFamilyIndices);
 
         // Precondition: pickPhysicalDevice() ensures queue families are available
         assert((window ? queueFamilyIndices.isComplete() : queueFamilyIndices.isCompleteHeadless()) &&
@@ -524,6 +520,8 @@ namespace core
         vulkan12Features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         vulkan12Features.runtimeDescriptorArray = VK_TRUE;
         vulkan12Features.descriptorBindingPartiallyBound = VK_TRUE;
+        // Mandatory with descriptorIndexing. A new bindless slot is written while submitted frames use the others.
+        vulkan12Features.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
         vulkan12Features.descriptorBindingVariableDescriptorCount = VK_TRUE;
         vulkan12Features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
         vulkan12Features.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
@@ -674,14 +672,18 @@ namespace core
                     asyncComputeQueue = logicalDevice.get().getQueue(
                         queueFamilyIndices.asyncComputeFamily.value(), 0);
                 }
-
-                if (debug)
-                {
-                    vfLogDebug("Async compute queue enabled (family={}, dedicated={})",
-                              queueFamilyIndices.asyncComputeFamily.value(),
-                              queueFamilyIndices.hasDedicatedComputeFamily());
-                }
             }
+
+            const auto familyName = [](const std::optional<uint32_t>& family)
+            {
+                return family ? std::to_string(*family) : std::string("none");
+            };
+            vfLogInfo("Queue families: graphics {}, transfer {}, async compute {}{}, present {}",
+                      familyName(queueFamilyIndices.graphicsAndComputeFamily),
+                      familyName(queueFamilyIndices.transferFamily),
+                      familyName(queueFamilyIndices.asyncComputeFamily),
+                      queueFamilyIndices.asyncComputeUsesSecondQueue ? " (second queue)" : "",
+                      familyName(queueFamilyIndices.presentFamily));
         }
         catch (const vk::SystemError& err)
         {
@@ -828,6 +830,7 @@ namespace core
 
     bool Device::checkValidationLayerSupport() const
     {
+        std::vector<std::string> available;
         if (uint32_t layerCount = 0; vk::enumerateInstanceLayerProperties(&layerCount, nullptr) == vk::Result::eSuccess)
         {
             std::vector<vk::LayerProperties> availableLayers(layerCount);
@@ -836,6 +839,10 @@ namespace core
                 vfLogError("Failed to retrieve Vulkan instance layers.");
                 return false;
             }
+            for (const vk::LayerProperties& layer : availableLayers)
+            {
+                available.emplace_back(layer.layerName.data());
+            }
         }
         else
         {
@@ -843,6 +850,13 @@ namespace core
             return false;
         }
 
+        if (const std::optional<std::string_view> missing =
+                validationsettings::firstMissingLayer(validationLayers, available))
+        {
+            vfLogError("Validation layer {} is not installed, so Vulkan validation is off. It comes with the Vulkan SDK.",
+                       *missing);
+            return false;
+        }
         return true;
     }
 

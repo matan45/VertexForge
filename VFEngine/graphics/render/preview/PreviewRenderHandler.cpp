@@ -85,14 +85,6 @@ namespace render::preview
         }
     }
 
-    void PreviewRenderHandler::recreate()
-    {
-        if (meshPipelineInitialized)
-        {
-            meshPipeline->recreate();
-        }
-    }
-
     void PreviewRenderHandler::cleanUp() const
     {
         if (gridInitialized)

@@ -9,6 +9,7 @@
 #include "memory/GpuAllocationStats.hpp"
 #include "threading/EditorTaskStats.hpp"
 #include "stats/GpuPassStats.hpp" // render::GpuPassStats tier-1 whole-frame GPU span
+#include "stats/ViewportFrameTime.hpp"
 #include "../mcp/EditorMcpHost.hpp"
 #include <imgui.h>
 #include <filesystem>
@@ -78,19 +79,9 @@ namespace windows
             float deltaTime = ImGui::GetIO().DeltaTime;
             float frameMs = deltaTime * 1000.0f;
 
-            // Viewport-only frame time: exclude the editor-only ImGuiDraw cost so
-            // the displayed FPS approximates the standalone Runtime (VK-1367).
+            // Viewport-only frame time: the displayed FPS approximates the standalone Runtime (VK-1367).
             float imguiDrawMs = threading::EditorTaskStats::imguiDrawDurationNs.load(std::memory_order_relaxed) / 1e6f;
-            float viewportFrameMs = frameMs - imguiDrawMs;
-            if (viewportFrameMs < 0.0f) viewportFrameMs = 0.0f;
-
-            // VSync (Fifo) caps presentation to the refresh interval; the Runtime would
-            // present at that rate too, so floor the viewport frame time to match (VK-1367).
-            if (vsyncEnabled && refreshHz > 0)
-            {
-                float presentIntervalMs = 1000.0f / static_cast<float>(refreshHz);
-                if (viewportFrameMs < presentIntervalMs) viewportFrameMs = presentIntervalMs;
-            }
+            float viewportFrameMs = render::viewportFrameMs(frameMs, imguiDrawMs, vsyncEnabled, refreshHz);
 
             float instantFps = (viewportFrameMs > 0.0f) ? (1000.0f / viewportFrameMs) : 0.0f;
             if (instantFps > 0.0f)

@@ -54,8 +54,9 @@ namespace mcp::tools
         constexpr double maxCoordinate = 1.0e6; // metres, the bound of the terrain tools' ground points
 
         constexpr const char* worldModeRefusal =
-            "Cannot bake volumetric navigation in World mode: the volumes there belong to the world's streaming "
-            "sectors. Bake them in an ordinary scene.";
+            "Cannot bake volumetric navigation in World mode: the bake sees only the entities in memory, so the geometry "
+            "of unloaded sectors would be missing, and nothing loads a grid when its volume streams in. Bake it in an "
+            "ordinary scene.";
 
         constexpr const char* saveNote =
             "Each grid is saved to its .vfVolNav and the volume's bakedRef points at it: run scene_save so the saved "

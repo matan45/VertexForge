@@ -35,5 +35,7 @@ namespace services
         [[nodiscard]] virtual std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const = 0;
 
         virtual void registerEventHandlers() = 0;
+
+        virtual void setPriority(rendertexture::RenderTextureId id, uint32_t priority) = 0;
     };
 }

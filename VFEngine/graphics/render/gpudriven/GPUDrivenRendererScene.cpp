@@ -1,5 +1,6 @@
 #include "GPUDrivenRenderer.hpp"
 #include "scene/ToonProfileGpuTable.hpp" // VK-1493: complete type for getBuffer()/uploadIfDirty()
+#include "scene/TextureResidencyPlan.hpp"
 #include "../vegetation/WindSystem.hpp" // VK-1580: complete type for windSystem->getBuffer()
 #include "SelectionMaskPipeline.hpp" // VK-1490
 #include "../virtualtexture/svt/SVTManager.hpp"
@@ -18,6 +19,7 @@
 #include "../../animation/AnimatorStateMachine.hpp"
 #include "../../animation/AnimationLayerStack.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureFileMatch.hpp"
 #include "../../core/TextureReloadSource.hpp"
 #include "resource/ResourceManager.hpp"
 #include "resource/AssetLifecycleManager.hpp"
@@ -32,8 +34,9 @@
 #include "memory/GpuAllocationStats.hpp"   // VK-1539: diagnosticsActive gate
 #include "memory/VramAssetSnapshot.hpp"    // VK-1539: per-asset VRAM attribution publish
 #include <algorithm>
-#include <set>
+#include <chrono>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace render::gpudriven
 {
@@ -43,6 +46,7 @@ namespace render::gpudriven
     namespace
     {
         thread_local vk::DescriptorSet tlsActiveCullDescriptorSet = nullptr;
+        thread_local vk::DescriptorSet tlsCameraDescriptorSet = nullptr;
         thread_local bool tlsHasTerrainViewProjectionOverride = false;
         thread_local glm::mat4 tlsTerrainViewProjectionOverride{1.0f};
         thread_local uint32_t tlsRTTCullingMask = 0xFFFFFFFFu;
@@ -52,12 +56,26 @@ namespace render::gpudriven
         // own depth image while set 9 still points at the MAIN view's color copy and depth.
         thread_local bool tlsInRTTContext = false;
 
+        // visit(path, srgb) for each texture that the material names.
+        template <typename Visit>
+        void forEachTexture(const mesh::ExtractedPBRValues& pbr, const Visit& visit)
+        {
+            const std::pair<const std::string*, bool> textures[] = {
+                {&pbr.albedoTexturePath, true}, {&pbr.normalTexturePath, false}, {&pbr.ormTexturePath, false},
+                {&pbr.metallicTexturePath, false}, {&pbr.roughnessTexturePath, false}, {&pbr.aoTexturePath, false},
+                {&pbr.emissionTexturePath, true}, {&pbr.heightTexturePath, false}};
+            for (const auto& [path, srgb] : textures)
+            {
+                if (!path->empty()) visit(*path, srgb);
+            }
+        }
+
         template <typename Matches>
         bool namesTexture(const mesh::ExtractedPBRValues& pbr, const Matches& matches)
         {
-            return matches(pbr.albedoTexturePath) || matches(pbr.normalTexturePath) || matches(pbr.ormTexturePath) ||
-                matches(pbr.metallicTexturePath) || matches(pbr.roughnessTexturePath) || matches(pbr.aoTexturePath) ||
-                matches(pbr.emissionTexturePath) || matches(pbr.heightTexturePath);
+            bool found = false;
+            forEachTexture(pbr, [&](const std::string& path, bool) { found = found || matches(path); });
+            return found;
         }
     }
 
@@ -76,55 +94,24 @@ namespace render::gpudriven
         }
 
         if (bindlessTextures)
+        {
+            bindlessTextures->onSceneUpdate();
             renderTextureSlots.onSceneUpdate([this](const std::string& key) { bindlessTextures->unregisterTexture(key); });
+        }
 
         // Advance staging frame indices for double-buffered CPU→GPU uploads
         if (mergedBuffer)
             mergedBuffer->advanceStagingFrame();
-        if (boneMatrixManager)
-            boneMatrixManager->advanceStagingFrame();
 
-        updateMeshStreaming(opaqueObjects, cameraPosition);
-        registerSceneMaterialTextures(opaqueObjects);
+        updateMeshStreaming(opaqueObjects);
 
-        // Update texture mip streaming distances and state
+        const MaterialDistances drawnMaterials = nearestMaterialDistances(opaqueObjects, cameraPosition);
+        registerSceneMaterialTextures(drawnMaterials);
         if (textureStreamManager)
         {
-            static uint64_t textureStreamFrame = 0;
-
-            // Compute min distance from camera to each streamed texture
-            textureStreamManager->resetDistances();
-            for (const auto& meshRender : opaqueObjects)
-            {
-                glm::vec3 objPos = glm::vec3(meshRender.modelMatrix[3]);
-                float dist = glm::length(objPos - cameraPosition);
-
-                auto updateTexDist = [&](const std::string& matPath)
-                {
-                    if (matPath.empty()) return;
-                    auto it = materials.pbrCache.find(matPath);
-                    if (it == materials.pbrCache.end()) return;
-                    const auto& pbr = it->second;
-                    const std::string* paths[] = {
-                        &pbr.albedoTexturePath, &pbr.normalTexturePath, &pbr.ormTexturePath,
-                        &pbr.metallicTexturePath, &pbr.roughnessTexturePath, &pbr.aoTexturePath,
-                        &pbr.emissionTexturePath, &pbr.heightTexturePath
-                    };
-                    for (const auto* p : paths)
-                    {
-                        if (!p->empty())
-                            textureStreamManager->updateTextureDistance(*p, dist);
-                    }
-                };
-
-                updateTexDist(meshRender.defaultMaterialPath);
-                for (const auto& [name, subMat] : meshRender.submeshMaterials)
-                {
-                    updateTexDist(subMat.materialPath);
-                }
-            }
-
-            textureStreamManager->update(cameraPosition, textureStreamFrame++);
+            reportMaterialDistances(drawnMaterials);
+            // updateTerrain follows in this frame and bakes the RVT pages again.
+            if (textureStreamManager->update()) invalidateTerrainLayerData();
         }
 
         // VK-1539: publish per-asset VRAM attribution for the Memory Diagnostics window. Runs on
@@ -156,6 +143,16 @@ namespace render::gpudriven
 
         ObjectResolvers resolvers{textureResolver, shaderGroupResolver, boneOffsetResolver, renderTextureResolver, time};
         mergedBuffer->updateObjects(opaqueObjects, resolvers);
+
+        // After updateObjects: an entity destroyed since this list was made is drawn once more, with its last pose.
+        if (boneMatrixManager)
+        {
+            const auto& registry = scene::EntityRegistry::getRegistry();
+            boneMatrixManager->onSceneUpdate([&registry](entt::entity entity)
+            {
+                return registry.valid(entity) && registry.all_of<components::MeshComponent>(entity);
+            });
+        }
 
         // VK-1490: the selection bitmask must snapshot the SAME slot rebuild the
         // GPU consumes this frame — slots reshuffle every frame with the
@@ -287,6 +284,7 @@ namespace render::gpudriven
         // (binding 1 -> RTT camera buffer). Thread-local so a concurrently-recording main pass
         // on another worker thread is not affected. Cleared by endRTTContext().
         tlsActiveCullDescriptorSet = ctx.cullDescriptorSet;
+        tlsCameraDescriptorSet = ctx.cameraBuffer->getDescriptorSet();
 
         // Per-thread terrain view-projection override. The terrain pipeline's
         // `viewProjection` member is shared; mutating it would race with a concurrent main
@@ -306,6 +304,7 @@ namespace render::gpudriven
         }
 
         tlsActiveCullDescriptorSet = nullptr;
+        tlsCameraDescriptorSet = nullptr;
         tlsHasTerrainViewProjectionOverride = false;
         tlsRTTCullingMask = 0xFFFFFFFFu;
         tlsInRTTContext = false;
@@ -314,6 +313,11 @@ namespace render::gpudriven
     vk::DescriptorSet GPUDrivenRenderer::getThreadLocalCullDescriptorSet()
     {
         return tlsActiveCullDescriptorSet;
+    }
+
+    vk::DescriptorSet GPUDrivenRenderer::getThreadLocalCameraDescriptorSet()
+    {
+        return tlsCameraDescriptorSet;
     }
 
     bool GPUDrivenRenderer::tryGetThreadLocalTerrainViewProjection(glm::mat4& outVP)
@@ -399,8 +403,7 @@ namespace render::gpudriven
         memory::VramAssetSnapshot::publish(std::move(snap));
     }
 
-    void GPUDrivenRenderer::updateMeshStreaming(const std::vector<mesh::MeshRenderData>& opaqueObjects,
-                                                 const glm::vec3& cameraPosition)
+    void GPUDrivenRenderer::updateMeshStreaming(const std::vector<mesh::MeshRenderData>& opaqueObjects)
     {
         if (!meshStreamManager)
         {
@@ -412,7 +415,7 @@ namespace render::gpudriven
             meshStreamManager->requestMesh(meshRender.meshPath);
         }
 
-        meshStreamManager->update(cameraPosition);
+        meshStreamManager->update();
     }
 
     void GPUDrivenRenderer::releaseMeshAsset(const std::string& meshPath)
@@ -425,38 +428,58 @@ namespace render::gpudriven
 
     void GPUDrivenRenderer::releaseTextureAsset(const std::string& texturePath)
     {
-        // Streamed textures own their bindless slot and GPU image — release them
-        // through the stream manager so re-registering after release works
-        // (a stale stream entry would return a freed bindless index).
-        bool wasStreamed = textureStreamManager && textureStreamManager->unregisterTexture(texturePath);
-        if (!wasStreamed && bindlessTextures)
+        // Several of these arrive in one frame, so nothing here may ask the asset database for each texture.
+        const core::TextureFileMatch file(texturePath);
+        // Both colour spaces, and every spelling of the path. The path itself also when it is not loaded: a failed load
+        // is forgotten then.
+        std::unordered_set<core::TextureKey> keys{core::TextureKey(texturePath, true), core::TextureKey(texturePath, false)};
+        if (textureStreamManager)
         {
-            bindlessTextures->unregisterTexture(texturePath);
+            for (core::TextureKey& key : textureStreamManager->keysOf(file)) keys.insert(std::move(key));
         }
         if (materials.textureCache)
         {
-            materials.textureCache->unloadTexture(texturePath);
-        }
-        // VK-1209 finding #9: release the SVT registration too, or its page-table block + resident tiles
-        // leak until the shared table exhausts, and the resolver keeps handing the shader a dead tag.
-        if (svtManager)
-        {
-            svtManager->unregisterTexture(texturePath);
-            svtTaggedIndices.erase(texturePath);
+            for (core::TextureKey& key : materials.textureCache->keysOf(file)) keys.insert(std::move(key));
         }
 
-        // Invalidate any materials that used this texture so they re-register on next use
+        for (const core::TextureKey& key : keys)
+        {
+            // Shaders reach the atlas through the page table, which changes with the next frame's commands.
+            if (svtTaggedIndices.erase(key) > 0 && svtManager) svtManager->unregisterTexture(key.path(), key.srgb());
+
+            if (textureStreamManager && textureStreamManager->isPinned(key)) invalidateTerrainLayerData();
+            const bool streamed = textureStreamManager && textureStreamManager->releaseTexture(key);
+            if (materials.textureCache) materials.textureCache->unloadTexture(key);
+
+            const uint32_t slot = bindlessTextures ? bindlessTextures->getTextureIndex(key.text()) : INVALID_TEXTURE_INDEX;
+            if (streamed || slot == INVALID_TEXTURE_INDEX) continue;
+
+            // The cache waited for the device and destroyed its image, so the slot must not show it any more.
+            if (bindlessTextures->hasDefaultTexture())
+            {
+                bindlessTextures->updateTexture(slot, bindlessTextures->getDefaultImageView(),
+                                                bindlessTextures->getDefaultSampler());
+            }
+            bindlessTextures->releaseTexture(key.text());
+        }
+
+        // Invalidate any materials that used this texture so they re-register on next use. Each registered it under the
+        // path that it names.
+        const auto isReleased = [&keys](const std::string& path)
+        {
+            return std::any_of(keys.begin(), keys.end(), [&path](const core::TextureKey& key) { return key.pathView() == path; });
+        };
         std::vector<std::string> materialsToInvalidate;
         for (const auto& [matPath, pbrValues] : materials.pbrCache)
         {
-            if (namesTexture(pbrValues, [&texturePath](const std::string& path) { return path == texturePath; }))
+            if (namesTexture(pbrValues, isReleased))
             {
                 materialsToInvalidate.push_back(matPath);
             }
         }
         for (const auto& matPath : materialsToInvalidate)
         {
-            materials.registeredPaths.erase(matPath);
+            materials.registeredMaterials.erase(matPath);
             materials.pbrCache.erase(matPath);
         }
     }
@@ -467,46 +490,49 @@ namespace render::gpudriven
         {
             materials.textureCache->invalidateMaterialDescriptorSet(materialPath);
         }
-        materials.registeredPaths.erase(materialPath);
+        materials.registeredMaterials.erase(materialPath);
+        materials.failedMaterials.forget(materialPath);
         materials.pbrCache.erase(materialPath);
         materials.loaded.erase(materialPath);
     }
 
     bool GPUDrivenRenderer::usesTextureAsset(const std::string& texturePath) const
     {
-        return (textureStreamManager && !textureStreamManager->keysOf(texturePath).empty()) ||
+        return (textureStreamManager && textureStreamManager->usesTexture(texturePath)) ||
             (materials.textureCache && materials.textureCache->usesTexture(texturePath));
     }
 
     void GPUDrivenRenderer::reloadTextureAsset(core::TextureReloadSource& source)
     {
-        std::set<std::string> cached;
-        std::set<std::string> keys;
-        if (textureStreamManager)
-        {
-            for (std::string& key : textureStreamManager->keysOf(source.getPath())) keys.insert(std::move(key));
-        }
+        const core::TextureFileMatch file(source.getPath());
+        std::vector<core::TextureKey> streamed;
+        if (textureStreamManager) streamed = textureStreamManager->keysOf(file);
+
         if (materials.textureCache)
         {
-            for (std::string& key : materials.textureCache->keysOf(source.getPath())) cached.insert(std::move(key));
-            keys.insert(cached.begin(), cached.end());
-
-            // Terrain layers take their textures from this cache only, and the RVT pages hold the old one's pixels.
+            const std::vector<core::TextureKey> cached = materials.textureCache->keysOf(file);
             if (materials.textureCache->reloadTexture(source)) invalidateTerrainLayerData();
+
+            for (const core::TextureKey& key : cached)
+            {
+                // The mesh pipelines load a .vfImage into the cache too, but its slot is the streamer's.
+                if (!bindlessTextures || (textureStreamManager && textureStreamManager->isRegistered(key))) continue;
+                bindlessTextures->updateTexture(bindlessTextures->getTextureIndex(key.text()),
+                                                materials.textureCache->getView(key),
+                                                materials.textureCache->getSampler(key));
+            }
         }
 
-        for (const std::string& key : keys)
+        if (textureStreamManager)
         {
-            const bool streamed = textureStreamManager && textureStreamManager->reloadTexture(key);
-            const uint32_t slot = bindlessTextures ? bindlessTextures->getTextureIndex(key) : INVALID_TEXTURE_INDEX;
-            // Also for a path the streamer holds but could not read again: its slot may still show the cache's old
-            // view, which is gone.
-            if (!streamed && slot != INVALID_TEXTURE_INDEX && cached.contains(key))
+            textureStreamManager->forgetFailed(source.getPath());
+            for (const core::TextureKey& key : streamed)
             {
-                bindlessTextures->updateTexture(slot, materials.textureCache->getViewForPath(key),
-                                                materials.textureCache->getSamplerForPath(key));
+                // The RVT pages hold the old one's pixels.
+                if (textureStreamManager->isPinned(key)) invalidateTerrainLayerData();
+                textureStreamManager->reloadTexture(key);
+                renewSVTRegistration(key);
             }
-            renewSVTRegistration(key, slot);
         }
 
         // The materials ask for their textures again: one that could not be loaded gets another try, and SVT may page
@@ -515,60 +541,57 @@ namespace render::gpudriven
         {
             if (namesTexture(pbrValues, [&source](const std::string& path) { return source.matches(path); }))
             {
-                materials.registeredPaths.erase(materialPath);
+                materials.registeredMaterials.erase(materialPath);
             }
         }
 
         if (shadowSystem) shadowSystem->notifySceneChanged(); // alpha-masked casters
     }
 
-    void GPUDrivenRenderer::renewSVTRegistration(const std::string& texturePath, uint32_t slot)
+    void GPUDrivenRenderer::renewSVTRegistration(const core::TextureKey& key)
     {
-        if (!svtManager) return;
-
         // Materials sample the atlas their tag points at. Image ids are reused, so an old tag must not survive.
-        const auto tag = svtTaggedIndices.find(texturePath);
-        const bool wasPaged = tag != svtTaggedIndices.end();
-        const bool srgb = wasPaged && svtManager->isSrgbImage(tag->second);
-        svtManager->unregisterTexture(texturePath);
-        if (wasPaged) svtTaggedIndices.erase(tag);
-
-        if (wasPaged && slot < 4096u)
-        {
-            const uint32_t tagged = svtManager->registerTexture(texturePath, srgb);
-            if (tagged != INVALID_TEXTURE_INDEX)
-            {
-                svtTaggedIndices[texturePath] = tagged;
-                svtManager->setFallbackIndex(tagged & 0x7FFFFFFFu, slot);
-                return;
-            }
-        }
-        // SVT does not page the new file (too small, not BC7), so its coarse tail is no longer enough.
-        if (textureStreamManager) textureStreamManager->promoteToFull(texturePath);
+        if (!svtManager || svtTaggedIndices.erase(key) == 0) return;
+        svtManager->unregisterTexture(key.path(), key.srgb());
+        registerMaterialTexture(key);
     }
 
-    void GPUDrivenRenderer::registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects)
+    GPUDrivenRenderer::MaterialDistances GPUDrivenRenderer::nearestMaterialDistances(
+        const std::vector<mesh::MeshRenderData>& opaqueObjects, const glm::vec3& cameraPosition)
     {
-        if (!materials.textureCache || !bindlessTextures)
+        MaterialDistances nearest;
+        const auto add = [&nearest](const std::string& materialPath, float distance)
         {
-            return;
-        }
-
+            if (materialPath.empty()) return;
+            const auto [it, isNew] = nearest.try_emplace(materialPath, distance);
+            if (!isNew) it->second = std::min(it->second, distance);
+        };
         for (const auto& meshRender : opaqueObjects)
         {
-            if (!meshRender.defaultMaterialPath.empty())
-            {
-                registerMaterialTextures(meshRender.defaultMaterialPath);
-            }
-
-            for (const auto& [submeshName, subMat] : meshRender.submeshMaterials)
-            {
-                if (!subMat.materialPath.empty())
-                {
-                    registerMaterialTextures(subMat.materialPath);
-                }
-            }
+            const float distance = nearestDistance(meshRender.modelMatrix, meshRender.effectiveInstanceTransforms(),
+                                                   cameraPosition);
+            add(meshRender.defaultMaterialPath, distance);
+            for (const auto& [submeshName, subMat] : meshRender.submeshMaterials) add(subMat.materialPath, distance);
         }
+        return nearest;
+    }
+
+    void GPUDrivenRenderer::reportMaterialDistances(const MaterialDistances& drawnMaterials)
+    {
+        for (const auto& [materialPath, distance] : drawnMaterials)
+        {
+            const auto it = materials.pbrCache.find(std::string(materialPath));
+            if (it == materials.pbrCache.end()) continue;
+            forEachTexture(it->second, [this, distance](const std::string& path, bool srgb)
+            {
+                textureStreamManager->reportUse(core::TextureKey(path, srgb), distance);
+            });
+        }
+    }
+
+    void GPUDrivenRenderer::registerSceneMaterialTextures(const MaterialDistances& drawnMaterials)
+    {
+        for (const auto& [materialPath, distance] : drawnMaterials) registerMaterialTextures(std::string(materialPath));
     }
 
     TextureIndexResolver GPUDrivenRenderer::createTextureResolver()
@@ -585,52 +608,49 @@ namespace render::gpudriven
                 return INVALID_TEXTURE_INDEX;
             }
 
-            auto it = materials.pbrCache.find(materialPath);
-            if (it == materials.pbrCache.end())
-            {
-                it = materials.pbrCache.emplace(materialPath,
-                                      mesh::MaterialPBRExtractor::extractPBRFromPath(materialPath)).first;
-            }
-
+            // Several threads ask at once, so this only reads: registerSceneMaterialTextures made the entry.
+            const auto it = materials.pbrCache.find(materialPath);
+            if (it == materials.pbrCache.end()) return INVALID_TEXTURE_INDEX;
             const auto& pbrValues = it->second;
 
-            std::string texPath;
+            const std::string* texPath = nullptr;
             switch (slot)
             {
-            case TextureSlotType::Albedo: texPath = pbrValues.albedoTexturePath;
+            case TextureSlotType::Albedo: texPath = &pbrValues.albedoTexturePath;
                 break;
-            case TextureSlotType::Normal: texPath = pbrValues.normalTexturePath;
+            case TextureSlotType::Normal: texPath = &pbrValues.normalTexturePath;
                 break;
-            case TextureSlotType::ORM: texPath = pbrValues.ormTexturePath;
+            case TextureSlotType::ORM: texPath = &pbrValues.ormTexturePath;
                 break;
-            case TextureSlotType::Metallic: texPath = pbrValues.metallicTexturePath;
+            case TextureSlotType::Metallic: texPath = &pbrValues.metallicTexturePath;
                 break;
-            case TextureSlotType::Roughness: texPath = pbrValues.roughnessTexturePath;
+            case TextureSlotType::Roughness: texPath = &pbrValues.roughnessTexturePath;
                 break;
-            case TextureSlotType::AO: texPath = pbrValues.aoTexturePath;
+            case TextureSlotType::AO: texPath = &pbrValues.aoTexturePath;
                 break;
-            case TextureSlotType::Emission: texPath = pbrValues.emissionTexturePath;
+            case TextureSlotType::Emission: texPath = &pbrValues.emissionTexturePath;
                 break;
-            case TextureSlotType::Height: texPath = pbrValues.heightTexturePath;
+            case TextureSlotType::Height: texPath = &pbrValues.heightTexturePath;
                 break;
             default: return INVALID_TEXTURE_INDEX;
             }
 
-            if (texPath.empty())
+            if (texPath->empty())
             {
                 return INVALID_TEXTURE_INDEX;
             }
+            const core::TextureKey key(*texPath, slot == TextureSlotType::Albedo || slot == TextureSlotType::Emission);
 
             // VK-1209: SVT-backed textures resolve to their bit-31-tagged index so the mesh shader
             // pages them through the SVT page table instead of sampling the bindless slot directly.
             if (svtManager)
             {
-                auto sit = svtTaggedIndices.find(texPath);
+                auto sit = svtTaggedIndices.find(key);
                 if (sit != svtTaggedIndices.end())
                     return sit->second;
             }
 
-            return bindlessTextures->getTextureIndex(texPath);
+            return bindlessTextures->getTextureIndex(key.text());
         };
     }
 
@@ -836,6 +856,26 @@ namespace render::gpudriven
         wire(wboitMeshShaderPipeline.get());
     }
 
+    void GPUDrivenRenderer::recordSceneUploads(vk::CommandBuffer cmd)
+    {
+        if (!initialized) return;
+
+        cameraBuffer->recordUpload(cmd);
+        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
+        if (vegetation.windSystem) vegetation.windSystem->recordUpload(cmd);
+        if (terrain.pipeline) terrain.pipeline->recordUploads(cmd);
+        if (water.meshBuffer) water.meshBuffer->recordUpload(cmd);
+        if (water.pipeline) water.pipeline->recordDummyParams(cmd);
+        if (water.refractionResources) water.refractionResources->recordUpload(cmd);
+        if (water.causticsResources) water.causticsResources->recordUpload(cmd);
+        if (billboard.bufferManager) billboard.bufferManager->recordUpload(cmd);
+    }
+
+    void GPUDrivenRenderer::recordLightCounts(vk::CommandBuffer cmd)
+    {
+        if (initialized && lightBufferManager) lightBufferManager->uploadCounts(cmd);
+    }
+
     void GPUDrivenRenderer::uploadToonProfiles(vk::CommandBuffer cmd)
     {
         if (toonProfileTable)
@@ -870,7 +910,6 @@ namespace render::gpudriven
     void GPUDrivenRenderer::beginSVTFrame()
     {
         if (!svtManager) return;
-        svtManager->markFeedbackReady();
         svtManager->beginFrameReadback();
     }
 
@@ -904,19 +943,19 @@ namespace render::gpudriven
         recreateScenePipelinesForSVT(); // rebuild with set-1 SVT bindings + SVT_ENABLED matching the flag
 
         if (enable)
+        {
             ensureSVTManager();
+            materials.registeredMaterials.clear(); // they offer their textures to SVT when they register again
+        }
         else
         {
-            // VK-1480: restore a full-mip image on the SAME bindless slot for every SVT-registered
-            // path BEFORE tearing the manager down — otherwise those textures keep only a tail-only
-            // image and stay permanently blurry after SVT is disabled. Order matters: promote all,
-            // then reset (reset waits out async I/O and destroys the atlases).
-            if (svtManager && textureStreamManager)
+            // VK-1480: a tail-only texture streams its other mips again, on the slot it has.
+            if (textureStreamManager)
             {
-                for (const auto& path : svtManager->getRegisteredPaths())
-                    textureStreamManager->promoteToFull(path);
+                for (const auto& [key, tagged] : svtTaggedIndices)
+                    textureStreamManager->registerTexture(key, TextureResidency::Full);
             }
-            svtManager.reset();
+            svtManager.reset(); // waits out async I/O and destroys the atlases
             svtTaggedIndices.clear();
         }
     }
@@ -931,6 +970,14 @@ namespace render::gpudriven
         auto& animatorSystem = animation::RuntimeAnimatorSystem::instance();
         auto& registry = scene::EntityRegistry::getRegistry();
 
+        const auto uploadPose = [this](entt::entity entity, const std::vector<glm::mat4>& pose)
+        {
+            if (boneMatrixManager->allocate(entity, static_cast<uint32_t>(pose.size())) != INVALID_BONE_OFFSET)
+            {
+                boneMatrixManager->updateBoneMatrices(entity, pose);
+            }
+        };
+
         auto entityView = registry.view<components::MeshComponent>();
         for (auto entity : entityView)
         {
@@ -941,9 +988,7 @@ namespace render::gpudriven
                 const auto& physAnimComp = registry.get<components::PhysicsAnimationComponent>(entity);
                 if (!physAnimComp.overrideBoneMatrices.empty())
                 {
-                    uint32_t boneCount = static_cast<uint32_t>(physAnimComp.overrideBoneMatrices.size());
-                    boneMatrixManager->allocate(entity, boneCount);
-                    boneMatrixManager->updateBoneMatrices(entity, physAnimComp.overrideBoneMatrices);
+                    uploadPose(entity, physAnimComp.overrideBoneMatrices);
                     continue;
                 }
             }
@@ -977,20 +1022,8 @@ namespace render::gpudriven
                 boneMatrixManager->resetToBindPose(entity);
                 continue;
             }
-            const std::vector<glm::mat4>& boneMatrices = *drawnPalette;
-
-            uint32_t boneCount = static_cast<uint32_t>(boneMatrices.size());
-            uint32_t boneOffset = boneMatrixManager->allocate(entity, boneCount);
-
-            if (boneOffset != INVALID_BONE_OFFSET)
-            {
-                boneMatrixManager->updateBoneMatrices(entity, boneMatrices);
-            }
+            uploadPose(entity, *drawnPalette);
         }
-
-        // Runs before updateObjects reads the offsets of this frame.
-        if (boneMatrixManager->shouldDefragment() || boneMatrixManager->isDefragInProgress())
-            boneMatrixManager->defragStep(4);
 
         return [this](entt::entity entity) -> uint32_t
         {
@@ -1214,20 +1247,85 @@ namespace render::gpudriven
         }
     }
 
-    bool GPUDrivenRenderer::registerMaterialTextures(const std::string& materialPath)
+    uint32_t GPUDrivenRenderer::resolveTextureSlot(const core::TextureKey& key, TextureResidency residency)
+    {
+        if (!bindlessTextures) return INVALID_TEXTURE_INDEX;
+        if (textureStreamManager && key.text().ends_with(".vfImage"))
+            return textureStreamManager->registerTexture(key, residency);
+
+        const uint32_t known = bindlessTextures->getTextureIndex(key.text());
+        if (known != INVALID_TEXTURE_INDEX) return known;
+        if (!materials.textureCache || !materials.textureCache->loadTexture(key)) return INVALID_TEXTURE_INDEX;
+        return bindlessTextures->registerTexture(key.text(), materials.textureCache->getView(key),
+                                                 materials.textureCache->getSampler(key));
+    }
+
+    bool GPUDrivenRenderer::registerMaterialTexture(const core::TextureKey& key)
+    {
+        // VK-1480: sRGB maps go to the sRGB atlas, linear ones to the Unorm atlas when linear paging is on. SVT itself
+        // then refuses what is too small or not BC7.
+        const bool mayPage = svtManager && textureStreamManager && key.text().ends_with(".vfImage") &&
+            (key.srgb() || vtCache.svtPageLinearMaps);
+
+        // The slot comes first: a file that cannot be read is stopped by its retry time, and SVT does not open it.
+        const uint32_t slot = resolveTextureSlot(key, mayPage ? TextureResidency::TailOnly : TextureResidency::Full);
+        if (slot == INVALID_TEXTURE_INDEX) return false;
+        if (!mayPage) return true;
+
+        const uint32_t tagged = svtManager->registerTexture(key.path(), key.srgb());
+        if (tagged != INVALID_TEXTURE_INDEX)
+        {
+            svtTaggedIndices[key] = tagged;
+            svtManager->setFallbackIndex(tagged & ~SVT_TAG_BIT, slot);
+        }
+        // SVT refused it, or the debug option wants the whole image as the fallback.
+        if (tagged == INVALID_TEXTURE_INDEX || svtManager->keepFullFallback())
+            textureStreamManager->registerTexture(key, TextureResidency::Full);
+        return true;
+    }
+
+    void GPUDrivenRenderer::registerMaterialTextures(const std::string& materialPath)
     {
         if (!initialized || !bindlessTextures || !materials.textureCache)
         {
-            return false;
+            return;
         }
 
-        if (materials.registeredPaths.contains(materialPath))
+        if (const auto known = materials.registeredMaterials.find(materialPath);
+            known != materials.registeredMaterials.end())
         {
-            return true;
+            std::erase_if(known->second, [this](const core::TextureKey& key) { return registerMaterialTexture(key); });
+            return;
         }
+
+        materials.pbrCache.try_emplace(materialPath); // empty values as long as it cannot be loaded
+        const auto now = std::chrono::steady_clock::now();
+        if (materials.failedMaterials.blocked(materialPath, now)) return;
 
         mesh::ExtractedPBRValues pbrValues;
+        if (!loadMaterialValues(materialPath, pbrValues))
+        {
+            materials.failedMaterials.failed(materialPath, now);
+            return;
+        }
+        materials.failedMaterials.forget(materialPath);
 
+        std::vector<core::TextureKey> missing;
+        std::vector<std::string> texturePaths;
+        forEachTexture(pbrValues, [&](const std::string& path, bool srgb)
+        {
+            texturePaths.push_back(path);
+            core::TextureKey key(path, srgb);
+            if (!registerMaterialTexture(key)) missing.push_back(std::move(key));
+        });
+        materials.registeredMaterials.emplace(materialPath, std::move(missing));
+        if (!texturePaths.empty()) registerTextureDependencies(materialPath, texturePaths);
+
+        materials.pbrCache.insert_or_assign(materialPath, std::move(pbrValues));
+    }
+
+    bool GPUDrivenRenderer::loadMaterialValues(const std::string& materialPath, mesh::ExtractedPBRValues& out)
+    {
         if (material::isInstanceFile(materialPath))
         {
             auto instanceData = resource::ResourceManager::loadMaterialInstance(asset::AssetRef::fromPath(materialPath));
@@ -1246,7 +1344,7 @@ namespace render::gpudriven
             }
             materials.loaded[instanceData->parentMaterialRef.resolve()] = parentMatData;
 
-            pbrValues = mesh::MaterialPBRExtractor::extractPBRFromInstance(*instanceData, *parentMatData);
+            out = mesh::MaterialPBRExtractor::extractPBRFromInstance(*instanceData, *parentMatData);
         }
         else
         {
@@ -1258,118 +1356,10 @@ namespace render::gpudriven
             }
             materials.loaded[materialPath] = matData;
 
-            pbrValues = mesh::MaterialPBRExtractor::extractPBRFromMaterial(*matData);
+            out = mesh::MaterialPBRExtractor::extractPBRFromMaterial(*matData);
         }
-
-        bool registered = false;
-
-        // VK-1480: is this texture eligible to be paged by SVT? sRGB (albedo/emission) route to the
-        // sRGB atlas; linear (normal/ORM/height) route to the Unorm atlas only when linear paging is
-        // enabled. registerTexture then gates further on BC7 / >=512px / small-enough coarse-pin set.
-        auto svtEligible = [&](const std::string& texPath, vk::Format format)
-        {
-            if (!svtManager || texPath.size() < 8 || !texPath.ends_with(".vfImage"))
-                return false;
-            if (format == vk::Format::eR8G8B8A8Srgb)
-                return true;
-            return vtCache.svtPageLinearMaps && format == vk::Format::eR8G8B8A8Unorm;
-        };
-
-        auto tryRegister = [&](const std::string& texPath, vk::Format format = vk::Format::eR8G8B8A8Unorm)
-        {
-            if (texPath.empty()) return;
-
-            // Try mip-streaming path for .vfImage files
-            if (textureStreamManager && texPath.ends_with(".vfImage"))
-            {
-                // VK-1480: attempt SVT registration FIRST (header read only) so the streamer can keep a
-                // tiny tail-only fallback instead of the whole pyramid. On accept the stream texture's
-                // bindless slot becomes the shader fallback (pad1) via setFallbackIndex.
-                uint32_t tagged = INVALID_TEXTURE_INDEX;
-                if (svtEligible(texPath, format))
-                    tagged = svtManager->registerTexture(texPath, format == vk::Format::eR8G8B8A8Srgb);
-                const bool svtAccepted = (tagged != INVALID_TEXTURE_INDEX);
-
-                const TextureResidency residency =
-                    (svtAccepted && !svtManager->keepFullFallback())
-                        ? TextureResidency::TailOnly
-                        : TextureResidency::Full;
-
-                uint32_t idx = textureStreamManager->registerTexture(texPath, format, residency);
-                if (idx != INVALID_TEXTURE_INDEX)
-                {
-                    registered = true;
-                    // Only route through SVT when we can give the shader an addressable whole-image
-                    // fallback slot (< 4096) as pad1. Otherwise an unresolved page would sample the
-                    // white default-texture sentinel; leave the texture untagged so it takes the plain
-                    // bindless path instead (VK-1480).
-                    if (svtAccepted && idx < 4096u)
-                    {
-                        svtTaggedIndices[texPath] = tagged;
-                        svtManager->setFallbackIndex(tagged & 0x7FFFFFFFu, idx);
-                    }
-                    else if (svtAccepted)
-                    {
-                        vfLogWarning("GPUDrivenRenderer: SVT fallback slot {} >= 4096 for '{}'; keeping it "
-                                     "plain bindless (no SVT paging) to avoid a sentinel fallback", idx, texPath);
-                    }
-                    return;
-                }
-                // Fall through to legacy path on failure
-            }
-
-            if (!materials.textureCache->loadTexture(texPath, format))
-            {
-                return;
-            }
-
-            vk::ImageView view = materials.textureCache->getViewForPath(texPath);
-            vk::Sampler sampler = materials.textureCache->getSamplerForPath(texPath);
-
-            if (view && sampler)
-            {
-                uint32_t idx = bindlessTextures->registerTexture(texPath, view, sampler);
-                registered = true;
-                // Fall-through only (stream registration failed): the whole image is already resident
-                // in bindless, so SVT can still page it with that slot as the fallback.
-                if (svtEligible(texPath, format) && idx < 4096u)
-                {
-                    uint32_t tagged = svtManager->registerTexture(texPath, format == vk::Format::eR8G8B8A8Srgb);
-                    if (tagged != INVALID_TEXTURE_INDEX)
-                    {
-                        svtTaggedIndices[texPath] = tagged;
-                        svtManager->setFallbackIndex(tagged & 0x7FFFFFFFu, idx);
-                    }
-                }
-            }
-        };
-
-        tryRegister(pbrValues.albedoTexturePath, vk::Format::eR8G8B8A8Srgb);
-        tryRegister(pbrValues.normalTexturePath);
-        tryRegister(pbrValues.ormTexturePath);
-        tryRegister(pbrValues.metallicTexturePath);
-        tryRegister(pbrValues.roughnessTexturePath);
-        tryRegister(pbrValues.aoTexturePath);
-        tryRegister(pbrValues.emissionTexturePath, vk::Format::eR8G8B8A8Srgb);
-        tryRegister(pbrValues.heightTexturePath);
-
-        if (registered)
-        {
-            materials.registeredPaths.insert(materialPath);
-
-            registerTextureDependencies(materialPath, {
-                pbrValues.albedoTexturePath,
-                pbrValues.normalTexturePath,
-                pbrValues.ormTexturePath,
-                pbrValues.metallicTexturePath,
-                pbrValues.roughnessTexturePath,
-                pbrValues.aoTexturePath,
-                pbrValues.emissionTexturePath,
-                pbrValues.heightTexturePath
-            });
-        }
-
-        return registered;
+        out.materialPath = materialPath;
+        return true;
     }
 
     void GPUDrivenRenderer::updateHiZPyramid(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t mipLevels)

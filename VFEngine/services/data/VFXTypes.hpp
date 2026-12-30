@@ -29,6 +29,23 @@ namespace services
         Low = 3
     };
 
+    // VK-1818: one live effect instance, for tools and debug views.
+    struct VFXInstanceRow
+    {
+        VFXInstanceId id = 0;
+        std::string assetPath;       // the .vfVFX as the spawn resolved it
+        uint32_t entityId = 0;       // 0 = no component: a script, combo, plugin or parent effect spawned it
+        glm::vec3 worldPosition{0.0f};
+        uint32_t particleCount = 0;  // reserved GPU particles; 0 for a CPU-simulated instance
+        uint8_t lod = 0;
+        VFXEmitterPriority priority = VFXEmitterPriority::Normal;
+        bool active = false;
+        bool loop = false;
+        bool persistent = false;
+        bool significanceEvicted = false;
+        bool inFrustum = true;
+    };
+
     struct VFXRuntimeParams
     {
         std::string vfxAssetPath;

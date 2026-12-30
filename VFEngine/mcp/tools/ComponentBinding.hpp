@@ -279,4 +279,8 @@ namespace mcp::tools
     // (a flying agent). Building them dispatches nothing.
     ComponentBinding makeVolumetricNavVolumeBinding();
     ComponentBinding makeVolumetricAgentBinding();
+
+    // VK-1844 (DestructibleBinding.cpp): "Destructible", an entity that breaks into the pieces of a fracture mesh.
+    // Building it dispatches nothing.
+    ComponentBinding makeDestructibleBinding();
 }

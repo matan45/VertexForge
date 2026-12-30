@@ -1,5 +1,6 @@
 #include "CoreTools.hpp"
 #include "ToolHelpers.hpp"
+#include "WorldToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/McpUndo.hpp"
 #include "../undo/McpUndoCommands.hpp"
@@ -55,6 +56,11 @@ namespace mcp::tools
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             return text;
         }
+
+        // VK-1845: ends the description of every tool that asks checkSectorExit about a move.
+        constexpr const char* sectorExitSentence =
+            " In World mode, in Edit mode, a root entity whose sector has a file that is not loaded cannot leave that "
+            "sector, because the file would bring the old entity back: load the sector first (world_sector_load).";
 
         void registerEntityFind(ToolRegistry& registry)
         {
@@ -210,7 +216,9 @@ namespace mcp::tools
                 "re-creates the subtree with NEW ids (undo/redo report them in remappedEntities) and fresh UUIDs. "
                 "Refused for terrains and their tiles (or a subtree containing one): use terrain_delete. Refused for "
                 "the ocean (or a subtree containing it): ocean_enable {enabled:false} hides it, {enabled:false, "
-                "remove:true} deletes it. Water bodies (lakes, pools) are deleted here like any entity.";
+                "remove:true} deletes it. Water bodies (lakes, pools) are deleted here like any entity. In World mode a "
+                "root entity whose sector has a file that is not loaded is refused in Edit mode, because that file would "
+                "bring it back: load the sector first (world_sector_load).";
             tool.inputSchema = schema::object({{"entity", schema::entity()}}, {"entity"});
             tool.destructive = true;
             tool.handler = [](const nlohmann::json& args) -> ToolResult
@@ -220,6 +228,11 @@ namespace mcp::tools
                 rejectRoot(entity, "delete");
                 rejectTerrainSubtree(entity, "delete", deleteTerrainHint);
                 rejectOceanSubtree(entity, "delete", deleteOceanHint);
+                const worldtool::SectorExit leaving = worldtool::checkSectorExit(entity, "delete");
+                if (!leaving.refusal.empty())
+                {
+                    return ToolResult::error(leaving.refusal);
+                }
 
                 // Snapshot before the delete; it is only pushed if the delete succeeds.
                 undo::UndoRecorder recorder("MCP: Delete entity (" + entity.name + ")");
@@ -232,7 +245,12 @@ namespace mcp::tools
                     return ToolResult::error("DeleteEntity failed");
                 }
                 recorder.push();
-                return ToolResult::ok({{"deleted", entityId(entity.handle)}, {"name", entity.name}});
+                nlohmann::json out{{"deleted", entityId(entity.handle)}, {"name", entity.name}};
+                if (!leaving.warning.empty())
+                {
+                    out["warnings"] = nlohmann::json::array({leaving.warning});
+                }
+                return ToolResult::ok(std::move(out));
             };
             registry.add(std::move(tool));
         }
@@ -281,7 +299,8 @@ namespace mcp::tools
                 "(or pass null) to move it to the scene root. The LOCAL transform values are kept as-is, so the "
                 "world placement changes if the new parent is transformed. Terrains and terrain tiles can be neither "
                 "moved nor used as the parent. Water bodies are placed by their LOCAL position, so keep them at the "
-                "scene root (the reply warns otherwise). Undoable (undo restores the old sibling position).";
+                "scene root (the reply warns otherwise). Undoable (undo restores the old sibling position)." +
+                std::string(sectorExitSentence);
             tool.inputSchema = schema::object({
                 {"entity", schema::entity()},
                 {"parent", schema::entity("New parent entity id. Omit or null for the scene root.")}
@@ -308,6 +327,13 @@ namespace mcp::tools
                 {
                     throw ArgError("an entity cannot be its own parent");
                 }
+                // A root that stays at the scene root only changes its place in the list.
+                const worldtool::SectorExit leaving =
+                    parent == sceneRoot() ? worldtool::SectorExit{} : worldtool::checkSectorExit(entity, "reparent");
+                if (!leaving.refusal.empty())
+                {
+                    return ToolResult::error(leaving.refusal);
+                }
 
                 // Record the old slot before the move (rejectRoot guarantees a parent).
                 const services::EntityHandle oldParent = entity.parent.value_or(sceneRoot());
@@ -327,9 +353,18 @@ namespace mcp::tools
                 recorder.push();
 
                 nlohmann::json out{{"id", entityId(entity.handle)}, {"parent", entityId(parent)}};
+                nlohmann::json warnings = nlohmann::json::array();
                 if (parent != sceneRoot() && subtreeHasWaterBody(entity))
                 {
-                    out["warnings"] = nlohmann::json::array({parentWaterBodyNote});
+                    warnings.push_back(parentWaterBodyNote);
+                }
+                if (!leaving.warning.empty())
+                {
+                    warnings.push_back(leaving.warning);
+                }
+                if (!warnings.empty())
+                {
+                    out["warnings"] = std::move(warnings);
                 }
                 return ToolResult::ok(std::move(out));
             };
@@ -453,7 +488,8 @@ namespace mcp::tools
                 "Partially update an entity's LOCAL transform: only the provided fields change. "
                 "rotationEuler is in degrees. Refused for terrains, terrain tiles and the ocean (it ignores its "
                 "transform: ocean_set_params {level}). A water body uses only its position (water_set_body sets "
-                "its centre and level). Undoable. Returns the resulting local transform.";
+                "its centre and level). Undoable. Returns the resulting local transform." +
+                std::string(sectorExitSentence);
             nlohmann::json properties = transformProperties();
             properties["entity"] = schema::entity();
             tool.inputSchema = schema::object(std::move(properties), {"entity"});
@@ -467,6 +503,15 @@ namespace mcp::tools
                 {
                     throw ArgError("provide at least one of 'position', 'rotationEuler', 'scale'");
                 }
+                worldtool::SectorExit leaving;
+                if (const std::optional<glm::vec3> position = reader.optVec3("position"))
+                {
+                    leaving = worldtool::checkSectorExit(entity, "move", position);
+                }
+                if (!leaving.refusal.empty())
+                {
+                    return ToolResult::error(leaving.refusal);
+                }
                 const TransformEdit edit = applyTransform(reader, entity.handle);
 
                 undo::UndoRecorder recorder("MCP: Set transform (" + entity.name + ")");
@@ -476,6 +521,10 @@ namespace mcp::tools
 
                 nlohmann::json out = transformToJson(edit.after);
                 out["id"] = entityId(entity.handle);
+                if (!leaving.warning.empty())
+                {
+                    out["warnings"] = nlohmann::json::array({leaving.warning});
+                }
                 return ToolResult::ok(std::move(out));
             };
             registry.add(std::move(tool));

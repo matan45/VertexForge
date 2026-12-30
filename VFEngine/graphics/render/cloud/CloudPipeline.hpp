@@ -2,6 +2,7 @@
 #include "CloudTypes.hpp"
 #include "cloud/CloudSettings.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
+#include "render/ShaderPhase.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <memory>
@@ -58,7 +59,8 @@ namespace render::cloud
         glm::vec3 cachedCameraPos{0.0f};
         float cachedNear = 0.1f;
         float cachedFar = 1000.0f;
-        float cachedTime = 0.0f;
+        render::ShaderClockStep windClock;
+        glm::dvec3 windOffset{0.0}; // metres; the cloud noises have no common period, so it is not wrapped
         glm::vec3 sunDirection{0.0f, 1.0f, 0.0f};
         glm::vec3 sunIrradiance{1.474f, 1.8504f, 1.91198f};
 
@@ -84,7 +86,7 @@ namespace render::cloud
 
         void setCameraData(const glm::mat4& view, const glm::mat4& projection,
                            const glm::vec3& cameraPos, float nearPlane, float farPlane,
-                           float time = 0.0f);
+                           double shaderTime);
         void setSunDirection(const glm::vec3& dir) { sunDirection = dir; }
         void setSunIrradiance(const glm::vec3& irr) { sunIrradiance = irr; }
         void setAtmospherePipeline(atmosphere::AtmospherePipeline* atmo) { atmospherePipeline = atmo; }

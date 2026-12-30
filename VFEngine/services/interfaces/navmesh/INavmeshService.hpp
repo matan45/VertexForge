@@ -38,9 +38,9 @@ namespace services
         virtual void stopAgent(EntityHandle entity) = 0;
 
         // Per-frame pipeline: bake polls, tile streaming, dirty tiles, agent simulation.
-        // simulateAgents gates the crowd simulation (play mode only); streaming/bake
-        // portions always run so the editor can stream and bake tiles in edit mode.
-        virtual void update(float deltaTime, bool simulateAgents) = 0;
+        // playMode: Play or the Runtime, also while paused. It keeps tile bakes off the disk and stops a world bake.
+        // gameDelta: scaled game seconds of this frame. 0 (paused, frozen, Edit) holds the agents; the rest still runs.
+        virtual void update(bool playMode, float gameDelta) = 0;
 
         virtual void getNavmeshDebugMesh(std::vector<glm::vec3>& outVertices,
                                           std::vector<uint32_t>& outIndices) const = 0;

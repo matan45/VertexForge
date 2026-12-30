@@ -41,6 +41,8 @@ namespace render::gi
         void cleanup();
 
         void updateCameraPosition(const glm::vec3& cameraPos);
+        // The cascades that updateCameraPosition() placed. Outside a render pass, before the first dispatch that reads them.
+        void recordCascadeInfo(vk::CommandBuffer cmd) const;
         void beginFrame();
 
         // Returns indices of probes to update this frame for each cascade

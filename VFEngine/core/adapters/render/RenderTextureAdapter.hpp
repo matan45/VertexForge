@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace controllers
 {
@@ -26,8 +27,13 @@ namespace core
             std::unique_ptr<::controllers::RenderTextureController>> controllers;
         rendertexture::RenderTextureId nextId = 1;
 
+        // The textures the last renderAll() submitted. A controller cannot tell: it keeps the result of its own
+        // last render, however long ago that was.
+        std::vector<rendertexture::RenderTextureId> submittedLastFrame;
+
         ::controllers::OffScreen* mainOffScreen = nullptr;
 
+        // Also guards `submittedLastFrame`.
         // Serializes mutation of `controllers` (create/destroy/resize from the main thread on
         // play-mode transitions and user resize) against iteration on the render thread inside
         // renderAll() and showLatestImages(). Without this, Stop-button → exitPlayMode →
@@ -65,6 +71,7 @@ namespace core
         void requestRender(rendertexture::RenderTextureId id) override;
 
         std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override;
+        void setPriority(rendertexture::RenderTextureId id, uint32_t priority) override;
 
     private:
         ::controllers::RenderTextureController* getController(rendertexture::RenderTextureId id) const;

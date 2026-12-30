@@ -291,7 +291,6 @@ namespace windows
         cmd.lod0Distance = settings.animationLOD.lod0Distance;
         cmd.lod1Distance = settings.animationLOD.lod1Distance;
         cmd.lod2Distance = settings.animationLOD.lod2Distance;
-        cmd.lod3Distance = settings.animationLOD.lod3Distance;
         cmd.lod0Interval = settings.animationLOD.lod0Interval;
         cmd.lod1Interval = settings.animationLOD.lod1Interval;
         cmd.lod2Interval = settings.animationLOD.lod2Interval;

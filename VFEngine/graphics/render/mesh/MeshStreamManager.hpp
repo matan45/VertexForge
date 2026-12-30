@@ -3,13 +3,13 @@
 #include <array>
 #include <string>
 #include <vector>
-#include <queue>
 #include <unordered_map>
 #include <memory>
 #include <future>
 #include <mutex>
 #include <glm/glm.hpp>
 #include "../gpudriven/GPUDrivenTypes.hpp"
+#include "resource/MeshletTypes.hpp"
 
 namespace core
 {
@@ -19,7 +19,6 @@ namespace core
 namespace resource
 {
     class MeshStreamHandle;
-    struct Vertex;
 }
 
 namespace render::gpudriven
@@ -30,19 +29,29 @@ namespace render::gpudriven
 
 namespace render::mesh
 {
+    constexpr uint32_t COARSEST_LOD = gpudriven::LOD_LEVEL_COUNT - 1;
+
     struct StreamingRequest
     {
         std::string meshPath;
         std::string submeshName;
-        uint32_t submeshIndex;
-        uint32_t lodLevel;
-        float priority;
-        glm::vec3 worldCenter;
-        float boundingRadius;
+        uint32_t submeshIndex = 0;
+        uint32_t lodLevel = 0;
+        uint64_t generation = 0; // the MeshStreamingState it was queued for
+        // VK-1934: the queued requests and the running reads own the file, so it closes after the last read of the
+        // mesh. exFAT and some network drives cannot replace an open file, and the C runtime opens 512 at most.
+        std::shared_ptr<resource::MeshStreamHandle> file;
 
-        bool operator<(const StreamingRequest& other) const
+        // The coarsest LOD makes a mesh visible, so those of all meshes come first. Then one mesh after the other:
+        // that closes files, and the meshes behind maxOpenFiles can be opened.
+        bool isReadBefore(const StreamingRequest& other) const
         {
-            return priority < other.priority;
+            const bool coarsest = lodLevel == COARSEST_LOD;
+            if (coarsest != (other.lodLevel == COARSEST_LOD))
+                return coarsest;
+            if (generation != other.generation)
+                return generation < other.generation;
+            return lodLevel < other.lodLevel;
         }
     };
 
@@ -50,19 +59,22 @@ namespace render::mesh
     {
         std::string meshPath;
         std::string submeshName;
-        uint32_t submeshIndex;
-        uint32_t lodLevel;
+        uint32_t submeshIndex = 0;
+        uint32_t lodLevel = 0;
         std::vector<resource::Vertex> vertices;
         std::vector<uint32_t> indices;
-        bool success;
+        resource::SubmeshMeshletData meshlets; // empty when the file has none, or no mesh shader needs them
+        bool success = false;
         uint64_t generation = 0; // the MeshStreamingState this read was started for
+        std::shared_ptr<resource::MeshStreamHandle> file; // handed on to the requests for the finer LODs
     };
 
     struct MeshStreamingState
     {
-        std::shared_ptr<resource::MeshStreamHandle> handle; // shared with the LOD reads that are running
+        std::weak_ptr<resource::MeshStreamHandle> file; // only to count open files: StreamingRequest::file owns it
         uint32_t referenceCount = 0;
         bool headerParsed = false;
+        uint32_t updatesUntilRetry = 0; // after the file could not be opened, or there was no room for the mesh
 
         // VK-1867: unique per state. A read still running when its mesh is released must not land in the state
         // a new request creates for the same path: after a reimport it holds the old file's geometry.
@@ -107,8 +119,7 @@ namespace render::mesh
         mutable std::mutex meshStatesMutex;
         uint64_t nextGeneration = 1; // guarded by meshStatesMutex
 
-       
-        std::priority_queue<StreamingRequest> streamingQueue;
+        std::vector<StreamingRequest> streamingQueue;
 
         std::vector<std::future<StreamingResult>> pendingReads;
         mutable std::mutex pendingReadsMutex;
@@ -125,7 +136,8 @@ namespace render::mesh
 
         size_t maxBytesPerFrame = 4 * 1024 * 1024; // 4MB per frame
         uint32_t maxPendingReads = 4;
-        uint32_t maxPendingUploads = 8;
+        static constexpr size_t maxOpenFiles = 128; // the whole process has 512
+        static constexpr uint32_t openRetryUpdates = 60;
 
         size_t bytesStreamedThisFrame = 0;
 
@@ -143,11 +155,10 @@ namespace render::mesh
         // VK-1594: register geometry the caller already holds in RAM (baked HLOD proxies) under a
         // synthetic key, so it draws through the normal MeshComponent -> MergedMeshBuffer path.
         //
-        // The state is created with headerParsed = true and no file handle, which is what makes
-        // this work without touching the rest of the pipeline: update() only calls openMeshStream
-        // for entries whose header is unparsed, scheduleInitialLODs early-outs on a null handle,
-        // and GPUDrivenRenderer::updateMeshStreaming's unconditional per-frame requestMesh simply
-        // bumps the refcount on the existing entry.
+        // The state is created with headerParsed = true and no file, which is what makes this
+        // work without touching the rest of the pipeline: update() only calls openMeshStream for
+        // entries whose header is unparsed, and GPUDrivenRenderer::updateMeshStreaming's
+        // unconditional per-frame requestMesh simply bumps the refcount on the existing entry.
         //
         // Idempotent: re-registering an already-registered key is a no-op returning true.
         bool registerInMemoryMesh(const InMemoryMeshData& mesh);
@@ -157,28 +168,24 @@ namespace render::mesh
 
         [[nodiscard]] bool isInMemoryMesh(const std::string& meshKey) const;
 
-        void update(const glm::vec3& cameraPos);
+        void update();
 
         void setMeshletBuffer(gpudriven::MeshletBuffer* buffer) { meshletBuffer = buffer; }
 
     private:
-        void openMeshStream(const std::string& meshPath);
-        void scheduleInitialLODs(const std::string& meshPath);
+        void openRequestedMeshes();
+        void openMeshStream(const std::string& meshPath, MeshStreamingState& state);
+        void scheduleInitialLODs(const std::string& meshPath, uint64_t generation,
+                                 const std::shared_ptr<resource::MeshStreamHandle>& file);
         void processStreamingQueue();
         void processPendingReads();
         void processPendingUploads();
-        void updatePriorities(const glm::vec3& cameraPos);
+        void dropReleasedRequests();
 
         [[nodiscard]] bool isCurrentRead(const StreamingResult& result) const;
         void handleCompletedRead(const StreamingResult& result);
         void queueHigherQualityLODs(const StreamingResult& result);
 
-        float calculatePriority(const StreamingRequest& request,
-                                const glm::vec3& cameraPos) const;
-
-        std::future<StreamingResult> asyncReadLOD(const std::string& meshPath,
-                                                  const std::string& submeshName,
-                                                  uint32_t submeshIndex,
-                                                  uint32_t lodLevel);
+        static std::future<StreamingResult> asyncReadLOD(StreamingRequest request, bool withMeshlets);
     };
 }

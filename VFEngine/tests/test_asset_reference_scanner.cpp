@@ -8,7 +8,7 @@
 #include <vector>
 
 // ============================================================
-// AssetReferenceScanner: find/update/restore round-trips over
+// AssetReferenceScanner: find/update round-trips over
 // synthetic JSON container assets, including slash-direction
 // variants. JobSystem is uninitialized in tests, so scan jobs
 // run synchronously at submit time.
@@ -190,30 +190,32 @@ TEST_CASE("updateReferences rewrites paths and preserves slash style")
     CHECK(readFile(untouched) == untouchedBefore);
 }
 
-TEST_CASE("getOriginalContents and restoreOriginalContents round-trip")
+// The file operations pass Windows paths. The undo of a move updates the references back, so it must end where the move
+// began.
+TEST_CASE("updateReferences there and back again leaves the files as they were")
 {
-    TempTree tree("vf_refscan_restore");
+    TempTree tree("vf_refscan_round_trip");
+    const std::string oldPath = backSlashes(tree.root / "textures" / "old.vfimage");
+    const std::string newPath = backSlashes(tree.root / "textures" / "new.vfimage");
 
-    fs::path oldPath = tree.root / "textures" / "old.vfimage";
-    fs::path newPath = tree.root / "textures" / "new.vfimage";
-    std::string oldFwd = forwardSlashes(oldPath);
-    std::string newFwd = forwardSlashes(newPath);
+    // Written as an update writes them.
+    const auto save = [&tree](const char* name, const std::string& reference)
+    {
+        const nlohmann::json material{{"albedoTextureRefPath", reference}, {"roughness", 0.5}};
+        return tree.writeFile(name, material.dump(2));
+    };
+    const auto matFwd = save("materials/fwd.vfmat", forwardSlashes(oldPath));
+    const auto matBack = save("materials/back.vfmat", oldPath);
+    const std::string fwdBefore = readFile(matFwd);
+    const std::string backBefore = readFile(matBack);
 
-    auto mat = tree.writeFile("materials/wood.vfmat",
-        "{ \"albedoTextureRefPath\": \"" + oldFwd + "\" }");
-    std::string before = readFile(mat);
+    CHECK(asset::AssetReferenceScanner::updateReferences(oldPath, newPath, tree.root.string()).updatedFiles.size() == 2);
+    CHECK(readFile(matFwd).find(forwardSlashes(newPath)) != std::string::npos);
+    CHECK(readFile(matBack) != backBefore);
 
-    auto scanResult = asset::AssetReferenceScanner::findReferencingFiles(oldFwd, tree.root.string());
-    auto originals = asset::AssetReferenceScanner::getOriginalContents(scanResult.referencingFiles);
-    REQUIRE(originals.size() == 1);
-    CHECK(originals[0].first == mat.string());
-    CHECK(originals[0].second == before);
-
-    asset::AssetReferenceScanner::updateReferences(oldFwd, newFwd, tree.root.string());
-    CHECK(readFile(mat) != before);
-
-    CHECK(asset::AssetReferenceScanner::restoreOriginalContents(originals));
-    CHECK(readFile(mat) == before);
+    CHECK(asset::AssetReferenceScanner::updateReferences(newPath, oldPath, tree.root.string()).updatedFiles.size() == 2);
+    CHECK(readFile(matFwd) == fwdBefore);
+    CHECK(readFile(matBack) == backBefore);
 }
 
 // VK-1684: the editor's Play-mode saves live in <project>/.vertexforge/saves; a saved scene there

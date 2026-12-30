@@ -3,9 +3,9 @@
 #include "MaterialParameterSet.hpp"
 #include "MaterialRuntimeData.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../uuid/UUID.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <filesystem>
 #include <unordered_set>
 #include <unordered_map>
@@ -227,28 +227,10 @@ namespace material
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create material file: {}", path);
-                return false;
-            }
-
-            file << j.dump(4);
-
-            // Flush to OS buffers before closing to avoid race conditions
-            // where readers might see incomplete/stale data
-            file.flush();
-            if (!file.good())
-            {
-                vfLogError("Failed to flush material file: {}", path);
-                return false;
-            }
-
-            file.close();
-            if (file.fail())
-            {
-                vfLogError("Failed to close material file: {}", path);
+                vfLogError("Failed to save material: {}", error);
                 return false;
             }
 

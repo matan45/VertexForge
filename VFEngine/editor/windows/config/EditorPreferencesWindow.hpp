@@ -33,6 +33,8 @@ namespace windows
         config::EditorPreferences savedSettings;
         bool settingsLoaded = false;
         bool isDirty = false;
+        // Reset Defaults was pressed and not applied yet: applying it also ends the session log level (VK-1819).
+        bool resetPending = false;
         int selectedCategory = 0;
         std::string searchQuery;
         std::vector<SettingsEntry> settingsRegistry;

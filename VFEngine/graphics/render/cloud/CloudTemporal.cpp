@@ -49,6 +49,7 @@ namespace render::cloud
             vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled,
             vk::MemoryPropertyFlagBits::eDeviceLocal
         );
+        imageReq.usedByAsyncCompute = true;
         core::ImageUtilities::createImage(imageReq, historyImage, historyAllocation, device.getMemoryManager());
 
         core::ImageViewInfoRequest viewReq(
@@ -305,7 +306,8 @@ namespace render::cloud
         vk::MemoryBarrier computeBarrier{vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead};
         cmd.pipelineBarrier(
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+            core::sharedStages(device.getQueueFamilyIndices(),
+                vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader),
             {}, computeBarrier, {}, {}
         );
     }

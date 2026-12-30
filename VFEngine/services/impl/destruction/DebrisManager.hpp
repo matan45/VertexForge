@@ -41,8 +41,12 @@ namespace services
     class DebrisManager
     {
     public:
+        // Pooled fragments kept for reuse, over all fracture meshes.
+        static constexpr uint32_t maxPooledFragments = 100;
+
         explicit DebrisManager(DebrisConfig config = {});
 
+        // Queues the fragments. What the queue has no room for is dropped, counted and logged once per call (VK-1844).
         void requestSpawn(std::vector<FragmentSpawnRequest> fragments);
         // cameraPosition: world space, what budget eviction measures from (VK-1849). nullopt while no camera is known:
         // every fragment then counts as equally far, so the oldest goes first.
@@ -53,11 +57,18 @@ namespace services
         void forgetSceneEntities();
         uint32_t getActiveCount() const;
 
+        const DebrisConfig& getConfig() const { return config; }
+        uint32_t getPooledCount() const { return static_cast<uint32_t>(pool.size()); }
+        const std::deque<FragmentSpawnRequest>& getPendingSpawns() const { return spawnQueue; }
+        // Since the last reset() or forgetSceneEntities().
+        uint32_t getDroppedSpawns() const { return droppedSpawns; }
+
     private:
         DebrisConfig config;
         destruction::FragmentPool pool;
         std::deque<FragmentSpawnRequest> spawnQueue;
         uint32_t activeCount = 0;
+        uint32_t droppedSpawns = 0;
 
         void processPendingSpawns(uint32_t frameNumber);
         void updateLifecycles(float deltaTime, const std::optional<glm::vec3>& cameraPosition);

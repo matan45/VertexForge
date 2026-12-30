@@ -9,16 +9,17 @@
 #include <material/MaterialAsset.hpp>
 #include <material/ToonProfileManager.hpp>
 #include <asset/AssetMetadata.hpp>
+#include <asset/AssetDatabase.hpp>
 #include <asset/AssetMetadataSerializer.hpp>
 #include <asset/AssetGUID.hpp>
 #include <resource/AssetTypes.hpp>
+#include <resource/AtomicFileWriter.hpp>
 #include <animator/AnimatorAsset.hpp>
 #include <vfx/VFXAsset.hpp>
 #include <vfx/VFXSequenceAsset.hpp>
 #include <terrain/TerrainMaterialAsset.hpp>
 #include <behaviortree/BehaviorTreeAsset.hpp>
 #include <ui/UIThemeSerialization.hpp>
-#include <fstream>
 
 namespace windows
 {
@@ -129,11 +130,13 @@ namespace windows
                         if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
                         {
                             asset::AssetMetadata metadata;
-                            metadata.guid = existing ? existing->guid : asset::AssetGUID::generate();
+                            auto& db = asset::AssetDatabase::instance();
+                            metadata.guid = existing ? existing->guid : db.guidForNewMeta(pathStr);
                             metadata.type = resource::AssetType::ToonProfile;
                             metadata.importSourcePath = "editor://toonprofile";
                             metadata.formatVersion = 1;
-                            asset::AssetMetadataSerializer::save(metadata, metaPath);
+                            if (!asset::AssetMetadataSerializer::save(metadata, metaPath) && !existing)
+                                db.noteMetaNotSaved(metadata.guid);
                         }
 
                         events::resource::AssetSavedNotification assetNotif;
@@ -501,21 +504,17 @@ namespace windows
                 std::string pathStr = StringUtil::wstringToUtf8(newPath.wstring());
                 std::string content = pendingPluginAssetTemplate.empty() ? std::string("{}")
                                                                          : pendingPluginAssetTemplate;
-                bool ok = false;
-                {
-                    std::ofstream f(newPath);
-                    if (f.is_open())
-                    {
-                        f << content;
-                        ok = f.good();
-                    }
-                }
-                if (ok)
+                std::string error;
+                if (::resource::writeTextFileAtomically(newPath, content, error))
                 {
                     events::resource::AssetSavedNotification assetNotif;
                     assetNotif.filePath = pathStr;
                     events::EventDispatcher::instance().publish(assetNotif);
                     if (refreshCallback) refreshCallback();
+                }
+                else
+                {
+                    vfLogError("Asset not created: {}", error);
                 }
                 ImGui::CloseCurrentPopup();
                 showCreatePluginAssetModal = false;

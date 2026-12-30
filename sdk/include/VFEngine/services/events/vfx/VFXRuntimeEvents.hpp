@@ -242,4 +242,11 @@ namespace services::events::vfxruntime
         std::string_view getName() const override { return "GetVFXRecentWarnings"; }
     };
 
+    // VK-1818: every live instance except the dormant (pooled) ones, in no particular order. The
+    // renderer's instance map is read, so ask on the main thread.
+    struct GetVFXInstancesQuery : ::events::IQuery<std::vector<services::VFXInstanceRow>>
+    {
+        std::string_view getName() const override { return "GetVFXInstances"; }
+    };
+
 }

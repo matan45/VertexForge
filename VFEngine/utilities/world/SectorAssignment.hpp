@@ -27,7 +27,7 @@ namespace world
     enum class SectorAssignmentKind : uint8_t
     {
         Spatial,                 // bucketed - SectorAssignment::coord is meaningful
-        ManagedBySeparateSystem, // terrain / terrain tile / ocean / IBL / camera
+        ManagedBySeparateSystem, // terrain / terrain tile / ocean / IBL / camera / UI canvas
         NotSpatiallyLoaded,      // StreamingPolicyComponent{ spatiallyLoaded = false }
         NoTransform,             // nothing to derive a position from
     };
@@ -47,6 +47,13 @@ namespace world
         // one grid behaving exactly as it did.
         uint8_t gridIndex = kPrimaryGridIndex;
     };
+
+    // Such an entity lives in the scene file, whatever its position: no sector may list it, and no unload may
+    // destroy it.
+    [[nodiscard]] inline bool neverStreams(const EntityStreamingTraits& traits) noexcept
+    {
+        return traits.managedBySeparateSystem || !traits.spatiallyLoaded;
+    }
 
     struct SectorAssignment
     {

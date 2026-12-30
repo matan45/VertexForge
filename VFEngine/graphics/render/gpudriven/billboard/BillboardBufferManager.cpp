@@ -1,13 +1,9 @@
 #include "BillboardBufferManager.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/BufferUtilities.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
-#include <cstring>
-
-// Windows defines MemoryBarrier as a macro - undefine it to use vk::MemoryBarrier
-#ifdef MemoryBarrier
-#undef MemoryBarrier
-#endif
+#include <algorithm>
 
 namespace render::gpudriven
 {
@@ -24,51 +20,24 @@ namespace render::gpudriven
         devicePtr = nullptr;
     }
 
-    void BillboardBufferManager::uploadInstances(const std::vector<BillboardInstanceGPU>& instances)
+    void BillboardBufferManager::setInstances(const std::vector<BillboardInstanceGPU>& newInstances)
     {
-        if (!devicePtr || instances.empty()) return;
-
-        uint32_t count = static_cast<uint32_t>(std::min(instances.size(), static_cast<size_t>(capacity)));
-        vk::DeviceSize dataSize = count * sizeof(BillboardInstanceGPU);
-
-        vk::Device vkDevice = devicePtr->getLogicalDevice();
-        vk::PhysicalDevice physDevice = devicePtr->getPhysicalDevice();
-        vk::Queue queue = devicePtr->getGraphicsQueue();
-        vk::CommandPool cmdPool = devicePtr->getStagingCommandPool();
-
-        // Upload instance data to device-local buffer
-        core::BufferUtilities::copyToBuffer(vkDevice, physDevice, queue, cmdPool,
-                                             instanceBuffer, instances.data(), dataSize);
-
-        // Upload count to device-local count buffer
-        core::BufferUtilities::copyToBuffer(vkDevice, physDevice, queue, cmdPool,
-                                             countBuffer, &count, sizeof(uint32_t));
-
-        currentInstanceCount = count;
+        const size_t count = std::min(newInstances.size(), static_cast<size_t>(capacity));
+        instances.assign(newInstances.begin(), newInstances.begin() + count);
+        dirty = true;
     }
 
-    void BillboardBufferManager::clear()
+    void BillboardBufferManager::recordUpload(vk::CommandBuffer cmd)
     {
-        currentInstanceCount = 0;
-        pendingCountReset = true;
-    }
+        if (!dirty || instances.empty()) return;
 
-    void BillboardBufferManager::resetCountBuffer(vk::CommandBuffer cmd)
-    {
-        if (!pendingCountReset) return;
-
-        cmd.fillBuffer(countBuffer, 0, sizeof(uint32_t), 0);
-
-        vk::MemoryBarrier memBarrier(
-            vk::AccessFlagBits::eTransferWrite,
-            vk::AccessFlagBits::eShaderRead);
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT,
-            vk::DependencyFlags{},
-            1, &memBarrier, 0, nullptr, 0, nullptr);
-
-        pendingCountReset = false;
+        constexpr vk::PipelineStageFlags readers =
+            vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT;
+        const uint32_t count = getInstanceCount();
+        common::recordBufferUpdate(cmd, instanceBuffer, instances.data(), count * sizeof(BillboardInstanceGPU),
+                                   readers, vk::AccessFlagBits::eShaderRead);
+        common::recordBufferUpdate(cmd, countBuffer, &count, sizeof(count), readers, vk::AccessFlagBits::eShaderRead);
+        dirty = false;
     }
 
     void BillboardBufferManager::createBuffers(uint32_t maxInstances)
@@ -110,6 +79,6 @@ namespace render::gpudriven
         core::BufferUtilities::destroyBuffer(vkDevice, countBuffer, countBufferAllocation, devicePtr->getMemoryManager());
 
         capacity = 0;
-        currentInstanceCount = 0;
+        instances.clear();
     }
 }

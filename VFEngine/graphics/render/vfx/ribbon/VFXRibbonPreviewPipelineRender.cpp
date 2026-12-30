@@ -31,7 +31,8 @@ namespace render::vfx
 
     void VFXRibbonPreviewPipeline::setTexture(const std::string& texturePath)
     {
-        if (texturePath == currentTexturePath)
+        // A texture that could not be loaded is tried again.
+        if (texturePath == currentTexturePath && (customTexture || texturePath.empty()))
         {
             return;
         }
@@ -39,7 +40,7 @@ namespace render::vfx
         device.getLogicalDevice().waitIdle();
 
         customTexture.reset();
-        currentTexturePath.clear();
+        currentTexturePath = texturePath; // also when it cannot be loaded: a reimport may repair it
 
         if (texturePath.empty() || !std::filesystem::exists(texturePath))
         {
@@ -54,11 +55,7 @@ namespace render::vfx
         try
         {
             customTexture = std::make_unique<core::Texture>(device);
-            if (customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false))
-            {
-                currentTexturePath = texturePath;
-            }
-            else
+            if (!customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false))
             {
                 customTexture.reset(); // it has no image to bind
             }
@@ -67,7 +64,6 @@ namespace render::vfx
         {
             vfLogError("Failed to load VFX ribbon preview texture '{}': {}", texturePath, e.what());
             customTexture.reset();
-            currentTexturePath.clear();
         }
 
         updateDescriptorSets();
@@ -75,14 +71,15 @@ namespace render::vfx
 
     bool VFXRibbonPreviewPipeline::usesTexture(const std::string& path) const
     {
-        return customTexture && asset::isSameAsset(currentTexturePath, path);
+        return asset::isSameAsset(currentTexturePath, path);
     }
 
     bool VFXRibbonPreviewPipeline::reloadTexture(core::TextureReloadSource& source)
     {
-        if (!customTexture || !source.matches(currentTexturePath)) return false;
+        if (!source.matches(currentTexturePath)) return false;
 
-        auto fresh = source.create(customTexture->getRequestedFormat());
+        auto fresh = customTexture ? source.create(customTexture->getRequestedFormat())
+                                   : source.create(vk::Format::eR8G8B8A8Srgb);
         if (!fresh) return false;
 
         const auto old = std::exchange(customTexture, std::move(fresh));
@@ -161,7 +158,7 @@ namespace render::vfx
             offscreenResources.depthImage.depthImageView, 1.0f, 0);
 
         core::DynamicRenderingInfo dynInfo{};
-        dynInfo.extent = swapChain.getSwapchainExtent();
+        dynInfo.extent = offscreenResources.extent;
         dynInfo.colorAttachments = {colorAttach};
         dynInfo.depthAttachment = depthAttach;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../../core/VulkanMemoryManager.hpp"
+#include "../../common/FrameReadback.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <memory>
@@ -39,8 +40,7 @@ namespace render::gpudriven
         vk::Buffer resultBuffer;
         core::VulkanAllocation resultAllocation;
 
-        vk::Buffer stagingBuffer;
-        core::VulkanAllocation stagingAllocation;
+        common::FrameReadback resultReadback;
 
         bool initialized = false;
         bool hasValidCursor = false;
@@ -68,6 +68,7 @@ namespace render::gpudriven
         [[nodiscard]] bool hasPendingRequest() const { return hasValidCursor; }
 
         void setCursorUV(const glm::vec2& uv);
+        // Forgets the hit too, also the ones that the GPU still computes for the old cursor.
         void clearCursor();
 
         void updateDepthImageView(vk::ImageView depthImageView);
@@ -77,6 +78,7 @@ namespace render::gpudriven
                       uint32_t screenWidth, uint32_t screenHeight);
 
         void copyResultsToStaging(vk::CommandBuffer cmd);
+        // Before the frame's copy. The hit is two frames old.
         void readBackResults();
 
         const terrain::TerrainHitResult& getLastResult() const { return lastResult; }

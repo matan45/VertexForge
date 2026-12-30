@@ -138,7 +138,9 @@ namespace render::gpudriven
         const vk::Device vkDevice = device.getLogicalDevice();
         auto& mem = device.getMemoryManager();
         core::BufferUtilities::destroyBuffer(vkDevice, uploadStaging, uploadStagingAllocation, mem);
-        core::BufferUtilities::destroyBuffer(vkDevice, imageInfoStaging, imageInfoStagingAllocation, mem);
+        for (ImageInfoStaging& staging : imageInfoStaging)
+            core::BufferUtilities::destroyBuffer(vkDevice, staging.buffer, staging.allocation, mem);
+        imageInfoStaging = {};
         core::BufferUtilities::destroyBuffer(vkDevice, imageInfoBuffer, imageInfoAllocation, mem);
         // Any image-info buffers still pending deferred destruction (finding #2): cleanup only runs when
         // the manager is torn down (device idle around the SVT toggle), so freeing them now is safe.
@@ -167,11 +169,19 @@ namespace render::gpudriven
                                        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
                                        vk::MemoryPropertyFlagBits::eDeviceLocal);
         core::BufferUtilities::createBuffer(devReq, imageInfoBuffer, imageInfoAllocation, device.getMemoryManager());
+        createImageInfoStaging(imageInfoCapacity);
+    }
 
-        core::BufferInfoRequest stgReq(device.getLogicalDevice(), device.getPhysicalDevice(), size,
-                                       vk::BufferUsageFlagBits::eTransferSrc,
-                                       vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-        core::BufferUtilities::createBuffer(stgReq, imageInfoStaging, imageInfoStagingAllocation, device.getMemoryManager());
+    void SVTManager::createImageInfoStaging(uint32_t capacity)
+    {
+        for (ImageInfoStaging& staging : imageInfoStaging)
+        {
+            core::BufferInfoRequest request(device.getLogicalDevice(), device.getPhysicalDevice(),
+                                            sizeof(GPUVTImageInfo) * capacity, vk::BufferUsageFlagBits::eTransferSrc,
+                                            vk::MemoryPropertyFlagBits::eHostVisible |
+                                                vk::MemoryPropertyFlagBits::eHostCoherent);
+            core::BufferUtilities::createBuffer(request, staging.buffer, staging.allocation, device.getMemoryManager());
+        }
     }
 
     uint32_t SVTManager::registerTexture(const std::string& path, bool srgb)
@@ -332,25 +342,24 @@ namespace render::gpudriven
         imageInfoDirty = true;
     }
 
-    void SVTManager::unregisterTexture(const std::string& path)
+    void SVTManager::unregisterTexture(const std::string& path, bool srgb)
     {
         if (!initialized)
             return;
-        auto it = pathToImage.find(path);
+        const auto it = pathToImage.find(path);
         if (it == pathToImage.end())
             return;
+        uint32_t& slot = it->second[srgb ? 0u : 1u];
+        if (slot == VT_INVALID_TILE)
+            return;
 
-        // Bump the epoch first so any in-flight read issued for these (now retiring) registrations is
+        // Bump the epoch first so any in-flight read issued for this (now retiring) registration is
         // dropped at drain (svtDrainDecision -> DropEpoch) — a late tile must never land in a reused slot.
         ++epoch;
-
-        for (uint32_t poolId = 0; poolId < 2u; ++poolId)
-        {
-            const uint32_t imageId = it->second[poolId];
-            if (imageId != VT_INVALID_TILE)
-                unregisterImageInternal(imageId);
-        }
-        pathToImage.erase(it);
+        unregisterImageInternal(slot);
+        slot = VT_INVALID_TILE;
+        if (it->second[0] == VT_INVALID_TILE && it->second[1] == VT_INVALID_TILE)
+            pathToImage.erase(it);
     }
 
     void SVTManager::setResidencyBudget(uint32_t pagesPerFrame, uint32_t evictionAgeFrames)
@@ -373,35 +382,25 @@ namespace render::gpudriven
             newCapacity <<= 1u;
 
         const vk::DeviceSize size = sizeof(GPUVTImageInfo) * newCapacity;
-        vk::Buffer newDev, newStg;
-        core::VulkanAllocation newDevAlloc, newStgAlloc;
+        vk::Buffer newDev;
+        core::VulkanAllocation newDevAlloc;
         core::BufferInfoRequest devReq(device.getLogicalDevice(), device.getPhysicalDevice(), size,
                                        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
                                        vk::MemoryPropertyFlagBits::eDeviceLocal);
         core::BufferUtilities::createBuffer(devReq, newDev, newDevAlloc, device.getMemoryManager());
-        core::BufferInfoRequest stgReq(device.getLogicalDevice(), device.getPhysicalDevice(), size,
-                                       vk::BufferUsageFlagBits::eTransferSrc,
-                                       vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-        core::BufferUtilities::createBuffer(stgReq, newStg, newStgAlloc, device.getMemoryManager());
 
         // Defer-destroy the old buffers: the descriptor is UPDATE_AFTER_BIND, so an in-flight frame may
         // still read the old device buffer until its command buffer retires.
         pendingImageInfoDestroys.push_back({imageInfoBuffer, imageInfoAllocation, core::MAX_FRAMES_IN_FLIGHT});
-        pendingImageInfoDestroys.push_back({imageInfoStaging, imageInfoStagingAllocation, core::MAX_FRAMES_IN_FLIGHT});
+        for (const ImageInfoStaging& staging : imageInfoStaging)
+            pendingImageInfoDestroys.push_back({staging.buffer, staging.allocation, core::MAX_FRAMES_IN_FLIGHT});
+        createImageInfoStaging(newCapacity);
 
         imageInfoBuffer = newDev;
         imageInfoAllocation = newDevAlloc;
-        imageInfoStaging = newStg;
-        imageInfoStagingAllocation = newStgAlloc;
         imageInfoCapacity = newCapacity;
         imageInfoDirty = true;          // re-upload the full mirror into the new buffer
         imageInfoBufferResized = true;  // renderer re-wires the pipelines' binding 5 to the new handle
-    }
-
-    bool SVTManager::isSrgbImage(uint32_t taggedIndex) const
-    {
-        const uint32_t imageId = taggedIndex & ~SVT_TAG_BIT;
-        return svtIsTaggedIndex(taggedIndex) && imageId < images.size() && images[imageId].poolId == 0u;
     }
 
     void SVTManager::setFallbackIndex(uint32_t imageId, uint32_t bindlessSlot)
@@ -412,17 +411,6 @@ namespace render::gpudriven
         if (imageId < imageInfoCpu.size())
             imageInfoCpu[imageId].pad1 = bindlessSlot;
         imageInfoDirty = true;
-    }
-
-    std::vector<std::string> SVTManager::getRegisteredPaths() const
-    {
-        // One entry per registered path (a path paged in both pools shares one key); excludes tombstoned
-        // slots, whose pathToImage entry was removed on unregister.
-        std::vector<std::string> out;
-        out.reserve(pathToImage.size());
-        for (const auto& [path, slots] : pathToImage)
-            out.push_back(path);
-        return out;
     }
 
     void SVTManager::setAtlasBindlessIndex(uint32_t poolId, uint32_t idx)
@@ -589,6 +577,9 @@ namespace render::gpudriven
         submitReadJobs(frame);
         cpuStats.submitUs = usSince(tSubmit);
 
+        // The previous frame's draws may still read both tables.
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader, vk::PipelineStageFlagBits::eTransfer,
+                            {}, {}, {}, {});
         pageTable->uploadToGPU(cmd);
         uploadImageInfo(cmd);
     }
@@ -768,11 +759,12 @@ namespace render::gpudriven
         // clamp is a safety net that never lets the memcpy overrun the staging buffer.
         const size_t count = std::min<size_t>(imageInfoCpu.size(), imageInfoCapacity);
         const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(count) * sizeof(GPUVTImageInfo);
-        std::memcpy(imageInfoStagingAllocation.mappedPtr, imageInfoCpu.data(), bytes);
+        const ImageInfoStaging& staging = imageInfoStaging[currentStagingFrame];
+        std::memcpy(staging.allocation.mappedPtr, imageInfoCpu.data(), bytes);
 
         vk::BufferCopy copy{};
         copy.size = bytes;
-        cmd.copyBuffer(imageInfoStaging, imageInfoBuffer, 1, &copy);
+        cmd.copyBuffer(staging.buffer, imageInfoBuffer, 1, &copy);
 
         vk::BufferMemoryBarrier barrier{};
         barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;

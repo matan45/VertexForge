@@ -1,5 +1,6 @@
 #pragma once
 #include "../api/PluginContext.hpp"
+#include "resource/JsonSettingsFile.hpp"
 #include "events/EventTypes.hpp"
 #include <atomic>
 #include <unordered_set>
@@ -69,6 +70,7 @@ namespace plugin {
         std::vector<events::SubscriptionToken> pluginEventSubscriptions;
         std::vector<services::AudioHandle> managedAudioHandles;
         std::vector<services::VFXInstanceId> managedVFXInstances;
+        ::resource::JsonSettingsFile configFile;
         static std::vector<MetaComponentBridge> allBridges;
         // API v14: per-field inspector metadata side-map, sibling to allBridges.
         // Keyed by "component::field"; the value carries the owning pluginName so
@@ -105,6 +107,7 @@ namespace plugin {
         std::string resolveAssetPath(const std::string& assetGuidHex) const override;
         std::string resolveProjectPath(const std::string& projectRelativePath) const override;
         std::vector<std::string> findAssetPathsByExtension(const std::string& extension) const override;
+        bool writeFileAtomically(const std::string& path, std::string_view bytes, std::string& error) const override;
         void publishEvent(const std::string& eventName, const nlohmann::json& data) override;
         events::SubscriptionToken subscribeEvent(const std::string& eventName,
                                                   std::function<void(const nlohmann::json&)> handler) override;

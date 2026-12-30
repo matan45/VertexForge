@@ -41,7 +41,7 @@ namespace services
         VolumetricNavServiceImpl& operator=(const VolumetricNavServiceImpl&) = delete;
 
         void registerEventHandlers() override;
-        void update(float deltaTime, bool simulate) override;
+        void update(float realDelta, float gameDelta) override;
 
         // The handlers' bodies (see VolumetricNavEvents.hpp for the semantics).
         VolumetricBakeTicket requestBake(EntityHandle volume);

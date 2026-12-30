@@ -1,8 +1,10 @@
 #include "PostProcessConfigWindow.hpp"
 #include <imgui.h>
 #include <cstring>
-#include <fstream>
+#include <sstream>
 #include "nfd/FileDialog.hpp"
+#include "print/Log.hpp"
+#include "resource/AtomicFileWriter.hpp"
 
 namespace windows
 {
@@ -76,26 +78,26 @@ namespace windows
                     if (!path.empty())
                     {
                         const uint32_t size = 32;
-                        std::ofstream file(path);
-                        if (file.is_open())
+                        std::ostringstream lut;
+                        lut << "# Identity LUT - edit in Photoshop/DaVinci Resolve then reload\n";
+                        lut << "LUT_3D_SIZE " << size << "\n";
+                        lut << "DOMAIN_MIN 0.0 0.0 0.0\n";
+                        lut << "DOMAIN_MAX 1.0 1.0 1.0\n";
+                        for (uint32_t b = 0; b < size; b++)
                         {
-                            file << "# Identity LUT - edit in Photoshop/DaVinci Resolve then reload\n";
-                            file << "LUT_3D_SIZE " << size << "\n";
-                            file << "DOMAIN_MIN 0.0 0.0 0.0\n";
-                            file << "DOMAIN_MAX 1.0 1.0 1.0\n";
-                            for (uint32_t b = 0; b < size; b++)
+                            for (uint32_t g = 0; g < size; g++)
                             {
-                                for (uint32_t g = 0; g < size; g++)
+                                for (uint32_t r = 0; r < size; r++)
                                 {
-                                    for (uint32_t r = 0; r < size; r++)
-                                    {
-                                        file << static_cast<float>(r) / static_cast<float>(size - 1) << " "
-                                             << static_cast<float>(g) / static_cast<float>(size - 1) << " "
-                                             << static_cast<float>(b) / static_cast<float>(size - 1) << "\n";
-                                    }
+                                    lut << static_cast<float>(r) / static_cast<float>(size - 1) << " "
+                                        << static_cast<float>(g) / static_cast<float>(size - 1) << " "
+                                        << static_cast<float>(b) / static_cast<float>(size - 1) << "\n";
                                 }
                             }
                         }
+                        std::string error;
+                        if (!::resource::writeTextFileAtomically(path, lut.view(), error))
+                            vfLogError("Identity LUT not exported: {}", error);
                     }
                 }
                 if (ImGui::IsItemHovered())

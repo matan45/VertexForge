@@ -43,12 +43,17 @@ namespace mcp
         // MainThreadTimeout / QueueShutdown.
         nlohmann::json invoke(Task task, std::chrono::milliseconds timeout);
 
+        // Queues `task` and returns at once. It runs in its turn, however long the main thread is busy: a caller that
+        // stops waiting for the future, or drops it, cancels nothing. So `task` must own everything it uses. The
+        // future holds QueueShutdown when shutdown() came first; the task is dropped then.
+        std::future<nlohmann::json> post(Task task);
+
         // Called from the main thread. Runs queued tasks until the queue is empty
         // or `budget` has elapsed (at least one task always runs when queued).
         // Returns the number of tasks executed.
         std::size_t drain(std::chrono::milliseconds budget);
 
-        // Fails all pending tasks and every later invoke() with QueueShutdown.
+        // Fails all pending tasks and every later invoke() and post() with QueueShutdown.
         void shutdown();
 
         // Re-arms a queue after shutdown() (server restarted from preferences).

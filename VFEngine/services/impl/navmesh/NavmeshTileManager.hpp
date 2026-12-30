@@ -9,6 +9,7 @@
 #include "world/WorldTypes.hpp"
 #include <glm/glm.hpp>
 #include "threading/JobSystem.hpp"
+#include <chrono>
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
@@ -56,8 +57,11 @@ namespace services
 
         // Collects geometry for one tile on the calling thread and submits the bake
         // async (saved to cache on completion). Returns false when the tile has no
-        // geometry (skipped — nothing to bake).
+        // geometry (skipped — nothing to bake), or when some of its ground cannot be read.
         bool submitWorldBakeTile(const navigation::NavmeshTileCoord& coord);
+
+        // How many tiles the world bake left out because of their ground, since prepareTileCache().
+        int getWorldBakeTilesWithoutGround() const { return worldBakeTilesWithoutGround; }
 
         int getPendingBakeCount() const { return static_cast<int>(pendingTileBakes.size()); }
 
@@ -139,6 +143,17 @@ namespace services
         };
         std::mutex completedBakesMutex;
         std::vector<CompletedTileBake> completedBakes;
+
+        // False when some of its ground cannot be read. The navmesh tile stays as it is then: a new one would have a hole.
+        bool collectWholeTile(const navigation::NavmeshTileBounds& bounds,
+                              navigation::NavmeshInputGeometry& outGeometry) const;
+        // Such a tile is looked at again, but not in every frame: each look collects the geometry of the whole terrain.
+        bool isWaitingForGround(const navigation::NavmeshTileCoord& coord);
+        void waitForGround(const navigation::NavmeshTileCoord& coord);
+        static constexpr std::chrono::seconds GROUND_RETRY_DELAY{2};
+        std::unordered_map<navigation::NavmeshTileCoord, std::chrono::steady_clock::time_point,
+                           navigation::NavmeshTileCoordHash> groundRetryAt;
+        int worldBakeTilesWithoutGround = 0;
 
         void submitTileBake(const navigation::NavmeshTileCoord& coord,
                             navigation::NavmeshInputGeometry geometry,

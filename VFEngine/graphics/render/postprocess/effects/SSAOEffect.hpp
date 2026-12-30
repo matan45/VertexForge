@@ -75,7 +75,6 @@ namespace render::postprocess
 
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
 
         vk::Sampler sampler;
         vk::ImageAspectFlags depthAspectMask;
@@ -123,6 +122,6 @@ namespace render::postprocess
 
         void cleanupImages();
         void cleanupPipelines();
-        void updateParamsBuffer();
+        void updateParamsBuffer(const vk::CommandBuffer& commandBuffer);
     };
 }

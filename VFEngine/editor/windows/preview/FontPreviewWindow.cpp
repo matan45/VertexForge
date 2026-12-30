@@ -217,7 +217,8 @@ namespace windows
                 return result;
             }
 
-            auto fontFuture = resource::ResourceManager::loadFontAsync(asset::AssetRef::fromPath(path));
+            auto fontFuture = resource::ResourceManager::loadFontAsync(asset::AssetRef::fromPath(path),
+                resource::LoadHint{.importance = resource::LoadImportance::Critical}); // the destructor waits for it
             auto fontPtr = fontFuture.get();
             if (!fontPtr)
             {

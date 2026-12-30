@@ -1,6 +1,7 @@
 #include "ReflectionProbeBufferManager.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
@@ -35,10 +36,10 @@ namespace render::probe
 
         // Start with an explicit zero count so the buffer is a valid "no probes" state from the
         // very first frame, before updateFromScene() has ever run.
-        if (mappedMemory)
-        {
-            std::memset(mappedMemory, 0, PROBE_BUFFER_SIZE);
-        }
+        const std::array<std::byte, PROBE_BUFFER_SIZE> noProbes{};
+        core::BufferUtilities::copyToBuffer(device.getLogicalDevice(), device.getPhysicalDevice(),
+                                            device.getGraphicsQueue(), device.getStagingCommandPool(), probeBuffer,
+                                            noProbes.data(), noProbes.size());
 
         initialized = true;
     }
@@ -57,17 +58,13 @@ namespace render::probe
     {
         core::BufferInfoRequest request(device.getLogicalDevice(), device.getPhysicalDevice());
         request.size = PROBE_BUFFER_SIZE;
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-            vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(request, probeBuffer, probeAllocation, device.getMemoryManager());
-
-        mappedMemory = probeAllocation.mappedPtr;
     }
 
     void ReflectionProbeBufferManager::destroyBuffer()
     {
-        mappedMemory = nullptr;
         core::BufferUtilities::destroyBuffer(device.getLogicalDevice(), probeBuffer, probeAllocation,
                                              device.getMemoryManager());
     }
@@ -182,19 +179,18 @@ namespace render::probe
         return count;
     }
 
-    void ReflectionProbeBufferManager::uploadToGPU()
+    void ReflectionProbeBufferManager::recordUpload(vk::CommandBuffer cmd) const
     {
-        if (!initialized || !mappedMemory) return;
+        if (!initialized) return;
 
         const uint32_t count = getUploadedCount();
+        const size_t probeBytes = count * sizeof(GPUReflectionProbe);
 
-        const uint32_t header[4] = {count, 0, 0, 0};
-        std::memcpy(mappedMemory, header, sizeof(header));
+        std::array<std::byte, PROBE_BUFFER_SIZE> block{};
+        std::memcpy(block.data(), &count, sizeof(count));
+        std::memcpy(block.data() + PROBE_BUFFER_HEADER_SIZE, cpuProbes.data(), probeBytes);
 
-        if (count > 0)
-        {
-            auto* dst = static_cast<uint8_t*>(mappedMemory) + PROBE_BUFFER_HEADER_SIZE;
-            std::memcpy(dst, cpuProbes.data(), count * sizeof(GPUReflectionProbe));
-        }
+        common::recordBufferUpdate(cmd, probeBuffer, block.data(), PROBE_BUFFER_HEADER_SIZE + probeBytes,
+                                   vk::PipelineStageFlagBits::eFragmentShader, vk::AccessFlagBits::eShaderRead);
     }
 }

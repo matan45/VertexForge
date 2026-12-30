@@ -5,11 +5,11 @@
 #include "../asset/AssetDatabase.hpp"
 #include "../asset/AssetRef.hpp"
 #include "../asset/AssetMetadataSerializer.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../print/Log.hpp"
 #include "SerializationFileAccess.hpp"
 #include <chrono>
 #include <iomanip>
-#include <fstream>
 #include <sstream>
 
 namespace serialization
@@ -90,6 +90,8 @@ namespace serialization
             out["pointLight"] = serializePointLight(entity.getComponent<components::PointLightComponent>());
         if (entity.hasComponent<components::SpotLightComponent>())
             out["spotLight"] = serializeSpotLight(entity.getComponent<components::SpotLightComponent>());
+        if (entity.hasComponent<components::ShadowOverrideComponent>())
+            out["shadowOverride"] = serializeShadowOverride(entity.getComponent<components::ShadowOverrideComponent>());
         if (entity.hasComponent<components::TerrainComponent>())
             out["terrain"] = serializeTerrain(entity.getComponent<components::TerrainComponent>(),
                                               sourceFilename);
@@ -330,15 +332,12 @@ namespace serialization
                 std::filesystem::create_directories(parentPath);
             }
 
-            std::ofstream file{settingsPath};
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(settingsPath, serializeSceneSettings(sceneGraph).dump(2), error))
             {
-                vfLogError("Failed to open scene settings file for writing: {}", settingsPath.string());
+                vfLogError("Failed to save scene settings: {}", error);
                 return false;
             }
-
-            file << serializeSceneSettings(sceneGraph).dump(2);
-            file.close();
 
             return saveSceneSettingsMetadata(settingsPath).has_value();
         }
@@ -360,7 +359,9 @@ namespace serialization
         }
 
         asset::AssetMetadata metadata;
-        metadata.guid = existingMeta.has_value() ? existingMeta->guid : asset::AssetGUID::generate();
+        metadata.guid = existingMeta.has_value()
+                            ? existingMeta->guid
+                            : asset::AssetDatabase::instance().guidForNewMeta(settingsPath.string());
         metadata.type = resource::AssetType::Scene;
         metadata.importSourcePath = settingsPath.string();
 

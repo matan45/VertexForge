@@ -49,7 +49,7 @@ namespace render::cloud
             imageInfo.initialLayout = vk::ImageLayout::eUndefined;
             imageInfo.usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
             imageInfo.samples = vk::SampleCountFlagBits::e1;
-            imageInfo.sharingMode = vk::SharingMode::eExclusive;
+            device.getAsyncImageSharing().applyTo(imageInfo);
 
             resultImage = dev.createImage(imageInfo);
             vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(resultImage);
@@ -214,7 +214,7 @@ namespace render::cloud
             imageInfo.initialLayout = vk::ImageLayout::eUndefined;
             imageInfo.usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
             imageInfo.samples = vk::SampleCountFlagBits::e1;
-            imageInfo.sharingMode = vk::SharingMode::eExclusive;
+            device.getAsyncImageSharing().applyTo(imageInfo);
 
             resultImage = dev.createImage(imageInfo);
             vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(resultImage);
@@ -292,9 +292,11 @@ namespace render::cloud
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipelineLayout, 0, descriptorSet, nullptr);
         cmd.dispatch((halfExtent.width + 15) / 16, (halfExtent.height + 15) / 16, 1);
 
-        // Memory barrier: ensure compute writes are visible for subsequent reads
+        // The temporal pass of the same command buffer reads the result, and so does the composite.
         vk::MemoryBarrier computeBarrier{vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead};
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eFragmentShader,
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+                            core::sharedStages(device.getQueueFamilyIndices(),
+                                vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader),
                             {}, computeBarrier, {}, {});
     }
 }

@@ -64,6 +64,8 @@ namespace core {
 	};
 
 	struct OffscreenResources {
+		// The size of the images below. Whoever draws into them uses this, never the swapchain's extent.
+		vk::Extent2D extent{};
 		std::vector<core::ColorImage> colorImages;       // Scene color (render resolution) — MSAA resolve target
 		std::vector<core::ColorImage> displayColorImages; // Display-res output (only when upscaling)
 		core::DepthImage depthImage;                      // Scene depth — MSAA resolve target

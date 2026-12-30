@@ -1,6 +1,6 @@
 # Launcher (CLAUDE.md)
 
-Rules for the Java launcher in `launcher/`. They were split out of the repo-root `CLAUDE.md`, which still applies and holds the engine side: `engine.json`, `package-release` (MSI, signing, the UTF-8 launcher exe) under "Build Commands", and the command line, exit codes, `--launch-status`, lock, project files and engine stamp under "Editor launch contract". Paths below are relative to the repo root unless they name a launcher package.
+Rules for the Java launcher in `launcher/`. They were split out of the repo-root `CLAUDE.md`, which still applies. The engine side: `engine.json` and `package-release` (MSI, signing, the UTF-8 launcher exe) are in `tools/CLAUDE.md`; the command line, exit codes, `--launch-status`, lock, project files and engine stamp are in `VFEngine/utilities/launch/CLAUDE.md`. Paths below are relative to the repo root unless they name a launcher package.
 
 - **Launcher app image** (VK-1692, `launcher/pom.xml` profile `image`, `launcher/build.txt`): `mvnw verify` compiles and tests only; `-Pimage` builds `target/dist/VertexForge Launcher`.
   - The runtime is jlink'd (`--strip-debug --no-header-files --no-man-pages --strip-native-commands --compress=zip-6`) from the JDK's jmods, the Gluon JavaFX jmods (downloaded once, SHA-256 pinned in the pom, cached in `~/.m2/repository/.cache/vertexforge`) and Gson. The launcher is the module `com.vertexforge.launcher` in `app/mods`, its jar built by the jar tool with `VERSION` as module version, which also becomes the exe's version resource (each part ≤ 65535).

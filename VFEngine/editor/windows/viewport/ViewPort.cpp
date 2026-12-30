@@ -822,7 +822,7 @@ namespace windows
     void ViewPort::handleVegetationBrush()
     {
         auto& dispatcher = events::EventDispatcher::instance();
-        if (!dispatcher.query(events::vegetationBrush::IsVegetationBrushModeActiveQuery{}) || !ImGui::IsWindowHovered()) {
+        if (!dispatcher.query(events::vegetationBrush::IsVegetationBrushModeActiveQuery{}) || !ImGui::IsWindowHovered() || ImGui::GetIO().KeyCtrl) {
             if (vegetationDragging) {
                 events::vegetationBrush::FinalizeVegetationBrushCommand finalizeCmd;
                 dispatcher.execute(finalizeCmd);

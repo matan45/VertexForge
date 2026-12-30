@@ -3,9 +3,9 @@
 #include "../print/Log.hpp"
 #include "../uuid/UUID.hpp"
 #include "../asset/AssetRef.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../serialization/AssetRefSerializationHelper.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <filesystem>
 #include <format>
 #include <algorithm>
@@ -324,26 +324,10 @@ namespace terrain
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create terrain material file: {}", path);
-                return false;
-            }
-
-            file << j.dump(4);
-
-            file.flush();
-            if (!file.good())
-            {
-                vfLogError("Failed to flush terrain material file: {}", path);
-                return false;
-            }
-
-            file.close();
-            if (file.fail())
-            {
-                vfLogError("Failed to close terrain material file: {}", path);
+                vfLogError("Failed to save terrain material: {}", error);
                 return false;
             }
 

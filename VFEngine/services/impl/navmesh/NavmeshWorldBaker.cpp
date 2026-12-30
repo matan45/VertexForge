@@ -1,6 +1,7 @@
 #include "NavmeshWorldBaker.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
+#include <format>
 
 namespace services
 {
@@ -196,7 +197,7 @@ namespace services
             auto tile = tileQueue.front();
             tileQueue.pop_front();
 
-            // false = no geometry in this tile, nothing to bake
+            // false = no geometry in this tile, nothing to bake (or no readable ground, see stepWriteIndex)
             if (tileManager.submitWorldBakeTile(tile))
             {
                 ++tilesBaked;
@@ -248,6 +249,14 @@ namespace services
 
     void NavmeshWorldBaker::stepWriteIndex()
     {
+        // The old index stays: a new one without these tiles would leave a hole that nothing fills later.
+        if (const int missing = tileManager.getWorldBakeTilesWithoutGround(); missing > 0)
+        {
+            finish(::events::navmesh::WorldNavmeshBakeState::Failed, false,
+                   std::format("{} navmesh tile(s) lie on terrain that cannot be read (see the log)", missing));
+            return;
+        }
+
         bool ok = tileManager.finalizeWorldBakeIndex();
         if (ok)
             finish(::events::navmesh::WorldNavmeshBakeState::Complete, true, "World navmesh bake complete");
@@ -276,7 +285,10 @@ namespace services
         resultState = result;
         state = State::Idle;
 
-        vfLogInfo("NavmeshWorldBaker: {} ({} tiles)", message, tilesBaked);
+        if (result == ::events::navmesh::WorldNavmeshBakeState::Failed)
+            vfLogError("NavmeshWorldBaker: {} ({} tiles)", message, tilesBaked);
+        else
+            vfLogInfo("NavmeshWorldBaker: {} ({} tiles)", message, tilesBaked);
         if (onComplete)
             onComplete(success, message);
     }

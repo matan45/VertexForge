@@ -10,7 +10,7 @@
 namespace render::gpudriven
 {
     TerrainRaycastPipeline::TerrainRaycastPipeline(core::Device& device)
-        : device(device)
+        : device(device), resultReadback(device)
     {
     }
 
@@ -85,19 +85,12 @@ namespace render::gpudriven
         device.getMemoryManager().free(resultAllocation);
         resultAllocation = {};
 
-        if (stagingBuffer)
-        {
-            vkDevice.destroyBuffer(stagingBuffer);
-            stagingBuffer = nullptr;
-        }
-
-        device.getMemoryManager().free(stagingAllocation);
-        stagingAllocation = {};
+        resultReadback.destroy();
 
         shader.reset();
 
         initialized = false;
-        hasValidCursor = false;
+        clearCursor();
         descriptorsNeedUpdate = true;
         cachedDepthImageView = nullptr;
 
@@ -112,6 +105,8 @@ namespace render::gpudriven
     void TerrainRaycastPipeline::clearCursor()
     {
         hasValidCursor = false;
+        resultReadback.dropCopies();
+        lastResult = {};
     }
 
     void TerrainRaycastPipeline::updateDepthImageView(vk::ImageView depthImageView)
@@ -233,14 +228,8 @@ namespace render::gpudriven
         );
         core::BufferUtilities::createBuffer(resultRequest, resultBuffer, resultAllocation, device.getMemoryManager());
 
-        core::BufferInfoRequest stagingRequest(
-            device.getLogicalDevice(),
-            device.getPhysicalDevice(),
-            RESULT_BUFFER_SIZE,
-            vk::BufferUsageFlagBits::eTransferDst,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-        );
-        core::BufferUtilities::createBuffer(stagingRequest, stagingBuffer, stagingAllocation, device.getMemoryManager());
+        resultReadback.create(RESULT_BUFFER_SIZE, vk::MemoryPropertyFlagBits::eHostVisible |
+                                                  vk::MemoryPropertyFlagBits::eHostCoherent);
     }
 
     void TerrainRaycastPipeline::createDepthSampler()
@@ -347,35 +336,13 @@ namespace render::gpudriven
             {}, {}, computeBarrier, {}
         );
 
-        vk::BufferCopy copyRegion{};
-        copyRegion.srcOffset = 0;
-        copyRegion.dstOffset = 0;
-        copyRegion.size = RESULT_BUFFER_SIZE;
-        cmd.copyBuffer(resultBuffer, stagingBuffer, copyRegion);
-
-        vk::BufferMemoryBarrier hostBarrier{};
-        hostBarrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        hostBarrier.dstAccessMask = vk::AccessFlagBits::eHostRead;
-        hostBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        hostBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        hostBarrier.buffer = stagingBuffer;
-        hostBarrier.offset = 0;
-        hostBarrier.size = RESULT_BUFFER_SIZE;
-
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eHost,
-            {}, {}, hostBarrier, {}
-        );
+        resultReadback.recordCopy(cmd, resultBuffer, RESULT_BUFFER_SIZE);
     }
 
     void TerrainRaycastPipeline::readBackResults()
     {
-        if (!initialized || !hasValidCursor)
-        {
-            lastResult = {};
-            return;
-        }
+        const std::optional<uint32_t> slot = resultReadback.takeFinished();
+        if (!slot) return;
 
         struct GPURaycastResult
         {
@@ -384,7 +351,7 @@ namespace render::gpudriven
         };
 
         GPURaycastResult gpuResult{};
-        std::memcpy(&gpuResult, stagingAllocation.mappedPtr, sizeof(GPURaycastResult));
+        std::memcpy(&gpuResult, resultReadback.data(*slot), sizeof(GPURaycastResult));
 
         lastResult.hit = gpuResult.hitPosition.w > 0.5f;
         lastResult.position = glm::vec3(gpuResult.hitPosition);

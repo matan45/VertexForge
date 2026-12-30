@@ -117,4 +117,43 @@ TEST_SUITE("HLODStatusQuery")
         f.worldService.clearWorld();
         CHECK_FALSE(statusOf(cell).generated);
     }
+
+    TEST_CASE("VK-1845: a bake ends with its world")
+    {
+        WorldServiceFixture f("VertexForge_VK1845_BakeEnds");
+        auto& dispatcher = events::EventDispatcher::instance();
+        f.createWorld();
+        for (int x = 0; x < 8; ++x) // more than run at once
+            f.createEntity("Rock", glm::vec3(static_cast<float>(x) * 100.0f + 50.0f, 0.0f, 50.0f));
+        f.updateFrames(1);
+        hlod::SetHLODConfigCommand config;
+        config.config = world::HLODConfig::defaultConfig();
+        dispatcher.execute(config);
+        REQUIRE(f.worldService.saveWorld({}));
+
+        const auto progress = [&] { return dispatcher.query(hlod::GetHLODBakeProgressQuery{}); };
+        const std::filesystem::path otherWorld = f.project / "other" / "Other.vfworld";
+        std::filesystem::create_directories(otherWorld.parent_path());
+        const auto createOther = [&]
+        {
+            return f.worldService.createWorld("Other", otherWorld.string(), world::SectorConfig{},
+                                              world::SectorStreamingConfig{});
+        };
+
+        REQUIRE(dispatcher.execute(hlod::GenerateAllHLODCommand{}));
+        REQUIRE(progress().running); // at least until the next update
+        CHECK_FALSE(createOther());
+        CHECK(f.worldService.isWorldMode()); // refused before the open world was replaced
+        CHECK_FALSE(progress().cancelled);
+
+        SUBCASE("closed") { f.worldService.clearWorld(); }
+        SUBCASE("a new scene") { f.switchScene(); }
+        SUBCASE("another world is opened") { REQUIRE(f.worldService.loadWorld(f.writeOtherWorld())); }
+        CHECK(progress().cancelled);
+
+        // Its last cells may still be running. The caller polls for the end, also without a world.
+        REQUIRE(f.updateUntil([&] { return !progress().running; }));
+        CHECK(progress().cancelled);
+        CHECK(createOther());
+    }
 }

@@ -23,7 +23,10 @@ namespace core
 		imageCreateInfo.initialLayout = vk::ImageLayout::eUndefined;
 		imageCreateInfo.usage = imageInfo.usage;
 		imageCreateInfo.samples = imageInfo.samples;
-		imageCreateInfo.sharingMode = vk::SharingMode::eExclusive;
+		if (imageInfo.usedByAsyncCompute)
+			memManager.getDevice().getAsyncImageSharing().applyTo(imageCreateInfo);
+		else
+			imageCreateInfo.sharingMode = vk::SharingMode::eExclusive;
 		imageCreateInfo.flags = imageInfo.imageFlags;
 
 		image = imageInfo.logicalDevice.createImage(imageCreateInfo);

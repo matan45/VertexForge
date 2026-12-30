@@ -7,6 +7,7 @@
 #include "imguiHandler/ImguiWindow.hpp"
 #include "../core/GASAssets.hpp"
 #include "../core/TagTableValidation.hpp"
+#include "AssetFile.hpp"
 #include "GASEditorWidgets.hpp"
 
 #include <algorithm>
@@ -18,12 +19,14 @@ namespace gas
     class TagTableEditorWindow : public controllers::imguiHandler::ImguiWindow
     {
     public:
+        explicit TagTableEditorWindow(plugin::PluginContext& pluginContext) : context(pluginContext) {}
+
         void open(const std::string& assetPath)
         {
             path = assetPath;
             auto loadedTable = TagsAsset::load(assetPath);
             table = loadedTable ? *loadedTable : TagsAsset::createDefault("Project Tags");
-            status = loadedTable ? std::string() : std::string("(new — using default)");
+            status = editorui::statusAfterOpen(assetPath, loadedTable.has_value());
             loaded = true;
         }
 
@@ -44,12 +47,8 @@ namespace gas
             ImGui::TextDisabled("%s", path.c_str());
             ImGui::SameLine();
             if (ImGui::Button("Save"))
-                status = TagsAsset::save(path, table) ? "Saved" : "Save FAILED";
-            if (!status.empty())
-            {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", status.c_str());
-            }
+                status = editorui::saveAsset<TagsAsset>(context, path, table);
+            editorui::drawFileStatus(status);
 
             const auto dups = findDuplicateTags(table);
             if (!dups.empty())
@@ -104,8 +103,9 @@ namespace gas
         }
 
     private:
+        plugin::PluginContext& context;
         std::string path;
-        std::string status;
+        editorui::FileStatus status;
         std::string newTag;
         TagTable table;
         bool loaded = false;

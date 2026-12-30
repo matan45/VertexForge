@@ -79,11 +79,18 @@ namespace render
             history[historyNext] = ms;
             historyNext = (historyNext + 1) % kHistorySize;
             if (historyCount < kHistorySize) ++historyCount;
+            published.fetch_add(1, std::memory_order_release); // after the push: see publishedFrames()
         }
 
+        // True for good after the first sample. The times stay the last ones while nothing is drawn (a minimized
+        // window, a hidden viewport); publishedFrames() tells whether new ones arrive.
         bool hasFrameGpuTime() const { return frameValid.load(std::memory_order_acquire); }
         float frameGpuMs() const { return frameMsValue.load(std::memory_order_relaxed); }
         float emaFrameGpuMs() const { return emaFrameMsValue.load(std::memory_order_relaxed); }
+
+        // VK-1817: how many samples were ever published. Read it before frameMsHistory(): the history then holds at
+        // least the samples it counts (up to kHistorySize).
+        uint64_t publishedFrames() const { return published.load(std::memory_order_acquire); }
 
         // Whole-frame GPU ms oldest-to-newest, for history plots. Fed by tier 1,
         // so the plot is already populated when the profiler window opens.
@@ -103,7 +110,15 @@ namespace render
         // ---- Tier 2: per-pass timings (request-driven) ----
 
         void requestEnabled(bool e) { enabledRequest.store(e, std::memory_order_relaxed); }
-        bool isEnabledRequested() const { return enabledRequest.load(std::memory_order_relaxed); }
+        bool isEnabledRequested() const
+        {
+            return enabledRequest.load(std::memory_order_relaxed) || captures.load(std::memory_order_relaxed) > 0;
+        }
+
+        // VK-1817: a capture asks for pass timings without touching the profiler window's request, which it writes
+        // only when it opens or closes. Captures nest; any thread. Use GpuPassCapture.
+        void beginCapture() { captures.fetch_add(1, std::memory_order_relaxed); }
+        void endCapture() { captures.fetch_sub(1, std::memory_order_relaxed); }
 
         void publish(GpuFrameStats stats)
         {
@@ -143,8 +158,21 @@ namespace render
         std::atomic<float> frameMsValue{0.0f};
         std::atomic<float> emaFrameMsValue{0.0f};
         std::atomic<bool> frameValid{false};
+        std::atomic<uint64_t> published{0};
 
         std::atomic<bool> enabledRequest{false};
+        std::atomic<uint32_t> captures{0};
         std::atomic<bool> unsupported{false};
+    };
+
+    // Requests per-pass timings for its lifetime (VK-1817). See GpuPassStats::beginCapture.
+    class GpuPassCapture
+    {
+    public:
+        GpuPassCapture() { GpuPassStats::instance().beginCapture(); }
+        ~GpuPassCapture() { GpuPassStats::instance().endCapture(); }
+
+        GpuPassCapture(const GpuPassCapture&) = delete;
+        GpuPassCapture& operator=(const GpuPassCapture&) = delete;
     };
 }

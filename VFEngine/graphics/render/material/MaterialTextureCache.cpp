@@ -1,6 +1,7 @@
 #include "MaterialTextureCache.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/Texture.hpp"
+#include "../../core/TextureFileMatch.hpp"
 #include "../../core/TextureReloadSource.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/ImageUtilities.hpp"
@@ -11,6 +12,7 @@
 #include "asset/AssetPathMatch.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
+#include <chrono>
 #include <utility>
 #include <vector>
 
@@ -35,9 +37,9 @@ namespace render::mesh
     {
         descriptorSetLayout = layout;
 
-        if (!descriptorPoolCreated)
+        if (descriptorPools.empty())
         {
-            createDescriptorPool();
+            addDescriptorPool();
         }
 
         if (!defaultTextureCreated)
@@ -53,37 +55,50 @@ namespace render::mesh
         }
     }
 
-    void MaterialTextureCache::createDescriptorPool()
+    void MaterialTextureCache::addDescriptorPool()
     {
         vk::DescriptorPoolSize poolSize{};
         poolSize.type = vk::DescriptorType::eCombinedImageSampler;
-        poolSize.descriptorCount = MAX_MATERIAL_DESCRIPTOR_SETS * material::MAX_MATERIAL_TEXTURES;
+        poolSize.descriptorCount = MaterialSetPool::CAPACITY * material::MAX_MATERIAL_TEXTURES;
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
         poolInfo.poolSizeCount = 1;
         poolInfo.pPoolSizes = &poolSize;
-        poolInfo.maxSets = MAX_MATERIAL_DESCRIPTOR_SETS;
+        poolInfo.maxSets = MaterialSetPool::CAPACITY;
 
-        descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
-        descriptorPoolCreated = true;
+        descriptorPools.push_back({device.getLogicalDevice().createDescriptorPool(poolInfo)});
     }
 
-    vk::DescriptorSet MaterialTextureCache::allocateDescriptorSet()
+    void MaterialTextureCache::destroyDescriptorPools()
     {
-        if (!descriptorPoolCreated || !descriptorSetLayout)
+        for (const MaterialSetPool& entry : descriptorPools)
+        {
+            device.getLogicalDevice().destroyDescriptorPool(entry.pool);
+        }
+        descriptorPools.clear();
+        materialDescriptorSets.clear();
+    }
+
+    MaterialTextureCache::MaterialDescriptorSet MaterialTextureCache::allocateDescriptorSet()
+    {
+        if (descriptorPools.empty() || !descriptorSetLayout)
         {
             vfLogError("Cannot allocate descriptor set: pool or layout not initialized");
-            return nullptr;
+            return {};
         }
 
+        const size_t pool = poolWithRoom(descriptorPools);
+        if (pool == descriptorPools.size()) addDescriptorPool();
+
         vk::DescriptorSetAllocateInfo allocInfo{};
-        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorPool = descriptorPools[pool].pool;
         allocInfo.descriptorSetCount = 1;
         allocInfo.pSetLayouts = &descriptorSetLayout;
 
-        auto sets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
-        return sets[0];
+        const vk::DescriptorSet set = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+        ++descriptorPools[pool].setsInUse;
+        return {set, pool};
     }
 
     void MaterialTextureCache::updateMaterialDescriptorSet(vk::DescriptorSet set, const MaterialTexturePaths& textures)
@@ -101,26 +116,12 @@ namespace render::mesh
 
         std::array<vk::DescriptorImageInfo, material::MAX_MATERIAL_TEXTURES> imageInfos;
 
-        auto getViewSampler = [this](const std::string& path) -> std::pair<vk::ImageView, vk::Sampler>
-        {
-            if (path.empty())
-            {
-                return {defaultTexture.view, defaultTexture.sampler};
-            }
-            auto it = textureCache.find(path);
-            if (it != textureCache.end() && it->second)
-            {
-                return {it->second->getImageView(), it->second->getSampler()};
-            }
-            return {defaultTexture.view, defaultTexture.sampler};
-        };
-        
         for (int i = 0; i < material::MAX_MATERIAL_TEXTURES; ++i)
         {
-            auto [view, sampler] = getViewSampler(textures.getPath(i));
+            const core::TextureKey key(textures.getPath(i), isColourSlot(i));
             imageInfos[i].imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            imageInfos[i].imageView = view;
-            imageInfos[i].sampler = sampler;
+            imageInfos[i].imageView = getView(key);
+            imageInfos[i].sampler = getSampler(key);
         }
 
         vk::WriteDescriptorSet writeSet{};
@@ -138,7 +139,7 @@ namespace render::mesh
         const std::string& materialPath,
         const MaterialTexturePaths& textures)
     {
-        if (!descriptorPoolCreated)
+        if (descriptorPools.empty())
         {
             vfLogWarning("Descriptor pool not initialized, cannot create material descriptor set");
             return nullptr;
@@ -148,20 +149,13 @@ namespace render::mesh
         auto it = materialDescriptorSets.find(materialPath);
         if (it != materialDescriptorSets.end())
         {
-            return it->second;
+            return it->second.set;
         }
         
         for (int i = 0; i < material::MAX_MATERIAL_TEXTURES; ++i)
         {
             const std::string& path = textures.getPath(i);
-            if (!path.empty())
-            {
-                // Color textures (albedo, emission) use sRGB format for automatic gamma conversion;
-                // data textures (normal, ORM, metallic, roughness, AO, height) use linear Unorm
-                bool isSrgbSlot = (i == 0 || i == 6); // 0=albedo, 6=emission
-                vk::Format slotFormat = isSrgbSlot ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-                loadTexture(path, slotFormat);
-            }
+            if (!path.empty()) loadTexture(core::TextureKey(path, isColourSlot(i)));
         }
 
         // Register texture dependencies so textures stay alive while material is tracked
@@ -179,17 +173,17 @@ namespace render::mesh
             }
         }
 
-        vk::DescriptorSet set = allocateDescriptorSet();
-        if (!set)
+        const MaterialDescriptorSet allocated = allocateDescriptorSet();
+        if (!allocated.set)
         {
             vfLogError("Failed to allocate descriptor set for material: {}", materialPath);
             return nullptr;
         }
 
-        updateMaterialDescriptorSet(set, textures);
-        materialDescriptorSets[materialPath] = set;
+        updateMaterialDescriptorSet(allocated.set, textures);
+        materialDescriptorSets[materialPath] = allocated;
 
-        return set;
+        return allocated.set;
     }
 
     void MaterialTextureCache::invalidateMaterialDescriptorSet(const std::string& materialPath)
@@ -197,10 +191,10 @@ namespace render::mesh
         auto it = materialDescriptorSets.find(materialPath);
         if (it != materialDescriptorSets.end())
         {
-            if (descriptorPool && it->second)
-            {
-                device.getLogicalDevice().freeDescriptorSets(descriptorPool, it->second);
-            }
+            MaterialSetPool& owner = descriptorPools[it->second.pool];
+            device.getLogicalDevice().waitIdle(); // the frames in flight may still draw with the set
+            device.getLogicalDevice().freeDescriptorSets(owner.pool, it->second.set);
+            --owner.setsInUse;
             materialDescriptorSets.erase(it);
             vfLogInfo("Invalidated descriptor set for material: {}", materialPath);
         }
@@ -208,67 +202,40 @@ namespace render::mesh
 
     void MaterialTextureCache::freeMaterialDescriptorSets()
     {
-        for (auto& [path, set] : materialDescriptorSets)
+        for (MaterialSetPool& entry : descriptorPools)
         {
-            if (descriptorPool && set)
-            {
-                device.getLogicalDevice().freeDescriptorSets(descriptorPool, set);
-            }
+            device.getLogicalDevice().resetDescriptorPool(entry.pool);
+            entry.setsInUse = 0;
         }
         materialDescriptorSets.clear();
     }
 
     void MaterialTextureCache::resetDescriptorResources()
     {
-        if (descriptorPoolCreated && descriptorPool)
-        {
-            freeMaterialDescriptorSets();
-
-            device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
-        }
-
-        // Reset state so initDescriptorResources will recreate
-        descriptorPoolCreated = false;
+        destroyDescriptorPools(); // initDescriptorResources creates the first one again
         descriptorSetLayout = nullptr;
         vfLogInfo("Reset MaterialTextureCache descriptor resources");
     }
 
-    vk::ImageView MaterialTextureCache::getViewForPath(const std::string& path) const
+    vk::ImageView MaterialTextureCache::getView(const core::TextureKey& key) const
     {
-        if (path.empty()) return defaultTexture.view;
-        auto it = textureCache.find(path);
-        if (it != textureCache.end() && it->second)
-        {
-            return it->second->getImageView();
-        }
-        return defaultTexture.view;
+        const auto it = textureCache.find(key);
+        return it != textureCache.end() ? it->second.texture->getImageView() : defaultTexture.view;
     }
 
-    vk::Sampler MaterialTextureCache::getSamplerForPath(const std::string& path) const
+    vk::Sampler MaterialTextureCache::getSampler(const core::TextureKey& key) const
     {
-        if (path.empty()) return defaultTexture.sampler;
-        auto it = textureCache.find(path);
-        if (it != textureCache.end() && it->second)
-        {
-            return it->second->getSampler();
-        }
-        return defaultTexture.sampler;
+        const auto it = textureCache.find(key);
+        return it != textureCache.end() ? it->second.texture->getSampler() : defaultTexture.sampler;
     }
 
     void MaterialTextureCache::cleanUp()
     {
-        if (descriptorPoolCreated && descriptorPool)
-        {
-            freeMaterialDescriptorSets();
-            device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
-            descriptorPoolCreated = false;
-        }
+        destroyDescriptorPools();
 
         // Texture objects clean themselves up via destructor
         textureCache.clear();
-        failedPaths.clear();
+        failedTextures.clear();
 
         if (defaultTextureCreated)
         {
@@ -279,6 +246,13 @@ namespace render::mesh
             defaultTexture = {};
             defaultTextureCreated = false;
         }
+    }
+
+    void MaterialTextureCache::releaseMaterials()
+    {
+        freeMaterialDescriptorSets();
+        textureCache.clear();
+        failedTextures.clear();
     }
 
     void MaterialTextureCache::createDefaultTexture()
@@ -391,33 +365,31 @@ namespace render::mesh
         defaultTextureCreated = true;
     }
     
-    void MaterialTextureCache::unloadTexture(const std::string& path)
+    void MaterialTextureCache::unloadTexture(const core::TextureKey& key)
     {
-        if (path.empty()) return;
-
-        auto it = textureCache.find(path);
+        failedTextures.forget(key);
+        auto it = textureCache.find(key);
         if (it == textureCache.end()) return;
 
         // ~Texture waits for the device, so no frame uses the sets any more when they are freed.
         textureCache.erase(it);
         freeMaterialDescriptorSets();
-        vfLogInfo("MaterialTextureCache: Unloaded texture '{}'", path);
+        vfLogInfo("MaterialTextureCache: Unloaded texture '{}'", key.path());
     }
 
     bool MaterialTextureCache::usesTexture(const std::string& path) const
     {
+        const auto isSame = [&path](const core::TextureKey& key) { return asset::isSameAsset(key.path(), path); };
         return std::any_of(textureCache.begin(), textureCache.end(),
-                   [&path](const auto& entry) { return asset::isSameAsset(entry.first, path); }) ||
-            std::any_of(failedPaths.begin(), failedPaths.end(),
-                   [&path](const std::string& failed) { return asset::isSameAsset(failed, path); });
+                   [&isSame](const auto& entry) { return isSame(entry.first); }) || failedTextures.any(isSame);
     }
 
-    std::vector<std::string> MaterialTextureCache::keysOf(const std::string& path) const
+    std::vector<core::TextureKey> MaterialTextureCache::keysOf(const core::TextureFileMatch& file) const
     {
-        std::vector<std::string> keys;
-        for (const auto& [key, texture] : textureCache)
+        std::vector<core::TextureKey> keys;
+        for (const auto& [key, cached] : textureCache)
         {
-            if (texture && asset::isSameAsset(key, path)) keys.push_back(key);
+            if (file.matches(key, cached.guid)) keys.push_back(key);
         }
         return keys;
     }
@@ -425,25 +397,31 @@ namespace render::mesh
     bool MaterialTextureCache::reloadTexture(core::TextureReloadSource& source)
     {
         std::vector<std::unique_ptr<core::Texture>> replaced;
-        for (auto& [path, texture] : textureCache)
+        for (auto& [key, cached] : textureCache)
         {
-            if (!texture || !source.matches(path)) continue;
-            if (auto fresh = source.create(texture->getRequestedFormat()))
+            if (!source.matches(key.path())) continue;
+            cached.guid = core::TextureFileMatch::guidOf(key.path());
+            if (auto fresh = source.create(cached.texture->getRequestedFormat()))
             {
-                replaced.push_back(std::exchange(texture, std::move(fresh)));
+                replaced.push_back(std::exchange(cached.texture, std::move(fresh)));
             }
         }
-        const auto retried = std::erase_if(failedPaths, [&source](const std::string& path) { return source.matches(path); });
+        const size_t retried = failedTextures.forgetIf(
+            [&source](const core::TextureKey& key) { return source.matches(key.path()); });
         if (replaced.empty() && retried == 0) return false;
 
         freeMaterialDescriptorSets();
         return true;
     }
 
-    bool MaterialTextureCache::loadTexture(const std::string& path, vk::Format format)
+    bool MaterialTextureCache::loadTexture(const core::TextureKey& key)
     {
+        const std::string path = key.path();
         if (path.empty()) return false;
-        if (textureCache.contains(path)) return true;
+        if (textureCache.contains(key)) return true;
+
+        const auto now = std::chrono::steady_clock::now();
+        if (failedTextures.blocked(key, now)) return false;
 
         if (!defaultTextureCreated)
         {
@@ -453,28 +431,28 @@ namespace render::mesh
         auto texture = std::make_unique<core::Texture>(device);
         try
         {
-            texture->loadTextureFromFile(path, format, false);
+            texture->loadTextureFromFile(path, key.format(), false);
         }
         catch (const std::exception& e)
         {
             vfLogWarning("Failed to load texture '{}': {}", path, e.what());
-            failedPaths.insert(path);
+            failedTextures.failed(key, now);
             return false;
         }
 
         if (!texture->getImageView())
         {
             vfLogWarning("Failed to load texture '{}': image view is null after load", path);
-            failedPaths.insert(path);
+            failedTextures.failed(key, now);
             return false;
         }
-        failedPaths.erase(path);
+        failedTextures.forget(key);
 
         const auto& imgData = texture->getImageData();
         vfLogInfo("Loaded material texture: {} ({}x{}, {} mip levels)", path,
                    imgData.width, imgData.height, imgData.mipLevels);
 
-        textureCache[path] = std::move(texture);
+        textureCache.emplace(key, CachedTexture{std::move(texture), core::TextureFileMatch::guidOf(path)});
         return true;
     }
 }

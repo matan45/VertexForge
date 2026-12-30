@@ -120,7 +120,10 @@ namespace world
             || entity.hasComponent<components::TerrainTileComponent>()
             || entity.hasComponent<components::OceanComponent>()
             || entity.hasComponent<components::IBLComponent>()
-            || entity.hasComponent<components::CameraComponent>();
+            || entity.hasComponent<components::CameraComponent>()
+            // VK-1845: a canvas covers the screen, so its position says nothing about where it belongs. Its
+            // widgets are its children and go with it.
+            || entity.hasComponent<components::UICanvasComponent>();
 
         // Absent means spatially loaded on the primary grid - see StreamingPolicyComponent.
         if (entity.hasComponent<components::StreamingPolicyComponent>())

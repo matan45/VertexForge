@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "MeshSocketWriter.hpp"
+#include "ImportFileScope.hpp"
 #include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/MeshStreamHandle.hpp"
@@ -14,6 +15,7 @@ namespace types
     bool MeshSocketWriter::saveSocketsToMesh(const std::string& meshPath,
                                               const std::vector<animator::SocketDefinition>& sockets)
     {
+        const auto lock = lockImportOutputs(); // a reimport may swap the file between the read and the write
         if (!std::filesystem::exists(meshPath))
         {
             vfLogError("MeshSocketWriter: File does not exist: {}", meshPath);

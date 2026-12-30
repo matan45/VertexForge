@@ -264,7 +264,7 @@ TEST_SUITE("McpGenericComponentTools")
         auto result = fixture.call("component_list_types", nlohmann::json::object());
         REQUIRE_FALSE(result.isError);
         const nlohmann::json& builtin = result.structured["builtin"];
-        REQUIRE(builtin.size() == 15);
+        REQUIRE(builtin.size() == 16);
         CHECK(builtin[0]["name"] == "Mesh");
         CHECK(builtin[0]["fieldHelp"].get<std::string>().find("meshRef") != std::string::npos);
         CHECK(builtin[1]["name"] == "Animator"); // VK-1656: right after Mesh, whose fields it presents
@@ -276,6 +276,7 @@ TEST_SUITE("McpGenericComponentTools")
         CHECK(builtin[12]["name"] == "BehaviorTree");
         CHECK(builtin[13]["name"] == "VolumetricNavVolume");
         CHECK(builtin[14]["name"] == "VolumetricAgent");
+        CHECK(builtin[15]["name"] == "Destructible"); // VK-1844
         REQUIRE(result.structured["plugin"].size() == 1);
         CHECK(result.structured["plugin"][0]["name"] == "Health");
     }

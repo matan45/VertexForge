@@ -1,8 +1,10 @@
 #include "AssetRef.hpp"
 #include "AssetDatabase.hpp"
+#include "AssetMetadataRecovery.hpp"
 #include "AssetMetadataSerializer.hpp"
 #include "AssetDatabaseMigrator.hpp"
 #include "../print/Log.hpp"
+#include "../resource/VirtualFileSystem.hpp"
 
 namespace asset
 {
@@ -27,6 +29,9 @@ namespace asset
         resource::AssetType type = AssetDatabaseMigrator::detectAssetTypeFromPath(resolvedPath);
         if (type != resource::AssetType::COUNT)
         {
+            // Asked before the .vfmeta is read: an undo on the main thread may bring both back right after that.
+            const bool wasThere = resource::VirtualFileSystem::instance().exists(resolvedPath);
+
             // Check if .vfmeta already exists (may have importSource/importTimestamp)
             auto metaPath = AssetMetadataSerializer::getMetaPath(resolvedPath);
             auto existingMeta = AssetMetadataSerializer::load(metaPath);
@@ -34,9 +39,9 @@ namespace asset
             if (existingMeta.has_value())
             {
                 // Reuse existing GUID and register in database without overwriting meta
-                AssetDatabase::instance().registerAssetWithGUID(
-                    existingMeta->guid, resolvedPath, existingMeta->type);
-                vfLogInfo("Auto-registered untracked asset from existing meta: {}", resolvedPath);
+                if (registerFromMeta(existingMeta->guid, resolvedPath, existingMeta->type,
+                                     existingMeta->importSourcePath, existingMeta->pluginTypeId))
+                    vfLogInfo("Auto-registered untracked asset from existing meta: {}", resolvedPath);
                 return AssetRef(existingMeta->guid);
             }
             if (!AssetMetadataSerializer::mayCreate(metaPath))
@@ -47,7 +52,13 @@ namespace asset
             AssetMetadata metadata;
             metadata.guid = guid;
             metadata.type = type;
-            AssetMetadataSerializer::save(metadata, metaPath);
+            // VK-1930: no .vfmeta beside an asset that is not there. It would claim the name for good, and block the
+            // undo that brings the asset back. It is written once the asset exists.
+            if (!wasThere || !resource::VirtualFileSystem::instance().exists(resolvedPath) ||
+                !AssetMetadataSerializer::save(metadata, metaPath))
+            {
+                AssetDatabase::instance().noteMetaNotSaved(guid);
+            }
 
             vfLogInfo("Auto-registered untracked asset: {}", resolvedPath);
             return AssetRef(guid);

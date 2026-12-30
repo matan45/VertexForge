@@ -342,6 +342,8 @@ namespace
                     events::assetdb::RegenerateMetadataResult result;
                     result.assetsScanned = 21;
                     result.metaFilesCreated = 20;
+                    result.metaFilesRepaired = 2;
+                    result.assetsRegistered = 19;
                     return result;
                 });
 
@@ -982,6 +984,8 @@ TEST_SUITE("McpVfxTools")
         CHECK(fixture.engine.rescans == 1);
         CHECK(out["scanned"] == 21);
         CHECK(out["metaFilesCreated"] == 20);
+        CHECK(out["metaFilesRepaired"] == 2);
+        CHECK(out["assetsRegistered"] == 19);
 
         fixture.engine.playMode = true;
         CHECK(fixture.call("assets_rescan", nlohmann::json::object()).isError);

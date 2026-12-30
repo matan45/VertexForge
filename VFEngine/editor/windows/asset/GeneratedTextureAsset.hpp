@@ -16,14 +16,15 @@ namespace windows
     inline void writeGeneratedTextureMeta(const std::string& texturePath, const std::string& source)
     {
         const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(texturePath);
+        auto& db = asset::AssetDatabase::instance();
         auto metadata = asset::AssetMetadataSerializer::load(metaPath);
-        if (!metadata)
+        const bool isNew = !metadata;
+        if (isNew)
         {
             if (!asset::AssetMetadataSerializer::mayCreate(metaPath))
                 return;
             metadata.emplace();
-            const auto known = asset::AssetDatabase::instance().getGUID(texturePath);
-            metadata->guid = known ? *known : asset::AssetGUID::generate();
+            metadata->guid = db.guidForNewMeta(texturePath);
         }
         metadata->type = resource::AssetType::Texture;
         metadata->importSourcePath = source;
@@ -41,7 +42,8 @@ namespace windows
         std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
         metadata->importTimestamp = buf;
 
-        asset::AssetMetadataSerializer::save(*metadata, metaPath);
+        if (!asset::AssetMetadataSerializer::save(*metadata, metaPath) && isNew)
+            db.noteMetaNotSaved(metadata->guid);
     }
 
     // Main thread.

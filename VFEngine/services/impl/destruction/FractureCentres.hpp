@@ -27,7 +27,7 @@ namespace services::destruction_internal
     {
         std::vector<glm::vec3> centres; // fractureData.fragments[i].centerOfMass, in the source's local space
         FractureCentresStatus status = FractureCentresStatus::Loaded;
-        bool shortfallReported = false; // the "fewer centres than fragments" warning went out for this entry
+        bool shortfallReported = false; // the "fewer pieces than requested" warning went out for this entry
     };
 
     // Reads the .vfmeta beside `meshPath` through the VirtualFileSystem. Never throws, and logs nothing itself
@@ -36,6 +36,10 @@ namespace services::destruction_internal
 
     // The fracture data could not be read at all, so every fragment spawns at the source's origin.
     bool isMissingFractureData(FractureCentresStatus status);
+
+    // VK-1844: how many of the `requested` fragments a break spawns: no more than the mesh has pieces, one centre each. A
+    // fragment beyond them was a solid body that drew nothing. Without centres the number of pieces is unknown, so all.
+    uint32_t spawnableFragments(const FractureCentres& entry, uint32_t requested);
 
     // Whether `entry` should warn that it holds fewer centres than the `requested` fragments: once per entry, only
     // when the data was read (missing data is reported on its own), and never for one fragment (a mesh spawned whole

@@ -270,7 +270,8 @@ namespace windows
                 return result;
             }
 
-            auto audioFuture = resource::ResourceManager::loadAudioAsync(asset::AssetRef::fromPath(path));
+            auto audioFuture = resource::ResourceManager::loadAudioAsync(asset::AssetRef::fromPath(path),
+                resource::LoadHint{.importance = resource::LoadImportance::Critical}); // the destructor waits for it
             auto audioPtr = audioFuture.get();
             if (!audioPtr)
             {

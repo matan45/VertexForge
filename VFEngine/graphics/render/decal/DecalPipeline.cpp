@@ -179,13 +179,13 @@ namespace render::decal
         vk::PhysicalDevice physDevice = device.getPhysicalDevice();
 
         core::BufferInfoRequest decalReq(vkDevice, physDevice, sizeof(DecalGPUData) * maxDecals,
-            vk::BufferUsageFlagBits::eStorageBuffer,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal);
         core::BufferUtilities::createBuffer(decalReq, decalDataBuffer, decalDataAllocation, device.getMemoryManager());
 
         core::BufferInfoRequest cameraReq(vkDevice, physDevice, sizeof(CameraUBO),
-            vk::BufferUsageFlagBits::eUniformBuffer,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+            vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal);
         core::BufferUtilities::createBuffer(cameraReq, cameraUBOBuffer, cameraUBOAllocation, device.getMemoryManager());
     }
 

@@ -319,12 +319,6 @@ namespace render::probe
 
     void ReflectionProbeManager::ensureCaptureViewport()
     {
-        // VK-1905: a view is built for the swapchain's image count. Nothing shows this one, so it can be rebuilt here.
-        if (captureViewport && captureViewport->getImageCount() != swapChain.getImageCount())
-        {
-            captureViewport->cleanUp();
-            captureViewport.reset();
-        }
         if (captureViewport) return;
 
         captureViewport = std::make_unique<RenderTextureViewPort>(device, swapChain);
@@ -392,7 +386,6 @@ namespace render::probe
         if (!initialized || !passHandler) return false;
 
         bufferManager.updateFromScene();
-        bufferManager.uploadToGPU();
 
         if (!selectNextDirtyProbe()) return false;
         if (scheduler.cycleComplete()) return false; // waiting on the graph half to prefilter + publish

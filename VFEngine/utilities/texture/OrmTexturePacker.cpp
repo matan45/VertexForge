@@ -1,4 +1,5 @@
 #include "OrmTexturePacker.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/ResourceManager.hpp"
 #include "../resource/EndianUtils.hpp"
 #include "../asset/AssetRef.hpp"
@@ -236,12 +237,8 @@ namespace texture
             std::filesystem::path outPath(outputPath);
             std::filesystem::create_directories(outPath.parent_path());
 
-            std::ofstream file(outputPath, std::ios::binary);
-            if (!file)
-            {
-                errorMessage = "Failed to create output file: " + outputPath;
-                return false;
-            }
+            resource::AtomicFileWriter writer(outPath);
+            std::ofstream& file = writer.stream();
 
             resource::endian::writeLE<uint8_t>(file, static_cast<uint8_t>(resource::FileType::TEXTURE));
             resource::endian::writeLE<uint32_t>(file, AssetFormatVersion::major);
@@ -278,7 +275,11 @@ namespace texture
                 }
             }
 
-            file.close();
+            if (!writer.commit())
+            {
+                errorMessage = writer.error();
+                return false;
+            }
             return true;
         }
         catch (const std::exception& e)
@@ -302,10 +303,11 @@ namespace texture
         std::future<std::shared_ptr<resource::TextureData>> metallicFuture;
         std::future<std::shared_ptr<resource::TextureData>> heightFuture;
 
-        if (hasAo) aoFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.aoPath));
-        if (hasRoughness) roughnessFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.roughnessPath));
-        if (hasMetallic) metallicFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.metallicPath));
-        if (hasHeight) heightFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.heightPath));
+        const resource::LoadHint critical{.importance = resource::LoadImportance::Critical}; // this thread waits below
+        if (hasAo) aoFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.aoPath), critical);
+        if (hasRoughness) roughnessFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.roughnessPath), critical);
+        if (hasMetallic) metallicFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.metallicPath), critical);
+        if (hasHeight) heightFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.heightPath), critical);
 
         if (progressCallback) progressCallback(0.1f);
 

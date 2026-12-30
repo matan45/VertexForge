@@ -113,6 +113,16 @@ namespace services {
         size_t bytesUploadedThisFrame = 0;
     };
 
+    // VK-1816: the VK-1807 draw canary. A type of its own: a field in TerrainDebugStats would change an
+    // SDK-exported layout.
+    struct TerrainDrawHealth {
+        bool available = false;            // a terrain pipeline exists
+        uint32_t mainViewHeartbeat = 0;    // moves with every executed main-view terrain draw
+        uint32_t silentDispatches = 0;     // draws recorded since it last moved; stops at the limit
+        uint32_t silentDispatchLimit = 0;
+        bool alarm = false;
+    };
+
     struct TextureStreamDebugStats {
         uint32_t totalRegistered = 0;
         uint32_t fullyLoaded = 0;
@@ -182,9 +192,7 @@ namespace services {
 
         // Shadow cache stats for static lights
         uint32_t totalStaticLights = 0;
-        uint32_t cachedShadowMaps = 0;
         uint32_t renderedThisFrame = 0;
-        uint32_t skippedThisFrame = 0;
 
         // Page-level cache stats
         uint32_t totalPages = 0;
@@ -196,6 +204,12 @@ namespace services {
         uint32_t dynamicPagesRendered = 0;
         uint32_t tileCopiesThisFrame = 0;
         uint32_t dynamicTilesAllocated = 0;
+
+        // Pages the shadow system handed out, took back and still waits for since the last beginFrame, which runs
+        // per view. 0 while shadows are off.
+        uint32_t pagesAllocatedThisFrame = 0;
+        uint32_t pagesEvictedThisFrame = 0;
+        uint32_t pendingPages = 0;
 
         // Per-light details
         std::vector<PerLightShadowInfo> perLightInfo;
@@ -345,6 +359,8 @@ namespace services {
 
         virtual void setSnowAccumulation(float value) = 0;
         virtual void setWetness(float value) = 0;
+
+        virtual TerrainDrawHealth getTerrainDrawHealth() const { return {}; } // VK-1816
     };
 
 }

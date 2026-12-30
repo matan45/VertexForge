@@ -44,7 +44,6 @@ namespace render::probe
 
         vk::Buffer probeBuffer;
         core::VulkanAllocation probeAllocation;
-        void* mappedMemory = nullptr;
 
         std::vector<GPUReflectionProbe> cpuProbes;
         std::vector<ResolvedProbe> resolved;
@@ -81,8 +80,8 @@ namespace render::probe
 
         // Walk the registry, sort, and build the CPU-side probe array. Cheap; safe every frame.
         void updateFromScene();
-        // Write the header + the READY subset into the mapped buffer.
-        void uploadToGPU();
+        // Writes the header and the READY subset. Outside a render pass, before the scene is drawn.
+        void recordUpload(vk::CommandBuffer cmd) const;
 
         [[nodiscard]] vk::Buffer getBuffer() const { return probeBuffer; }
         [[nodiscard]] bool isInitialized() const { return initialized; }

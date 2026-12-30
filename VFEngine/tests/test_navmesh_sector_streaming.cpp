@@ -333,6 +333,48 @@ TEST_SUITE("NavmeshSectorStreaming")
             CHECK(f.manager.loadAllTilesFromCache() == 0);
         }
 
+        SUBCASE("a second load of the same navmesh (Stop) streams its tiles in again")
+        {
+            buildCache(1);
+            Fixture f;
+            types::NavmeshBakeSettings outSettings;
+            f.manager.setLastCameraPos({80.0f, 0.0f, 16.0f});
+            for (size_t load = 1; load <= 2; ++load)
+            {
+                REQUIRE(f.manager.loadNavmeshTiled(dir.string(), outSettings));
+                CHECK_FALSE(f.manager.getStreamer().isTileLoaded({0, 0}));
+                CHECK(f.manager.updateStreaming().loaded.size() == 5);
+                CHECK(f.provider.addedTiles.size() == 5 * load);
+            }
+        }
+
+        SUBCASE("a load that fails leaves the navmesh that is there")
+        {
+            buildCache(1);
+            Fixture f;
+            types::NavmeshBakeSettings outSettings;
+            REQUIRE(f.manager.loadNavmeshTiled(dir.string(), outSettings));
+            const auto* cacheBefore = f.manager.getTileCache();
+            CHECK_FALSE(f.manager.loadNavmeshTiled((dir / "missing").string(), outSettings));
+            CHECK(f.manager.getTileCache() == cacheBefore);
+
+            f.manager.setLastCameraPos({80.0f, 0.0f, 16.0f});
+            CHECK(f.manager.updateStreaming().loaded.size() == 5);
+        }
+
+        SUBCASE("nothing streams after a clear")
+        {
+            buildCache(1);
+            Fixture f;
+            types::NavmeshBakeSettings outSettings;
+            REQUIRE(f.manager.loadNavmeshTiled(dir.string(), outSettings));
+            f.manager.clear();
+
+            f.manager.setLastCameraPos({80.0f, 0.0f, 16.0f});
+            CHECK(f.manager.updateStreaming().loaded.empty());
+            CHECK(f.provider.addedTiles.empty());
+        }
+
         std::error_code ec;
         fs::remove_all(dir, ec);
     }

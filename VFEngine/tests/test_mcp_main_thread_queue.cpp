@@ -4,8 +4,12 @@
 
 #include <atomic>
 #include <future>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -67,6 +71,76 @@ TEST_CASE("mcp queue: timeout cancels a task that has not started")
     CHECK(queue.drain(8ms) == 0);
     CHECK_FALSE(ran.load());
     CHECK(queue.pending() == 0);
+}
+
+TEST_CASE("mcp queue: a posted task keeps its turn after its caller has given up and gone")
+{
+    mcp::MainThreadQueue queue;
+    std::vector<std::string> ran;
+    std::thread::id ranOn;
+    std::weak_ptr<std::string> owned;
+
+    std::thread caller([&]()
+    {
+        CHECK_THROWS_AS(queue.invoke([&ran]() { ran.push_back("invoked"); return nlohmann::json(); }, 1ms),
+                        mcp::MainThreadTimeout);
+
+        auto text = std::make_shared<std::string>("first");
+        owned = text;
+        const std::future<nlohmann::json> waited = queue.post([&ran, &ranOn, text = std::move(text)]()
+        {
+            ran.push_back(*text);
+            ranOn = std::this_thread::get_id();
+            return nlohmann::json();
+        });
+        CHECK(waited.wait_for(1ms) == std::future_status::timeout);
+
+        queue.post([&ran, text = std::string("second")]() { ran.push_back(text); return nlohmann::json(); });
+    });
+    caller.join();
+
+    CHECK(queue.pending() == 3);
+    CHECK_FALSE(owned.expired()); // only the queue holds the task now
+    CHECK(ran.empty());
+
+    CHECK(queue.drain(5000ms) == 2); // the invoked task was taken back
+    CHECK((ran == std::vector<std::string>{"first", "second"}));
+    CHECK(ranOn == std::this_thread::get_id());
+    CHECK(owned.expired());
+    CHECK(queue.drain(5000ms) == 0);
+    CHECK(ran.size() == 2);
+}
+
+TEST_CASE("mcp queue: a posted task's future holds its value or its exception")
+{
+    mcp::MainThreadQueue queue;
+    auto failed = queue.post([]() -> nlohmann::json { throw std::runtime_error("bad"); });
+    auto answered = queue.post([]() { return nlohmann::json(42); });
+
+    CHECK(queue.drain(5000ms) == 2);
+    CHECK_THROWS_AS(failed.get(), std::runtime_error);
+    CHECK(answered.get() == 42);
+}
+
+TEST_CASE("mcp queue: shutdown drops posted tasks and refuses later ones")
+{
+    mcp::MainThreadQueue queue;
+    bool ran = false;
+    const auto task = [&ran]() { ran = true; return nlohmann::json(); };
+
+    auto pending = queue.post(task);
+    queue.shutdown();
+    REQUIRE(pending.wait_for(0ms) == std::future_status::ready); // whoever waits for it is let go at once
+    CHECK_THROWS_AS(pending.get(), mcp::QueueShutdown);
+
+    auto late = queue.post(task);
+    REQUIRE(late.wait_for(0ms) == std::future_status::ready);
+    CHECK_THROWS_AS(late.get(), mcp::QueueShutdown);
+    CHECK(queue.pending() == 0);
+
+    queue.reset();
+    CHECK(queue.drain(8ms) == 0);
+    CHECK_FALSE(ran);
 }
 
 TEST_CASE("mcp queue: shutdown fails pending and later work")

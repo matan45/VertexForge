@@ -46,6 +46,10 @@ namespace services
         void update();
         void reset();
 
+        const PropagationConfig& getConfig() const { return config; }
+        uint32_t queuedExplosions() const { return static_cast<uint32_t>(explosionQueue.size()); }
+        uint32_t queuedPropagations() const { return static_cast<uint32_t>(propagationQueue.size()); }
+
     private:
         PropagationConfig config;
         std::deque<PropagationRequest> propagationQueue;

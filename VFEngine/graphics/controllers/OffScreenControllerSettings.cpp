@@ -18,12 +18,30 @@
 #include "offscreen/LightBVHManager.hpp"
 #include "types/RenderSettings.hpp"
 #include "print/Log.hpp"
+#include "../../services/providers/render/IBillboardRenderProvider.hpp"
 
 namespace controllers
 {
     services::CullingDebugStats OffScreenController::getCullingStats() const
     {
         return statsCollector->collect(offScreen->getRenderPassHandler(), bvhManager.get(), lightBvhManager.get());
+    }
+
+    services::TerrainDrawHealth OffScreenController::getTerrainDrawHealth() const
+    {
+        services::TerrainDrawHealth health;
+        health.silentDispatchLimit = render::gpudriven::TerrainDrawCanary::kSilentDispatchLimit;
+
+        auto* renderHandler = offScreen->getRenderPassHandler();
+        auto* gpuDriven = renderHandler ? renderHandler->getGPUDrivenRenderer() : nullptr;
+        const auto* canary = gpuDriven ? gpuDriven->getTerrainDrawCanary() : nullptr;
+        if (!canary) return health;
+
+        health.available = true;
+        health.mainViewHeartbeat = canary->getLastHeartbeat();
+        health.silentDispatches = canary->getSilentDispatches();
+        health.alarm = canary->isAlarmRaised();
+        return health;
     }
 
     void OffScreenController::applyShadowSettings(const types::RenderSettings& settings)
@@ -140,9 +158,7 @@ namespace controllers
 
         auto cacheStats = shadowSystem->getShadowCacheStats();
         stats.totalStaticLights = cacheStats.totalStaticLights;
-        stats.cachedShadowMaps = cacheStats.cachedShadowMaps;
         stats.renderedThisFrame = cacheStats.renderedThisFrame;
-        stats.skippedThisFrame = cacheStats.skippedThisFrame;
         stats.totalPages = cacheStats.totalPages;
         stats.renderedPages = cacheStats.renderedPages;
         stats.cachedPages = cacheStats.cachedPages;
@@ -150,6 +166,15 @@ namespace controllers
         stats.dynamicPagesRendered = cacheStats.dynamicPagesRendered;
         stats.tileCopiesThisFrame = cacheStats.tileCopiesThisFrame;
         stats.dynamicTilesAllocated = cacheStats.dynamicTilesAllocated;
+
+        // beginFrame returns before it resets these counters while shadows are off, so they would be stale.
+        if (shadowSystem->isShadowsEnabled())
+        {
+            const auto streaming = shadowSystem->getPageStreamingStats();
+            stats.pagesAllocatedThisFrame = streaming.allocated;
+            stats.pagesEvictedThisFrame = streaming.evicted;
+            stats.pendingPages = streaming.pending;
+        }
 
         auto perLight = shadowSystem->getPerLightStats();
         stats.perLightInfo.reserve(perLight.size());
@@ -574,6 +599,20 @@ namespace controllers
     {
         auto* rh = offScreen->getRenderPassHandler();
         if (rh) rh->setBillboardRenderingEnabled(enabled);
+    }
+
+    services::BillboardRenderStats OffScreenController::getBillboardStats() const
+    {
+        services::BillboardRenderStats stats;
+
+        auto* rh = offScreen->getRenderPassHandler();
+        auto* gpuDriven = rh ? rh->getGPUDrivenRenderer() : nullptr;
+        if (!gpuDriven) return stats;
+
+        const auto& gpuStats = gpuDriven->getBillboardStats();
+        stats.totalInstances = gpuStats.totalInstances;
+        stats.visibleInstances = gpuStats.visibleInstances;
+        return stats;
     }
 
     void OffScreenController::setDecalRenderingEnabled(bool enabled)

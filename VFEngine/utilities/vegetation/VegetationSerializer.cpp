@@ -1,5 +1,6 @@
 #include "VegetationSerializer.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include "../resource/VirtualFileSystem.hpp"
 #include <fstream>
@@ -18,12 +19,11 @@ namespace vegetation
 
         namespace fs = std::filesystem;
         fs::path dir = fs::path(filePath).parent_path();
-        if (!dir.empty() && !fs::exists(dir))
-            fs::create_directories(dir);
+        std::error_code ec; // the write says what is wrong
+        fs::create_directories(dir, ec);
 
-        std::ofstream file(filePath, std::ios::binary);
-        if (!file.is_open()) return false;
-
+        resource::AtomicFileWriter writer(filePath);
+        std::ofstream& file = writer.stream();
         file.write(VEGETATION_INSTANCE_MAGIC.data(), 4);
         uint32_t version = VEGETATION_INSTANCE_FORMAT_VERSION;
         file.write(reinterpret_cast<const char*>(&version), sizeof(version));
@@ -43,7 +43,12 @@ namespace vegetation
             file.write(reinterpret_cast<const char*>(&source), sizeof(uint8_t));
         }
 
-        return file.good();
+        if (!writer.commit())
+        {
+            vfLogError("VegetationSerializer: {}", writer.error());
+            return false;
+        }
+        return true;
     }
 
     bool VegetationSerializer::loadBillboardInstances(const std::string& filePath,
@@ -115,8 +120,8 @@ namespace vegetation
 
         namespace fs = std::filesystem;
         fs::path dir = fs::path(filePath).parent_path();
-        if (!dir.empty() && !fs::exists(dir))
-            fs::create_directories(dir);
+        std::error_code ec; // the write says what is wrong
+        fs::create_directories(dir, ec);
 
         nlohmann::json j = nlohmann::json::array();
         for (const auto& entry : palette)
@@ -135,10 +140,13 @@ namespace vegetation
             j.push_back(e);
         }
 
-        std::ofstream file(filePath);
-        if (!file.is_open()) return false;
-        file << j.dump(2);
-        return file.good();
+        std::string error;
+        if (!resource::writeTextFileAtomically(filePath, j.dump(2), error))
+        {
+            vfLogError("VegetationSerializer: {}", error);
+            return false;
+        }
+        return true;
     }
 
     bool VegetationSerializer::loadBillboardPalette(const std::string& filePath,

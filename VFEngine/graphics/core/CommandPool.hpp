@@ -10,12 +10,14 @@ namespace core {
 	private:
 		Device& device;
 		SwapChain& swapChain;
+		uint32_t bufferCount;
 
 		vk::UniqueCommandPool commandPool;
 		std::vector<vk::UniqueCommandBuffer> commandBuffers;
 
 	public:
-		explicit CommandPool(Device& device, SwapChain& swapChain);
+		// bufferCount 0: one command buffer per swapchain image.
+		explicit CommandPool(Device& device, SwapChain& swapChain, uint32_t bufferCount = 0);
 		~CommandPool() = default;
 
 		vk::CommandPool getCommandPool() const { return commandPool.get(); }

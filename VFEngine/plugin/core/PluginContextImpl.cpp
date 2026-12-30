@@ -30,9 +30,9 @@
 #include "asset/AssetTypeRegistry.hpp"   // VK-1449: plugin asset-type registration
 #include "asset/AssetDatabase.hpp"       // VK-1449: resolveAssetPath
 #include "asset/AssetGUID.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include <imgui.h>
 #include <filesystem>
-#include <fstream>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -238,6 +238,20 @@ namespace plugin {
                 paths.push_back(db.resolveAssetPath(entry.path));
         }
         return paths;
+    }
+
+    bool PluginContextImpl::writeFileAtomically(const std::string& path, std::string_view bytes,
+                                                std::string& error) const
+    {
+        try
+        {
+            return ::resource::writeFileAtomically(std::filesystem::path(path), bytes, error);
+        }
+        catch (const std::exception& e) // a path that is not valid UTF-8, or no memory
+        {
+            error = "cannot write '" + path + "': " + e.what();
+            return false;
+        }
     }
 
     void PluginContextImpl::publishEvent(const std::string& eventName, const nlohmann::json& data)
@@ -673,41 +687,23 @@ namespace plugin {
 
     void PluginContextImpl::saveConfig(const nlohmann::json& config)
     {
-        auto dir = std::filesystem::path(getPluginDataPath());
-        std::filesystem::create_directories(dir);
-
-        auto configPath = dir / "config.json";
-        std::ofstream file(configPath);
-        if (!file.is_open())
+        const auto configPath = std::filesystem::path(getPluginDataPath()) / "config.json";
+        std::string error;
+        if (!configFile.save(configPath, config.dump(4), error))
         {
-            vfLogError("[Plugin:{}] Failed to save config to {}", pluginName, configPath.string());
+            vfLogError("[Plugin:{}] Config not saved: {}", pluginName, error);
             return;
         }
-        file << config.dump(4);
         vfLogInfo("[Plugin:{}] Config saved to {}", pluginName, configPath.string());
     }
 
     nlohmann::json PluginContextImpl::loadConfig()
     {
-        auto configPath = std::filesystem::path(getPluginDataPath()) / "config.json";
-        if (!std::filesystem::exists(configPath))
-            return nlohmann::json::object();
-
-        std::ifstream file(configPath);
-        if (!file.is_open())
-            return nlohmann::json::object();
-
-        try
-        {
-            nlohmann::json config;
-            file >> config;
-            return config;
-        }
-        catch (...)
-        {
-            vfLogWarning("[Plugin:{}] Failed to parse config file {}", pluginName, configPath.string());
-            return nlohmann::json::object();
-        }
+        std::string error;
+        nlohmann::json config = configFile.load(std::filesystem::path(getPluginDataPath()) / "config.json", error);
+        if (!error.empty())
+            vfLogError("[Plugin:{}] {}", pluginName, error);
+        return config;
     }
 
     void PluginContextImpl::logInfo(const std::string& message)

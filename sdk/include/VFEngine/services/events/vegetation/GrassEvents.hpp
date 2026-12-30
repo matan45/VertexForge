@@ -85,6 +85,16 @@ namespace events::vegetation
         std::string_view getName() const override { return "AddBillboardInstancesToTile"; }
     };
 
+    // Ask before an edit of a tile's billboards. False: no such tile is loaded, a terrain save is running, or the
+    // tile's file cannot be read (logged). True also means that its billboards are in memory now.
+    struct CanEditTileBillboardInstancesQuery : IQuery<bool>
+    {
+        int32_t tileX = 0;
+        int32_t tileZ = 0;
+
+        std::string_view getName() const override { return "CanEditTileBillboardInstances"; }
+    };
+
     // Get billboard instances for a tile (for spatial grid rebuild)
     struct GetTileBillboardInstancesQuery : IQuery<std::vector<::vegetation::BillboardInstance>>
     {

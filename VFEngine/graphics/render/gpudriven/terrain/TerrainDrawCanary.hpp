@@ -49,5 +49,10 @@ namespace render::gpudriven
             alarmRaised = true;
             return true;
         }
+
+        // VK-1816: read-only state for the stats tools.
+        [[nodiscard]] std::uint32_t getLastHeartbeat() const noexcept { return lastHeartbeat; }
+        [[nodiscard]] std::uint32_t getSilentDispatches() const noexcept { return silentDispatches; }
+        [[nodiscard]] bool isAlarmRaised() const noexcept { return alarmRaised; }
     };
 }

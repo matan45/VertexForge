@@ -135,14 +135,19 @@ namespace
     class FakeRenderTextureProvider : public services::IRenderTextureProvider
     {
     public:
+        std::vector<rendertexture::RenderTextureId> live;
         std::vector<rendertexture::RenderTextureId> destroyed;
         rendertexture::RenderTextureId nextId = 1;
 
         rendertexture::RenderTextureId createRenderTexture(const rendertexture::RenderTextureDesc&) override
         {
-            return nextId++;
+            return live.emplace_back(nextId++);
         }
-        void destroyRenderTexture(rendertexture::RenderTextureId id) override { destroyed.push_back(id); }
+        void destroyRenderTexture(rendertexture::RenderTextureId id) override
+        {
+            std::erase(live, id);
+            destroyed.push_back(id);
+        }
         void updateCamera(rendertexture::RenderTextureId, const glm::mat4&, const glm::mat4&, const glm::vec3&, float,
                           float, uint32_t) override {}
         void renderAll(float) override {}
@@ -155,7 +160,13 @@ namespace
         void setEnabled(rendertexture::RenderTextureId, bool) override {}
         void setUpdateMode(rendertexture::RenderTextureId, rendertexture::UpdateMode) override {}
         void requestRender(rendertexture::RenderTextureId) override {}
-        std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override { return {}; }
+        std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override
+        {
+            std::vector<services::RenderTextureDebugInfo> result;
+            for (const auto id : live) result.emplace_back().textureId = id;
+            return result;
+        }
+        void setPriority(rendertexture::RenderTextureId, uint32_t) override {}
     };
 }
 

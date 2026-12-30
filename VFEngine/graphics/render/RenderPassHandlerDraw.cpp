@@ -20,6 +20,7 @@
 #include "postprocess/PostProcessPipeline.hpp"
 #include "volumetric/VolumetricFogComposite.hpp"
 #include "gi/SSGIPipeline.hpp"
+#include "probe/ReflectionProbeManager.hpp"
 #include "atmosphere/AtmospherePipeline.hpp"
 #include "cloud/CloudPipeline.hpp"
 #include "transparency/WBOITPipeline.hpp"
@@ -63,14 +64,6 @@ namespace render
         // this frame, before any pass records draws (VK-1368).
         FrameDrawStats::beginFrame();
 
-        // VK-1614: the terrain surface mask uses the same window and for the same reason — the
-        // buffer-to-image copy must land outside any render pass and complete before the terrain
-        // fragment shader samples it.
-        if (gpuDrivenRendererInitialized && gpuDrivenRenderer)
-        {
-            gpuDrivenRenderer->flushTerrainSurfaceMaskUploads(commandBuffer);
-        }
-
         if (pluginTextureManager)
         {
             pluginTextureManager->flushUploads(commandBuffer);
@@ -87,6 +80,9 @@ namespace render
                     registerExternalTexture(key, imageIndex, view, sampler);
                 });
         }
+
+        if (sharedCameraUBO) sharedCameraUBO->recordUpload(commandBuffer);
+        if (reflectionProbes) reflectionProbes->recordUpload(commandBuffer);
 
         // VK-1895: the UI draw list was prepared before this image was acquired. Its external textures get this
         // image's slots here, after everything that registers one (render textures did so before draw()).
@@ -739,7 +735,7 @@ namespace render
         bool hasWaterToRender = gpuDrivenRenderer && gpuDrivenRenderer->isWaterRenderingEnabled()
             && oceanRenderProvider && oceanRenderProvider->hasWaterToRender();
 
-        bool hasBillboardsToRender = gpuDrivenRenderer && gpuDrivenRenderer->isBillboardRenderingEnabled();
+        const bool hasBillboardsToRender = hasBillboardsToDraw();
 
         // VK-1805: the fog volume is integrated by the GPU-driven compute dispatch, so a frame with fog on
         // takes the GPU-driven branch even when nothing else asks for it. That branch already runs with no
@@ -748,11 +744,18 @@ namespace render
         bool hasFogToCompute = gpuDrivenRendererInitialized && gpuDrivenRenderer
             && gpuDrivenRenderer->isEnabled() && gpuDrivenRenderer->isVolumetricFogEnabled();
 
+        // VK-1929: with the last mesh and terrain tile gone, nothing asks for the GPU-driven branch, but the async
+        // compute work would go on tracing the old TLAS. The branch empties it, so this holds for one frame.
+        const bool hasTlasToEmpty = gpuDrivenRendererInitialized && gpuDrivenRenderer
+            && gpuDrivenRenderer->isEnabled() && gpuDrivenRenderer->hasTracedInstances();
+
         bool needsMeshPass = meshPipelineInitialized && (!currentMeshDrawList.empty() || hasCustomShaderMeshes
             || hasDebugItems || hasVFX || hasTerrainToRender || hasWaterToRender || hasPluginDraws
-            || hasBillboardsToRender || hasFogToCompute);
+            || hasBillboardsToRender || hasFogToCompute || hasTlasToEmpty);
 
         updateGPUDrivenSceneData();
+        // Before the early return: a render texture of the next frame reads this data too.
+        if (gpuDrivenRendererInitialized && gpuDrivenRenderer) gpuDrivenRenderer->recordSceneUploads(commandBuffer);
 
         if (!needsMeshPass)
         {
@@ -784,7 +787,7 @@ namespace render
         bool hasMeshesToRender = !currentMeshDrawList.empty();
 
         if ((hasMeshesToRender || hasTerrainToRender || hasWaterToRender || hasPluginDraws || hasBillboardsToRender
-                || hasFogToCompute)
+                || hasFogToCompute || hasTlasToEmpty)
             && gpuDrivenRendererInitialized && gpuDrivenRenderer->isEnabled())
         {
             drawGPUDrivenMeshPassGraphManaged(commandBuffer, imageIndex, debugRendererPtr, hasCustomShaderMeshes, hasVFX);
@@ -856,6 +859,8 @@ namespace render
 
         if (gpuDrivenRenderer->isRTPointShadowReady())
             gpuDrivenRenderer->dispatchRTPointShadow(commandBuffer, imageIndex);
+
+        gpuDrivenRenderer->recordLightCounts(commandBuffer);
 
         if (oceanFFTInitialized)
         {
@@ -1019,7 +1024,7 @@ namespace render
         bool hasTerrain = gpuDrivenRenderer->isTerrainRenderingEnabled();
         bool hasGrass = gpuDrivenRenderer->isGrassRenderingEnabled();
         bool hasWater = gpuDrivenRenderer->isWaterRenderingEnabled();
-        bool hasBillboards = gpuDrivenRenderer->isBillboardRenderingEnabled();
+        const bool hasBillboards = hasBillboardsToDraw();
 
         vk::CommandBuffer meshCmd{nullptr};
         vk::CommandBuffer terrainCmd{nullptr};
@@ -1248,7 +1253,7 @@ namespace render
             commandBuffer.setScissor(0, waterScissor);
         }
 
-        if (gpuDrivenRenderer->isBillboardRenderingEnabled())
+        if (hasBillboardsToDraw())
             gpuDrivenRenderer->renderBillboardDraw(commandBuffer, iblDescriptorSet, currentTime);
 
         if (hasCustomShaderMeshes)

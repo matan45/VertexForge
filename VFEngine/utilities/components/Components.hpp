@@ -70,15 +70,15 @@ namespace components
                                                // exactly this type_list (see ComponentClone.hpp).
                                                BuoyancyComponent, WaterWakeEmitterComponent,
                                                // VK-1607
-                                               WaterBodyComponent>;
+                                               WaterBodyComponent,
+                                               RenderTextureComponent, ShadowOverrideComponent>;
 
     // VK-1825: the component types OptionalComponents leaves out (clone code folds over OptionalComponents, so it stays
     // as it is). They come first in AllEngineComponents, so scene::warmComponentPools creates their pools first and
     // EnTT, which walks pools in reverse creation order on destroy and clear, still removes them last.
     using CorePoolComponents = entt::type_list<TransformComponent, WorldTransformComponent, ParentComponent,
                                                ChildrenComponent, NameComponent, UUIDComponent, PrefabInstanceComponent,
-                                               AdditiveSceneComponent, HLODProxyComponent, RenderTextureComponent,
-                                               ShadowOverrideComponent, TerrainColliderComponent,
+                                               AdditiveSceneComponent, HLODProxyComponent, TerrainColliderComponent,
                                                TerrainTileColliderDebugComponent, UIPreviewTagComponent,
                                                UIListItemComponent, VegetationComponent, PreviewSandboxTagComponent>;
 

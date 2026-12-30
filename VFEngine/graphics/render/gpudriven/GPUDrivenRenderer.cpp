@@ -242,16 +242,19 @@ namespace render::gpudriven
             materials.changeCallbackId = material::MaterialManager::instance().registerChangeCallback(
                 [this](const std::string& materialPath) {
                     materials.pbrCache.erase(materialPath);
-                    materials.registeredPaths.erase(materialPath);
+                    materials.registeredMaterials.erase(materialPath);
+                    materials.failedMaterials.forget(materialPath);
 
                     if (!material::isInstanceFile(materialPath))
                     {
                         std::erase_if(materials.pbrCache, [](const auto& pair) {
                             return material::isInstanceFile(pair.first);
                         });
-                        std::erase_if(materials.registeredPaths, [](const std::string& path) {
-                            return material::isInstanceFile(path);
+                        std::erase_if(materials.registeredMaterials, [](const auto& pair) {
+                            return material::isInstanceFile(pair.first);
                         });
+                        materials.failedMaterials.forgetIf(
+                            [](const std::string& path) { return material::isInstanceFile(path); });
                     }
 
                     // VK-1486: a terrain layer may source this material for its PBR data. Flag the
@@ -344,7 +347,8 @@ namespace render::gpudriven
         }
 
         materials.pbrCache.clear();
-        materials.registeredPaths.clear();
+        materials.registeredMaterials.clear();
+        materials.failedMaterials.clear();
 
         vk::Device vkDevice = device.getLogicalDevice();
         vkDevice.waitIdle();
@@ -363,7 +367,6 @@ namespace render::gpudriven
         if (rtSpotShadowPipeline) { rtSpotShadowPipeline->cleanup(); rtSpotShadowPipeline.reset(); }
         if (accelStructManager) { accelStructManager->cleanup(); accelStructManager.reset(); }
         if (textureStreamManager) textureStreamManager->cleanup();
-        if (lightStreamManager) lightStreamManager->cleanup();
         if (volumetricPipeline) volumetricPipeline->cleanup();
         if (fogVolumeBufferManager) fogVolumeBufferManager->cleanup();
         for (auto& band : water.oceanBands) { if (band) band->cleanup(); }
@@ -372,7 +375,6 @@ namespace render::gpudriven
         if (water.meshBuffer) water.meshBuffer->cleanup();
         if (billboard.meshShaderPipeline) billboard.meshShaderPipeline->cleanup();
         if (billboard.bufferManager) billboard.bufferManager->cleanup();
-        if (billboard.streamManager) billboard.streamManager->cleanup();
         cleanupVegetation();
         if (terrain.pipeline) terrain.pipeline->cleanup();
         if (terrain.meshBuffer) terrain.meshBuffer->cleanup();
@@ -400,7 +402,6 @@ namespace render::gpudriven
 
         billboard.meshShaderPipeline.reset();
         billboard.bufferManager.reset();
-        billboard.streamManager.reset();
         billboard.initialized = false;
         volumetricPipeline.reset();
         fogVolumeBufferManager.reset();
@@ -632,6 +633,7 @@ namespace render::gpudriven
             if (vegetation.grassMeshPipeline && vegetation.grassMeshPipeline->isInitialized())
             {
                 vegetation.grassMeshPipeline->recreate(
+                    cameraBuffer->getDescriptorSetLayout(),
                     vegetation.windSystem ? vegetation.windSystem->getDescriptorSetLayout() : vk::DescriptorSetLayout{},
                     lightBufferManager ? lightBufferManager->getDescriptorSetLayout() : vk::DescriptorSetLayout{},
                     bindlessTextures ? bindlessTextures->getDescriptorSetLayout() : vk::DescriptorSetLayout{},

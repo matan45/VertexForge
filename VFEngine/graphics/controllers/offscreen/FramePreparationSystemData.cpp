@@ -3,12 +3,14 @@
 #include "../../render/RenderPassHandler.hpp"
 #include "../../render/billboard/BillboardTypes.hpp"
 #include "../../render/billboard/BillboardPipeline.hpp"
+#include "../../render/gpudriven/GPUDrivenRenderer.hpp"
 #include "../../render/gpudriven/billboard/BillboardGPUTypes.hpp"
 #include "render/FlipbookMath.hpp"
 #include "../../render/text/TextTypes.hpp"
 #include "../../render/text/TextPipeline.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
+#include "scene/BillboardAnimation.hpp"
 #include "components/Components.hpp"
 #include "components/LightTextComponents.hpp"
 #include "resource/DefaultFont.hpp"
@@ -56,7 +58,7 @@ namespace controllers::offscreen
             renderData.pulseAmplitude = billboard.pulseAmplitude;
             renderData.pulseFrequency = billboard.pulseFrequency;
             renderData.spinSpeed = billboard.spinSpeed;
-            renderData.animStartTime = billboard.animStartTime;
+            renderData.animStartTime = billboard.animStartTime.value_or(0.0f);
             renderData.loopAnimation = billboard.loopAnimation;
             renderData.worldMarker = billboard.worldMarker;
 
@@ -126,6 +128,7 @@ namespace controllers::offscreen
         if (!renderHandler->isBillboardPipelineInitialized())
         {
             renderHandler->setBillboardDrawList({});
+            renderHandler->updateBillboards({}, {});
             return;
         }
         renderHandler->setBillboardDrawList(gatherBillboardData(ctx));
@@ -174,7 +177,7 @@ namespace controllers::offscreen
                 // xy = scroll speed, z = animStartTime (anchors play-once and the
                 // shader's t origin so CPU/GPU agree), w unused.
                 inst.atlasUVRect = glm::vec4(billboard.scrollU, billboard.scrollV,
-                                             billboard.animStartTime, 0.0f);
+                                             billboard.animStartTime.value_or(0.0f), 0.0f);
                 inst.rotation = billboard.spinSpeed; // rad/sec, time-driven in shader
                 inst.flipbookColsRows = render::gpudriven::encodeFlipbookColsRows(
                     billboard.flipbookColumns, billboard.flipbookRows);
@@ -201,7 +204,6 @@ namespace controllers::offscreen
             gpuTexturePaths.push_back(std::move(texturePath));
         }
 
-        ctx.renderHandler->setBillboardRenderingEnabled(!gpuInstances.empty());
         ctx.renderHandler->updateBillboards(std::move(gpuInstances), gpuTexturePaths);
     }
 
@@ -220,6 +222,7 @@ namespace controllers::offscreen
     void FramePreparationSystem::prepareSceneData(const FrameContext& ctx)
     {
         auto* renderHandler = ctx.renderHandler;
+        renderHandler->setShaderTime(ctx.shaderTime);
 
         prepareMeshes(ctx);
 
@@ -244,6 +247,9 @@ namespace controllers::offscreen
             storageAssured = true;
         }
 
+        // The same cast to float as the camera's time, so a play-once flipbook begins at exactly 0.
+        scene::startBillboardAnimations(scene::EntityRegistry::getRegistry(), static_cast<float>(ctx.shaderTime));
+
         auto& jobs = threading::JobSystem::instance();
 
         auto billboardFuture = jobs.submit([&]() -> std::vector<render::billboard::BillboardRenderData> {
@@ -266,8 +272,12 @@ namespace controllers::offscreen
         }
         else
         {
-            renderHandler->setBillboardRenderingEnabled(false);
+            // Markers must not stay from an earlier frame.
+            renderHandler->updateBillboards({}, {});
         }
+
+        // Here and not while recording: it reads the registry.
+        if (auto* gpuDriven = renderHandler->getGPUDrivenRenderer()) gpuDriven->autoLoadBillboardPaletteFromECS();
 
         prepareDecals(ctx);
     }

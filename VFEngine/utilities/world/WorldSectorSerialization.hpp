@@ -3,7 +3,10 @@
 // Compiled by the Serialization DLL (not the World DLL) — see premake5.lua removefiles in World project
 #include "../serialization/SerializationExport.hpp"
 #include "WorldSector.hpp"
+#include <entt/entt.hpp>
 #include <nlohmann/json.hpp>
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -57,6 +60,20 @@ namespace world
                                                  SectorMetadata& outMetadata);
 
         static json serializeSectorMetadata(const WorldSector& sector);
+
+        // VK-1845: what a save writes for one root entity and its children, as hashes, to notice an edit that set no
+        // dirty flag. The path beside an asset GUID does not count.
+        struct EntityContentHash
+        {
+            uint64_t all = 0;
+            // Without the positions of the entities on a socket: the engine writes those every frame.
+            uint64_t withoutSocketPositions = 0;
+        };
+        static EntityContentHash entityContentHash(json entityJson);
+        // Nothing when the entity cannot be serialized.
+        static std::optional<EntityContentHash> entityContentHash(entt::entity entity);
+        // Whether saving the live entity now would write something else than `saved`.
+        static bool entityContentDiffers(entt::entity entity, const EntityContentHash& saved);
 
     private:
         static bool saveSectorBinary(WorldSector& sector, const std::string& filePath);

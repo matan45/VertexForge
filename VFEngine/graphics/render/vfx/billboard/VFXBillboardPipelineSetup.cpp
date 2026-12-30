@@ -119,7 +119,7 @@ namespace render::vfx
 
         core::GraphicsPipelineConfig config{
             .device = device.getLogicalDevice(),
-            .extent = swapChain.getSwapchainExtent(),
+            .extent = offscreenResources.extent,
             .colorAttachmentFormats = {swapChain.getSceneColorFormat()},
             .depthAttachmentFormat = swapChain.getSwapchainDepthStencilFormat(),
             .shaderStages = vfxShader->getShaderStages(),

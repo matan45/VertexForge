@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/GraphicsConstants.hpp"
 #include "../core/OffScreen.hpp"
 #include "../core/VulkanMemoryManager.hpp"
 #include "postprocess/effects/ToneMappingEffect.hpp"
@@ -27,6 +28,11 @@ namespace render
     class RenderTextureViewPort
     {
     private:
+        // One image is shown while the next one is drawn. The texture is not presented, so the swapchain's image count
+        // does not matter.
+        static constexpr uint32_t IMAGE_COUNT = core::MAX_FRAMES_IN_FLIGHT;
+        static_assert(IMAGE_COUNT >= 2);
+
         core::Device& device;
         core::SwapChain& swapChain;
         std::unique_ptr<core::CommandPool> commandPool;
@@ -78,7 +84,7 @@ namespace render
         // VK-1419: optional tonemap pass so a render texture showing the lit scene matches the main
         // viewport instead of sampling raw clipped HDR. Lazily allocated in createOffscreenResources()
         // only when `tonemap` is true; torn down in cleanupOffscreenResources(); recreated on resize().
-        // The pass reads the HDR colorImages[i], writes a per-swapchain-image scratch image, then
+        // The pass reads the HDR colorImages[i], writes a scratch image of its own, then
         // copies the scratch back into colorImages[i], so downstream consumers keep sampling colorImages.
         std::unique_ptr<render::postprocess::ToneMappingEffect> tonemapEffect;
         std::vector<core::ColorImage> tonemapScratchImages;
@@ -123,7 +129,6 @@ namespace render
         vk::ImageView getLastRenderedImageView() const;
         vk::Image getLastRenderedImage() const;
         uint32_t getLastRenderedImageIndex() const { return lastRenderedImageIndex; }
-        uint32_t getImageCount() const { return static_cast<uint32_t>(offscreenResources.colorImages.size()); }
         vk::ImageView getImageView(uint32_t imageIndex) const;
         vk::Sampler getTextureSampler() const { return sampler; }
         vk::Semaphore getLastRenderCompleteSemaphore() const { return lastRenderCompleteSemaphore; }
@@ -145,8 +150,5 @@ namespace render
         void ensurePerRTTDescriptorResources(RenderPassHandler* mainPassHandler);
         void cleanupPerRTTDescriptorResources();
         void cleanupPerRTTResources();
-
-        // False for the images that a recreated swapchain has on top of the count this view was built for.
-        bool hasResourcesFor(uint32_t imageIndex) const;
     };
 }

@@ -4,7 +4,7 @@
 #include "../../core/RenderManager.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
-#include <vector>
+#include <array>
 
 namespace core
 {
@@ -18,20 +18,23 @@ namespace render::volumetric
     private:
         core::Device& device;
 
-        // SSBO: [uint32 count, uint32 pad[3], GPUFogVolume volumes[MAX_FOG_VOLUMES]]
-        static constexpr vk::DeviceSize HEADER_SIZE = 16; // count + 3 padding uints
-        static constexpr vk::DeviceSize BUFFER_SIZE = HEADER_SIZE + MAX_FOG_VOLUMES * sizeof(GPUFogVolume);
+        // The buffer as the shader reads it.
+        struct FogVolumeBlock
+        {
+            glm::uvec4 count{0};    // x = number of volumes
+            std::array<GPUFogVolume, MAX_FOG_VOLUMES> volumes{};
+        };
+        static constexpr vk::DeviceSize HEADER_SIZE = 16;
+        static_assert(sizeof(FogVolumeBlock) == HEADER_SIZE + MAX_FOG_VOLUMES * sizeof(GPUFogVolume));
 
         vk::Buffer fogVolumeBuffer;
         core::VulkanAllocation fogVolumeAllocation;
-        void* mappedMemory = nullptr;
+        FogVolumeBlock block;
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
         vk::DescriptorSet descriptorSet;
 
-        std::vector<GPUFogVolume> cpuVolumes;
-        uint32_t volumeCount = 0;
         bool initialized = false;
 
     public:
@@ -45,11 +48,12 @@ namespace render::volumetric
         void cleanup();
 
         void updateFromScene();
-        void uploadToGPU();
+        // Writes the volumes of updateFromScene(). Outside a render pass.
+        void uploadToGPU(vk::CommandBuffer cmd) const;
 
         [[nodiscard]] vk::DescriptorSetLayout getDescriptorSetLayout() const { return descriptorSetLayout; }
         [[nodiscard]] vk::DescriptorSet getDescriptorSet() const { return descriptorSet; }
-        [[nodiscard]] uint32_t getVolumeCount() const { return volumeCount; }
+        [[nodiscard]] uint32_t getVolumeCount() const { return block.count.x; }
         [[nodiscard]] bool isInitialized() const { return initialized; }
 
     private:

@@ -15,6 +15,15 @@
 
 namespace render
 {
+    void RenderPassHandler::setShaderTime(double time)
+    {
+        shaderTime = time;
+        if (gpuDrivenRenderer)
+        {
+            gpuDrivenRenderer->setShaderTime(time);
+        }
+    }
+
     void RenderPassHandler::setGPUDrivenCameraData(const glm::vec3& cameraPos, float nearPlane, float farPlane,
                                                    float time)
     {
@@ -72,11 +81,6 @@ namespace render
         }
     }
 
-    vk::Buffer RenderPassHandler::getSharedCameraBuffer() const
-    {
-        return sharedCameraUBO ? sharedCameraUBO->getBuffer() : nullptr;
-    }
-
     void RenderPassHandler::setVisibleLightsFromBVH(const std::vector<uint32_t>& visibleLights)
     {
         if (gpuDrivenRenderer && gpuDrivenRendererInitialized)
@@ -99,11 +103,10 @@ namespace render
         {
             gpuDrivenRenderer->readBackLightOcclusionResults();
 
-            // VSM feedback readback (1-frame latency, same sync point)
+            // VSM feedback readback (same sync point)
             auto* shadowSystem = gpuDrivenRenderer->getShadowSystem();
             if (shadowSystem && shadowSystem->isFeedbackEnabled())
             {
-                shadowSystem->markFeedbackReady();
                 shadowSystem->readBackFeedback();
             }
 
@@ -321,10 +324,13 @@ namespace render
 
     void RenderPassHandler::setBillboardRenderingEnabled(bool enabled)
     {
-        if (gpuDrivenRendererInitialized && gpuDrivenRenderer)
-        {
-            gpuDrivenRenderer->setBillboardRenderingEnabled(enabled);
-        }
+        billboardRenderingEnabled = enabled;
+    }
+
+    bool RenderPassHandler::hasBillboardsToDraw() const
+    {
+        return billboardRenderingEnabled && gpuDrivenRendererInitialized && gpuDrivenRenderer &&
+               gpuDrivenRenderer->hasBillboards();
     }
 
     void RenderPassHandler::updateBillboards(

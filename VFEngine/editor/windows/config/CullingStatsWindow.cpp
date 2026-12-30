@@ -210,7 +210,7 @@ namespace windows
                     };
 
                     uint64_t usedDrawCmd = gpu.totalObjects * 20;
-                    uint64_t usedPerDraw = gpu.totalObjects * 224;
+                    uint64_t usedPerDraw = gpu.totalObjects * 256; // sizeof(PerDrawData)
                     uint64_t usedTotal = usedDrawCmd + gpu.drawCountBufferSize + usedPerDraw;
 
                     ImGui::Text("  Draw Commands:  %s / %s",

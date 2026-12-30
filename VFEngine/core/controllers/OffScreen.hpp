@@ -20,7 +20,6 @@
 #include "../../graphics/core/BlitSource.hpp"
 #include "../../graphics/render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
-#include "../../graphics/render/lighting/LightStreamManager.hpp"
 #include "data/RenderHookTypes.hpp"
 #include "../../graphics/render/tools/ImmediateDebugTypes.hpp"
 #include "providers/render/IDecalRenderProvider.hpp"
@@ -43,6 +42,7 @@ namespace services
     class IOceanRenderProvider;
     class IGrassRenderProvider;
     class IVegetationRenderProvider;
+    struct BillboardRenderStats;
 }
 
 namespace controllers
@@ -115,6 +115,7 @@ namespace controllers
         bool loadBillboardAtlas(const std::string& atlasPath);
 
         services::CullingDebugStats getCullingStats() const;
+        services::TerrainDrawHealth getTerrainDrawHealth() const;
 
         void applyShadowSettings(const types::RenderSettings& settings);
         services::ShadowStats getShadowStats() const;
@@ -189,6 +190,7 @@ namespace controllers
         void setTerrainTextureScale(float scale);
 
         void setBillboardRenderingEnabled(bool enabled);
+        services::BillboardRenderStats getBillboardStats() const;
 
         void setDecalRenderingEnabled(bool enabled);
         void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
@@ -218,13 +220,6 @@ namespace controllers
         void applyGISettings(const render::gi::GISettings& settings);
         render::gi::GISettings getGISettings() const;
         render::gi::GIDebugStats getGIDebugStats() const;
-
-        // Light streaming settings
-        void setLightStreamingConfig(const render::lighting::LightStreamingConfig& config);
-        render::lighting::LightStreamingConfig getLightStreamingConfig() const;
-        render::lighting::LightStreamingStats getLightStreamingStats() const;
-        void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
-        void unregisterSectorLights(uint64_t sectorId);
 
         // VK-1594: baked HLOD proxy geometry, uploaded from memory under a synthetic mesh key
         bool registerHLODMesh(const render::mesh::InMemoryMeshData& mesh);

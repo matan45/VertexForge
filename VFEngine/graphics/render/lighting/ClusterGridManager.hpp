@@ -21,17 +21,13 @@ namespace render::lighting
         ClusterGridConfig config;
         ClusterCameraParams cachedCameraParams{};
 
-        // Params UBO (HOST_VISIBLE for direct updates)
+        // Params UBO
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsAllocation;
-        void* paramsMapped = nullptr;
 
-        // Cluster AABBs SSBO (DEVICE_LOCAL, updated via staging)
+        // Cluster AABBs SSBO
         vk::Buffer clusterAABBBuffer;
         core::VulkanAllocation clusterAABBAllocation;
-        vk::Buffer clusterAABBStagingBuffer;
-        core::VulkanAllocation clusterAABBStagingAllocation;
-        void* clusterAABBStagingMapped = nullptr;
 
         // Descriptor resources
         vk::DescriptorSetLayout descriptorSetLayout;
@@ -93,7 +89,7 @@ namespace render::lighting
         // Core cluster computation
         void rebuildClusterGrid();
         void computeClusterAABBs();
-        void updateParamsBuffer();
+        void updateParams();
 
         // Dirty detection
         [[nodiscard]] bool detectCameraChanges(const ClusterCameraParams& newParams) const;

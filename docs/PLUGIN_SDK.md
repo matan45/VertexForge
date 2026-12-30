@@ -74,7 +74,7 @@ Create `HelloPlugin.vfplugin` alongside your DLL:
 {
     "name": "HelloPlugin",
     "version": "1.0.0",
-    "apiVersion": 29,
+    "apiVersion": 30,
     "author": "YourName",
     "description": "My first plugin",
     "capabilities": [],
@@ -347,6 +347,17 @@ ctx->stopVFXInstance(id);
 ctx->destroyVFXInstance(id);
 ```
 
+### Writing Files
+
+```cpp
+std::string error;
+const std::string path = ctx->resolveProjectPath("assets/mygame/waves.json");
+if (!ctx->writeFileAtomically(path, waves.dump(4), error))
+    ctx->logError(error); // the old file is still whole
+```
+
+Do not write files with `std::ofstream`: it empties the old file first, so a full disk or a crash loses it. An `AssetImporter` writes with `context.writeOutput(path, bytes)` instead: the outputs of one source file are then replaced together, or none is, and a failure becomes the import's error. `resource::AtomicFileWriter` needs the engine's libraries and does not link in a plugin.
+
 ## Capabilities
 
 Check engine feature availability before using capability-specific APIs:
@@ -407,7 +418,7 @@ if (ctx->hasCapability(std::string(plugin::capability::editor))) {
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique plugin name |
 | `version` | string | Yes | Semantic version `"major.minor.patch"` |
-| `apiVersion` | int | Yes | Must match engine API version (currently 29) |
+| `apiVersion` | int | Yes | Must match engine API version (currently 30) |
 | `author` | string | No | Author name |
 | `description` | string | No | Plugin description |
 | `capabilities` | string[] | No | Required engine capabilities |

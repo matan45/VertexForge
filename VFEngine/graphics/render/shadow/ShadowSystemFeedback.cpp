@@ -1,4 +1,5 @@
 #include "ShadowSystem.hpp"
+#include "ShadowPageAge.hpp"
 #include "ShadowPageOverlap.hpp"
 #include "../gpudriven/scene/ShadowBinPacking.hpp" // B1: buildPageBinBase + INVALID_SHADOW_BIN_SLOT
 #include "../../core/RenderManager.hpp"
@@ -109,7 +110,7 @@ namespace render::shadow
         staticPageRenderList.clear();
         dynamicPageRenderList.clear();
         tileCopyList.clear();
-        lastCacheStats = {};
+        // lastCacheStats is reset in beginFrame: classifyLightsForUpdate has already counted into it.
         // B1/B2: reset per-frame bin state; finalizeBinPages() (after the per-light loop) assigns slots.
         binActiveThisFrame = false;
         binViews.clear();
@@ -744,19 +745,10 @@ namespace render::shadow
         feedbackPipeline->copyResultsToStaging(cmd);
     }
 
-    void ShadowSystem::markFeedbackReady()
-    {
-        if (feedbackPipeline)
-            feedbackPipeline->markResultsReady();
-    }
-
     void ShadowSystem::readBackFeedback()
     {
         if (!feedbackPipeline || !feedbackEnabled)
             return;
-        if (feedbackPipeline->getReadbackState() != FeedbackReadbackState::Ready)
-            return;
-
         uint32_t usedEntries = 0;
         for (const auto& [entityId, data] : lightShadowData)
             if (data.usesVSM())
@@ -765,8 +757,12 @@ namespace render::shadow
         if (usedEntries == 0)
             return;
 
-        prevFrameFeedback = feedbackPipeline->readbackResults(usedEntries);
-        feedbackHasResults = !prevFrameFeedback.empty();
+        std::vector<uint32_t> results = feedbackPipeline->readbackResults(usedEntries);
+        if (results.empty())
+            return;
+
+        prevFrameFeedback = std::move(results);
+        feedbackHasResults = true;
     }
 
     void ShadowSystem::allocateNonStaticLightPages(LightShadowData& data)
@@ -784,9 +780,17 @@ namespace render::shadow
             // A3: cap new-page allocations per frame. Remaining pages are retried next frame
             // (this runs every frame and skips already-allocated tiles), which smooths the
             // camera-cut / scene-load spike instead of allocating a whole clipmap at once.
-            if (newPagesAllocatedThisFrame >= MAX_NEW_PAGES_PER_FRAME) break;
+            if (newPagesAllocatedThisFrame >= MAX_NEW_PAGES_PER_FRAME)
+            {
+                ++pagesPendingThisFrame;
+                continue;
+            }
             uint32_t tile = tilePool->allocateTile();
-            if (tile == vsm::INVALID_TILE) continue;
+            if (tile == vsm::INVALID_TILE)
+            {
+                ++pagesPendingThisFrame;
+                continue;
+            }
             ++newPagesAllocatedThisFrame;
             data.vsmPhysicalTiles[i] = tile;
             uint32_t px = i % data.vsmPagesX;
@@ -803,6 +807,7 @@ namespace render::shadow
 
         if (data.vsmPhysicalTiles.size() != totalPages) data.vsmPhysicalTiles.resize(totalPages, vsm::INVALID_TILE);
         if (data.vsmPageLastUsedFrame.size() != totalPages) data.vsmPageLastUsedFrame.resize(totalPages, 0);
+        if (data.vsmPageDirty.size() != totalPages) data.vsmPageDirty.resize(totalPages, true);
 
         for (uint32_t i = 0; i < totalPages; ++i)
         {
@@ -825,17 +830,22 @@ namespace render::shadow
                         data.vsmPhysicalTiles[i] = tile;
                         pageTable->mapPage(data.vsmPageTableOffset, i % data.vsmPagesX,
                                            i / data.vsmPagesX, data.vsmPagesX, tile);
+                        // The tile still holds the depth of the page that had it before.
+                        data.vsmPageDirty[i] = true;
                     }
                 }
+                if (data.vsmPhysicalTiles[i] == vsm::INVALID_TILE)
+                    ++pagesPendingThisFrame;
             }
             else if (allowEviction &&
                      data.vsmPhysicalTiles[i] != vsm::INVALID_TILE &&
-                     frameCounter - data.vsmPageLastUsedFrame[i] > EVICTION_THRESHOLD)
+                     shadowPageAge(frameCounter, data.vsmPageLastUsedFrame[i]) > EVICTION_THRESHOLD)
             {
                 tilePool->freeTile(data.vsmPhysicalTiles[i]);
                 pageTable->unmapPage(data.vsmPageTableOffset, i % data.vsmPagesX,
                                      i / data.vsmPagesX, data.vsmPagesX);
                 data.vsmPhysicalTiles[i] = vsm::INVALID_TILE;
+                ++pagesEvictedThisFrame;
             }
         }
     }
@@ -846,7 +856,7 @@ namespace render::shadow
 
         // Non-static lights allocate ALL pages eagerly (bypasses feedback).
         // This ensures tiles are ready on the first frame after scene load,
-        // before feedback results are available (feedback has 1-frame latency).
+        // before feedback results are available (they come two frames later).
         // Directional clipmaps are the exception: too large to allocate eagerly, so they
         // go through the feedback path below (level-0 pages were seeded at registration).
         for (auto& [entityId, data] : lightShadowData)
@@ -871,7 +881,6 @@ namespace render::shadow
                                             lightShadowData);
         gpuDataManager->uploadToGPU(cmd);
         if (pageTable) pageTable->uploadToGPU(cmd);
-        gpuDataManager->updateShadowTextureDescriptor(tilePool.get());
         needsUpdate = false;
     }
 

@@ -2,9 +2,8 @@
 #include "events/EventDispatcher.hpp"
 #include "events/scene/ComponentPhysicsLightEvents.hpp"
 #include "asset/AssetRef.hpp"
-#include "asset/AssetMetadataSerializer.hpp"
+#include "asset/FractureInfo.hpp"
 #include "nfd/FileDialog.hpp"
-#include <filesystem>
 #include <imgui.h>
 
 namespace windows::details
@@ -176,11 +175,8 @@ namespace windows::details
             // Auto-detect fragment count from .vfmeta
             if (data.fractureAssetRef.isValid())
             {
-                std::string meshPath = data.fractureAssetRef.resolve();
-                auto metaPath = std::filesystem::path(meshPath).string() + ".vfmeta";
-                auto meta = asset::AssetMetadataSerializer::load(metaPath);
-                if (meta && meta->fractureData)
-                    data.fragmentCount = meta->fractureData->fragmentCount;
+                if (const auto pieces = asset::fracturePieceCount(data.fractureAssetRef.resolve()))
+                    data.fragmentCount = *pieces;
             }
             else
             {

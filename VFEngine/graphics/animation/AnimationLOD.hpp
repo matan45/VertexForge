@@ -27,7 +27,7 @@ namespace animation
 
     struct VF_ANIMATION_API AnimationLODConfig
     {
-        float distanceThresholds[4] = {25.0f, 75.0f, 150.0f, 300.0f};
+        float distanceThresholds[3] = {25.0f, 75.0f, 150.0f}; // beyond the last one: LOD3
         uint32_t updateIntervals[4] = {1, 2, 6, 0};  // frames between pose evaluations, 0 = frozen
     };
 

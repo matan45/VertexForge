@@ -2,6 +2,7 @@
 
 #include "../../core/VulkanMemoryManager.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../../core/DeferredDeletionQueue.hpp"
 #include "../../core/Device.hpp"
 #include <vulkan/vulkan.hpp>
 
@@ -10,7 +11,8 @@ namespace render::raytracing
     class ScratchBufferPool
     {
     public:
-        vk::DeviceAddress acquire(vk::DeviceSize size, core::Device& device)
+        // A frame in flight may still build with the buffer that a bigger one replaces, so it goes through deletionQueue.
+        vk::DeviceAddress acquire(vk::DeviceSize size, core::Device& device, core::DeferredDeletionQueue* deletionQueue)
         {
             if (size <= currentSize && buffer)
             {
@@ -21,8 +23,12 @@ namespace render::raytracing
             vk::Device vkDevice = device.getLogicalDevice();
             if (buffer)
             {
-                core::BufferUtilities::destroyBuffer(vkDevice, buffer, allocation, device.getMemoryManager());
+                if (deletionQueue)
+                    deletionQueue->queueBuffer(buffer, allocation, device.getMemoryManager());
+                else
+                    core::BufferUtilities::destroyBuffer(vkDevice, buffer, allocation, device.getMemoryManager());
                 buffer = nullptr;
+                allocation = {};
             }
 
             currentSize = size;

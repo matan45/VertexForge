@@ -1,7 +1,9 @@
 #include "AssetLifecycleWindow.hpp"
+#include "MemoryBudgetApply.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/lifecycle/AssetLifecycleEvents.hpp"
 #include "asset/AssetRef.hpp"
+#include "cpumem/CpuMemoryBudget.hpp"
 #include "imgui.h"
 #include <algorithm>
 #include <cstdio>
@@ -104,18 +106,21 @@ namespace windows
         ImGui::SetNextItemWidth(100);
         if (ImGui::InputInt("Budget (MB)", &budgetEditMb, 0, 0))
         {
-            budgetEditMb = std::max(budgetEditMb, 0);
+            budgetEditMb = std::clamp(budgetEditMb, 0, memory::maxBudgetMB);
+            budgetRefusal.clear();
         }
         ImGui::SameLine();
         if (ImGui::Button("Apply"))
         {
-            events::lifecycle::SetMemoryBudgetCommand cmd;
-            cmd.totalBudgetBytes = static_cast<size_t>(budgetEditMb) * 1024 * 1024;
-            events::EventDispatcher::instance().execute(cmd);
+            budgetRefusal = applyMemoryBudget(budgetEditMb);
             refreshTimer = REFRESH_INTERVAL;
         }
         ImGui::SameLine();
         ImGui::TextDisabled("(0 disables)");
+        if (!budgetRefusal.empty())
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s", budgetRefusal.c_str());
+        }
 
         if (budgetBytes > 0)
         {
@@ -142,15 +147,25 @@ namespace windows
         ImGui::AlignTextToFramePadding();
         ImGui::Text("Filter:");
         ImGui::SameLine();
-        const char* filterNames[] = {"All", "Texture", "Mesh", "Audio", "Animation",
-                                     "Animator", "Material", "MaterialInstance",
-                                     "PhysicsShape", "VFX", "Script", "HDR", "Font", "Skeleton",
-                                     "Navmesh", "InputMapping", "Terrain", "TerrainMaterial",
-                                     "BehaviorTree", "World"};
         ImGui::SetNextItemWidth(150);
-        ImGui::Combo("##TypeFilter", &filterType, filterNames, IM_ARRAYSIZE(filterNames));
-
-        int effectiveFilter = filterType - 1;
+        if (ImGui::BeginCombo("##TypeFilter", typeFilter ? resource::assetTypeName(*typeFilter) : "All"))
+        {
+            if (ImGui::Selectable("All", !typeFilter))
+            {
+                typeFilter.reset();
+            }
+            for (int i = 0; i < static_cast<int>(resource::AssetType::COUNT); ++i)
+            {
+                const auto type = static_cast<resource::AssetType>(i);
+                // Only a tag of scheduler requests: a sector is never a tracked asset.
+                if (type == resource::AssetType::WorldSector) continue;
+                if (ImGui::Selectable(resource::assetTypeName(type), typeFilter == type))
+                {
+                    typeFilter = type;
+                }
+            }
+            ImGui::EndCombo();
+        }
 
         if (ImGui::BeginTable("AssetsTable", 5,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -176,17 +191,18 @@ namespace windows
                     const ImGuiTableColumnSortSpecs& spec = sortSpecs->Specs[0];
                     bool ascending = spec.SortDirection == ImGuiSortDirection_Ascending;
                     std::stable_sort(cachedAssets.begin(), cachedAssets.end(),
-                        [&spec, ascending](const resource::AssetEntry& a, const resource::AssetEntry& b)
+                        [&spec, ascending](const resource::AssetEntry& left, const resource::AssetEntry& right)
                         {
-                            bool less = false;
+                            // Descending swaps the operands: a negated "less" would be true both ways for equal rows.
+                            const resource::AssetEntry& a = ascending ? left : right;
+                            const resource::AssetEntry& b = ascending ? right : left;
                             switch (spec.ColumnIndex)
                             {
-                            case 1: less = static_cast<int>(a.type) < static_cast<int>(b.type); break;
-                            case 2: less = a.refCount < b.refCount; break;
-                            case 3: less = a.estimatedMemoryBytes < b.estimatedMemoryBytes; break;
-                            default: less = a.guid.toString() < b.guid.toString(); break;
+                            case 1: return static_cast<int>(a.type) < static_cast<int>(b.type);
+                            case 2: return a.refCount < b.refCount;
+                            case 3: return a.estimatedMemoryBytes < b.estimatedMemoryBytes;
+                            default: return a.guid.toString() < b.guid.toString();
                             }
-                            return ascending ? less : !less;
                         });
                     sortSpecs->SpecsDirty = false;
                 }
@@ -194,7 +210,7 @@ namespace windows
 
             for (const auto& asset : cachedAssets)
             {
-                if (effectiveFilter >= 0 && static_cast<int>(asset.type) != effectiveFilter)
+                if (typeFilter && asset.type != *typeFilter)
                 {
                     continue;
                 }
@@ -249,12 +265,19 @@ namespace windows
 
                 ImGui::TableNextColumn();
                 ImGui::PushID(assetPath.c_str());
+                const bool inUse = asset.refCount > 0;
+                ImGui::BeginDisabled(inUse);
                 if (ImGui::SmallButton("Force Free"))
                 {
                     events::lifecycle::ForceReleaseAssetCommand cmd;
                     cmd.path = assetPath;
                     events::EventDispatcher::instance().execute(cmd);
                     refreshTimer = REFRESH_INTERVAL; // trigger refresh next frame
+                }
+                ImGui::EndDisabled();
+                if (inUse && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                {
+                    ImGui::SetTooltip("Something still references this asset. Only unreferenced assets can be freed.");
                 }
                 ImGui::PopID();
             }

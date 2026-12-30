@@ -5,6 +5,7 @@
 #include "../../core/OffScreen.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/ImageUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
 #include <cstring>
 
@@ -95,7 +96,6 @@ namespace render::gi
 
         if (paramsBuffer)
         {
-            paramsBufferMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
         }
 
@@ -273,19 +273,14 @@ namespace render::gi
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(SSGIParamsUBO);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
     }
 
-    void SSGIPipeline::updateParamsBuffer()
+    void SSGIPipeline::updateParamsBuffer(const vk::CommandBuffer& commandBuffer)
     {
-        if (!paramsBufferMapped)
-            return;
-
         SSGIParamsUBO params{};
         params.projection = cachedProjection;
         params.inverseProjection = glm::inverse(cachedProjection);
@@ -304,7 +299,7 @@ namespace render::gi
         params.historyValid = historyValid ? 1u : 0u;
         params.halfResolution = ssgiHalfResolution ? 1u : 0u;
 
-        std::memcpy(paramsBufferMapped, &params, sizeof(SSGIParamsUBO));
+        common::recordUniformUpdate(commandBuffer, paramsBuffer, params, vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     void SSGIPipeline::cleanupIntermediateImages()

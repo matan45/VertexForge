@@ -1,7 +1,9 @@
 #include "HLODSerialization.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../serialization/SerializationFileAccess.hpp"
 #include <array>
+#include <filesystem>
 #include <fstream>
 #include <cstring>
 
@@ -66,12 +68,13 @@ namespace world
 
     bool HLODSerialization::save(const std::string& filePath, const HLODFileData& data)
     {
-        std::ofstream file(filePath, std::ios::binary);
-        if (!file.is_open())
+        resource::AtomicFileWriter writer{std::filesystem::path(filePath)}; // a failed write keeps the old bake
+        if (!writer.isOpen())
         {
-            vfLogError("HLODSerialization: Failed to open file for writing: {}", filePath);
+            vfLogError("HLODSerialization: Failed to open '{}' for writing: {}", filePath, writer.error());
             return false;
         }
+        std::ofstream& file = writer.stream();
 
         // Write header (64 bytes)
         file.write(reinterpret_cast<const char*>(&data.header), sizeof(HLODFileHeader));
@@ -120,7 +123,12 @@ namespace world
         if (meshletPrimCount > 0)
             file.write(reinterpret_cast<const char*>(data.meshletData.meshletPrimitives.data()), meshletPrimCount);
 
-        return file.good();
+        if (!writer.commit())
+        {
+            vfLogError("HLODSerialization: Failed to write '{}': {}", filePath, writer.error());
+            return false;
+        }
+        return true;
     }
 
     bool HLODSerialization::load(const std::string& filePath, HLODFileData& outData)

@@ -5,6 +5,7 @@
 #include <material/MaterialAsset.hpp>
 #include <material/ToonProfileManager.hpp>
 #include <asset/AssetMetadata.hpp>
+#include <asset/AssetDatabase.hpp>
 #include <asset/AssetMetadataSerializer.hpp>
 #include <asset/AssetGUID.hpp>
 #include <resource/AssetTypes.hpp>
@@ -115,7 +116,8 @@ namespace windows
         if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
         {
             asset::AssetMetadata metadata;
-            metadata.guid = existing ? existing->guid : asset::AssetGUID::generate();
+            auto& db = asset::AssetDatabase::instance();
+            metadata.guid = existing ? existing->guid : db.guidForNewMeta(path);
             metadata.type = resource::AssetType::ToonProfile;
             metadata.importSourcePath = "editor://toonprofile";
             metadata.formatVersion = 1;
@@ -129,7 +131,8 @@ namespace windows
             char buf[32];
             std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
             metadata.importTimestamp = buf;
-            asset::AssetMetadataSerializer::save(metadata, metaPath);
+            if (!asset::AssetMetadataSerializer::save(metadata, metaPath) && !existing)
+                db.noteMetaNotSaved(metadata.guid);
         }
 
         currentPath = path;

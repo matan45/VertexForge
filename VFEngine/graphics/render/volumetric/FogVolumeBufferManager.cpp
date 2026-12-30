@@ -1,20 +1,20 @@
 #include "FogVolumeBufferManager.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
-#include <cstring>
+#include <limits>
 
 namespace render::volumetric
 {
     FogVolumeBufferManager::FogVolumeBufferManager(core::Device& device)
         : device(device)
     {
-        cpuVolumes.reserve(MAX_FOG_VOLUMES);
     }
 
     FogVolumeBufferManager::~FogVolumeBufferManager()
@@ -34,10 +34,6 @@ namespace render::volumetric
         createDescriptorPool();
         allocateDescriptorSet();
         updateDescriptors();
-
-        // Initialize with zero count
-        uint32_t header[4] = {0, 0, 0, 0};
-        std::memcpy(mappedMemory, header, sizeof(header));
 
         initialized = true;
     }
@@ -69,19 +65,21 @@ namespace render::volumetric
         const auto& physDev = device.getPhysicalDevice();
 
         core::BufferInfoRequest request(dev, physDev);
-        request.size = BUFFER_SIZE;
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.size = sizeof(FogVolumeBlock);
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(request, fogVolumeBuffer, fogVolumeAllocation, device.getMemoryManager());
 
-        mappedMemory = fogVolumeAllocation.mappedPtr;
+        // The count is a loop bound in the shader, so it must never be garbage.
+        block = {};
+        core::BufferUtilities::copyToBuffer(dev, physDev, device.getGraphicsQueue(), device.getStagingCommandPool(),
+                                            fogVolumeBuffer, &block, sizeof(block));
     }
 
     void FogVolumeBufferManager::destroyBuffer()
     {
         const auto& dev = device.getLogicalDevice();
 
-        mappedMemory = nullptr;
         core::BufferUtilities::destroyBuffer(dev, fogVolumeBuffer, fogVolumeAllocation, device.getMemoryManager());
     }
 
@@ -132,7 +130,7 @@ namespace render::volumetric
     {
         const auto& dev = device.getLogicalDevice();
 
-        vk::DescriptorBufferInfo bufInfo{fogVolumeBuffer, 0, BUFFER_SIZE};
+        vk::DescriptorBufferInfo bufInfo{fogVolumeBuffer, 0, sizeof(FogVolumeBlock)};
 
         vk::WriteDescriptorSet write{};
         write.dstSet = descriptorSet;
@@ -147,7 +145,7 @@ namespace render::volumetric
 
     void FogVolumeBufferManager::updateFromScene()
     {
-        cpuVolumes.clear();
+        uint32_t& volumeCount = block.count.x;
         volumeCount = 0;
 
         auto& registry = scene::EntityRegistry::getRegistry();
@@ -203,24 +201,16 @@ namespace render::volumetric
             gpuVol.densityTextureIndex = -1;
             gpuVol.padding = 0;
 
-            cpuVolumes.push_back(gpuVol);
+            block.volumes[volumeCount] = gpuVol;
             ++volumeCount;
         }
     }
 
-    void FogVolumeBufferManager::uploadToGPU()
+    void FogVolumeBufferManager::uploadToGPU(vk::CommandBuffer cmd) const
     {
-        if (!initialized || !mappedMemory) return;
+        if (!initialized) return;
 
-        // Write header (count + 3 padding)
-        uint32_t header[4] = {volumeCount, 0, 0, 0};
-        std::memcpy(mappedMemory, header, sizeof(header));
-
-        // Write volume data
-        if (volumeCount > 0)
-        {
-            auto* dst = static_cast<uint8_t*>(mappedMemory) + HEADER_SIZE;
-            std::memcpy(dst, cpuVolumes.data(), volumeCount * sizeof(GPUFogVolume));
-        }
+        common::recordBufferUpdate(cmd, fogVolumeBuffer, &block, HEADER_SIZE + block.count.x * sizeof(GPUFogVolume),
+                                   vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead);
     }
 }

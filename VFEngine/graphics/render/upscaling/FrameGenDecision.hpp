@@ -32,6 +32,9 @@ namespace render::upscaling
 
     // DLSS Frame Generation requires Reflex, so Reflex is forced On while Frame Generation is active and the user
     // left it off. Otherwise the user's own Reflex setting applies.
+    // VK-1821: an enabled Reflex whose mode is Off (a scene file can hold it) runs as On (reflexRequestFor), so it is
+    // asked for as On. Before, the status said "active, mode Off", and a later {enabled, On} was the same request, so
+    // the gate skipped it and the status kept the wrong mode.
     [[nodiscard]] constexpr ::postprocess::ReflexSettings effectiveReflexFor(const ::postprocess::ReflexSettings& user,
                                                                              bool frameGenActive) noexcept
     {
@@ -41,6 +44,12 @@ namespace render::upscaling
             forced.enabled = true;
             forced.mode = ::postprocess::ReflexMode::On;
             return forced;
+        }
+        if (user.enabled && user.mode == ::postprocess::ReflexMode::Off)
+        {
+            ::postprocess::ReflexSettings on = user;
+            on.mode = ::postprocess::ReflexMode::On;
+            return on;
         }
         return user;
     }

@@ -2,10 +2,10 @@
 #include "nfd/FileDialog.hpp"
 #include "data/EntityHandle.hpp"
 #include "data/TerrainData.hpp"
+#include "data/TerrainSaveJob.hpp"
 #include <string>
 #include <vector>
 #include <array>
-#include <future>
 
 namespace windows
 {
@@ -33,9 +33,8 @@ namespace windows
         std::string creationStage;
 
         bool pendingSaveDialog = false;
-        bool saveInProgress = false;
         services::EntityHandle createdTerrainEntity;
-        std::future<bool> pendingSave;
+        services::TerrainSaveJob saveJob;
 
     public:
         void draw();
@@ -52,6 +51,7 @@ namespace windows
         void loadTerrain();
         void pollTerrainCreation();
         void promptSaveAfterCreation();
-        void pollSaveResult();
+        void pollSave();
+        void finishSave(bool saved);
     };
 }

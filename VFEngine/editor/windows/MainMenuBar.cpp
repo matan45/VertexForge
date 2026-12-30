@@ -21,7 +21,6 @@
 #include "config/CloudConfigWindow.hpp"
 #include "weather/WeatherEditorWindow.hpp"
 #include "config/EnvironmentWindow.hpp"
-#include "config/LightStreamingDebugWindow.hpp"
 #include "asset/AssetLifecycleWindow.hpp"
 #include "world/WorldSectorWindow.hpp"
 #include "vfx/VFXDebugWindow.hpp"
@@ -392,7 +391,6 @@ namespace windows
             if (ImGui::MenuItem("Asset Lifecycle") && assetLifecycleWindow) assetLifecycleWindow->show();
             if (ImGui::MenuItem("VFX Stats") && vfxDebugWindow) vfxDebugWindow->show();
             if (ImGui::MenuItem("Animation Stats") && animationDebugWindow) animationDebugWindow->show();
-            if (ImGui::MenuItem("Light Streaming") && lightStreamingDebugWindow) lightStreamingDebugWindow->show();
             if (ImGui::MenuItem("Profiler") && taskGraphWindow) taskGraphWindow->showTimelineTab();
             if (ImGui::MenuItem("Memory Diagnostics") && memoryDiagnosticsWindow) memoryDiagnosticsWindow->show();
             if (ImGui::MenuItem("RTT Debug") && rttDebugWindow) rttDebugWindow->show();

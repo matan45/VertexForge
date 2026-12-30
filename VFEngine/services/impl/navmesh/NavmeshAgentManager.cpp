@@ -519,23 +519,25 @@ namespace services
         status.total = static_cast<int>(it->second.members.size());
         for (const GroupMember& member : it->second.members)
         {
-            if (member.arrived)
-            {
-                ++status.arrived;
-                continue;
-            }
-
-            auto agentIt = entityToAgentIndex.find(member.entityId);
-            if (agentIt == entityToAgentIndex.end())
-                continue;
-
-            const glm::vec3 pos = navmeshProvider->getCrowdAgentPosition(agentIt->second);
-            if (glm::distance(pos, member.slotTarget) <= ARRIVAL_DISTANCE)
+            if (hasMemberArrived(member))
                 ++status.arrived;
         }
 
         status.complete = status.total > 0 && status.arrived >= status.total;
         return status;
+    }
+
+    bool NavmeshAgentManager::hasMemberArrived(const GroupMember& member) const
+    {
+        if (member.arrived)
+            return true;
+
+        auto agentIt = entityToAgentIndex.find(member.entityId);
+        if (agentIt == entityToAgentIndex.end())
+            return false;
+
+        const glm::vec3 pos = navmeshProvider->getCrowdAgentPosition(agentIt->second);
+        return glm::distance(pos, member.slotTarget) <= ARRIVAL_DISTANCE;
     }
 
     std::vector<glm::vec3> NavmeshAgentManager::getGroupCorridor(uint64_t groupId) const
@@ -544,6 +546,46 @@ namespace services
         if (it == groups.end())
             return {};
         return it->second.corridor.waypoints;
+    }
+
+    ::events::navmesh::NavigationDebugData NavmeshAgentManager::getDebugData() const
+    {
+        ::events::navmesh::NavigationDebugData data;
+        data.suspendedAgents = static_cast<uint32_t>(suspendedAgents.size());
+        data.waitingDestinations = static_cast<uint32_t>(deferredDestinations.size());
+        data.rebuildingCrowd = rebuildingCrowd;
+
+        data.agents.reserve(entityToAgentIndex.size());
+        for (const auto& [entityId, agentIndex] : entityToAgentIndex)
+        {
+            ::events::navmesh::CrowdAgentRow row;
+            row.entity = EntityHandle{entityId};
+            row.position = navmeshProvider->getCrowdAgentPosition(agentIndex);
+            row.velocity = navmeshProvider->getCrowdAgentVelocity(agentIndex);
+            row.maxSpeed = navmeshProvider->getCrowdAgentMaxSpeed(agentIndex);
+            if (auto it = entityToTarget.find(entityId); it != entityToTarget.end())
+                row.target = it->second;
+            if (auto it = entityStuckTimer.find(entityId); it != entityStuckTimer.end())
+                row.stuckSeconds = it->second;
+            if (auto it = entityToGroup.find(entityId); it != entityToGroup.end())
+                row.groupId = it->second;
+            data.agents.push_back(std::move(row));
+        }
+
+        data.groups.reserve(groups.size());
+        for (const auto& [groupId, group] : groups)
+        {
+            ::events::navmesh::GroupMoveRow row;
+            row.id = groupId;
+            row.destination = group.destination;
+            row.formation = group.formation.kind;
+            row.corridor = group.corridor.waypoints;
+            row.members.reserve(group.members.size());
+            for (const GroupMember& member : group.members)
+                row.members.push_back({EntityHandle{member.entityId}, hasMemberArrived(member)});
+            data.groups.push_back(std::move(row));
+        }
+        return data;
     }
 
     bool NavmeshAgentManager::rebuildGroupCorridor(GroupCorridor& group, uint64_t currentVersion)

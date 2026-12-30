@@ -1,5 +1,6 @@
 #include "CoreTools.hpp"
 #include "EnvironmentToolSupport.hpp"
+#include "ImportAnnouncer.hpp"
 #include "PathSandbox.hpp"
 #include "SettingsTable.hpp"
 #include "ToolHelpers.hpp"
@@ -9,7 +10,6 @@
 #include "events/EventDispatcher.hpp"
 #include "events/asset/AssetDatabaseEvents.hpp"
 #include "events/project/ProjectEvents.hpp"
-#include "events/project/ResourceEvents.hpp"
 #include "print/Log.hpp"
 
 #include <algorithm>
@@ -20,7 +20,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -186,7 +185,9 @@ namespace mcp::tools
                 "animation take next to its meshes, each listed as its own result with assetType Animation. "
                 "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount, "
                 "cancelledCount} with project-relative output paths. A file that fails leaves the assets of its last "
-                "import unchanged. The user can cancel in the editor: a file stopped by that has cancelled:true.";
+                "import unchanged. Two files that would become the same asset (rock.png and rock.tga) are not both "
+                "imported: the second one fails. The user can cancel in the editor: a file stopped by that has "
+                "cancelled:true.";
             tool.inputSchema = schema::object({
                 {"files", schema::array(schema::string("Absolute source file path"), "Source files to import (max 64)")},
                 {"targetDir", schema::string("Destination folder relative to the MCP root, e.g. 'models/props' "
@@ -245,30 +246,16 @@ namespace mcp::tools
                 }
                 const std::string location = target->string();
 
-                context.runOnMain([sourcePaths]() -> nlohmann::json
-                {
-                    events::resource::ImportStartedNotification notification;
-                    notification.files = sourcePaths;
-                    events::EventDispatcher::instance().publish(notification);
-                    return nullptr;
-                });
+                announceImportStarted(context, sourcePaths);
 
                 controllers::ImportResult result;
                 std::string importError;
                 try
                 {
-                    // Progress is published from the importing thread exactly like the
-                    // editor's import dialog; ImportProgressWindow's handler is thread-safe.
-                    auto progressCallback = [](std::string_view currentFile, uint32_t, uint32_t, float fileProgress)
-                    {
-                        events::resource::ImportProgressNotification notification;
-                        notification.currentFile = std::string(currentFile);
-                        notification.progress = fileProgress;
-                        events::EventDispatcher::instance().publish(notification);
-                    };
                     // Explicit target: the process-wide Import location tracks the
                     // content browser and must not be redirected by an agent import.
-                    result = controllers::Import::importFilesInto(importFiles, location, progressCallback, cancelToken);
+                    result = controllers::Import::importFilesInto(importFiles, location, importProgressPublisher(),
+                                                                  cancelToken);
                 }
                 catch (const std::exception& e)
                 {
@@ -277,41 +264,8 @@ namespace mcp::tools
                 }
 
                 // Always complete, so the progress window ends, the content browser reloads its
-                // folder and the asset database registers whatever was written. Announced on the
-                // main thread, like the editor's own imports (VK-1892).
-                std::vector<services::ImportResult> completed;
-                for (const controllers::ImportFileResult& fileResult : result.fileResults)
-                {
-                    // For the Console, where the progress window sends the user; Import.dll's log does not reach it.
-                    if (!fileResult.success && !fileResult.cancelled)
-                    {
-                        vfLogError("Import of {} failed: {}", fileResult.sourcePath, fileResult.errorMessage);
-                    }
-
-                    services::ImportResult res;
-                    res.sourcePath = fileResult.sourcePath;
-                    res.outputPath = fileResult.outputPath;
-                    // The importer types each output itself: a model's extracted clips are Animation, not Mesh.
-                    res.assetType = fileResult.assetType;
-                    res.success = fileResult.success;
-                    res.errorMessage = fileResult.errorMessage;
-                    completed.push_back(std::move(res));
-                }
-                bool notified = true;
-                try
-                {
-                    context.runOnMain([completed]() -> nlohmann::json
-                    {
-                        events::resource::ImportCompletedNotification notification;
-                        notification.results = completed;
-                        events::EventDispatcher::instance().publish(notification);
-                        return nullptr;
-                    });
-                }
-                catch (const std::exception&)
-                {
-                    notified = false;  // timed out; the task still runs when the main thread frees up
-                }
+                // folder and the asset database registers whatever was written.
+                const AnnouncedImport announced = announceImportCompleted(context, result);
 
                 if (!importError.empty())
                 {
@@ -319,7 +273,7 @@ namespace mcp::tools
                 }
 
                 nlohmann::json results = nlohmann::json::array();
-                for (const services::ImportResult& res : completed)
+                for (const services::ImportResult& res : announced.results)
                 {
                     nlohmann::json item{
                         {"source", res.sourcePath},
@@ -345,9 +299,9 @@ namespace mcp::tools
                     {"failureCount", result.failureCount},
                     {"cancelledCount", result.cancelledCount}
                 };
-                if (!notified)
+                if (!announced.notified)
                 {
-                    out["warning"] = "editor main thread was busy; the asset browser may refresh late";
+                    out["warning"] = lateRefreshWarning;
                 }
                 return ToolResult::ok(std::move(out));
             };
@@ -362,12 +316,15 @@ namespace mcp::tools
             tool.name = "assets_rescan";
             tool.title = "Rescan project assets";
             tool.description =
-                "Register the project's asset files that have no .vfmeta sidecar yet, e.g. files copied into the "
+                "Register the project's asset files that the editor does not know yet, e.g. files copied into the "
                 "project outside the editor (the engine's assets/vfx/library copied to <project>/assets/vfx/library): "
                 "each gets a .vfmeta with a new GUID, so assets_list, vfx_list_assets and the asset fields find it. A "
-                "file copied together with its .vfmeta is left alone (the database loads it at the next project_open). "
+                "file copied together with its .vfmeta is registered with the GUID in it. A damaged .vfmeta is written "
+                "again with the GUID the project knew (the old file is kept in .vertexforge/damaged-meta); without a "
+                "known GUID it is listed in failures and left as it is. "
                 "Not undoable (the .vfmeta files stay); refused in Play mode and while a scene load is pending. Returns "
-                "{scanned (asset files found), metaFilesCreated, failures}.";
+                "{scanned (asset files found), assetsRegistered (that were not known), metaFilesCreated, "
+                "metaFilesRepaired, failures}.";
             tool.inputSchema = closedObject(nlohmann::json::object());
             tool.timeout = std::chrono::milliseconds(120000);
             tool.handler = [](const nlohmann::json& args) -> ToolResult
@@ -382,14 +339,18 @@ namespace mcp::tools
 
                 nlohmann::json out{
                     {"scanned", result.assetsScanned},
+                    {"assetsRegistered", result.assetsRegistered},
                     {"metaFilesCreated", result.metaFilesCreated},
+                    {"metaFilesRepaired", result.metaFilesRepaired},
                     {"failures", result.failures}
                 };
-                std::string summary = "Scanned " + std::to_string(result.assetsScanned) + " asset file(s) and registered " +
-                                      std::to_string(result.metaFilesCreated) + " new one(s)";
+                std::string summary = "Scanned " + std::to_string(result.assetsScanned) + " asset file(s), registered " +
+                                      std::to_string(result.assetsRegistered) + " new one(s), created " +
+                                      std::to_string(result.metaFilesCreated) + " and repaired " +
+                                      std::to_string(result.metaFilesRepaired) + " .vfmeta file(s)";
                 summary += result.failures.empty() ? std::string(".")
                                                    : "; " + std::to_string(result.failures.size()) + " failure(s).";
-                if (result.metaFilesCreated > 0)
+                if (result.assetsRegistered > 0)
                 {
                     summary += " assets_list and vfx_list_assets list them now.";
                 }

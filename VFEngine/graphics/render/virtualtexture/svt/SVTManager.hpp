@@ -46,9 +46,10 @@ namespace resource
 
 namespace render::gpudriven
 {
-    // Bit 31 tags a value in PerDrawData.textureIndices as SVT-backed (bindless indices only
-    // ever use the low 12 bits — the mesh shader rejects >= 4096 — so bit 31 is free).
+    // Bit 31 tags a value in PerDrawData.textureIndices as SVT-backed. A bindless index is smaller than
+    // core::MAX_BINDLESS_TEXTURES, so the bit is free.
     inline constexpr uint32_t SVT_TAG_BIT = 0x80000000u;
+    static_assert(core::MAX_BINDLESS_TEXTURES < SVT_TAG_BIT);
 
     // VK-1482: INVALID_TEXTURE_INDEX (0xFFFFFFFF) also has bit 31 set — an unbound/sentinel slot
     // must never classify as SVT-tagged. GLSL mirror: isSVTTagged() in
@@ -60,10 +61,10 @@ namespace render::gpudriven
     }
     static_assert(!svtIsTaggedIndex(core::INVALID_TEXTURE_INDEX),
                   "VK-1482: the unbound sentinel must not classify as SVT-tagged");
-    static_assert(svtIsTaggedIndex(SVT_TAG_BIT | 0u) && svtIsTaggedIndex(SVT_TAG_BIT | 4095u),
+    static_assert(svtIsTaggedIndex(SVT_TAG_BIT | 0u) && svtIsTaggedIndex(SVT_TAG_BIT | (core::MAX_BINDLESS_TEXTURES - 1u)),
                   "genuine SVT tags must classify as tagged");
-    static_assert(!svtIsTaggedIndex(0u) && !svtIsTaggedIndex(0xFFu) && !svtIsTaggedIndex(4095u),
-                  "bindless indices and the legacy 0xFF sentinel must not classify as SVT-tagged");
+    static_assert(!svtIsTaggedIndex(0u) && !svtIsTaggedIndex(core::MAX_BINDLESS_TEXTURES - 1u),
+                  "bindless indices must not classify as SVT-tagged");
 
     class SVTManager
     {
@@ -108,11 +109,11 @@ namespace render::gpudriven
         // SVT registration happens before the fallback image exists).
         uint32_t registerTexture(const std::string& path, bool srgb);
 
-        // Release every SVT registration of `path` (both the sRGB and Unorm pool, if it was registered
-        // in both): evict its resident tiles, free its page-table block and physical tiles, and tombstone
-        // its imageId slot for reuse. Call from the renderer's texture-release path so streaming scenes
-        // don't leak page-table entries until the shared table exhausts. No-op if `path` isn't registered.
-        void unregisterTexture(const std::string& path);
+        // Release the registration of `path` in one colour space; the other pool keeps its own. Evicts its resident
+        // tiles, frees its page-table block and physical tiles, and tombstones its imageId slot for reuse. Call from
+        // the renderer's texture-release path so streaming scenes don't leak page-table entries until the shared table
+        // exhausts. No-op if it isn't registered.
+        void unregisterTexture(const std::string& path, bool srgb);
 
         // Point image `imageId`'s whole-image fallback (pad1) at a bindless slot. Until set it stays
         // 0 = the default-texture slot (a safe sentinel — the coarse pin makes real content resolve).
@@ -139,15 +140,7 @@ namespace render::gpudriven
             return r;
         }
 
-        // Paths of every SVT-registered image (for promoteToFull on SVT disable).
-        [[nodiscard]] std::vector<std::string> getRegisteredPaths() const;
-
-        // VK-1900: whether the image behind an SVT-tagged index lies in the sRGB atlas. A reimport registers it there
-        // again after unregisterTexture.
-        [[nodiscard]] bool isSrgbImage(uint32_t taggedIndex) const;
-
         // Frame lifecycle (mirrors the RVT loop; upload replaces bake).
-        void markFeedbackReady() { if (feedback) feedback->markReady(); }
         void beginFrameReadback();
         void updateAndUpload(vk::CommandBuffer cmd, uint32_t frame); // drain async tiles + plan + submit + page-table
         void clearFeedback(vk::CommandBuffer cmd) { if (feedback) feedback->clear(cmd); }
@@ -241,6 +234,7 @@ namespace render::gpudriven
         };
 
         void createImageInfoBuffer();
+        void createImageInfoStaging(uint32_t capacity);
         void uploadImageInfo(vk::CommandBuffer cmd);
         void submitReadJobs(uint32_t frame); // group planFrame output + submit worker jobs
 
@@ -264,11 +258,16 @@ namespace render::gpudriven
         std::vector<ImageRange> imageRanges;
 
         // GPUVTImageInfo[] SSBO (one per registered image) + CPU mirror. Device-local (read per
-        // material fragment) with a host-visible staging buffer for the upload copy.
+        // material fragment) with a host-visible staging buffer per frame in flight for the upload copy: the
+        // previous frame's copy may not have run yet.
+        struct ImageInfoStaging
+        {
+            vk::Buffer buffer;
+            core::VulkanAllocation allocation;
+        };
         vk::Buffer imageInfoBuffer;
         core::VulkanAllocation imageInfoAllocation;
-        vk::Buffer imageInfoStaging;
-        core::VulkanAllocation imageInfoStagingAllocation;
+        std::array<ImageInfoStaging, core::MAX_FRAMES_IN_FLIGHT> imageInfoStaging{};
         std::vector<vt::GPUVTImageInfo> imageInfoCpu;
         bool imageInfoDirty = false;
         uint32_t imageInfoCapacity = 0;

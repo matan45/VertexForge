@@ -76,11 +76,6 @@ namespace mcp::tools::uitool
     // Shared tool helpers (any thread)
     // ------------------------------------------------------------------
 
-    // Why ui_create_canvas, ui_add_widget and ui_instantiate_prefab refuse in World mode.
-    inline constexpr const char* worldModeRefusal =
-        "Cannot create UI in World mode: every new entity there is assigned to a streaming sector by its position, "
-        "so a HUD would unload with its sector. Build UI in an ordinary scene.";
-
     // The section keys joined with ", " ("none" when empty), for messages.
     std::string sectionList(const std::vector<Section>& sections);
 

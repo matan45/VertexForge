@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 #include <algorithm>
+#include <iterator>
 #include <mutex>
 
 namespace render::gpudriven {
@@ -52,8 +53,29 @@ namespace render::gpudriven {
         void free(uint32_t offset, uint32_t count) {
             if (count == 0) return;
             std::lock_guard<std::mutex> lock(mtx);
-            freeList.push_back({offset, count});
-            defragment();
+
+            const auto next = std::lower_bound(freeList.begin(), freeList.end(), offset,
+                [](const FreeBlock& block, uint32_t value) { return block.offset < value; });
+            const bool touchesNext = next != freeList.end() && offset + count == next->offset;
+
+            if (next != freeList.begin()) {
+                FreeBlock& previous = *std::prev(next);
+                if (previous.offset + previous.size == offset) {
+                    previous.size += count;
+                    if (touchesNext) {
+                        previous.size += next->size;
+                        freeList.erase(next);
+                    }
+                    return;
+                }
+            }
+
+            if (touchesNext) {
+                next->offset = offset;
+                next->size += count;
+                return;
+            }
+            freeList.insert(next, FreeBlock{offset, count});
         }
 
         void markUsed(uint32_t count) {
@@ -70,61 +92,17 @@ namespace render::gpudriven {
 
         uint32_t getFreeBlockCount() const { std::lock_guard<std::mutex> lock(mtx); return static_cast<uint32_t>(freeList.size()); }
 
-        void rebuildCompacted(uint32_t newUsedCount) {
-            std::lock_guard<std::mutex> lock(mtx);
-            freeList.clear();
-            usedCount = newUsedCount;
-            reservedCount = 0;
-        }
-
-        float getFragmentationPercent() const {
-            std::lock_guard<std::mutex> lock(mtx);
-            if (freeList.empty()) return 0.0f;
-            uint32_t totalFree = 0;
-            uint32_t largestFree = 0;
-            for (const auto& block : freeList) {
-                totalFree += block.size;
-                if (block.size > largestFree) largestFree = block.size;
-            }
-            if (totalFree == 0) return 0.0f;
-            // Fragmentation = 1 - (largest free block / total free space)
-            return (1.0f - static_cast<float>(largestFree) / static_cast<float>(totalFree)) * 100.0f;
-        }
-
     private:
         struct FreeBlock {
             uint32_t offset;
             uint32_t size;
         };
 
-        std::vector<FreeBlock> freeList;
+        std::vector<FreeBlock> freeList; // sorted by offset, and no two blocks touch
         mutable std::mutex mtx;
         uint32_t capacity = 0;
         uint32_t usedCount = 0;
         uint32_t reservedCount = 0;
-
-        void defragment() {
-            if (freeList.size() < 2) return;
-
-            std::sort(freeList.begin(), freeList.end(),
-                [](const FreeBlock& a, const FreeBlock& b) { return a.offset < b.offset; });
-
-            std::vector<FreeBlock> merged;
-            merged.push_back(freeList[0]);
-
-            for (size_t i = 1; i < freeList.size(); ++i) {
-                FreeBlock& last = merged.back();
-                const FreeBlock& current = freeList[i];
-
-                if (last.offset + last.size == current.offset) {
-                    last.size += current.size;
-                } else {
-                    merged.push_back(current);
-                }
-            }
-
-            freeList = std::move(merged);
-        }
     };
 
 }

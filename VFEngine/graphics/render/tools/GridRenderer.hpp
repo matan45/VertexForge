@@ -51,8 +51,9 @@ namespace render::mesh
         explicit GridRenderer(core::Device& device, core::SwapChain& swapChain);
         ~GridRenderer();
 
-        void init(vk::Format colorFormat, vk::Format depthFormat);
-        void recreate(vk::Format colorFormat, vk::Format depthFormat);
+        // `extent` is the size of the images the grid is drawn into.
+        void init(vk::Extent2D extent, vk::Format colorFormat, vk::Format depthFormat);
+        void recreate(vk::Extent2D extent, vk::Format colorFormat, vk::Format depthFormat);
         void cleanUp();
         void cleanUpShader();
 
@@ -65,7 +66,7 @@ namespace render::mesh
 
     private:
         void loadShader();
-        void createPipeline(vk::Format colorFormat, vk::Format depthFormat);
+        void createPipeline(vk::Extent2D extent, vk::Format colorFormat, vk::Format depthFormat);
         void createBuffers();
     };
 }

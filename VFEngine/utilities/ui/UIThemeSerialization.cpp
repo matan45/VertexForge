@@ -1,7 +1,7 @@
 #include "UIThemeSerialization.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
-#include <fstream>
 
 namespace utilities::ui
 {
@@ -133,13 +133,12 @@ namespace utilities::ui
     {
         try
         {
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, toJson(theme).dump(2), error))
             {
-                vfLogError("Failed to open theme file for writing: {}", filePath);
+                vfLogError("Failed to save theme: {}", error);
                 return false;
             }
-            file << toJson(theme).dump(2);
             return true;
         }
         catch (const std::exception& e)

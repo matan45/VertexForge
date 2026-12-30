@@ -539,12 +539,8 @@ namespace events::world
     // first, and the symptom is a garbage read, not a crash. Today the only call site is
     // ViewPortStreamingOverlay::draw.
     //
-    // If you add a second consumer (the obvious candidates: the same panel inside the World Sectors
-    // window, or a second viewport), do NOT try to make the sharing work - convert this to
-    // caller-owned out-params, i.e. put `std::vector<StreamingOverlayCell>*` /
-    // `std::vector<StreamingOverlaySource>*` on the QUERY and return only the scalars by value.
-    // That keeps the identical zero-steady-state-allocation property and deletes the aliasing
-    // question outright. In-engine precedent: HLODProxyManager::collectExpiredProxies(out).
+    // Any other consumer uses GetStreamingRingQuery below (VK-1818): the same view, in vectors the
+    // caller owns. It allocates on every call, so it is not for a per-frame panel.
     //
     // Note this borrows a pointer OUT of the handler, which is a longer and weaker lifetime than
     // RegisterHLODMeshCommand::data, which borrows one IN for the duration of a single execute().
@@ -594,6 +590,22 @@ namespace events::world
         int32_t maxRadius = 16;
 
         std::string_view getName() const override { return "GetStreamingOverlaySnapshot"; }
+    };
+
+    // VK-1818: the same view with buffers of its own, for any number of consumers (MCP streaming_debug_get).
+    struct StreamingRing
+    {
+        StreamingOverlaySnapshot summary; // cells / sources are null here: read the vectors below
+        std::vector<StreamingOverlayCell> cells;
+        std::vector<StreamingOverlaySource> sources;
+    };
+
+    struct GetStreamingRingQuery : IQuery<StreamingRing>
+    {
+        uint8_t gridIndex = ::world::kPrimaryGridIndex;
+        int32_t maxRadius = 64; // the builder's own cap
+
+        std::string_view getName() const override { return "GetStreamingRing"; }
     };
 
     // ============================================

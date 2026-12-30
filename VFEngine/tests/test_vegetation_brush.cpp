@@ -5,8 +5,13 @@
 #include "vegetation/VegetationSerializer.hpp"
 #include "data/VegetationUndoCommands.hpp"
 #include "events/EventDispatcher.hpp"
+#include "events/terrain/TerrainAuthoringEvents.hpp"
+#include "events/terrain/TerrainEvents.hpp"
 #include "events/vegetation/GrassEvents.hpp"
+#include "events/vegetation/VegetationBrushEvents.hpp"
+#include "impl/vegetation/VegetationBrushServiceImpl.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <utility>
@@ -195,6 +200,210 @@ TEST_CASE("VegetationTileSnapshotUndoCommand: hasChanges detects same-count cont
         cmd.addTile(0, 0, before, after);
         CHECK(cmd.hasChanges());
     }
+}
+
+// ---- Tiles that TerrainService does not let anybody edit ----
+
+TEST_CASE("VegetationBrushServiceImpl changes nothing while a save runs, or on a tile whose plants cannot be read") {
+    auto& dispatcher = events::EventDispatcher::instance();
+    dispatcher.clear();
+    bool saveRunning = false;
+    bool plantsReadable = true;
+    uint32_t added = 0;
+    uint32_t removed = 0;
+    uint32_t reported = 0;
+
+    services::VegetationBrushServiceImpl service;
+    service.registerEventHandlers();
+    dispatcher.registerQueryHandler<events::vegetation::GetBillboardPaletteQuery>(
+        [](const events::vegetation::GetBillboardPaletteQuery&)
+        {
+            std::vector<vegetation::BillboardPaletteEntry> palette(1);
+            palette[0].texturePath = "grass.vfImage";
+            palette[0].paintEnabled = true;
+            return palette;
+        });
+    dispatcher.registerQueryHandler<events::terrain::GetTerrainHeightAtQuery>(
+        [](const events::terrain::GetTerrainHeightAtQuery&)
+        {
+            terrain::TerrainHeightAtResult flat;
+            flat.valid = true;
+            return flat;
+        });
+    dispatcher.registerQueryHandler<events::vegetation::GetTileBillboardInstancesQuery>(
+        [](const events::vegetation::GetTileBillboardInstancesQuery&)
+        {
+            return std::vector<vegetation::BillboardInstance>(1); // one at the origin
+        });
+    dispatcher.registerQueryHandler<events::terrainAuthoring::IsTerrainSaveLockedQuery>(
+        [&](const events::terrainAuthoring::IsTerrainSaveLockedQuery&) { return saveRunning; });
+    dispatcher.registerQueryHandler<events::vegetation::CanEditTileBillboardInstancesQuery>(
+        [&](const events::vegetation::CanEditTileBillboardInstancesQuery&) { return plantsReadable; });
+    dispatcher.registerCommandHandler<events::vegetation::AddBillboardInstancesToTileCommand>(
+        [&](const events::vegetation::AddBillboardInstancesToTileCommand& cmd)
+        {
+            added += static_cast<uint32_t>(cmd.instances.size());
+        });
+    dispatcher.registerCommandHandler<events::vegetation::RemoveBillboardInstancesFromTileCommand>(
+        [&](const events::vegetation::RemoveBillboardInstancesFromTileCommand& cmd)
+        {
+            removed += static_cast<uint32_t>(cmd.indicesToRemove.size());
+        });
+    dispatcher.subscribe<events::vegetationBrush::VegetationBrushAppliedNotification>(
+        [&](const events::vegetationBrush::VegetationBrushAppliedNotification& applied)
+        {
+            reported += applied.placedCount + applied.erasedCount;
+        });
+
+    events::vegetationBrush::VegetationBrushModeChangedNotification active;
+    active.isActive = true;
+    dispatcher.publish(active);
+    events::vegetationBrush::SetVegetationBrushParamsCommand params;
+    params.params.radius = 10.0f;
+    params.params.spacing = 1.0f;
+    SUBCASE("spray") {}
+    SUBCASE("single") { params.params.placementMode = vegetation::VegetationPlacementMode::Single; }
+    SUBCASE("erase")
+    {
+        events::vegetationBrush::SetVegetationBrushTypeCommand erase;
+        erase.type = vegetation::VegetationBrushType::Erase;
+        dispatcher.execute(erase);
+    }
+    dispatcher.execute(params);
+
+    events::vegetationBrush::ApplyVegetationBrushCommand dab;
+    dab.isFirstApplication = true;
+    saveRunning = true;
+    dispatcher.execute(dab);
+    CHECK(added + removed == 0);
+    saveRunning = false;
+    plantsReadable = false;
+    dispatcher.execute(dab);
+    CHECK(added + removed == 0);
+    CHECK(reported == 0);
+    plantsReadable = true;
+    dispatcher.execute(dab);
+    CHECK(added + removed > 0);
+    CHECK(reported == added + removed);
+
+    dispatcher.clear();
+}
+
+TEST_CASE("VegetationBrushServiceImpl erases what lies inside the circle, and paints where an undo left room") {
+    auto& dispatcher = events::EventDispatcher::instance();
+    dispatcher.clear();
+    std::vector<vegetation::BillboardInstance> tile; // every tile of the terrain is this one
+
+    services::VegetationBrushServiceImpl service;
+    service.registerEventHandlers();
+    dispatcher.registerQueryHandler<events::vegetation::GetBillboardPaletteQuery>(
+        [](const events::vegetation::GetBillboardPaletteQuery&)
+        {
+            std::vector<vegetation::BillboardPaletteEntry> palette(1);
+            palette[0].texturePath = "grass.vfImage";
+            palette[0].paintEnabled = true;
+            return palette;
+        });
+    dispatcher.registerQueryHandler<events::terrain::GetTerrainHeightAtQuery>(
+        [](const events::terrain::GetTerrainHeightAtQuery&)
+        {
+            terrain::TerrainHeightAtResult flat;
+            flat.valid = true;
+            return flat;
+        });
+    dispatcher.registerQueryHandler<events::terrainAuthoring::IsTerrainSaveLockedQuery>(
+        [](const events::terrainAuthoring::IsTerrainSaveLockedQuery&) { return false; });
+    dispatcher.registerQueryHandler<events::vegetation::CanEditTileBillboardInstancesQuery>(
+        [](const events::vegetation::CanEditTileBillboardInstancesQuery&) { return true; });
+    dispatcher.registerQueryHandler<events::vegetation::GetTileBillboardInstancesQuery>(
+        [&](const events::vegetation::GetTileBillboardInstancesQuery&) { return tile; });
+    dispatcher.registerCommandHandler<events::vegetation::AddBillboardInstancesToTileCommand>(
+        [&](const events::vegetation::AddBillboardInstancesToTileCommand& cmd)
+        {
+            tile.insert(tile.end(), cmd.instances.begin(), cmd.instances.end());
+        });
+    dispatcher.registerCommandHandler<events::vegetation::RemoveBillboardInstancesFromTileCommand>(
+        [&](const events::vegetation::RemoveBillboardInstancesFromTileCommand& cmd)
+        {
+            for (const uint32_t index : cmd.indicesToRemove) // sorted descending
+            {
+                REQUIRE(index < tile.size());
+                tile[index] = tile.back();
+                tile.pop_back();
+            }
+        });
+
+    events::vegetationBrush::VegetationBrushModeChangedNotification active;
+    active.isActive = true;
+    dispatcher.publish(active);
+    events::vegetationBrush::SetVegetationBrushParamsCommand params;
+    params.params.radius = 4.0f;
+    params.params.spacing = 1.0f;
+    params.params.positionJitter = 0.0f;
+    params.params.density = 4.0f;
+    params.params.falloff = terrain::BrushFalloff::Constant;
+    dispatcher.execute(params);
+
+    // Both circles lie in the tile between 0 and the tile size, so that one tile takes every plant.
+    const glm::vec3 first(8.0f, 0.0f, 8.0f);
+    const glm::vec3 second(20.0f, 0.0f, 8.0f);
+    const auto countAround = [&](const glm::vec3& center)
+    {
+        return std::count_if(tile.begin(), tile.end(), [&](const vegetation::BillboardInstance& plant)
+        {
+            return glm::distance(plant.position, center) <= 4.0f;
+        });
+    };
+    events::vegetationBrush::ApplyVegetationBrushCommand dab;
+    dab.isFirstApplication = true;
+    dab.worldPosition = first;
+    dispatcher.execute(dab);
+    dab.isFirstApplication = false;
+    dab.worldPosition = second;
+    dispatcher.execute(dab);
+    const auto aroundFirst = countAround(first);
+    REQUIRE(aroundFirst > 0);
+    REQUIRE(countAround(second) > 0);
+
+    SUBCASE("a new stroke erases")
+    {
+        events::vegetationBrush::SetVegetationBrushTypeCommand erase;
+        erase.type = vegetation::VegetationBrushType::Erase;
+        dispatcher.execute(erase);
+        dab.isFirstApplication = true;
+        dispatcher.execute(dab);
+        CHECK(countAround(second) == 0);
+        CHECK(countAround(first) == aroundFirst);
+    }
+    SUBCASE("the brush changes to erase in the middle of a stroke")
+    {
+        events::vegetationBrush::SetVegetationBrushTypeCommand erase;
+        erase.type = vegetation::VegetationBrushType::Erase;
+        dispatcher.execute(erase);
+        dispatcher.execute(dab);
+        CHECK(countAround(second) == 0);
+        CHECK(countAround(first) == aroundFirst);
+    }
+    SUBCASE("the plants are gone when the next stroke begins")
+    {
+        tile.clear();
+        params.params.spacing = 10.0f; // a single plant would fill the whole circle
+        dispatcher.execute(params);
+        dab.isFirstApplication = true;
+        dispatcher.execute(dab);
+        CHECK(countAround(second) > 0);
+    }
+    SUBCASE("the next stroke keeps its spacing to the plants of the last one")
+    {
+        params.params.spacing = 10.0f; // every plant fills the whole circle
+        dispatcher.execute(params);
+        const auto before = tile.size();
+        dab.isFirstApplication = true;
+        dispatcher.execute(dab);
+        CHECK(tile.size() == before);
+    }
+
+    dispatcher.clear();
 }
 
 } // TEST_SUITE

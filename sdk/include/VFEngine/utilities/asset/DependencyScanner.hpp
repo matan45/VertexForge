@@ -8,14 +8,15 @@ namespace asset
     class DependencyScanner
     {
     public:
-        // Scan all registered assets and rebuild the full dependency graph
-        static void scanAll(const std::string& projectRoot);
+        // Scan all registered assets and rebuild the full dependency graph. Pass updateMeta = false when the database
+        // holds only a part of the project: the .vfmeta files would lose their dependencies on the rest.
+        static void scanAll(const std::string& projectRoot, bool updateMeta = true);
 
         // Scan a single asset, update its dependencies in the AssetDatabase and
         // its .vfmeta sidecar (rewritten only when the dependency list changed).
         // Returns the computed dependency list (empty for non-container assets).
         static std::vector<AssetGUID> scanAsset(const AssetGUID& guid, const std::string& assetPath,
-                                                const std::string& projectRoot);
+                                                const std::string& projectRoot, bool updateMeta = true);
 
     private:
         // Extract referenced asset GUIDs from a JSON file: path strings with a

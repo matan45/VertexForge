@@ -35,6 +35,12 @@ namespace components
     }
 
     template <>
+    inline void resetClonedRuntimeState<BillboardComponent>(BillboardComponent& c)
+    {
+        c.animStartTime.reset(); // VK-1932: the copy starts its own animation
+    }
+
+    template <>
     inline void resetClonedRuntimeState<UIImageComponent>(UIImageComponent& c)
     {
         c.renderTextureSource = entt::null; // keep renderTextureSourceName for later resolution
@@ -49,6 +55,15 @@ namespace components
         {
             binding.source = entt::null;
         }
+    }
+
+    template <>
+    inline void resetClonedRuntimeState<RenderTextureComponent>(RenderTextureComponent& c)
+    {
+        // The live texture belongs to the source: its id is the record of who owns it.
+        c.textureId = rendertexture::INVALID_RENDER_TEXTURE_ID;
+        c.needsRender = true;
+        c.timeSinceLastRender = 0.0f;
     }
 
     template <>

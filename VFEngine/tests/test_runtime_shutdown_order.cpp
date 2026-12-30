@@ -119,6 +119,17 @@ TEST_SUITE("RuntimeShutdownOrder")
                             "bootstrap->cleanUp();"});
     }
 
+    TEST_CASE("VK-1817: the editor stops the load scheduler before Import stops the JobSystem")
+    {
+        const std::string code = compactSource("VFEngine/editor/handlers/EditorHandler.cpp");
+        const std::string body = bodyOf(code, "voidEditorHandler::cleanUp(){", "EditorHandler::loadProject(");
+
+        // The other way round, JobSystem::shutdown() waits until the whole load queue has run.
+        checkInOrder(body, {"windows::ImportJobRunner::instance().shutdown();",
+                            "resource::ResourceLoadScheduler::instance().shutdown();",
+                            "controllers::Import::shutdown();"});
+    }
+
     TEST_CASE("VK-1854: without a render thread, render, beginFrame and reSize do nothing")
     {
         // The hosts' resize and display-settings subscriptions outlive stopRenderThread().

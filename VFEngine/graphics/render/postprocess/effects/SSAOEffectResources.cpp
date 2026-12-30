@@ -1,5 +1,6 @@
 #include "SSAOEffect.hpp"
 #include "../PostProcessPipeline.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/Shader.hpp"
@@ -75,12 +76,10 @@ namespace render::postprocess
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(SSAOParamsUBO);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
     }
 
     void SSAOEffect::createDescriptorSetLayouts()
@@ -488,7 +487,7 @@ namespace render::postprocess
         destroyPipeline(compositePipeline, compositePipelineLayout);
     }
 
-    void SSAOEffect::updateParamsBuffer()
+    void SSAOEffect::updateParamsBuffer(const vk::CommandBuffer& commandBuffer)
     {
         const auto& camInfo = pipeline.getCameraData();
 
@@ -504,6 +503,6 @@ namespace render::postprocess
         data.nearPlane = camInfo.nearPlane;
         data.farPlane = camInfo.farPlane;
 
-        std::memcpy(paramsBufferMapped, &data, sizeof(SSAOParamsUBO));
+        common::recordUniformUpdate(commandBuffer, paramsBuffer, data, vk::PipelineStageFlagBits::eFragmentShader);
     }
 }

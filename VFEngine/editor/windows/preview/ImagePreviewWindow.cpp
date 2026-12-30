@@ -171,12 +171,7 @@ namespace windows
             loadingProgress = {};
         }
 
-        // Wait for pending channel future to avoid dangling state
-        if (channelFuture.valid())
-        {
-            channelFuture.wait();
-            channelFuture = {};
-        }
+        channelFuture = {}; // a load that still runs goes on without this window
         releaseChannelTexture();
         pendingChannel = 0;
 
@@ -567,12 +562,6 @@ namespace windows
 
     void ImagePreviewWindow::startChannelBuild(int channel)
     {
-        // Wait for any previous pending load before starting a new one
-        if (channelFuture.valid())
-        {
-            channelFuture.wait();
-        }
-
         pendingChannel = channel;
         channelFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(imagePath));
     }

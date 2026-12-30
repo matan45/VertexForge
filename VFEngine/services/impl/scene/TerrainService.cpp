@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 namespace
 {
@@ -114,7 +115,6 @@ namespace services
         dispatcher.unregisterQueryHandler<events::terrain::HasTerrainComponentQuery>();
         dispatcher.unregisterQueryHandler<events::terrain::HasTerrainTileComponentQuery>();
         dispatcher.unregisterQueryHandler<events::terrain::GetTerrainTileDataQuery>();
-        dispatcher.unregisterQueryHandler<events::terrain::GetTerrainGeometryQuery>();
         dispatcher.unregisterQueryHandler<events::terrain::GetTerrainBakeGeometryQuery>();
         dispatcher.unregisterQueryHandler<events::terrain::GetTerrainHeightfieldQuery>();
         dispatcher.unregisterQueryHandler<events::terrain::GetTerrainHeightAtQuery>();
@@ -309,6 +309,7 @@ namespace services
 
             terrainGrids.erase(it);
             fileCaches.erase(entity.id);
+            plantFiles.erase(entity.id);
 
             events::terrain::TerrainDeletedNotification notification;
             notification.terrainEntity = entity;
@@ -318,6 +319,11 @@ namespace services
 
     void TerrainService::onSceneCleared()
     {
+        // VK-1845: before the early return. A world without terrain set it too, and the terrain of the next scene
+        // would get no streamer of its own.
+        worldModeActive = false;
+        leftWorldMode = false;
+
         if (terrainGrids.empty())
             return;
 
@@ -352,9 +358,10 @@ namespace services
         terrainGrids.clear();
         fileCaches.clear();
         worldStreamers.clear();
+        plantFiles.clear();
         pendingPhysicsTiles.clear();
         pendingSectorTileActions.clear();
-        worldModeActive = false;
+        unloadsAfterSave.clear();
 
         vfLogInfo("TerrainService: Cleared all terrains on scene clear");
     }
@@ -378,65 +385,6 @@ namespace services
         grid->initializeWeightMaps();
     }
 
-    events::terrain::TerrainGeometryResult TerrainService::getTerrainGeometryForNavmesh()
-    {
-        events::terrain::TerrainGeometryResult result;
-
-        for (auto& [entityId, grid] : terrainGrids)
-        {
-            auto& generator = grid->getGenerator();
-            auto getTile = [&grid](const terrain::TileCoord& coord) -> const terrain::TerrainTile* {
-                return grid->getTile(coord);
-            };
-
-            auto allTiles = grid->getAllTiles();
-            for (auto* tile : allTiles)
-            {
-                if (!tile || !tile->hasHeightData())
-                    continue;
-
-                if (!tile->hasLODData(0))
-                {
-                    generator.regenerateLOD(*tile, 0, getTile);
-                }
-
-                const auto& lod0 = tile->lodLevels[0];
-                int baseVertex = static_cast<int>(result.vertices.size() / 3);
-
-                // Use only X/Z from worldOrigin (Y=0) to match GPU terrain rendering,
-                // which translates by (worldOrigin.x, 0, worldOrigin.z)
-                const glm::vec3 origin(tile->worldOrigin.x, 0.0f, tile->worldOrigin.z);
-                for (const auto& vertex : lod0.vertices)
-                {
-                    glm::vec3 worldPos = origin + vertex.position;
-                    result.vertices.push_back(worldPos.x);
-                    result.vertices.push_back(worldPos.y);
-                    result.vertices.push_back(worldPos.z);
-
-                    if (result.vertices.size() == 3)
-                    {
-                        result.boundsMin = worldPos;
-                        result.boundsMax = worldPos;
-                    }
-                    else
-                    {
-                        result.boundsMin = glm::min(result.boundsMin, worldPos);
-                        result.boundsMax = glm::max(result.boundsMax, worldPos);
-                    }
-                }
-
-                for (size_t i = 0; i < lod0.indices.size(); i += 3)
-                {
-                    result.triangles.push_back(baseVertex + static_cast<int>(lod0.indices[i]));
-                    result.triangles.push_back(baseVertex + static_cast<int>(lod0.indices[i + 1]));
-                    result.triangles.push_back(baseVertex + static_cast<int>(lod0.indices[i + 2]));
-                }
-            }
-        }
-
-        return result;
-    }
-
     events::terrain::TerrainBakeGeometryResult TerrainService::getTerrainBakeGeometry()
     {
         events::terrain::TerrainBakeGeometryResult result;
@@ -456,25 +404,39 @@ namespace services
                 cache = cacheIt->second.get();
             }
 
+            // A file whose index cannot be read is looked at once, not once per tile.
+            std::optional<bool> fileReadable;
+            const auto loadHeights = [&fileReadable, cache](terrain::TerrainTile& tile)
+            {
+                if (!fileReadable)
+                    fileReadable = cache && cache->ensureIndexCurrent();
+                return *fileReadable && cache->ensureHeightsLoaded(tile);
+            };
+            const size_t unreadableBefore = result.unreadableTiles.size();
+
             auto allTiles = grid->getAllTiles();
             for (auto* tile : allTiles)
             {
                 if (!tile) { continue; }
 
                 // If height data was evicted by streaming, try to reload it
-                if (!tile->hasHeightData())
+                if (!tile->hasHeightData() && !loadHeights(*tile))
                 {
-                    if (cache)
-                    {
-                        cache->ensureHeightsLoaded(*tile);
-                    }
-
-                    // If still no height data (no cache or flat terrain never saved),
-                    // populate as flat at height 0
-                    if (!tile->hasHeightData())
+                    if (!cache) // flat terrain that was never saved
                     {
                         uint32_t vc = tile->config.getVertexCount();
                         tile->heightData.resize(static_cast<size_t>(vc) * vc, 0.0f);
+                    }
+                    else if (!tile->hasLODData(0))
+                    {
+                        // Flat ground in its place would also go into the file with the next save.
+                        events::terrain::TerrainTileGeometryInfo unreadable;
+                        unreadable.coordX = tile->coord.x;
+                        unreadable.coordZ = tile->coord.z;
+                        unreadable.worldOrigin = glm::vec3(tile->worldOrigin.x, 0.0f, tile->worldOrigin.z);
+                        unreadable.tileSize = tile->config.worldTileSize;
+                        result.unreadableTiles.push_back(unreadable);
+                        continue;
                     }
                 }
 
@@ -514,6 +476,13 @@ namespace services
                 }
 
                 result.tileInfos.push_back(tileInfo);
+            }
+
+            if (const size_t unreadable = result.unreadableTiles.size() - unreadableBefore; unreadable > 0)
+            {
+                const auto& first = result.unreadableTiles[unreadableBefore];
+                vfLogError("TerrainService: {} tile(s) of {} cannot be read, so no navmesh is baked there. The first is ({}, {})",
+                           unreadable, cache->getFilePath(), first.coordX, first.coordZ);
             }
         }
 

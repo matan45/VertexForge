@@ -24,7 +24,7 @@ namespace render::atmosphere
         imageInfo.initialLayout = vk::ImageLayout::eUndefined;
         imageInfo.usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
         imageInfo.samples = vk::SampleCountFlagBits::e1;
-        imageInfo.sharingMode = vk::SharingMode::eExclusive;
+        device.getAsyncImageSharing().applyTo(imageInfo);
 
         image = dev.createImage(imageInfo);
         vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(image);
@@ -53,7 +53,7 @@ namespace render::atmosphere
         imageInfo.initialLayout = vk::ImageLayout::eUndefined;
         imageInfo.usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
         imageInfo.samples = vk::SampleCountFlagBits::e1;
-        imageInfo.sharingMode = vk::SharingMode::eExclusive;
+        device.getAsyncImageSharing().applyTo(imageInfo);
 
         image = dev.createImage(imageInfo);
         vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(image);

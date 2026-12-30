@@ -4,6 +4,7 @@
 #include "../../mcp/EditorMcpHost.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorKeybindingEvents.hpp"
+#include "events/editor/LogLevelEvents.hpp"
 #include "string/StringUtil.hpp"
 #include <imgui.h>
 #include <algorithm>
@@ -517,6 +518,19 @@ namespace windows
             markDirty();
         }
         drawSettingTooltip("Minimum severity level for log output (applied at runtime)");
+
+        // VK-1819: MCP logs_set_level overrides the saved level until the editor closes or this level changes.
+        auto& dispatcher = events::EventDispatcher::instance();
+        const events::editor::LogLevelState logLevel = dispatcher.query(events::editor::GetLogLevelStateQuery{});
+        if (logLevel.sessionOverride)
+        {
+            ImGui::Text("This session: %s (set through MCP)", logLevels[static_cast<std::size_t>(logLevel.effective)]);
+            ImGui::SameLine();
+            if (ImGui::Button("Use saved level"))
+            {
+                dispatcher.execute(events::editor::SetSessionLogLevelCommand{});
+            }
+        }
     }
 
     // ============================================

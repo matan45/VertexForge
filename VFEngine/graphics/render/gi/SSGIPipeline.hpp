@@ -100,7 +100,6 @@ namespace render::gi
         // UBO
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
 
         // Push constants for denoise pass (separable bilateral blur)
         struct DenoisePushConstants
@@ -187,7 +186,7 @@ namespace render::gi
         void createDenoisePipeline();
         void createCompositePipeline();
 
-        void updateParamsBuffer();
+        void updateParamsBuffer(const vk::CommandBuffer& commandBuffer);
 
         void cleanupIntermediateImages();
         void cleanupPipelines();

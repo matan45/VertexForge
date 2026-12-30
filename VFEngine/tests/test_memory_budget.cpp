@@ -150,4 +150,39 @@ TEST_CASE("getTotalTrackedBytes sums all tracked entries")
     CHECK_FALSE(fix.lifecycle.isOverBudget()); // budget disabled by default
 }
 
+TEST_CASE("VK-1817: a forced release refuses an asset that is still referenced")
+{
+    LifecycleFixture fix;
+    auto referenced = asset::AssetGUID::generate();
+    fix.lifecycle.acquire(referenced, resource::AssetType::Mesh, 10 * MB);
+
+    CHECK_FALSE(fix.lifecycle.forceRelease(referenced));
+    CHECK(fix.released.empty());
+    CHECK(fix.lifecycle.getAssetEntry(referenced).refCount == 1);
+    CHECK(fix.lifecycle.getTotalTrackedBytes() == 10 * MB);
+
+    CHECK_FALSE(fix.lifecycle.forceRelease(asset::AssetGUID::generate())); // not tracked
+    CHECK(fix.released.empty());
+}
+
+TEST_CASE("VK-1817: a forced release skips the grace period and lets the children go")
+{
+    LifecycleFixture fix;
+    auto material = fix.addUnreferenced(1 * MB);
+    auto texture = asset::AssetGUID::generate();
+    fix.lifecycle.addDependency(material, texture, resource::AssetType::Texture);
+    REQUIRE(fix.lifecycle.getAssetEntry(texture).refCount == 1);
+
+    CHECK(fix.lifecycle.forceRelease(material));
+    CHECK(fix.released == std::vector<asset::AssetGUID>{material});
+    CHECK_FALSE(fix.lifecycle.isTracked(material));
+    CHECK(fix.lifecycle.getAssetEntry(texture).refCount == 0);
+    CHECK(fix.lifecycle.getAssetEntry(texture).state == resource::AssetState::PendingRelease);
+
+    // The callback ran once: neither a second call nor a tick finds it again.
+    CHECK_FALSE(fix.lifecycle.forceRelease(material));
+    fix.lifecycle.tick(0.016f);
+    CHECK(fix.released.size() == 1);
+}
+
 }

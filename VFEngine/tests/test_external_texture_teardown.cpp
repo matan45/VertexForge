@@ -74,7 +74,7 @@ TEST_SUITE("ExternalTextureTeardown")
                       "cleanupOffscreenResources();"});
         const size_t cleanUp = viewport.find("voidRenderTextureViewPort::cleanUp(){");
         REQUIRE(cleanUp != std::string::npos);
-        checkInOrder(viewport.substr(cleanUp), {"if(!initialized)return;", "device.getLogicalDevice().waitIdle();",
+        checkInOrder(viewport.substr(cleanUp), {"if(initialized)device.getLogicalDevice().waitIdle();",
                                                 "cleanupPerRTTResources();"});
     }
 

@@ -1,6 +1,7 @@
 #include "RTTDebugWindow.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/render/RenderTextureEvents.hpp"
+#include "data/RenderTextureDebugRules.hpp"
 #include <imgui.h>
 #include <vector>
 
@@ -26,19 +27,13 @@ namespace windows
 
             // Advisory EveryFrame budget: each EveryFrame RTT re-renders the
             // whole scene, so flag when too many are active at once.
-            static constexpr int kEveryFrameSoftBudget = 3;
-            int everyFrameCount = 0;
-            for (const auto& info : infos)
-            {
-                if (info.enabled && info.updateMode == 0)
-                    ++everyFrameCount;
-            }
+            const int everyFrameCount = services::rttdebug::countEveryFrame(infos);
 
-            if (everyFrameCount > kEveryFrameSoftBudget)
+            if (everyFrameCount > services::rttdebug::everyFrameSoftBudget)
             {
                 ImGui::TextColored(ImVec4(0.9f, 0.2f, 0.2f, 1.0f),
                     "%d EveryFrame RTTs active (budget %d) - consider OnDemand/FixedInterval; each re-renders the whole scene.",
-                    everyFrameCount, kEveryFrameSoftBudget);
+                    everyFrameCount, services::rttdebug::everyFrameSoftBudget);
             }
 
             if (infos.empty())
@@ -85,7 +80,7 @@ namespace windows
                         ImGui::TableNextColumn();
                         ImGui::TextDisabled("%u", info.priority);
                         ImGui::TableNextColumn();
-                        ImGui::TextDisabled("disabled");
+                        ImGui::TextDisabled("%s", services::rttdebug::stateName(info));
                     }
                     else
                     {
@@ -100,12 +95,7 @@ namespace windows
                         ImGui::TableNextColumn();
                         ImGui::Text("%u", info.priority);
                         ImGui::TableNextColumn();
-                        if (info.submittedLastFrame)
-                            ImGui::Text("rendered");
-                        else if (info.hasRendered)
-                            ImGui::Text("idle");
-                        else
-                            ImGui::Text("pending");
+                        ImGui::Text("%s", services::rttdebug::stateName(info));
                     }
                 }
 

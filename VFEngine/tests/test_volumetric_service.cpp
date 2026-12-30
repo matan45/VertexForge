@@ -6,6 +6,7 @@
 #include "events/editor/EditorModeEvents.hpp"
 #include "events/project/ResourceEvents.hpp"
 #include "events/render/DebugDrawEvents.hpp"
+#include "events/terrain/TerrainEvents.hpp"
 #include "events/volumetric/VolumetricNavEvents.hpp"
 #include "data/EntityConversion.hpp"
 #include "components/Components.hpp"
@@ -98,7 +99,7 @@ namespace
             services::VolumetricBakeOutcome outcome = service->getBakeOutcome(ticket);
             while (outcome.state == services::VolumetricBakeState::Running && std::chrono::steady_clock::now() < deadline)
             {
-                service->update(0.016f, false);
+                service->update(0.016f, 0.0f);
                 outcome = service->getBakeOutcome(ticket);
                 if (outcome.state == services::VolumetricBakeState::Running)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -276,7 +277,7 @@ TEST_SUITE("VolumetricNavService")
 
         // The grid of a deleted volume is dropped on the next update().
         sky.destroy();
-        fixture.service->update(0.016f, false);
+        fixture.service->update(0.016f, 0.0f);
         CHECK(fixture.provider.getVolume(kUuid).get() == nullptr);
     }
 
@@ -319,6 +320,33 @@ TEST_SUITE("VolumetricNavService")
         CHECK(inPlay.error.find("Play") != std::string::npos);
         ServiceFixture::setPlayMode(false);
         CHECK_FALSE(fixture.service->isPlayMode());
+    }
+
+    TEST_CASE("a bake over terrain that cannot be read is refused")
+    {
+        ServiceFixture fixture;
+        glm::vec3 unreadableAt(-10.0f, 0.0f, -10.0f);
+        events::EventDispatcher::instance().registerQueryHandler<events::terrain::GetTerrainBakeGeometryQuery>(
+            [&unreadableAt](const events::terrain::GetTerrainBakeGeometryQuery&)
+            {
+                events::terrain::TerrainBakeGeometryResult result;
+                events::terrain::TerrainTileGeometryInfo tile;
+                tile.worldOrigin = unreadableAt;
+                result.unreadableTiles.push_back(tile);
+                return result;
+            });
+
+        ScopedEntity sky("Sky", glm::vec3(0.0f));
+        addVolume(sky, 916820, glm::vec3(2.0f));
+        volumeOf(sky).includeTerrain = true;
+        const services::VolumetricBakeTicket refused = fixture.service->requestBake(sky.entityHandle());
+        CHECK_FALSE(refused.accepted);
+        CHECK(refused.error.starts_with("1 terrain tile(s) inside the volume cannot be read"));
+
+        unreadableAt.x = 500.0f; // not under the volume
+        const services::VolumetricBakeTicket accepted = fixture.service->requestBake(sky.entityHandle());
+        REQUIRE(accepted.accepted);
+        CHECK(fixture.finish(accepted.ticket).state == services::VolumetricBakeState::Succeeded);
     }
 
     TEST_CASE("a cancelled, cleared or orphaned bake loads no grid")
@@ -579,17 +607,17 @@ TEST_SUITE("VolumetricNavService")
         CHECK(state() == services::VolumetricAgentMoveState::Moving); // synchronously, inside the command
 
         for (int i = 0; i < 400 && state() == services::VolumetricAgentMoveState::Moving; ++i)
-            fixture.service->update(0.05f, true);
+            fixture.service->update(0.05f, 0.05f);
         CHECK(state() == services::VolumetricAgentMoveState::Arrived);
         CHECK(reached == 1);
         CHECK(glm::distance(flyer.worldPosition(), move.target) <= 0.5f + 1.0e-3f);
 
-        // A new destination is Moving at once; without simulate (paused) the agent stays where it is.
+        // A new destination is Moving at once; without game time (paused) the agent stays where it is.
         move.target = glm::vec3(-2.5f, 0.5f, 0.5f);
         dispatcher.execute(move);
         CHECK(state() == services::VolumetricAgentMoveState::Moving);
         const glm::vec3 parked = flyer.worldPosition();
-        fixture.service->update(0.05f, false);
+        fixture.service->update(0.05f, 0.0f);
         CHECK(flyer.worldPosition() == parked);
 
         events::volumetric::StopVolumetricAgentCommand stop;
@@ -679,7 +707,7 @@ TEST_SUITE("VolumetricNavService")
         dispatcher.execute(show);
 
         // GetShowNavmeshDebugQuery has no handler here, so the volumetric overlay itself is off.
-        fixture.service->update(0.25f, false);
+        fixture.service->update(0.25f, 0.0f);
         REQUIRE(lines.size() == 3); // the two path segments, then the snap
         CHECK(glm::distance(lines[0].first, glm::vec3(0.0f, 1.0f, 0.0f)) < 1.0e-6f);
         CHECK(glm::distance(lines[1].second, glm::vec3(4.0f, 3.0f, 2.0f)) < 1.0e-6f);
@@ -687,13 +715,13 @@ TEST_SUITE("VolumetricNavService")
         CHECK(glm::distance(lines[2].second, glm::vec3(0.0f, 1.0f, 0.0f)) < 1.0e-6f);
 
         lines.clear();
-        fixture.service->update(0.5f, false); // 0.25 s left
+        fixture.service->update(0.5f, 0.0f); // 0.25 s left
         CHECK(lines.size() == 3);
 
         lines.clear();
-        fixture.service->update(0.5f, false); // its time is up
+        fixture.service->update(0.5f, 0.0f); // its time is up
         CHECK(lines.empty());
-        fixture.service->update(0.5f, false);
+        fixture.service->update(0.5f, 0.0f);
         CHECK(lines.empty());
 
         SUBCASE("a new path replaces the drawn one")
@@ -702,7 +730,7 @@ TEST_SUITE("VolumetricNavService")
             show.waypoints = {glm::vec3(10.0f, 0.0f, 0.0f), glm::vec3(11.0f, 0.0f, 0.0f)};
             show.snaps.clear();
             dispatcher.execute(show);
-            fixture.service->update(0.1f, false);
+            fixture.service->update(0.1f, 0.0f);
             REQUIRE(lines.size() == 1);
             CHECK(glm::distance(lines[0].first, glm::vec3(10.0f, 0.0f, 0.0f)) < 1.0e-6f);
         }
@@ -711,13 +739,13 @@ TEST_SUITE("VolumetricNavService")
             dispatcher.execute(show);
             events::volumetric::ShowVolumetricPathCommand empty;
             dispatcher.execute(empty);
-            fixture.service->update(0.1f, false);
+            fixture.service->update(0.1f, 0.0f);
             CHECK(lines.empty());
 
             dispatcher.execute(show);
             show.seconds = 0.0f;
             dispatcher.execute(show);
-            fixture.service->update(0.1f, false);
+            fixture.service->update(0.1f, 0.0f);
             CHECK(lines.empty());
         }
     }

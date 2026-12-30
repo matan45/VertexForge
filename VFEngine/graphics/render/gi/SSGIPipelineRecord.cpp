@@ -13,7 +13,7 @@ namespace render::gi
         if (!initialized)
             return;
 
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         core::ImageUtilities::transitionImageLayout(commandBuffer,
             offscreenResources.depthImage.depthImage,
@@ -229,7 +229,7 @@ namespace render::gi
         if (!initialized)
             return;
 
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         // Graph provides color in ColorAttachmentOptimal, depth in DepthReadOnly.
         // Transition color to ShaderReadOnly for trace sampling, restore before composite.

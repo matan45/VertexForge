@@ -85,7 +85,8 @@ namespace animation
 
         // Load outside the lock (loadAnimationAsync().get() blocks) so the cache lock is never
         // held across a load and concurrent cold loads don't serialize.
-        auto future = resource::ResourceManager::loadAnimationAsync(asset::AssetRef::fromPath(path));
+        auto future = resource::ResourceManager::loadAnimationAsync(asset::AssetRef::fromPath(path),
+            resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
         auto animData = future.get();
 
         if (!animData)

@@ -6,6 +6,7 @@
 #include "../volumetric/VolumetricFogComputePlan.hpp"
 #include "../raytracing/AccelerationStructureManager.hpp"
 #include "../raytracing/RTShadowProfiler.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/Device.hpp"
 #include "components/Components.hpp"
@@ -61,6 +62,9 @@ namespace render::gpudriven
 
     void GPUDrivenRenderer::buildAndDispatchLightOcclusion(vk::CommandBuffer cmd)
     {
+        // Tests the lights against the main camera's Hi-Z, once per frame.
+        if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
+
         if (!lightCulling.useOcclusion || !lightOcclusionCulling || !lightOcclusionCulling->isInitialized())
             return;
 
@@ -208,7 +212,11 @@ namespace render::gpudriven
         else
             lightCulling.lightsAfterBVHCull = lightCulling.totalSceneLights;
 
-        lightCulling.lightsAfterHiZCull = lightCulling.lightsAfterBVHCull;
+        // The readback counts an earlier frame, so it may still hold lights that are gone.
+        if (lightCulling.useOcclusion && lightCulling.hasPrevFrameOcclusionData)
+            lightCulling.lightsAfterHiZCull = std::min(lightCulling.lightsAfterHiZCull, lightCulling.lightsAfterBVHCull);
+        else
+            lightCulling.lightsAfterHiZCull = lightCulling.lightsAfterBVHCull;
 
         if (shadowSystem && shadowSystem->isInitialized())
         {
@@ -369,12 +377,12 @@ namespace render::gpudriven
                                    glm::vec3(camData.cameraPosition),
                                    cachedCamera.nearPlane, cachedCamera.farPlane,
                                    cachedVolumetricSettings,
-                                   sunShadowsValid, cachedCamera.time);
+                                   sunShadowsValid, shaderTime);
         // Update fog volumes from scene before dispatch
         if (fogVolumeBufferManager && fogVolumeBufferManager->isInitialized())
         {
             fogVolumeBufferManager->updateFromScene();
-            fogVolumeBufferManager->uploadToGPU();
+            fogVolumeBufferManager->uploadToGPU(cmd);
         }
 
         volumetricPipeline->dispatch(cmd,
@@ -393,9 +401,7 @@ namespace render::gpudriven
     void GPUDrivenRenderer::dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling)
     {
         // The light buffers were uploaded by updateLightCullingState just before the caller's early return.
-        // What the inject pass still needs is the cluster grid and the per-cluster light lists.
-        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
-
+        // What the inject pass still needs is the per-cluster light lists.
         vk::MemoryBarrier memBarrier{
             vk::AccessFlagBits::eTransferWrite,
             vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite
@@ -412,12 +418,6 @@ namespace render::gpudriven
 
         // No shadow pass ran (nothing casts a shadow), so the sun stays unshadowed in the fog.
         dispatchVolumetricFog(cmd, false);
-    }
-
-    void GPUDrivenRenderer::initLightStreaming(const lighting::LightStreamingConfig& config)
-    {
-        lightStreamManager = std::make_unique<lighting::LightStreamManager>();
-        lightStreamManager->init(config);
     }
 
     void GPUDrivenRenderer::dispatchCompute(vk::CommandBuffer cmd, uint32_t imageIndex)
@@ -449,6 +449,8 @@ namespace render::gpudriven
         if (meshletBuffer) meshletBuffer->flushPendingTransfers();
         if (terrain.meshBuffer) terrain.meshBuffer->flushPendingTransfers();
 
+        // The copies below overwrite buffers that the previous submission may still read.
+        render::common::orderUploadsAfterReads(cmd, render::common::sceneReaderStages);
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
         // VK-1809: per-frame terrain counters, reset by the main view only. Render-texture and probe views
@@ -471,8 +473,12 @@ namespace render::gpudriven
 
         if (!hasMeshObjects && !hasTerrainTiles)
         {
+            emptyAccelerationStructure(cmd, imageIndex);
             if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
+            {
                 dispatchFogWithoutGeometry(cmd, true);
+                dispatchGIProbeUpdate(cmd); // the fog samples the probes, so the light of a deleted mesh must fade
+            }
             return;
         }
 
@@ -485,7 +491,6 @@ namespace render::gpudriven
 
         if (boneMatrixManager) boneMatrixManager->uploadToGPU(cmd);
         buildAndDispatchLightOcclusion(cmd);
-        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
 
         // B1: stage + reset the shadow bins before the barrier so the cull sees zeroed counts.
         prepareShadowBinCull(cmd);
@@ -544,14 +549,5 @@ namespace render::gpudriven
         if (fogPlan.mode == volumetric::FogComputeMode::WithGeometry)
             dispatchVolumetricFog(cmd, fogPlan.sunShadowsValid);
         dispatchGIProbeUpdate(cmd);
-
-        if (lightStreamManager)
-        {
-            lightStreamManager->updatePriorities(cachedCamera.position);
-            lightStreamManager->applyBudget();
-
-            if (lightStreamManager->shouldDefragment() || lightStreamManager->isDefragInProgress())
-                lightStreamManager->defragStep(4);
-        }
     }
 }

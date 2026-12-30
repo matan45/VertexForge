@@ -143,14 +143,15 @@ namespace render::gpudriven
 
         core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
         request.size = layerBufferSize;
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                             vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(request, terrainLayerBuffer, terrainLayerBufferAllocation, device.getMemoryManager());
 
-        terrainLayerBufferMapped = terrainLayerBufferAllocation.mappedPtr;
-        std::memset(terrainLayerBufferMapped, 0, layerBufferSize);
+        layerInfo.assign(terrain::MAX_TERRAIN_LAYERS, TerrainLayerGPUData{});
+        layerInfoDirty = false;
+        core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                            device.getStagingCommandPool(), terrainLayerBuffer, layerInfo.data(), layerBufferSize);
 
         vk::DescriptorBufferInfo bufferInfo{};
         bufferInfo.buffer = terrainLayerBuffer;
@@ -177,15 +178,16 @@ namespace render::gpudriven
 
         core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
         request.size = antiTilingSize;
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                             vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(request, terrainAntiTilingBuffer, terrainAntiTilingBufferAllocation,
                                             device.getMemoryManager());
 
-        terrainAntiTilingBufferMapped = terrainAntiTilingBufferAllocation.mappedPtr;
-        std::memset(terrainAntiTilingBufferMapped, 0, antiTilingSize);
+        antiTiling = {};
+        antiTilingDirty = false;
+        core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                            device.getStagingCommandPool(), terrainAntiTilingBuffer, &antiTiling, antiTilingSize);
 
         vk::DescriptorBufferInfo bufferInfo{};
         bufferInfo.buffer = terrainAntiTilingBuffer;
@@ -320,13 +322,10 @@ namespace render::gpudriven
         if (graphicsPipeline) { vkDevice.destroyPipeline(graphicsPipeline); graphicsPipeline = nullptr; }
         if (pipelineLayout) { vkDevice.destroyPipelineLayout(pipelineLayout); pipelineLayout = nullptr; }
 
-        tileDataBufferMapped = nullptr;
         core::BufferUtilities::destroyBuffer(vkDevice, tileDataBuffer, tileDataBufferAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(vkDevice, statsBuffer, statsBufferAllocation, device.getMemoryManager());
 
-        terrainLayerBufferMapped = nullptr;
         core::BufferUtilities::destroyBuffer(vkDevice, terrainLayerBuffer, terrainLayerBufferAllocation, device.getMemoryManager());
-        terrainAntiTilingBufferMapped = nullptr;
         core::BufferUtilities::destroyBuffer(vkDevice, terrainAntiTilingBuffer, terrainAntiTilingBufferAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(vkDevice, stampDummyBuffer, stampDummyAllocation, device.getMemoryManager());
 
@@ -355,14 +354,10 @@ namespace render::gpudriven
 
         core::BufferInfoRequest request(vkDevice, device.getPhysicalDevice());
         request.size = bufferSize;
-        request.usage = vk::BufferUsageFlagBits::eStorageBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                             vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(request, tileDataBuffer, tileDataBufferAllocation, device.getMemoryManager());
-
-        tileDataBufferMapped = tileDataBufferAllocation.mappedPtr;
-        std::memset(tileDataBufferMapped, 0, bufferSize);
 
         vfLogInfo("TerrainMeshShaderPipeline: Created tile data buffer for {} tiles ({} bytes)",
                    maxTileCount, bufferSize);
@@ -487,20 +482,18 @@ namespace render::gpudriven
         // The descriptor now matches the resources, so clear the flag the write above satisfied.
         (void)surfaceMask.consumeDescriptorDirty();
 
-        // VK-1625: binding 7 on the same terms. Host-visible and coherent because the scalars change
-        // when an artist drags a slider, not per frame, and 32 bytes is far below any staging
-        // threshold. Its default-constructed contents have depthMetres == 0, so even if the shader is
-        // compiled with TERRAIN_PARALLAX before any material has resolved, the march is switched off
-        // rather than reading uninitialised memory.
+        // VK-1625: binding 7 on the same terms. Its default-constructed contents have depthMetres == 0,
+        // so even if the shader is compiled with TERRAIN_PARALLAX before any material has resolved, the
+        // march is switched off rather than reading uninitialised memory.
         core::BufferInfoRequest parallaxRequest(vkDevice, device.getPhysicalDevice());
         parallaxRequest.size = sizeof(TerrainParallaxUBOData);
-        parallaxRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        parallaxRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                     vk::MemoryPropertyFlagBits::eHostCoherent;
+        parallaxRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        parallaxRequest.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(parallaxRequest, parallaxParamsBuffer, parallaxParamsAllocation,
                                             device.getMemoryManager());
-        if (parallaxParamsAllocation.mappedPtr)
-            std::memcpy(parallaxParamsAllocation.mappedPtr, &parallaxParams, sizeof(parallaxParams));
+        parallaxDirty = false;
+        core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                            device.getStagingCommandPool(), parallaxParamsBuffer, &parallaxParams, sizeof(parallaxParams));
 
         vk::DescriptorBufferInfo parallaxInfo{};
         parallaxInfo.buffer = parallaxParamsBuffer;
@@ -521,8 +514,7 @@ namespace render::gpudriven
         if (std::memcmp(&parallaxParams, &params, sizeof(params)) == 0)
             return;
         parallaxParams = params;
-        if (parallaxParamsAllocation.mappedPtr)
-            std::memcpy(parallaxParamsAllocation.mappedPtr, &parallaxParams, sizeof(parallaxParams));
+        parallaxDirty = true;
     }
 
     void TerrainMeshShaderPipeline::updateWorldMaskResources(vk::ImageView maskView, vk::Sampler maskSampler,

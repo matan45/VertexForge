@@ -1,4 +1,6 @@
 #include "EditorLayoutManager.hpp"
+#include "print/Log.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/PathResolver.hpp"
 #include <filesystem>
 #include <fstream>
@@ -46,11 +48,10 @@ namespace handlers
         size_t settingsSize = 0;
         const char* settingsData = ImGui::SaveIniSettingsToMemory(&settingsSize);
 
-        // Write to file
-        std::ofstream file(destPath, std::ios::binary);
-        if (file.is_open())
+        std::string error;
+        if (!resource::writeFileAtomically(destPath, {settingsData, settingsSize}, error))
         {
-            file.write(settingsData, settingsSize);
+            vfLogError("Layout '{}' not saved: {}", name, error);
         }
     }
 

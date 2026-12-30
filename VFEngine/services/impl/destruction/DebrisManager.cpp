@@ -17,28 +17,34 @@ namespace services
 {
     using namespace services::destruction_internal;
 
-    namespace
-    {
-        uint64_t assetKeyFromRef(const asset::AssetRef& ref)
-        {
-            return std::hash<uint64_t>{}(ref.getGUID().getValue());
-        }
-    }
-
     DebrisManager::DebrisManager(DebrisConfig config)
         : config(config)
-        , pool(100)
+        , pool(maxPooledFragments)
     {
     }
 
     void DebrisManager::requestSpawn(std::vector<FragmentSpawnRequest> fragments)
     {
+        uint32_t dropped = 0;
+        uint64_t droppedSource = ~0ULL;
         for (auto& frag : fragments)
         {
             if (spawnQueue.size() < config.maxSpawnQueueSize)
             {
                 spawnQueue.push_back(std::move(frag));
             }
+            else
+            {
+                ++dropped;
+                droppedSource = frag.sourceEntityId;
+            }
+        }
+
+        if (dropped > 0)
+        {
+            droppedSpawns += dropped;
+            vfLogWarning("Destruction: the spawn queue is full ({} pieces); {} piece(s) of entity {} are dropped",
+                         config.maxSpawnQueueSize, dropped, droppedSource);
         }
     }
 
@@ -81,6 +87,7 @@ namespace services
 
         spawnQueue.clear();
         activeCount = 0;
+        droppedSpawns = 0;
     }
 
     void DebrisManager::forgetSceneEntities()
@@ -88,6 +95,7 @@ namespace services
         pool.clear();
         spawnQueue.clear();
         activeCount = 0;
+        droppedSpawns = 0;
     }
 
     uint32_t DebrisManager::getActiveCount() const

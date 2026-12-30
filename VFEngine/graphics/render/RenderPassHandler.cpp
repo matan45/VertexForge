@@ -345,7 +345,6 @@ namespace render
 
         if (meshPipelineInitialized)
         {
-            meshPipeline->recreate();
             if (gpuDrivenRendererInitialized && gpuDrivenRenderer)
             {
                 gpuDrivenRenderer->recreateRefractionResources(offscreenResources.depthImage.depthImageView);

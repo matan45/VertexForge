@@ -5,12 +5,16 @@
 #include "animator/SocketTypes.hpp"
 #include "resource/Types.hpp"
 
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace types
 {
+    // Takes over what the editor stored in the file a reimport replaces, and logs what is lost.
+    void keepAuthoredData(const std::filesystem::path& meshPath, ExtractedSkeleton& skeleton);
+
     // Sockets and IK chains are authored in the editor but live in the .vfMesh, so a reimport hands them from the
     // file it replaces (`old`) to the skeleton it is about to write. Bones are matched by name. A socket or chain
     // whose bone is gone stays in the file: it works again once the bone is back or another one is picked. Returns

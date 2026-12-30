@@ -1,5 +1,6 @@
 #include "OceanService.hpp"
 #include "scene/SceneGraphSystem.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/OceanComponents.hpp"
@@ -9,6 +10,7 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/OceanEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/weather/WeatherEvents.hpp"
 #include "../../providers/physics/IPhysicsProvider.hpp"
@@ -58,6 +60,11 @@ namespace services
         {
             dispatcher.unsubscribe(*worldLoadedSub);
             worldLoadedSub.reset();
+        }
+        if (worldClosedSub && worldClosedSub->isValid())
+        {
+            dispatcher.unsubscribe(*worldClosedSub);
+            worldClosedSub.reset();
         }
 
         // VK-1605: the two terrain subscriptions that request a shore-field rebake. They capture
@@ -172,6 +179,14 @@ namespace services
                 activateWaterTilesForLoadedSectors();
             });
         worldLoadedSub = std::make_unique<events::SubscriptionToken>(worldLoadedToken);
+
+        // VK-1845: the scene stays open, and a flat scene's ocean has no sector tiles.
+        auto worldClosedToken = dispatcher.subscribe<events::world::WorldClosedNotification>(
+            [this](const events::world::WorldClosedNotification&)
+            {
+                leaveWorldMode();
+            });
+        worldClosedSub = std::make_unique<events::SubscriptionToken>(worldClosedToken);
 
         // VK-1605: the shore-depth field is baked from a terrain snapshot, so it has to be redone
         // whenever the terrain itself changes shape or extent. Note there is no "heights sculpted"
@@ -1028,7 +1043,7 @@ namespace services
         auto view = registry.view<components::WaterBodyComponent>();
         for (auto entity : view)
         {
-            if (view.get<components::WaterBodyComponent>(entity).isActive)
+            if (view.get<components::WaterBodyComponent>(entity).isActive && !scene::isInEditorSandbox(registry, entity))
                 return true;
         }
         return false;
@@ -1044,7 +1059,7 @@ namespace services
         for (auto entity : view)
         {
             const auto& body = view.get<components::WaterBodyComponent>(entity);
-            if (!body.isActive)
+            if (!body.isActive || scene::isInEditorSandbox(registry, entity))
                 continue;
 
             // transform.position rather than a resolved world matrix, matching how VK-1606's
@@ -2292,6 +2307,7 @@ namespace services
         oceanConfigVersion++;
 
         abandonShoreFieldBake();
+        leaveWorldMode();
 
         vfLogInfo("OceanService: Cleared ocean on scene clear");
     }

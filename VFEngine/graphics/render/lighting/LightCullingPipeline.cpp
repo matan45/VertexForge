@@ -436,9 +436,10 @@ namespace render::lighting
 
         cmd.pipelineBarrier(
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eComputeShader |
-            vk::PipelineStageFlagBits::eFragmentShader |
-            vk::PipelineStageFlagBits::eMeshShaderEXT,
+            core::sharedStages(device.getQueueFamilyIndices(),
+                vk::PipelineStageFlagBits::eComputeShader |
+                vk::PipelineStageFlagBits::eFragmentShader |
+                vk::PipelineStageFlagBits::eMeshShaderEXT),
             vk::DependencyFlags{},
             memBarrier,
             {},

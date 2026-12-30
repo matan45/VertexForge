@@ -98,15 +98,6 @@ namespace render::vfx
         ribbonShader->readShader("../../resources/shaders/vfx/vfx_ribbon_preview.glsl");
     }
 
-    void VFXRibbonPreviewPipeline::recreate()
-    {
-        device.getLogicalDevice().destroyPipeline(graphicsPipeline);
-        if (multiplyPipeline) { device.getLogicalDevice().destroyPipeline(multiplyPipeline); multiplyPipeline = nullptr; } // VK-1472
-        device.getLogicalDevice().destroyPipelineLayout(pipelineLayout);
-
-        createPipeline();
-    }
-
     void VFXRibbonPreviewPipeline::cleanUp()
     {
         auto& dev = device.getLogicalDevice();
@@ -224,7 +215,7 @@ namespace render::vfx
 
         core::GraphicsPipelineConfig config{
             .device = device.getLogicalDevice(),
-            .extent = swapChain.getSwapchainExtent(),
+            .extent = offscreenResources.extent,
             .colorAttachmentFormats = {swapChain.getSceneColorFormat()},
             .depthAttachmentFormat = swapChain.getSwapchainDepthStencilFormat(),
             .shaderStages = ribbonShader->getShaderStages(),

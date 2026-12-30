@@ -5,13 +5,14 @@
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/PipelineUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 
 namespace render::occlusion
 {
 
     LightOcclusionCulling::LightOcclusionCulling(core::Device& device, core::SwapChain& swapChain)
-        : device(device), swapChain(swapChain)
+        : device(device), swapChain(swapChain), visibilityReadback(device)
     {
     }
 
@@ -59,32 +60,14 @@ namespace render::occlusion
             device.getLogicalDevice(),
             device.getPhysicalDevice(),
             sizeof(LightCullCameraData),
-            vk::BufferUsageFlagBits::eUniformBuffer,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
+            vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal
         );
         core::BufferUtilities::createBuffer(cameraRequest, cameraBuffer, cameraAllocation, memManager);
 
-        core::BufferInfoRequest stagingRequest(
-            device.getLogicalDevice(),
-            device.getPhysicalDevice(),
-            sizeof(uint32_t) * maxLights,
-            vk::BufferUsageFlagBits::eTransferDst,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-        );
-        core::BufferUtilities::createBuffer(stagingRequest, stagingBuffer, stagingAllocation, memManager);
+        visibilityReadback.create(sizeof(uint32_t) * maxLights, vk::MemoryPropertyFlagBits::eHostVisible |
+                                                                    vk::MemoryPropertyFlagBits::eHostCoherent);
 
-        core::BufferInfoRequest uploadStagingRequest(
-            device.getLogicalDevice(),
-            device.getPhysicalDevice(),
-            sizeof(GPULightBounds) * maxLights,
-            vk::BufferUsageFlagBits::eTransferSrc,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-        );
-        core::BufferUtilities::createBuffer(uploadStagingRequest, uploadStagingBuffer, uploadStagingAllocation, memManager);
-
-        uploadStagingMapped = uploadStagingAllocation.mappedPtr;
-
-        cachedVisibility.resize(maxLights, 0);
         needsDescriptorUpdate = true;
     }
 
@@ -173,10 +156,7 @@ namespace render::occlusion
 
         core::BufferUtilities::destroyBuffer(logicalDevice, lightBoundsBuffer, lightBoundsAllocation, memManager);
         core::BufferUtilities::destroyBuffer(logicalDevice, visibilityBuffer, visibilityAllocation, memManager);
-        core::BufferUtilities::destroyBuffer(logicalDevice, stagingBuffer, stagingAllocation, memManager);
-
-        uploadStagingMapped = nullptr;
-        core::BufferUtilities::destroyBuffer(logicalDevice, uploadStagingBuffer, uploadStagingAllocation, memManager);
+        core::BufferUtilities::destroyBuffer(logicalDevice, cameraBuffer, cameraAllocation, memManager);
 
         createBuffers(newMaxLights);
 
@@ -185,11 +165,6 @@ namespace render::occlusion
 
     void LightOcclusionCulling::updateLights(const std::vector<GPULightBounds>& lights)
     {
-        resultsCached = false;  // Invalidate cached results
-        readbackState = ReadbackState::Idle;  // Reset synchronization state
-        visibleLightIds.clear();
-        occludedLightIds.clear();
-
         if (lights.empty())
         {
             currentLightCount = 0;
@@ -209,9 +184,7 @@ namespace render::occlusion
         for (size_t i = 0; i < lights.size(); ++i)
             lightEntityIds[i] = lights[i].entityId;
 
-        pendingUploadSize = sizeof(GPULightBounds) * lights.size();
-        std::memcpy(uploadStagingMapped, lights.data(), pendingUploadSize);
-
+        pendingLights = lights;
         uploadPending = true;
     }
 
@@ -222,26 +195,9 @@ namespace render::occlusion
             return false;
         }
 
-        vk::BufferCopy copyRegion{};
-        copyRegion.srcOffset = 0;
-        copyRegion.dstOffset = 0;
-        copyRegion.size = pendingUploadSize;
-        cmd.copyBuffer(uploadStagingBuffer, lightBoundsBuffer, copyRegion);
-
-        vk::BufferMemoryBarrier barrier{};
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = lightBoundsBuffer;
-        barrier.offset = 0;
-        barrier.size = pendingUploadSize;
-
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eComputeShader,
-            {}, {}, barrier, {}
-        );
+        common::recordBufferUpdate(cmd, lightBoundsBuffer, pendingLights.data(),
+                                   sizeof(GPULightBounds) * pendingLights.size(),
+                                   vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead);
 
         uploadPending = false;
         return true;
@@ -261,8 +217,6 @@ namespace render::occlusion
         cameraData.hiZMipLevels = hiZBuffer ? hiZBuffer->getMipLevels() : 1;
         cameraData.padding0 = 0;
         cameraData.padding1 = 0;
-
-        std::memcpy(cameraAllocation.mappedPtr, &cameraData, sizeof(LightCullCameraData));
     }
 
     void LightOcclusionCulling::cull(vk::CommandBuffer cmd)
@@ -272,7 +226,7 @@ namespace render::occlusion
             return;
         }
 
-        resultsCached = false;
+        common::recordUniformUpdate(cmd, cameraBuffer, cameraData, vk::PipelineStageFlagBits::eComputeShader);
 
         if (needsDescriptorUpdate)
         {
@@ -355,81 +309,23 @@ namespace render::occlusion
             return;
         }
 
-        vk::BufferCopy copyRegion{};
-        copyRegion.srcOffset = 0;
-        copyRegion.dstOffset = 0;
-        copyRegion.size = sizeof(uint32_t) * currentLightCount;
-        cmd.copyBuffer(visibilityBuffer, stagingBuffer, copyRegion);
-
-        vk::BufferMemoryBarrier barrier{};
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eHostRead;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = stagingBuffer;
-        barrier.offset = 0;
-        barrier.size = sizeof(uint32_t) * currentLightCount;
-
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eHost,
-            {}, {}, barrier, {}
-        );
-
-        readbackState = ReadbackState::Pending;
+        const uint32_t slot = visibilityReadback.recordCopy(cmd, visibilityBuffer, sizeof(uint32_t) * currentLightCount);
+        copiedLightIds[slot] = lightEntityIds;
     }
 
-    void LightOcclusionCulling::markResultsReady()
+    bool LightOcclusionCulling::readResults()
     {
-        if (readbackState == ReadbackState::Pending)
-        {
-            readbackState = ReadbackState::Ready;
-        }
-    }
-
-    const std::unordered_set<uint32_t>& LightOcclusionCulling::getVisibleLightIds()
-    {
-        if (resultsCached)
-        {
-            return visibleLightIds;
-        }
+        const std::optional<uint32_t> slot = visibilityReadback.takeFinished();
+        if (!slot) return false;
 
         visibleLightIds.clear();
         occludedLightIds.clear();
 
-        if (currentLightCount == 0 || lightEntityIds.empty())
-        {
-            resultsCached = true;
-            readbackState = ReadbackState::Idle;
-            return visibleLightIds;
-        }
-
-        if (readbackState == ReadbackState::Pending)
-        {
-            vfLogWarning("LightOcclusionCulling::getVisibleLightIds() called while GPU readback is pending. "
-                          "Call markResultsReady() after GPU sync (vkQueueWaitIdle/fence) before reading results. "
-                          "Returning empty set to avoid undefined behavior.");
-            return visibleLightIds;
-        }
-
-        std::memcpy(cachedVisibility.data(), stagingAllocation.mappedPtr, sizeof(uint32_t) * currentLightCount);
-
-        for (uint32_t i = 0; i < currentLightCount; ++i)
-        {
-            uint32_t entityId = lightEntityIds[i];
-            if (cachedVisibility[i] != 0)
-            {
-                visibleLightIds.insert(entityId);
-            }
-            else
-            {
-                occludedLightIds.insert(entityId);
-            }
-        }
-
-        resultsCached = true;
-        readbackState = ReadbackState::Idle;
-        return visibleLightIds;
+        const std::vector<uint32_t>& lightIds = copiedLightIds[*slot];
+        const auto* visibility = static_cast<const uint32_t*>(visibilityReadback.data(*slot));
+        for (size_t i = 0; i < lightIds.size(); ++i)
+            (visibility[i] != 0 ? visibleLightIds : occludedLightIds).insert(lightIds[i]);
+        return true;
     }
 
     bool LightOcclusionCulling::isLightVisible(uint32_t entityId) const
@@ -455,10 +351,7 @@ namespace render::occlusion
         core::BufferUtilities::destroyBuffer(logicalDevice, lightBoundsBuffer, lightBoundsAllocation, memManager);
         core::BufferUtilities::destroyBuffer(logicalDevice, visibilityBuffer, visibilityAllocation, memManager);
         core::BufferUtilities::destroyBuffer(logicalDevice, cameraBuffer, cameraAllocation, memManager);
-        core::BufferUtilities::destroyBuffer(logicalDevice, stagingBuffer, stagingAllocation, memManager);
-
-        uploadStagingMapped = nullptr;
-        core::BufferUtilities::destroyBuffer(logicalDevice, uploadStagingBuffer, uploadStagingAllocation, memManager);
+        visibilityReadback.destroy();
 
         shader.reset();
         initialized = false;

@@ -2,64 +2,35 @@
 #include "Device.hpp"
 #include "VulkanContext.hpp"
 #include "print/Log.hpp"
+#include <cstdlib>
 #include <mutex>
+#include <string_view>
 
 namespace core {
 
+	namespace
+	{
+		// Developer switch: NVIDIA has a second graphics queue, so the compute-only family would never be used there.
+		bool forcesComputeFamily()
+		{
+			if (!debug) return false; // Debug and Development only
+			const char* value = std::getenv("VF_ASYNC_COMPUTE_FAMILY");
+			return value != nullptr && std::string_view(value) == "dedicated";
+		}
+	}
 
 	QueueFamilyIndices Utilities::findQueueFamiliesFromDevice(const vk::PhysicalDevice& device, const vk::SurfaceKHR& surface)
 	{
-		QueueFamilyIndices indices;
-		const std::vector<vk::QueueFamilyProperties> queueFamilies = device.getQueueFamilyProperties();
+		const std::vector<vk::QueueFamilyProperties> properties = device.getQueueFamilyProperties();
 
-		int i = 0;
-		for (const vk::QueueFamilyProperties& queueFamily : queueFamilies) {
-
-			if (surface && device.getSurfaceSupportKHR(i, surface)) {
-				indices.presentFamily = i;
-			}
-
-			if ((queueFamily.queueFlags & vk::QueueFlagBits::eGraphics) && (queueFamily.queueFlags & vk::QueueFlagBits::eCompute)) {
-				indices.graphicsAndComputeFamily = i;
-			}
-
-			// Look for a dedicated transfer queue (transfer-only, no graphics)
-			if ((queueFamily.queueFlags & vk::QueueFlagBits::eTransfer) &&
-			    !(queueFamily.queueFlags & vk::QueueFlagBits::eGraphics) &&
-			    !indices.transferFamily.has_value()) {
-				indices.transferFamily = i;
-			}
-
-			i++;
+		std::vector<QueueFamilyTraits> families;
+		families.reserve(properties.size());
+		for (uint32_t i = 0; i < static_cast<uint32_t>(properties.size()); ++i)
+		{
+			const bool presents = surface && device.getSurfaceSupportKHR(i, surface);
+			families.push_back({properties[i].queueFlags, properties[i].queueCount, presents});
 		}
-
-		// Prefer a second queue from the graphics+compute family (supports all pipeline stages
-		// including fragment/mesh shader barriers used by async compute dispatches).
-		// Only fall back to a dedicated compute-only family if no second queue is available.
-		if (indices.graphicsAndComputeFamily.has_value()) {
-			uint32_t gfxFamily = indices.graphicsAndComputeFamily.value();
-			if (queueFamilies[gfxFamily].queueCount >= 2) {
-				indices.asyncComputeFamily = gfxFamily;
-				indices.asyncComputeUsesSecondQueue = true;
-			}
-			else {
-				// Fall back to dedicated compute-only family
-				for (int j = 0; j < static_cast<int>(queueFamilies.size()); j++) {
-					if ((queueFamilies[j].queueFlags & vk::QueueFlagBits::eCompute) &&
-					    !(queueFamilies[j].queueFlags & vk::QueueFlagBits::eGraphics)) {
-						indices.asyncComputeFamily = j;
-						break;
-					}
-				}
-			}
-		}
-
-		// If no dedicated transfer queue found, fall back to graphics queue for transfers
-		if (!indices.transferFamily.has_value() && indices.graphicsAndComputeFamily.has_value()) {
-			indices.transferFamily = indices.graphicsAndComputeFamily;
-		}
-
-		return indices;
+		return selectQueueFamilies(families, forcesComputeFamily());
 	}
 
 	core::SwapchainSupportDetails Utilities::querySwapchainSupport(const vk::PhysicalDevice& device, const vk::SurfaceKHR& surface)

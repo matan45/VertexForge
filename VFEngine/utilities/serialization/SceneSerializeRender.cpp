@@ -482,7 +482,6 @@ namespace serialization
                 {"lod0Distance", animLOD.lod0Distance},
                 {"lod1Distance", animLOD.lod1Distance},
                 {"lod2Distance", animLOD.lod2Distance},
-                {"lod3Distance", animLOD.lod3Distance},
                 {"lod0Interval", animLOD.lod0Interval},
                 {"lod1Interval", animLOD.lod1Interval},
                 {"lod2Interval", animLOD.lod2Interval}
@@ -500,8 +499,6 @@ namespace serialization
                 animLOD.lod1Distance = al["lod1Distance"].get<float>();
             if (al.contains("lod2Distance") && al["lod2Distance"].is_number())
                 animLOD.lod2Distance = al["lod2Distance"].get<float>();
-            if (al.contains("lod3Distance") && al["lod3Distance"].is_number())
-                animLOD.lod3Distance = al["lod3Distance"].get<float>();
             if (al.contains("lod0Interval") && al["lod0Interval"].is_number_unsigned())
                 animLOD.lod0Interval = al["lod0Interval"].get<uint32_t>();
             if (al.contains("lod1Interval") && al["lod1Interval"].is_number_unsigned())

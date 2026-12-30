@@ -2,17 +2,20 @@
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/AssetLifecycleHelpers.hpp"
 #include "resource/ConvexHullSource.hpp"
+#include "resource/ResourceLoadScheduler.hpp"
 #include "resource/ResourceManager.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
+#include "../../events/resource/ResourceSchedulerEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
+#include "asset/AssetDatabase.hpp"
 #include "asset/AssetRef.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
@@ -20,6 +23,17 @@
 #include <utility>
 
 namespace services {
+
+	namespace {
+
+		// Only a lookup (invalid when unknown): AssetRef::fromPath would register the file and write a .vfmeta.
+		asset::AssetGUID knownGuid(const std::string& path)
+		{
+			const auto& database = asset::AssetDatabase::instance();
+			return database.getGUID(database.resolveAssetPath(path)).value_or(asset::AssetGUID::invalid());
+		}
+
+	}
 
 	AssetLifecycleServiceImpl::AssetLifecycleServiceImpl()
 	{
@@ -66,7 +80,10 @@ namespace services {
 		dispatcher.registerCommandHandler<events::lifecycle::ForceReleaseAssetCommand>(
 			[](const events::lifecycle::ForceReleaseAssetCommand& cmd)
 			{
-				resource::AssetLifecycleManager::instance().forceRelease(asset::AssetRef::fromPath(std::string(cmd.path)).getGUID());
+				if (!resource::AssetLifecycleManager::instance().forceRelease(knownGuid(cmd.path)))
+				{
+					vfLogWarning("'{}' was not released: it is not loaded, or something still references it", cmd.path);
+				}
 			});
 
 		dispatcher.registerCommandHandler<events::lifecycle::SetMemoryBudgetCommand>(
@@ -89,6 +106,12 @@ namespace services {
 				return status;
 			});
 
+		dispatcher.registerQueryHandler<events::resource::GetResourceSchedulerStatsQuery>(
+			[](const events::resource::GetResourceSchedulerStatsQuery&)
+			{
+				return resource::ResourceLoadScheduler::instance().getStats();
+			});
+
 		dispatcher.registerQueryHandler<events::lifecycle::QueryAssetStatsQuery>(
 			[](const events::lifecycle::QueryAssetStatsQuery&)
 			{
@@ -104,7 +127,7 @@ namespace services {
 		dispatcher.registerQueryHandler<events::lifecycle::QueryAssetEntryQuery>(
 			[](const events::lifecycle::QueryAssetEntryQuery& query)
 			{
-				return resource::AssetLifecycleManager::instance().getAssetEntry(asset::AssetRef::fromPath(std::string(query.path)).getGUID());
+				return resource::AssetLifecycleManager::instance().getAssetEntry(knownGuid(query.path));
 			});
 
 		sceneClearedSubscription = dispatcher.subscribe<events::scene::SceneClearedNotification>(
@@ -240,6 +263,8 @@ namespace services {
 	{
 		applyReloads();
 		resource::AssetLifecycleManager::instance().tick(deltaTime);
+		// After the releases: the memory they free may let a waiting load start.
+		resource::ResourceLoadScheduler::instance().pump();
 	}
 
 }

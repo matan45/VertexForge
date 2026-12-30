@@ -2,39 +2,6 @@
 
 namespace streaming
 {
-    // Weighted-term priority accumulator — the shape every streaming system uses
-    // (lights, GPU objects, terrain tiles): inverse-distance decay plus weighted
-    // bonuses. Build once per entry per update.
-    class WeightedPriority
-    {
-    public:
-        WeightedPriority& add(float value, float weight)
-        {
-            total += value * weight;
-            return *this;
-        }
-
-        // Inverse-distance decay: weight / (1 + distance * falloff)
-        WeightedPriority& addInverseDistance(float distance, float weight,
-                                             float falloff = 0.01f)
-        {
-            total += weight / (1.0f + distance * falloff);
-            return *this;
-        }
-
-        WeightedPriority& addIf(bool condition, float bonus)
-        {
-            if (condition)
-                total += bonus;
-            return *this;
-        }
-
-        [[nodiscard]] float value() const { return total; }
-
-    private:
-        float total = 0.0f;
-    };
-
     // Radius-pair hysteresis (SectorStreamer / TerrainWorldStreamer shape):
     // activate when the value drops to enterThreshold, deactivate only once it
     // exceeds the larger exitThreshold — the band between them prevents thrash.
@@ -64,7 +31,7 @@ namespace streaming
         }
     };
 
-    // Margin-based priority hysteresis (LightStreamManager shape): an active
+    // Margin-based priority hysteresis (BudgetedEvictionPool shape): an active
     // entry whose priority is within `margin` of the activation cutoff keeps its
     // slot, so entries hovering at the cutoff don't pop in and out per frame.
     struct PriorityHysteresis

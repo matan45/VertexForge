@@ -3,13 +3,15 @@
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/Shader.hpp"
 #include "../../core/PipelineUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 
 namespace render::shadow
 {
 
     VSMFeedbackPipeline::VSMFeedbackPipeline(core::Device& device)
-        : device(device)
+        : device(device), feedbackReadback(device)
     {
     }
 
@@ -79,7 +81,7 @@ namespace render::shadow
         {
             auto& memManager = device.getMemoryManager();
             core::BufferUtilities::destroyBuffer(logicalDevice, paramsBuffer, paramsAllocation, memManager);
-            core::BufferUtilities::destroyBuffer(logicalDevice, stagingBuffer, stagingAllocation, memManager);
+            feedbackReadback.destroy();
             core::BufferUtilities::destroyBuffer(logicalDevice, feedbackBuffer, feedbackAllocation, memManager);
         }
 
@@ -105,22 +107,15 @@ namespace render::shadow
             core::BufferUtilities::createBuffer(request, feedbackBuffer, feedbackAllocation, memManager);
         }
 
-        // Host-visible staging buffer for readback
-        {
-            core::BufferInfoRequest request(
-                logicalDevice, physicalDevice, feedbackSize,
-                vk::BufferUsageFlagBits::eTransferDst,
-                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-            );
-            core::BufferUtilities::createBuffer(request, stagingBuffer, stagingAllocation, memManager);
-        }
+        feedbackReadback.create(feedbackSize, vk::MemoryPropertyFlagBits::eHostVisible |
+                                                  vk::MemoryPropertyFlagBits::eHostCoherent);
 
         // UBO for params
         {
             core::BufferInfoRequest request(
                 logicalDevice, physicalDevice, sizeof(FeedbackParams),
-                vk::BufferUsageFlagBits::eUniformBuffer,
-                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
+                vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                vk::MemoryPropertyFlagBits::eDeviceLocal
             );
             core::BufferUtilities::createBuffer(request, paramsBuffer, paramsAllocation, memManager);
         }
@@ -205,24 +200,27 @@ namespace render::shadow
     {
         std::array<vk::DescriptorPoolSize, 3> poolSizes{};
         poolSizes[0].type = vk::DescriptorType::eCombinedImageSampler;
-        poolSizes[0].descriptorCount = 1;
+        poolSizes[0].descriptorCount = core::MAX_FRAMES_IN_FLIGHT;
         poolSizes[1].type = vk::DescriptorType::eStorageBuffer;
-        poolSizes[1].descriptorCount = 2;
+        poolSizes[1].descriptorCount = 2 * core::MAX_FRAMES_IN_FLIGHT;
         poolSizes[2].type = vk::DescriptorType::eUniformBuffer;
-        poolSizes[2].descriptorCount = 1;
+        poolSizes[2].descriptorCount = core::MAX_FRAMES_IN_FLIGHT;
 
         vk::DescriptorPoolCreateInfo poolInfo{};
-        poolInfo.maxSets = 1;
+        poolInfo.maxSets = core::MAX_FRAMES_IN_FLIGHT;
         poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
         poolInfo.pPoolSizes = poolSizes.data();
         descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
 
+        std::array<vk::DescriptorSetLayout, core::MAX_FRAMES_IN_FLIGHT> layouts;
+        layouts.fill(descriptorSetLayout);
+
         vk::DescriptorSetAllocateInfo allocInfo{};
         allocInfo.descriptorPool = descriptorPool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
-        descriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
-
+        allocInfo.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+        allocInfo.pSetLayouts = layouts.data();
+        const auto sets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
+        std::copy(sets.begin(), sets.end(), descriptorSets.begin());
     }
 
     void VSMFeedbackPipeline::clearFeedbackBuffer(vk::CommandBuffer cmd)
@@ -269,10 +267,12 @@ namespace render::shadow
         );
         params.lightCount = lightCount;
 
-        std::memcpy(paramsAllocation.mappedPtr, &params, sizeof(FeedbackParams));
+        common::recordUniformUpdate(cmd, paramsBuffer, params, vk::PipelineStageFlagBits::eComputeShader);
 
-        // Update descriptor set — depth view can change per frame (resize, etc.)
-        // so we always update. The needsDescriptorUpdate flag is not needed here.
+        // This runs once per frame, so the frame that used the taken set last has finished. Written every time: the
+        // depth view changes on a resize, and a new view can get the handle of the old one.
+        const vk::DescriptorSet descriptorSet = descriptorSets[nextDescriptorSet];
+        nextDescriptorSet = (nextDescriptorSet + 1) % core::MAX_FRAMES_IN_FLIGHT;
         {
             vk::DescriptorImageInfo depthInfo{};
             depthInfo.sampler = depthSampler;
@@ -353,32 +353,15 @@ namespace render::shadow
         if (!initialized)
             return;
 
-        vk::BufferCopy copyRegion{};
-        copyRegion.size = sizeof(uint32_t) * totalFeedbackEntries;
-        cmd.copyBuffer(feedbackBuffer, stagingBuffer, copyRegion);
-
-        readbackState = FeedbackReadbackState::Pending;
-    }
-
-    void VSMFeedbackPipeline::markResultsReady()
-    {
-        if (readbackState == FeedbackReadbackState::Pending)
-            readbackState = FeedbackReadbackState::Ready;
+        feedbackReadback.recordCopy(cmd, feedbackBuffer, sizeof(uint32_t) * totalFeedbackEntries);
     }
 
     std::vector<uint32_t> VSMFeedbackPipeline::readbackResults(uint32_t count)
     {
-        std::vector<uint32_t> results;
+        const std::optional<uint32_t> slot = feedbackReadback.takeFinished();
+        if (!slot) return {};
 
-        if (readbackState != FeedbackReadbackState::Ready || !initialized)
-            return results;
-
-        count = std::min(count, totalFeedbackEntries);
-        results.resize(count);
-
-        std::memcpy(results.data(), stagingAllocation.mappedPtr, sizeof(uint32_t) * count);
-
-        readbackState = FeedbackReadbackState::Idle;
-        return results;
+        const auto* entries = static_cast<const uint32_t*>(feedbackReadback.data(*slot));
+        return {entries, entries + std::min(count, totalFeedbackEntries)};
     }
 }

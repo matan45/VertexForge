@@ -34,7 +34,6 @@ namespace services
     class IGrassRenderProvider;
     class IBillboardRenderProvider;
     class IDecalRenderProvider;
-    class ILightStreamingProvider;
     class IHLODMeshProvider;
     class IGIProvider;
     class IBehaviorTreeProvider;
@@ -73,6 +72,7 @@ namespace core
     class MeshPreviewAdapter;
     class ThumbnailRenderAdapter;
     class AnimationAuthoringAdapter;
+    class ValidationDiagnosticsAdapter;
     class AnimationPreviewAdapter;
     class PrefabRigPreviewAdapter;
     class UILayerPreviewAdapter;
@@ -103,7 +103,6 @@ namespace core
         class GrassRenderAdapter;
         class BillboardRenderAdapter;
         class DecalRenderAdapter;
-        class LightStreamingAdapter;
         class HLODMeshAdapter;
         class GIAdapter;
     }
@@ -124,6 +123,7 @@ namespace core
         std::unique_ptr<MeshPreviewAdapter> meshPreviewAdapter;
         std::unique_ptr<ThumbnailRenderAdapter> thumbnailRenderAdapter;
         std::unique_ptr<AnimationAuthoringAdapter> animationAuthoringAdapter;
+        std::unique_ptr<ValidationDiagnosticsAdapter> validationDiagnosticsAdapter;
         std::unique_ptr<AnimationPreviewAdapter> animationPreviewAdapter;
         std::unique_ptr<PrefabRigPreviewAdapter> prefabRigPreviewAdapter;
         std::unique_ptr<UILayerPreviewAdapter> uiLayerPreviewAdapter;
@@ -151,7 +151,6 @@ namespace core
         std::unique_ptr<adapters::GrassRenderAdapter> grassRenderAdapter;
         std::unique_ptr<adapters::BillboardRenderAdapter> billboardRenderAdapter;
         std::unique_ptr<adapters::DecalRenderAdapter> decalRenderAdapter;
-        std::unique_ptr<adapters::LightStreamingAdapter> lightStreamingAdapter;
         std::unique_ptr<adapters::HLODMeshAdapter> hlodMeshAdapter;
         std::unique_ptr<adapters::GIAdapter> giAdapter;
         std::unique_ptr<BehaviorTreeAdapter> behaviorTreeAdapter;
@@ -236,7 +235,6 @@ namespace core
 
         services::IDecalRenderProvider* getDecalRenderProvider();
 
-        services::ILightStreamingProvider* getLightStreamingProvider();
         services::IHLODMeshProvider* getHLODMeshProvider();
 
         services::IGIProvider* getGIProvider();

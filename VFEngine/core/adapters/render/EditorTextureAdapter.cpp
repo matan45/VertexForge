@@ -172,7 +172,7 @@ namespace core
             }
         }
 
-        // Clean up failed/cancelled loads to prevent memory leaks
+        // Clean up failed loads to prevent memory leaks
         asyncLoader->clearFinishedLoads();
     }
 }

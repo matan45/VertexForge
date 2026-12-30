@@ -41,6 +41,21 @@ namespace render::gpudriven
         return (isDirty || edgeSyncDirty) && dirtyLODMask != 0;
     }
 
+    // What one streaming pass did or left open.
+    struct TerrainStreamPass
+    {
+        bool uploaded = false;
+        bool loadsInFlight = false;
+        bool evicted = false;    // the freed budget may allow uploads in the next pass
+        bool loadPutOff = false; // a tile could not be loaded yet, for example during a terrain save
+    };
+
+    // After such a pass nothing changes until the camera moves or a tile does, so the next passes are skipped.
+    [[nodiscard]] constexpr bool isTerrainStreamingSettled(const TerrainStreamPass& pass) noexcept
+    {
+        return !pass.uploaded && !pass.loadsInFlight && !pass.evicted && !pass.loadPutOff;
+    }
+
     // What pollCompletions knows when an async LOD load (from the .vfTerrain on disk) finishes.
     struct CompletedTerrainTileLoad
     {
@@ -48,6 +63,7 @@ namespace render::gpudriven
         bool tileResident = false;          // the tile is in this frame's visible set
         bool tileHasGPUDirtyLOD = false;    // an edit was remeshed but not uploaded yet
         bool tileOwesRegeneration = false;  // an edit is not remeshed yet (terrainTileOwesRegeneration)
+        bool tileHasEveryLOD = false;       // read or built in the meantime, for example by a terrain save
         bool uploadBudgetLeft = true;
         // Edit sequence numbers of TerrainStreamManager: the value when the load was submitted, and
         // the value recorded the last time an edit of this tile was uploaded (0 = none recorded).
@@ -61,6 +77,7 @@ namespace render::gpudriven
         DropFailed,
         DropNotResident,
         DropEditedSinceSubmit, // applying it would overwrite the edit with what the file held before
+        DropNotNeeded,         // applying it would replace meshes that the thread of a save may be reading
         DropOverBudget         // re-queued by the normal streaming pass
     };
 
@@ -75,6 +92,8 @@ namespace render::gpudriven
             return CompletedTerrainTileLoadAction::DropNotResident;
         if (load.tileHasGPUDirtyLOD || load.tileOwesRegeneration || load.lastEditSequence > load.submitEditSequence)
             return CompletedTerrainTileLoadAction::DropEditedSinceSubmit;
+        if (load.tileHasEveryLOD)
+            return CompletedTerrainTileLoadAction::DropNotNeeded;
         if (!load.uploadBudgetLeft)
             return CompletedTerrainTileLoadAction::DropOverBudget;
         return CompletedTerrainTileLoadAction::Apply;

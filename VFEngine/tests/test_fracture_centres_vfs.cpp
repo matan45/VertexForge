@@ -96,6 +96,23 @@ TEST_SUITE("FractureCentresVfs")
         CHECK(dsi::loadFractureCentres("").status == dsi::FractureCentresStatus::NoAssetPath);
     }
 
+    TEST_CASE("VK-1844: a break spawns no more fragments than the mesh has centres")
+    {
+        dsi::FractureCentres twoCentres;
+        twoCentres.centres = {glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 2.0f, 0.0f)};
+        CHECK(dsi::spawnableFragments(twoCentres, 1) == 1);
+        CHECK(dsi::spawnableFragments(twoCentres, 2) == 2);
+        CHECK(dsi::spawnableFragments(twoCentres, 100) == 2);
+
+        // Without centres nobody knows how many pieces there are.
+        dsi::FractureCentres missing;
+        missing.status = dsi::FractureCentresStatus::MetaMissing;
+        CHECK(dsi::spawnableFragments(missing, 7) == 7);
+        dsi::FractureCentres plain;
+        plain.status = dsi::FractureCentresStatus::NoFractureData;
+        CHECK(dsi::spawnableFragments(plain, 7) == 7);
+    }
+
     TEST_CASE("VK-1842: a shortfall warns once, for read data, more than one fragment and fewer centres")
     {
         dsi::FractureCentres twoCentres;

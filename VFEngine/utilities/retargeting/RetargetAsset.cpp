@@ -1,5 +1,6 @@
 #include "RetargetAsset.hpp"
 #include "HumanoidBoneAutoMap.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/Types.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include "../print/Log.hpp"
@@ -7,7 +8,6 @@
 #include <nlohmann/json.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 
 namespace fs = std::filesystem;
@@ -34,17 +34,10 @@ namespace retargeting
                 if (filePath.has_parent_path())
                     fs::create_directories(filePath.parent_path());
 
-                std::ofstream file(filePath);
-                if (!file.is_open())
+                std::string error;
+                if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
                 {
-                    vfLogError("Failed to create {} file: {}", what, path);
-                    return false;
-                }
-                file << j.dump(4);
-                file.flush();
-                if (!file.good())
-                {
-                    vfLogError("Failed to write {} file: {}", what, path);
+                    vfLogError("Failed to save {}: {}", what, error);
                     return false;
                 }
             }

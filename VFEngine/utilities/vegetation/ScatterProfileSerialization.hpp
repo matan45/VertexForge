@@ -18,10 +18,11 @@
 // every grass patch authored with a custom profile rendered wrong. Every consumer
 // (Serialization, Services, Editor, Tests) links Serialization, so the bridge always resolves.
 #include "VegetationScatterTypes.hpp"
+#include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../serialization/SerializationFileAccess.hpp"
 #include <nlohmann/json.hpp>
 #include <cstdint>
-#include <fstream>
 #include <string>
 #include <type_traits>
 
@@ -208,11 +209,13 @@ namespace vegetation
         nlohmann::json j;
         j["version"] = kScatterProfileFileVersion;
         serializeScatterProfile(j, p);
-        std::ofstream f(path);
-        if (!f.is_open())
+        std::string error;
+        if (!resource::writeTextFileAtomically(path, j.dump(2), error))
+        {
+            vfLogError("Failed to save scatter profile: {}", error);
             return false;
-        f << j.dump(2);
-        return f.good();
+        }
+        return true;
     }
 
     inline bool loadScatterProfileFile(const std::string& path, ScatterProfile& p)

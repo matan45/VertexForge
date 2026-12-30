@@ -1,8 +1,8 @@
 #include "AnimatorAsset.hpp"
 #include "../print/Log.hpp"
 #include "../asset/AssetRef.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <filesystem>
 
 namespace animator
@@ -257,14 +257,12 @@ namespace animator
             std::filesystem::path filePath(path);
             std::filesystem::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create animator file: {}", path);
+                vfLogError("Failed to save animator: {}", error);
                 return false;
             }
-
-            file << j.dump(4);
             vfLogInfo("Saved animator: {} to {}", animator.name, path);
             return true;
         }

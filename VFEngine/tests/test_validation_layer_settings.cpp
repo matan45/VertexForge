@@ -4,11 +4,13 @@
 
 #include "../graphics/core/ValidationLayerSettings.hpp"
 
+#include <array>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -22,6 +24,7 @@
 using core::validationsettings::EnvironmentSetting;
 using core::validationsettings::SettingsFile;
 using core::validationsettings::UniqueHandlesSettings;
+using core::validationsettings::firstMissingLayer;
 using core::validationsettings::kUniqueHandlesEnvironmentNames;
 using core::validationsettings::kUniqueHandlesFileKey;
 using core::validationsettings::mayTurnOn;
@@ -343,6 +346,50 @@ TEST_SUITE("ValidationLayerSettings")
         CHECK(layersOn < neitherWay);
         CHECK(neitherWay < overrideCheck);
         CHECK(overrideCheck < extensionCount);
+    }
+
+    TEST_CASE("VK-1940: a wanted layer the machine does not have is named")
+    {
+        const std::array<const char*, 1> wanted{"VK_LAYER_KHRONOS_validation"};
+        CHECK_FALSE(firstMissingLayer(wanted, std::vector<std::string>{"VK_LAYER_NV_optimus", "VK_LAYER_KHRONOS_validation"})
+                        .has_value());
+
+        for (const std::vector<std::string>& available :
+             {std::vector<std::string>{}, std::vector<std::string>{"VK_LAYER_NV_optimus"},
+              std::vector<std::string>{"VK_LAYER_KHRONOS_validation_old"}, std::vector<std::string>{"VK_LAYER_KHRONOS"},
+              std::vector<std::string>{"vk_layer_khronos_validation"}})
+        {
+            const std::optional<std::string_view> missing = firstMissingLayer(wanted, available);
+            REQUIRE(missing.has_value());
+            CHECK(*missing == "VK_LAYER_KHRONOS_validation");
+        }
+
+        const std::array<const char*, 3> several{"a", "b", "c"};
+        CHECK(firstMissingLayer(several, std::vector<std::string>{"c", "a"}) == std::optional<std::string_view>("b"));
+        CHECK_FALSE(firstMissingLayer({}, std::vector<std::string>{}).has_value());
+    }
+
+    TEST_CASE("VK-1940: Device::createInstance names the validation layer only when it is installed")
+    {
+        const std::string code = compactSource(fs::path("VFEngine") / "graphics" / "core" / "Device.cpp");
+
+        const size_t function = code.find("voidDevice::createInstance()");
+        REQUIRE(function != std::string::npos);
+        const size_t end = code.find("Device::getRequiredExtensions()const", function);
+        REQUIRE(end != std::string::npos);
+        const std::string body = code.substr(function, end - function);
+
+        const size_t checked = body.find("validationLayerEnabled=debug&&checkValidationLayerSupport();"
+                                         "if(validationLayerEnabled){");
+        const size_t named = body.find("createInfo.ppEnabledLayerNames=");
+        REQUIRE(checked != std::string::npos);
+        REQUIRE(named != std::string::npos);
+        CHECK(checked < named);
+        CHECK(countOccurrences(body, "checkValidationLayerSupport()") == 1);
+        CHECK(countOccurrences(body, "createInfo.ppEnabledLayerNames=") == 1);
+
+        // The messenger exists without the layer too, and then nothing validates.
+        CHECK(countOccurrences(code, "report.active=validationLayerEnabled&&static_cast<bool>(debugMessenger);") == 1);
     }
 
     TEST_CASE("readUniqueHandlesSettings reads the registry the way vkconfig writes it")

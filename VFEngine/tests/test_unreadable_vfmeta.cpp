@@ -315,12 +315,20 @@ TEST_SUITE("UnreadableVfmeta")
                     continue;
                 const std::string text = repo_scan::readFile(path);
                 const auto has = [&text](const char* part) { return text.find(part) != std::string::npos; };
-                if (!has("AssetMetadataSerializer") || (!has("AssetGUID::generate()") && !has(".registerAsset(")))
+                if (!has("AssetMetadataSerializer") ||
+                    (!has("AssetGUID::generate()") && !has("guidForNewMeta(") && !has(".registerAsset(")))
                     continue;
 
                 ++makers;
                 const bool exempt = std::ranges::find(exceptions, path.filename().string()) != exceptions.end();
                 CHECK_MESSAGE((exempt || has("mayCreate(")), path.string());
+
+                // VK-1933: the session may have given the asset a GUID already. guidForNewMeta asks, so nobody else
+                // makes one; the last two files of the list need a new one in any case.
+                const std::string name = path.filename().string();
+                const bool makesNew = name == "AssetDatabase.cpp" || name == "BRDFLUTExporter.cpp" ||
+                                      name == "FileOperationsServiceImpl.cpp";
+                CHECK_MESSAGE((makesNew || !has("AssetGUID::generate()")), path.string());
             }
         }
         CHECK(makers > exceptions.size());

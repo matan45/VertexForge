@@ -94,6 +94,19 @@ TEST_SUITE("AtomicFileWriter")
         CHECK(textOf(folder.dir / "fresh.vfMesh") == "first");
     }
 
+    TEST_CASE("VK-1938: a replaced file keeps the spelling of its name, as when it is written in place")
+    {
+        const Folder folder(L"VertexForge_VK1938_Spelling_\x05d0");
+        folder.put("rock.vfMesh", "old");
+
+        AtomicFileWriter writer(folder.dir / "ROCK.vfmesh");
+        writer.stream() << "new";
+        CHECK(writer.commit());
+        CHECK(std::distance(fs::directory_iterator(folder.dir), fs::directory_iterator()) == 1);
+        CHECK(fs::directory_iterator(folder.dir)->path().filename() == "rock.vfMesh");
+        CHECK(textOf(folder.dir / "rock.vfMesh") == "new");
+    }
+
     TEST_CASE("VK-1903: an abandoned or failed write leaves the old file and no temporary one")
     {
         const Folder folder(L"VertexForge_VK1903_Abandon");
@@ -161,6 +174,35 @@ TEST_SUITE("AtomicFileWriter")
         CHECK(textOf(target) == "old");
         CHECK(folder.temporaryFiles() == 0);
         fs::permissions(target, allWrite, fs::perm_options::add);
+    }
+
+    TEST_CASE("VK-1938: writeFileAtomically() replaces the file or leaves it alone, and says why")
+    {
+        using namespace std::string_view_literals;
+        const Folder folder(L"VertexForge_VK1938_OneCall");
+        const fs::path target = folder.put("rock.vfMesh", "old");
+        std::string error;
+        CHECK(resource::writeFileAtomically(target, "a\0b\nc\r\n"sv, error));
+        CHECK(error.empty());
+        CHECK((textOf(target) == "a\0b\nc\r\n"sv));
+
+        CHECK(resource::writeTextFileAtomically(target, "{\n  1\n}", error));
+        CHECK(textOf(target) == "{\r\n  1\r\n}");
+        std::ofstream(folder.dir / "text.json") << "{\n  1\n}"; // what these files were written with before
+        CHECK(textOf(folder.dir / "text.json") == textOf(target));
+
+        {
+            std::ifstream reader(target, std::ios::binary);
+            REQUIRE(reader.is_open());
+            CHECK_FALSE(resource::writeFileAtomically(target, "new", error));
+            CHECK_MESSAGE(error.find("rock.vfMesh") != std::string::npos, error);
+        }
+        CHECK(textOf(target) == "{\r\n  1\r\n}");
+        CHECK(folder.temporaryFiles() == 0);
+
+        error.clear();
+        CHECK_FALSE(resource::writeTextFileAtomically(folder.dir / "missing" / "rock.vfMesh", "new", error));
+        CHECK_FALSE(error.empty());
     }
 
     TEST_CASE("VK-1903: a file opened with openSharedForRead can be replaced, and the reader keeps the old bytes")

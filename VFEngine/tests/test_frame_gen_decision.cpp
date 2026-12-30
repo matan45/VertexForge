@@ -107,6 +107,17 @@ TEST_SUITE("FrameGenDecision")
         CHECK(reflexRequestFor(effectiveReflexFor(boost, true)) == ReflexRequest::OnBoost);
         CHECK(reflexRequestFor(effectiveReflexFor(boost, false)) == ReflexRequest::OnBoost);
         CHECK(reflexRequestFor(effectiveReflexFor(reflexSettings(true, ReflexMode::On), false)) == ReflexRequest::On);
+
+        // VK-1821: enabled with the mode Off runs as On, and the settings say so (the status copies their mode).
+        for (const bool frameGenActive : {false, true})
+        {
+            CAPTURE(frameGenActive);
+            const ReflexSettings modeOff = effectiveReflexFor(reflexSettings(true, ReflexMode::Off), frameGenActive);
+            CHECK(modeOff.enabled);
+            CHECK(modeOff.mode == ReflexMode::On);
+        }
+        // Not enabled stays off, whatever its mode.
+        CHECK_FALSE(effectiveReflexFor(reflexSettings(false, ReflexMode::Off), false).enabled);
     }
 
     TEST_CASE("applyPostProcessSettings follows the decision, Frame Generation before Reflex")

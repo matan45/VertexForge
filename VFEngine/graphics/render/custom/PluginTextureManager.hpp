@@ -95,8 +95,9 @@ namespace render::custom
         WorldMaskUBOData maskUBOData;
         bool debugForceDisabled = false;
 
-        vk::Buffer maskParamsBuffer;            // persistent host-coherent UBO
+        vk::Buffer maskParamsBuffer;
         core::VulkanAllocation maskParamsAllocation;
+        bool maskParamsDirty = false;           // maskUBOData changed, flushUploads writes it
 
         vk::Image dummyImage;                   // 1x1 white R8 — keeps descriptors valid when unbound
         core::VulkanAllocation dummyAllocation;
@@ -166,8 +167,8 @@ namespace render::custom
         // the same "no effect" cases the shaders treat as mask = 1.0.
         [[nodiscard]] float sampleWorldMask(float worldX, float worldZ) const;
 
-        // Records staging->image copies for dirty textures. Must be called outside any
-        // render pass, before the scene pass is recorded (same command buffer).
+        // Records staging->image copies for dirty textures and the changed mask params. Must be called
+        // outside any render pass, before the scene pass is recorded (same command buffer).
         void flushUploads(const vk::CommandBuffer& commandBuffer);
 
         // True exactly once after the first bindWorldMask — the caller recreates the
@@ -189,7 +190,6 @@ namespace render::custom
 
     private:
         void ensureMaskResources();
-        void writeMaskParamsUBO();
         void updateEntityMaskDescriptor();
         void destroyTextureEntry(TextureEntry& entry);
 

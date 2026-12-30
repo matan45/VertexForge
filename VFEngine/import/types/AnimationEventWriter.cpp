@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "AnimationEventWriter.hpp"
+#include "ImportFileScope.hpp"
 #include "resource/AtomicFileWriter.hpp"
 #include "resource/EndianUtils.hpp"
 #include "resource/AnimationResource.hpp"
@@ -12,6 +13,7 @@ namespace types
     bool AnimationEventWriter::saveEventsToAnimation(const std::string& animPath,
                                                       const std::vector<animator::AnimationEvent>& events)
     {
+        const auto lock = lockImportOutputs(); // a reimport may swap the file between the read and the write
         if (!std::filesystem::exists(animPath))
         {
             vfLogError("AnimationEventWriter: File does not exist: {}", animPath);

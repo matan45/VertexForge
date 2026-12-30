@@ -134,7 +134,8 @@ namespace render::mesh
 
         void initWithDefaults();
 
-        void recreate();
+        // Everything the drawn materials brought. The caller has waited for the GPU, and nothing is being recorded.
+        void releaseMaterials();
 
         void cleanUp();
         void cleanUpShader();
@@ -273,6 +274,8 @@ namespace render::mesh
         void writeCameraAndIBLBindings(vk::DescriptorSet target, vk::Buffer cameraBuffer) const;
         // Binds set 0 of the image; with the internal camera it first copies the camera into that image's buffer.
         void bindCameraSet(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
+        // The mesh pipeline and those of the materials have no viewport of their own, so a new size keeps them.
+        void setViewportToImages(const vk::CommandBuffer& commandBuffer) const;
         // VK-1577: the always-valid zero-filled probe buffer. Must run before any descriptor set is
         // written, since every set binds it (directly, or as the fallback for binding 5).
         void createEmptyProbeBuffer();

@@ -279,9 +279,6 @@ namespace windows
                 if (ok)
                 {
                     repartitionStatus = "Repartitioned. Previous sectors are in sectors.bak/.";
-                    // loadWorld publishes WorldLoadedNotification, which already invalidates these -
-                    // belt and braces, and it costs one bool assignment.
-                    invalidateConfigCaches();
 
                     // Queried rather than read off the cached hlodEnabled member: that one is only
                     // filled once the HLOD tab has been opened, so a user who never touched it
@@ -331,10 +328,7 @@ namespace windows
                 repartitionStatus = ok ? "World flattened - Save Scene to persist it."
                                        : "Convert to flat failed - see the console.";
                 if (ok)
-                {
-                    invalidateConfigCaches(); // clearWorld publishes no WorldLoadedNotification
                     openSaveScenePrompt = true;
-                }
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();

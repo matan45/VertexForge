@@ -1,6 +1,7 @@
 #include "EditorMcpHost.hpp"
 #include "EditorCameraTools.hpp"
 #include "tools/CoreTools.hpp"
+#include "events/audio/VoiceCaptureEvents.hpp"
 #include "events/editor/EditorSettingsEvents.hpp"
 #include "Import.hpp"
 #include "print/Log.hpp"
@@ -11,6 +12,17 @@
 
 namespace editor
 {
+    namespace
+    {
+        // VK-1818: audio_debug_set is the agent's switch, and without the server nothing could switch it off.
+        void releaseVoiceCapture()
+        {
+            auto& dispatcher = events::EventDispatcher::instance();
+            if (dispatcher.hasCommandHandler<events::audio::SetAgentVoiceCaptureCommand>())
+                dispatcher.execute(events::audio::SetAgentVoiceCaptureCommand{});
+        }
+    }
+
     EditorMcpHost::EditorMcpHost() = default;
 
     EditorMcpHost::~EditorMcpHost()
@@ -96,6 +108,25 @@ namespace editor
             "mode) -> play_stop. eqs_set_query / eqs_run author environment queries; volumetric_bake bakes a "
             "VolumetricNavVolume for VolumetricAgent flyers. bt_assign, bt_unassign, route_create and route_set are one "
             "undo step each and are refused in Play mode; tree edits, bakes and EQS queries are not undoable.\n"
+            "Destruction: destruction_fracture_mesh {mesh, fragmentCount} (writes <mesh>_fractured.vfMesh) -> component_add "
+            "Destructible {fractureAssetRef} on the entity with the mesh -> play_start -> destruction_trigger {entity, "
+            "force:0.3} / destruction_damage / destruction_explode (Play mode only) -> destruction_get_state (the pieces "
+            "and why some are missing) -> play_stop.\n"
+            "Open worlds: world_create {name} turns the scene into a world whose sector files load around the camera "
+            "-> scene_save {path} (it saves terrain, world and scene in that order) -> play_start -> "
+            "world_streaming_control {centre:[x, z]} (test streaming without moving the camera) -> "
+            "world_streaming_status {waitMs} -> world_sector_get {position} -> play_stop. entity_set_streaming keeps "
+            "an entity always loaded. Read the World mode section of vf://docs/components first. The world_* tools "
+            "are not undoable.\n"
+            "Performance: profiler_get (frame time, the viewport's FPS, the slowest frame tasks, GPU time; measure in "
+            "Play mode for gameplay cost, gpuPasses:true times each GPU pass) -> memory_get (process, CPU budget and "
+            "load gate, GPU allocations) -> assets_lifecycle_get (the largest loaded assets and how often each is "
+            "referenced).\n"
+            "Diagnostics: logs_set_level {level:'debug'} makes logs_read show more for this session ('preference' goes "
+            "back). validation_get lists the Vulkan validation messages, also those the engine hides as known "
+            "Streamline artifacts: read it before calling a run clean. editor_window_set {width, height} resizes the "
+            "editor (pixels, also in Play mode) to check a HUD or the image at another resolution; "
+            "editor_window_set {maximized:true} puts the usual window back.\n"
             "Prompts: create_platformer_template and create_top_down_template walk through building a "
             "playable game; create_hud builds a HUD wired to a script; create_enemy_ai builds an enemy that "
             "patrols, chases and attacks the player.";
@@ -184,6 +215,7 @@ namespace editor
 
         active = endpoint;
         configError.clear();
+        releaseVoiceCapture(); // every path below stops a running server
 
         if (!endpoint.enabled)
         {
@@ -225,6 +257,7 @@ namespace editor
             controllers::Import::requestCancel();
             service->stop();
             service.reset();
+            releaseVoiceCapture();
         }
     }
 

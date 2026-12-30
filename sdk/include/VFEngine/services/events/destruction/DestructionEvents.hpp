@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../EventTypes.hpp"
+#include "../../data/DestructionStateData.hpp"
 #include "../../data/EntityHandle.hpp"
 #include <components/DestructionComponents.hpp>
 #include <glm/glm.hpp>
@@ -68,6 +69,15 @@ namespace events::destruction {
         services::EntityHandle entity;
 
         std::string_view getName() const override { return "IsDestroyed"; }
+    };
+
+    // VK-1844: the destructibles, their debris, the queues and the budgets. Main thread only; walks the scene, so not
+    // for every frame. The counts and queues are always filled, the two lists only when asked for.
+    struct GetDestructionStateQuery : ::events::IQuery<services::DestructionStateData> {
+        bool includeDestructibles = true;
+        bool includeFragments = true;
+
+        std::string_view getName() const override { return "GetDestructionState"; }
     };
 
     // ============================================

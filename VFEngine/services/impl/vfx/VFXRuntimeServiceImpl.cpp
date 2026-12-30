@@ -264,6 +264,13 @@ namespace services
                 return result;
             });
 
+        // VK-1818
+        dispatcher.registerQueryHandler<events::vfxruntime::GetVFXInstancesQuery>(
+            [this](const events::vfxruntime::GetVFXInstancesQuery&)
+            {
+                return vfxProvider ? vfxProvider->getInstanceRows() : std::vector<VFXInstanceRow>{};
+            });
+
         dispatcher.registerQueryHandler<::events::vfx::snapshot::CaptureVFXSnapshotQuery>(
             [this](const ::events::vfx::snapshot::CaptureVFXSnapshotQuery& query)
                 -> std::optional<::events::vfx::snapshot::VFXPlaybackSnapshot>

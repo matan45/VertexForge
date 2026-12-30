@@ -7,6 +7,8 @@
 #include "resource/Types.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
+#include <chrono>
+#include <utility>
 
 namespace render::mesh
 {
@@ -182,42 +184,58 @@ namespace render::mesh
         }
         mergedBuffer.freeMesh(meshPath);
 
-        it->second.handle.reset();
-        meshStates.erase(it);
+        meshStates.erase(it); // the next update drops the requests that still hold the file
 
         vfLogInfo("MeshStreamManager::unrequestMesh: Released '{}'", meshPath);
     }
 
-    void MeshStreamManager::openMeshStream(const std::string& meshPath)
+    void MeshStreamManager::openRequestedMeshes()
     {
-        auto it = meshStates.find(meshPath);
-        if (it == meshStates.end() || it->second.headerParsed)
+        std::lock_guard<std::mutex> lock(meshStatesMutex);
+        size_t openFiles = static_cast<size_t>(std::ranges::count_if(meshStates, [](const auto& entry)
         {
-            return;
+            return !entry.second.file.expired();
+        }));
+
+        for (auto& [path, state] : meshStates)
+        {
+            if (openFiles >= maxOpenFiles)
+                break; // every open file has a request or a read, so another update comes to the rest
+            if (state.headerParsed || state.referenceCount == 0)
+                continue;
+            if (state.updatesUntilRetry > 0)
+            {
+                --state.updatesUntilRetry;
+                continue;
+            }
+
+            openMeshStream(path, state);
+            if (!state.file.expired())
+                ++openFiles;
         }
+    }
 
-        auto& state = it->second;
-
-        state.handle = resource::MeshStreamResource::openStream(meshPath);
-        if (!state.handle)
+    void MeshStreamManager::openMeshStream(const std::string& meshPath, MeshStreamingState& state)
+    {
+        const std::shared_ptr<resource::MeshStreamHandle> file = resource::MeshStreamResource::openStream(meshPath);
+        if (!file)
         {
             vfLogError("MeshStreamManager: Failed to open stream for {}", meshPath);
+            state.updatesUntilRetry = openRetryUpdates;
             return;
         }
 
-        state.headerParsed = true;
-
-        const auto& header = state.handle->getHeader();
+        const auto& header = file->getHeader();
         auto* meshInfo = mergedBuffer.reserveMesh(meshPath, header);
         if (!meshInfo)
         {
             vfLogError("MeshStreamManager: Failed to reserve space for {}", meshPath);
-            state.handle.reset();
-            state.headerParsed = false;
+            state.updatesUntilRetry = openRetryUpdates;
             return;
         }
-        
-        if (meshletBuffer && state.handle->hasMeshletData())
+        state.headerParsed = true;
+
+        if (meshletBuffer && file->hasMeshletData())
         {
             auto* meshletAlloc = meshletBuffer->reserveMeshlets(meshPath, header);
             if (meshletAlloc)
@@ -247,62 +265,46 @@ namespace render::mesh
             }
         }
 
-        scheduleInitialLODs(meshPath);
+        state.file = file;
+        scheduleInitialLODs(meshPath, state.generation, file);
     }
 
-    void MeshStreamManager::scheduleInitialLODs(const std::string& meshPath)
+    void MeshStreamManager::scheduleInitialLODs(const std::string& meshPath, uint64_t generation,
+                                                const std::shared_ptr<resource::MeshStreamHandle>& file)
     {
-        auto it = meshStates.find(meshPath);
-        if (it == meshStates.end() || !it->second.handle)
-        {
-            return;
-        }
-
-        const auto& header = it->second.handle->getHeader();
-
+        const auto& header = file->getHeader();
         for (uint32_t subIdx = 0; subIdx < header.numSubmeshes; ++subIdx)
         {
             const auto& submesh = header.submeshes[subIdx];
-            
+
             StreamingRequest request;
             request.meshPath = meshPath;
             request.submeshName = submesh.name;
             request.submeshIndex = subIdx;
-            request.lodLevel = 3;
-            request.priority = 1000.0f;
-            request.worldCenter = glm::vec3(0.0f);
-            request.boundingRadius = 1.0f;
+            request.lodLevel = COARSEST_LOD;
+            request.generation = generation;
+            request.file = file;
+            streamingQueue.push_back(std::move(request));
 
-            streamingQueue.push(request);
-            
             auto* loc = mergedBuffer.getSubmeshLocationMutable(meshPath, submesh.name, subIdx);
             if (loc)
             {
-                loc->lodStates[3] = gpudriven::LODStreamState::Queued;
+                loc->lodStates[COARSEST_LOD] = gpudriven::LODStreamState::Queued;
             }
         }
     }
 
-    void MeshStreamManager::update(const glm::vec3& cameraPos)
+    void MeshStreamManager::update()
     {
         bytesStreamedThisFrame = 0;
-        
-        {
-            std::lock_guard<std::mutex> lock(meshStatesMutex);
-            for (auto& [path, state] : meshStates)
-            {
-                if (!state.headerParsed && state.referenceCount > 0)
-                {
-                    openMeshStream(path);
-                }
-            }
-        }
+
+        openRequestedMeshes();
 
         processPendingReads();
 
         processPendingUploads();
 
-        updatePriorities(cameraPos);
+        dropReleasedRequests();
 
         processStreamingQueue();
     }
@@ -315,9 +317,12 @@ namespace render::mesh
             !streamingQueue.empty() &&
             bytesStreamedThisFrame < maxBytesPerFrame)
         {
-            StreamingRequest request = streamingQueue.top();
-            streamingQueue.pop();
-            
+            const auto next = std::ranges::min_element(streamingQueue,
+                [](const StreamingRequest& a, const StreamingRequest& b) { return a.isReadBefore(b); });
+            StreamingRequest request = std::move(*next);
+            *next = std::move(streamingQueue.back());
+            streamingQueue.pop_back();
+
             auto* loc = mergedBuffer.getSubmeshLocationMutable(request.meshPath, request.submeshName,
                                                                request.submeshIndex);
             if (!loc) continue;
@@ -325,15 +330,11 @@ namespace render::mesh
             auto currentState = loc->lodStates[request.lodLevel];
             if (currentState != gpudriven::LODStreamState::Queued)
             {
-                continue; 
+                continue;
             }
 
-            
             loc->lodStates[request.lodLevel] = gpudriven::LODStreamState::Streaming;
-            
-            auto future = asyncReadLOD(request.meshPath, request.submeshName,
-                                       request.submeshIndex, request.lodLevel);
-            pendingReads.push_back(std::move(future));
+            pendingReads.push_back(asyncReadLOD(std::move(request), meshletBuffer != nullptr));
         }
     }
 
@@ -361,34 +362,25 @@ namespace render::mesh
         );
 
         if (!uploaded) return;
-        
-        if (meshletBuffer)
+
+        if (meshletBuffer && result.meshlets.hasMeshletData())
         {
             std::lock_guard<std::mutex> lock(meshStatesMutex);
-            auto it = meshStates.find(result.meshPath);
-            if (it != meshStates.end() && it->second.handle && it->second.handle->hasMeshletData())
+            const auto* loc = mergedBuffer.getSubmeshLocation(
+                result.meshPath, result.submeshName, result.submeshIndex);
+            if (loc)
             {
-                resource::SubmeshMeshletData meshletData;
-                if (it->second.handle->readMeshletData(result.submeshIndex, meshletData))
+                const auto& lodInfo = loc->lods[result.lodLevel];
+                if (lodInfo.vertexCount > 0 && loc->meshletLods[result.lodLevel].meshletCount > 0)
                 {
-                    const auto* loc = mergedBuffer.getSubmeshLocation(
-                        result.meshPath, result.submeshName, result.submeshIndex);
-
-                    if (loc && meshletData.hasMeshletData())
-                    {
-                        const auto& lodInfo = loc->lods[result.lodLevel];
-                        if (lodInfo.vertexCount > 0 && loc->meshletLods[result.lodLevel].meshletCount > 0)
-                        {
-                            meshletBuffer->uploadMeshletData(
-                                result.meshPath,
-                                result.submeshName,
-                                result.submeshIndex,
-                                result.lodLevel,
-                                meshletData,
-                                lodInfo.vertexOffset
-                            );
-                        }
-                    }
+                    meshletBuffer->uploadMeshletData(
+                        result.meshPath,
+                        result.submeshName,
+                        result.submeshIndex,
+                        result.lodLevel,
+                        result.meshlets,
+                        lodInfo.vertexOffset
+                    );
                 }
             }
         }
@@ -403,35 +395,27 @@ namespace render::mesh
         size_t bytes = result.vertices.size() * sizeof(resource::Vertex) +
             result.indices.size() * sizeof(uint32_t);
         bytesStreamedThisFrame += bytes;
-
-        if (result.lodLevel == 3)
-        {
-            queueHigherQualityLODs(result);
-        }
     }
 
     void MeshStreamManager::queueHigherQualityLODs(const StreamingResult& result)
     {
-        auto it = meshStates.find(result.meshPath);
-        if (it == meshStates.end() || !it->second.handle) return;
+        auto* loc = mergedBuffer.getSubmeshLocationMutable(
+            result.meshPath, result.submeshName, result.submeshIndex);
+        if (!loc) return;
 
-        for (int lod = 2; lod >= 0; --lod)
+        for (uint32_t lod = 0; lod < COARSEST_LOD; ++lod)
         {
-            auto* loc = mergedBuffer.getSubmeshLocationMutable(
-                result.meshPath, result.submeshName, result.submeshIndex);
-
-            if (loc && loc->lodStates[lod] == gpudriven::LODStreamState::NotRequested)
+            if (loc->lodStates[lod] == gpudriven::LODStreamState::NotRequested)
             {
-                StreamingRequest req;
-                req.meshPath = result.meshPath;
-                req.submeshName = result.submeshName;
-                req.submeshIndex = result.submeshIndex;
-                req.lodLevel = lod;
-                req.priority = 100.0f * (3 - lod);
-                req.worldCenter = glm::vec3(0.0f);
-                req.boundingRadius = 1.0f;
+                StreamingRequest request;
+                request.meshPath = result.meshPath;
+                request.submeshName = result.submeshName;
+                request.submeshIndex = result.submeshIndex;
+                request.lodLevel = lod;
+                request.generation = result.generation;
+                request.file = result.file;
+                streamingQueue.push_back(std::move(request));
 
-                streamingQueue.push(req);
                 loc->lodStates[lod] = gpudriven::LODStreamState::Queued;
             }
         }
@@ -451,14 +435,17 @@ namespace render::mesh
                 {
                     // VK-1867: the mesh was released meanwhile; a newer request reads the file again.
                 }
-                else if (result.success)
-                {
-                    handleCompletedRead(result);
-                }
                 else
                 {
-                    vfLogError("MeshStreamManager: Failed to read LOD {} for {}:{}",
-                                result.lodLevel, result.meshPath, result.submeshName);
+                    if (result.success)
+                        handleCompletedRead(result);
+                    else
+                        vfLogError("MeshStreamManager: Failed to read LOD {} for {}:{}",
+                                   result.lodLevel, result.meshPath, result.submeshName);
+
+                    // Also after a failure: a finer LOD may still be good, and without one the mesh is invisible.
+                    if (result.lodLevel == COARSEST_LOD)
+                        queueHigherQualityLODs(result);
                 }
 
                 it = pendingReads.erase(it);
@@ -479,94 +466,37 @@ namespace render::mesh
         pendingUploads.clear();
     }
 
-    void MeshStreamManager::updatePriorities(const glm::vec3& cameraPos)
+    void MeshStreamManager::dropReleasedRequests()
     {
-        std::vector<StreamingRequest> requests;
-        while (!streamingQueue.empty())
+        std::lock_guard<std::mutex> lock(meshStatesMutex);
+        std::erase_if(streamingQueue, [this](const StreamingRequest& request)
         {
-            requests.push_back(streamingQueue.top());
-            streamingQueue.pop();
-        }
-
-        for (auto& request : requests)
-        {
-            request.priority = calculatePriority(request, cameraPos);
-            streamingQueue.push(request);
-        }
+            const auto it = meshStates.find(request.meshPath);
+            return it == meshStates.end() || it->second.generation != request.generation;
+        });
     }
 
-    float MeshStreamManager::calculatePriority(const StreamingRequest& request,
-                                               const glm::vec3& cameraPos) const
+    // VK-1903: through the open file, never by path. A reimport may replace the file at any moment, and the offsets of
+    // the old header mean nothing in the new file; the handle keeps reading the old one.
+    std::future<StreamingResult> MeshStreamManager::asyncReadLOD(StreamingRequest request, bool withMeshlets)
     {
-        float lodUrgency = (4.0f - static_cast<float>(request.lodLevel)) * 25.0f;
-
-        float distance = glm::length(request.worldCenter - cameraPos);
-        float distanceFactor = 1.0f / (1.0f + distance * 0.01f);
-
-        float screenSize = request.boundingRadius * 2.0f / std::max(1.0f, distance);
-        float sizeFactor = std::min(1.0f, screenSize * 10.0f);
-
-        return lodUrgency + distanceFactor * 50.0f + sizeFactor * 25.0f;
-    }
-
-    std::future<StreamingResult> MeshStreamManager::asyncReadLOD(
-        const std::string& meshPath,
-        const std::string& submeshName,
-        uint32_t submeshIndex,
-        uint32_t lodLevel)
-    {
-        std::shared_ptr<resource::MeshStreamHandle> handle;
-        uint64_t generation = 0;
-        {
-            std::lock_guard<std::mutex> lock(meshStatesMutex);
-            auto it = meshStates.find(meshPath);
-            if (it != meshStates.end())
-                generation = it->second.generation;
-            if (it == meshStates.end() || !it->second.handle)
-            {
-                std::promise<StreamingResult> promise;
-                StreamingResult result;
-                result.generation = generation;
-                result.meshPath = meshPath;
-                result.submeshName = submeshName;
-                result.submeshIndex = submeshIndex;
-                result.lodLevel = lodLevel;
-                result.success = false;
-                promise.set_value(result);
-                return promise.get_future();
-            }
-
-            const auto& header = it->second.handle->getHeader();
-            if (submeshIndex >= header.numSubmeshes)
-            {
-                std::promise<StreamingResult> promise;
-                StreamingResult result;
-                result.generation = generation;
-                result.meshPath = meshPath;
-                result.submeshName = submeshName;
-                result.submeshIndex = submeshIndex;
-                result.lodLevel = lodLevel;
-                result.success = false;
-                promise.set_value(result);
-                return promise.get_future();
-            }
-
-            handle = it->second.handle;
-        }
-
-        // VK-1903: through the handle, never by path. A reimport may replace the file at any moment, and the
-        // offsets of the old header mean nothing in the new file; the handle keeps reading the old one.
-        return std::async(std::launch::async, [meshPath, submeshName, submeshIndex, lodLevel, handle, generation]()
+        return std::async(std::launch::async, [request = std::move(request), withMeshlets]() mutable
         {
             StreamingResult result;
-            result.generation = generation;
-            result.meshPath = meshPath;
-            result.submeshName = submeshName;
-            result.submeshIndex = submeshIndex;
-            result.lodLevel = lodLevel;
+            result.file = std::move(request.file); // the lambda lives until the future is gone and must not own it
+            result.generation = request.generation;
+            result.meshPath = std::move(request.meshPath);
+            result.submeshName = std::move(request.submeshName);
+            result.submeshIndex = request.submeshIndex;
+            result.lodLevel = request.lodLevel;
 
-            result.success = handle->readLODLevel(submeshIndex, lodLevel, result.vertices, result.indices);
-
+            result.success = result.file->readLODLevel(result.submeshIndex, result.lodLevel,
+                                                       result.vertices, result.indices);
+            if (result.success && withMeshlets && result.file->hasMeshletData() &&
+                !result.file->readMeshletData(result.submeshIndex, result.meshlets))
+            {
+                result.meshlets = {}; // it may hold a part of them
+            }
             return result;
         });
     }

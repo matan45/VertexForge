@@ -705,12 +705,6 @@ namespace mcp::tools
         {
             return report;
         }
-        if (isWorldModeActive())
-        {
-            report.warnings.push_back("World mode: terrain belongs to the world's sectors and is saved with the world "
-                                      "(Save World in the editor), so no .vfTerrain was written");
-            return report;
-        }
 
         std::optional<fs::path> root = tryTerrainProjectRoot();
         std::vector<TerrainSaveTarget> targets;

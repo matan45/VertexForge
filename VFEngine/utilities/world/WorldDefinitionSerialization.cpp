@@ -1,9 +1,12 @@
 #include "WorldDefinitionSerialization.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../serialization/SerializationFileAccess.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <fstream>
+#include <filesystem>
+#include <string>
+#include <string_view>
 
 namespace world
 {
@@ -11,6 +14,20 @@ namespace world
 
     namespace
     {
+        // The file has always been written in text mode, and AtomicFileWriter writes bytes.
+        std::string withWindowsLineEnds(std::string_view text)
+        {
+            std::string result;
+            result.reserve(text.size() + text.size() / 16);
+            for (const char c : text)
+            {
+                if (c == '\n')
+                    result += '\r';
+                result += c;
+            }
+            return result;
+        }
+
         // VK-1599: the per-grid blocks, factored out so the primary grid can keep writing into the
         // top-level keys byte-identically while grids 1..N-1 write the same shapes inside "grids".
         json writeSectorConfig(const SectorConfig& config)
@@ -243,15 +260,14 @@ namespace world
                 worldJson["hlodCells"] = cellsJson;
             }
 
-            std::ofstream file{filePath};
-            if (!file.is_open())
+            // VK-1845: a write that fails half way must leave the old file whole. It lists every sector of the world.
+            resource::AtomicFileWriter writer{std::filesystem::path(filePath)};
+            writer.stream() << withWindowsLineEnds(worldJson.dump(2));
+            if (!writer.commit())
             {
-                vfLogError("Failed to open world file for writing: {}", filePath);
+                vfLogError("Failed to save world: {}", writer.error());
                 return false;
             }
-
-            file << worldJson.dump(2);
-            file.close();
 
             vfLogInfo("World saved to: {}", filePath);
             return true;

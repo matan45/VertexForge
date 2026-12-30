@@ -1,7 +1,7 @@
 #include "InputMappingSerialization.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include "print/Log.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/VFSHelpers.hpp"
 
 namespace serialization
@@ -67,13 +67,11 @@ namespace serialization
             }
             root["axes2D"] = axes2DJson;
 
-            std::ofstream file(filePath);
-            if (!file.is_open()) {
-                vfLogError("[InputMappingSerialization] Failed to open file for writing: {}", filePath);
+            std::string error;
+            if (!::resource::writeTextFileAtomically(filePath, root.dump(2), error)) {
+                vfLogError("[InputMappingSerialization] Failed to save: {}", error);
                 return false;
             }
-            file << root.dump(2);
-            file.close();
 
             vfLogInfo("[InputMappingSerialization] Saved to: {}", filePath);
             return true;

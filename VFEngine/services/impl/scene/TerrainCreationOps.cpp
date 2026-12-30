@@ -166,6 +166,7 @@ namespace services
         terrainGrids.erase(terrainEntity.id);
         fileCaches.erase(terrainEntity.id);
         worldStreamers.erase(terrainEntity.id);
+        plantFiles.erase(terrainEntity.id);
 
         scene::Entity terrainEnt(entity);
         sceneGraph->removeEntity(terrainEnt);
@@ -186,6 +187,7 @@ namespace services
         std::vector<std::unique_ptr<terrain::TerrainGrid>> grids;
         std::vector<std::shared_ptr<terrain::TerrainFileCache>> caches;
         std::vector<std::unique_ptr<terrain::TerrainWorldStreamer>> streamers;
+        std::vector<TerrainPlantFiles> plants;
         for (auto& [id, grid] : terrainGrids)
         {
             bool hasCollider = physicsProvider && physicsProvider->hasTerrainCollider(EntityHandle{id});
@@ -199,10 +201,12 @@ namespace services
             caches.push_back(cacheIt != fileCaches.end() ? std::move(cacheIt->second) : nullptr);
             auto streamerIt = worldStreamers.find(id);
             streamers.push_back(streamerIt != worldStreamers.end() ? std::move(streamerIt->second) : nullptr);
+            plants.push_back(std::move(plantFiles[id]));
         }
         terrainGrids.clear();
         fileCaches.clear();
         worldStreamers.clear();
+        plantFiles.clear();
 
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::TerrainComponent>();
@@ -219,6 +223,7 @@ namespace services
                 fileCaches[newId] = std::move(caches[gridIndex]);
             if (streamers[gridIndex])
                 worldStreamers[newId] = std::move(streamers[gridIndex]);
+            plantFiles[newId] = std::move(plants[gridIndex]);
 
             if (gridIndex < hadCollider.size() && hadCollider[gridIndex])
                 addTerrainCollider(EntityHandle{newId});
@@ -250,6 +255,9 @@ namespace services
 
     void TerrainService::releaseTileRAMData(terrain::TerrainTile& tile)
     {
+        if (isSaveLocked()) // the thread of the save reads it
+            return;
+
         for (auto& [entityId, grid] : terrainGrids)
         {
             if (!grid->getTile(tile.coord))

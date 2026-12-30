@@ -3,6 +3,7 @@
 #include <material/MaterialAsset.hpp>
 #include <render/gpudriven/GPUDrivenTypes.hpp>
 #include <render/material/MaterialPBRExtractor.hpp>
+#include <render/ShaderPhase.hpp>
 #include <glm/glm.hpp>
 #include <algorithm>
 #include <cmath>
@@ -83,6 +84,28 @@ namespace {
         const float s = std::sin(glm::dot(p, glm::vec2(127.1f, 311.7f))) * 43758.5453123f;
         return s - std::floor(s);
     }
+
+    // Mirror of wind_common.glsl::windNoise.
+    float windNoise(glm::vec2 p) {
+        const float cells = static_cast<float>(render::windTurbulencePeriod);
+        const glm::vec2 i = glm::mod(glm::floor(p), cells);
+        const glm::vec2 n = glm::mod(i + 1.0f, cells);
+        glm::vec2 f = glm::fract(p);
+        f = f * f * (3.0f - 2.0f * f);
+        return glm::mix(glm::mix(windHash(i), windHash({n.x, i.y}), f.x),
+                        glm::mix(windHash({i.x, n.y}), windHash(n), f.x), f.y);
+    }
+}
+
+TEST_CASE("VK-1935: the turbulence offset can wrap after 256 cells") {
+    // Quarters, so that adding 256 is exact in float.
+    for (const glm::vec2 p : {glm::vec2(0.25f, 0.5f), glm::vec2(255.75f, 12.5f), glm::vec2(-3.25f, -200.75f)}) {
+        CAPTURE(p.x);
+        CHECK(windNoise(p + 256.0f) == windNoise(p));
+        CHECK(windNoise(p + 128.0f) != doctest::Approx(windNoise(p)));
+    }
+    // No seam where the lattice starts again.
+    CHECK(windNoise({255.999f, 7.5f}) == doctest::Approx(windNoise({256.001f, 7.5f})).epsilon(0.01));
 }
 
 TEST_CASE("Foliage wind height factor anchors the root and saturates at the tip") {

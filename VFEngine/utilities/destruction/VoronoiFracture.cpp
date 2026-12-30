@@ -1,18 +1,24 @@
 #include "VoronoiFracture.hpp"
+#include "CutFace.hpp"
 #include "MeshClipper.hpp"
 #include <random>
 #include <algorithm>
-#include <numeric>
 #include <cmath>
-#include <unordered_map>
-#include <unordered_set>
+#include <limits>
 
 namespace destruction
 {
-    float VoronoiFracture::signedTetraVolume(
-        const glm::vec3& a, const glm::vec3& b, const glm::vec3& c)
+    namespace
     {
-        return glm::dot(a, glm::cross(b, c)) / 6.0f;
+        // Points of a cut closer than this are one point: a fraction of the mesh's size, or what a float can still
+        // tell apart there when the mesh lies far from its origin.
+        float weldDistanceFor(const glm::vec3& bboxMin, const glm::vec3& bboxMax)
+        {
+            const auto largest = [](const glm::vec3& v) { return std::max({v.x, v.y, v.z}); };
+            const float size = largest(bboxMax - bboxMin);
+            const float reach = largest(glm::max(glm::abs(bboxMin), glm::abs(bboxMax)));
+            return std::max(size * 1e-5f, reach * 4e-7f);
+        }
     }
 
     bool VoronoiFracture::hasUsableGeometry(const resource::MeshData& mesh)
@@ -27,6 +33,7 @@ namespace destruction
         const resource::LODLevel& lod0,
         const std::vector<glm::vec3>& seeds,
         const FractureConfig& config,
+        float weldDistance,
         FractureProgressCallback& progressCallback,
         std::atomic<bool>* cancelFlag)
     {
@@ -36,7 +43,7 @@ namespace destruction
             if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
                 return false;
 
-            auto fragment = buildFragment(lod0.vertices, lod0.indices, seeds, i, config);
+            auto fragment = buildFragment(lod0.vertices, lod0.indices, seeds, i, config, weldDistance);
             if (hasUsableGeometry(fragment.mesh))
             {
                 outFragments.push_back(std::move(fragment));
@@ -74,7 +81,8 @@ namespace destruction
         auto seeds = generateSeeds(bboxMin + bboxPadding, bboxMax - bboxPadding, config);
         if (progressCallback) progressCallback(0.05f, "Seeds generated");
 
-        if (!generateFragments(result.fragments, lod0, seeds, config, progressCallback, cancelFlag))
+        const float weldDistance = weldDistanceFor(bboxMin, bboxMax);
+        if (!generateFragments(result.fragments, lod0, seeds, config, weldDistance, progressCallback, cancelFlag))
         {
             result.errorMessage = "Cancelled";
             return result;
@@ -222,17 +230,24 @@ namespace destruction
     void VoronoiFracture::clipMeshToVoronoiCell(
         std::vector<resource::Vertex>& currentVertices,
         std::vector<uint32_t>& currentIndices,
-        std::vector<PlaneClipInfo>& clipInfos,
         const std::vector<glm::vec3>& seeds,
         uint32_t cellIndex,
+        float weldDistance,
         float innerUVScale)
     {
         const glm::vec3& cellSeed = seeds[cellIndex];
+        // Two seeds in one place (a cluster at a corner of the box) are one cell, which the first one takes.
+        if (std::find(seeds.begin(), seeds.begin() + cellIndex, cellSeed) != seeds.begin() + cellIndex)
+        {
+            currentVertices.clear();
+            currentIndices.clear();
+            return;
+        }
 
         std::vector<uint32_t> sortedSeeds;
         sortedSeeds.reserve(seeds.size() - 1);
         for (uint32_t j = 0; j < static_cast<uint32_t>(seeds.size()); ++j)
-            if (j != cellIndex) sortedSeeds.push_back(j);
+            if (seeds[j] != cellSeed) sortedSeeds.push_back(j);
 
         std::sort(sortedSeeds.begin(), sortedSeeds.end(),
             [&](uint32_t a, uint32_t b) {
@@ -247,7 +262,8 @@ namespace destruction
             glm::vec3 normal = glm::normalize(cellSeed - seeds[j]);
             glm::vec4 plane(normal, -glm::dot(normal, midpoint));
 
-            auto clipResult = MeshClipper::clipToHalfSpace(currentVertices, currentIndices, plane);
+            auto clipResult =
+                MeshClipper::clipToHalfSpace(currentVertices, currentIndices, plane, weldDistance * 0.1f);
             if (!clipResult.didClip) continue;
 
             if (clipResult.vertices.empty() || clipResult.indices.size() < 3)
@@ -257,14 +273,15 @@ namespace destruction
                 break;
             }
 
-            // Cap the cut face NOW while vertex indices are still valid
+            // Cap the cut face NOW while vertex indices are still valid. The next cuts go through the caps too, which
+            // is what gives a cell inside the mesh its sides.
             currentVertices = std::move(clipResult.vertices);
             currentIndices = std::move(clipResult.indices);
 
             if (!clipResult.cutEdges.empty())
             {
                 capCutFace(currentVertices, currentIndices,
-                           clipResult.cutEdges, plane, innerUVScale);
+                           clipResult.cutEdges, plane, weldDistance, innerUVScale);
             }
         }
     }
@@ -274,16 +291,17 @@ namespace destruction
         const std::vector<uint32_t>& indices,
         const std::vector<glm::vec3>& seeds,
         uint32_t cellIndex,
-        const FractureConfig& config)
+        const FractureConfig& config,
+        float weldDistance)
     {
         FragmentData fragment;
         fragment.cellIndex = cellIndex;
 
         std::vector<resource::Vertex> currentVertices = vertices;
         std::vector<uint32_t> currentIndices = indices;
-        std::vector<PlaneClipInfo> clipInfos;
 
-        clipMeshToVoronoiCell(currentVertices, currentIndices, clipInfos, seeds, cellIndex, config.innerUVScale);
+        clipMeshToVoronoiCell(currentVertices, currentIndices, seeds, cellIndex, weldDistance, config.innerUVScale);
+        removeUnused(currentVertices, currentIndices);
 
         if (currentVertices.empty() || currentIndices.size() < 3)
             return fragment;
@@ -295,8 +313,7 @@ namespace destruction
 
         const auto& finalVerts = fragment.mesh.lodLevels[0].vertices;
         const auto& finalIndices = fragment.mesh.lodLevels[0].indices;
-        fragment.centerOfMass = computeCenterOfMass(finalVerts, finalIndices);
-        fragment.volume = computeVolume(finalVerts, finalIndices);
+        computeMass(finalVerts, finalIndices, fragment.centerOfMass, fragment.volume);
 
         return fragment;
     }
@@ -342,100 +359,43 @@ namespace destruction
         }
     }
 
-    glm::vec3 VoronoiFracture::computeCenterOfMass(
+    void VoronoiFracture::computeMass(
         const std::vector<resource::Vertex>& vertices,
-        const std::vector<uint32_t>& indices)
+        const std::vector<uint32_t>& indices,
+        glm::vec3& outCenterOfMass,
+        float& outVolume)
     {
-        if (indices.size() < 3)
-        {
-            glm::vec3 sum(0.0f);
-            for (const auto& v : vertices) sum += v.position;
-            return vertices.empty() ? glm::vec3(0.0f) : sum / static_cast<float>(vertices.size());
-        }
+        glm::vec3 boxMin, boxMax;
+        computeBoundingBox(vertices, boxMin, boxMax);
 
-        glm::vec3 weightedSum(0.0f);
-        float totalVolume = 0.0f;
-
+        // Measured from the middle of the piece: far from the origin the signed volumes are large and cancel out.
+        const glm::dvec3 middle = (glm::dvec3(boxMin) + glm::dvec3(boxMax)) * 0.5;
+        glm::dvec3 weightedSum(0.0);
+        double volume = 0.0;
         for (size_t i = 0; i + 2 < indices.size(); i += 3)
         {
-            const glm::vec3& a = vertices[indices[i]].position;
-            const glm::vec3& b = vertices[indices[i + 1]].position;
-            const glm::vec3& c = vertices[indices[i + 2]].position;
+            const glm::dvec3 a = glm::dvec3(vertices[indices[i]].position) - middle;
+            const glm::dvec3 b = glm::dvec3(vertices[indices[i + 1]].position) - middle;
+            const glm::dvec3 c = glm::dvec3(vertices[indices[i + 2]].position) - middle;
 
-            float tetVol = signedTetraVolume(a, b, c);
-            weightedSum += (a + b + c) * 0.25f * tetVol;
-            totalVolume += tetVol;
+            const double tetraVolume = glm::dot(a, glm::cross(b, c)) / 6.0;
+            weightedSum += (a + b + c) * 0.25 * tetraVolume;
+            volume += tetraVolume;
         }
+        outVolume = static_cast<float>(std::abs(volume));
 
-        if (std::abs(totalVolume) < 1e-10f)
+        // An open mesh may enclose next to nothing, or have its "centre" anywhere.
+        const double size = glm::distance(glm::dvec3(boxMin), glm::dvec3(boxMax));
+        if (std::abs(volume) > size * size * size * 1e-6)
         {
-            glm::vec3 sum(0.0f);
-            for (const auto& v : vertices) sum += v.position;
-            return sum / static_cast<float>(vertices.size());
+            outCenterOfMass = glm::vec3(middle + weightedSum / volume);
+            if (glm::all(glm::greaterThanEqual(outCenterOfMass, boxMin)) &&
+                glm::all(glm::lessThanEqual(outCenterOfMass, boxMax)))
+                return;
         }
-        return weightedSum / totalVolume;
-    }
-
-    float VoronoiFracture::computeVolume(
-        const std::vector<resource::Vertex>& vertices,
-        const std::vector<uint32_t>& indices)
-    {
-        float volume = 0.0f;
-        for (size_t i = 0; i + 2 < indices.size(); i += 3)
-        {
-            volume += signedTetraVolume(
-                vertices[indices[i]].position,
-                vertices[indices[i + 1]].position,
-                vertices[indices[i + 2]].position);
-        }
-        return std::abs(volume);
-    }
-
-    std::vector<std::vector<uint32_t>> VoronoiFracture::buildEdgeLoops(
-        const std::vector<std::pair<uint32_t, uint32_t>>& cutEdges)
-    {
-        std::unordered_map<uint32_t, std::vector<uint32_t>> adjacency;
-        for (const auto& [a, b] : cutEdges)
-        {
-            adjacency[a].push_back(b);
-            adjacency[b].push_back(a);
-        }
-
-        std::unordered_set<uint32_t> visited;
-        std::vector<std::vector<uint32_t>> loops;
-
-        for (const auto& [startVertex, _] : adjacency)
-        {
-            if (visited.count(startVertex)) continue;
-
-            std::vector<uint32_t> loop;
-            uint32_t current = startVertex;
-            uint32_t prev = UINT32_MAX;
-
-            uint32_t maxSteps = static_cast<uint32_t>(adjacency.size()) + 1;
-            uint32_t steps = 0;
-            while (steps++ < maxSteps)
-            {
-                if (visited.count(current) && !loop.empty()) break;
-                visited.insert(current);
-                loop.push_back(current);
-
-                auto it = adjacency.find(current);
-                if (it == adjacency.end()) break;
-                const auto& neighbors = it->second;
-                uint32_t next = UINT32_MAX;
-                for (uint32_t n : neighbors)
-                    if (n != prev) { next = n; break; }
-
-                if (next == UINT32_MAX) break;
-                prev = current;
-                current = next;
-            }
-
-            if (loop.size() >= 3)
-                loops.push_back(std::move(loop));
-        }
-        return loops;
+        glm::dvec3 sum(0.0);
+        for (const auto& v : vertices) sum += glm::dvec3(v.position) - middle;
+        outCenterOfMass = glm::vec3(middle + sum / static_cast<double>(vertices.size()));
     }
 
     void VoronoiFracture::capCutFace(
@@ -443,12 +403,9 @@ namespace destruction
         std::vector<uint32_t>& indices,
         const std::vector<std::pair<uint32_t, uint32_t>>& cutEdges,
         const glm::vec4& plane,
+        float weldDistance,
         float uvScale)
     {
-        if (cutEdges.empty()) return;
-
-        auto loops = buildEdgeLoops(cutEdges);
-
         glm::vec3 planeNormal = glm::vec3(plane);
         glm::vec3 tangent = (std::abs(planeNormal.y) < 0.99f)
             ? glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), planeNormal))
@@ -456,29 +413,79 @@ namespace destruction
         glm::vec3 bitangent = glm::cross(planeNormal, tangent);
         glm::vec3 capNormal = -planeNormal;
 
-        for (const auto& loop : loops)
+        // bitangent x tangent = capNormal, so what is counterclockwise in (bitangent, tangent) faces out of the piece.
+        // A cap runs along each cut edge against the triangle on the other side of it.
+        std::vector<uint32_t> ends;
+        std::vector<glm::dvec2> points;
+        ends.reserve(cutEdges.size() * 2);
+        points.reserve(cutEdges.size() * 2);
+        for (const auto& [from, to] : cutEdges)
         {
-            uint32_t baseIndex = static_cast<uint32_t>(vertices.size());
+            for (const uint32_t vertex : {to, from})
+            {
+                const glm::dvec3 position(vertices[vertex].position);
+                ends.push_back(vertex);
+                points.emplace_back(glm::dot(position, glm::dvec3(bitangent)), glm::dot(position, glm::dvec3(tangent)));
+            }
+        }
+        const CutFace face = fillCutFace(points, weldDistance);
 
-            for (uint32_t idx : loop)
+        // Both sides of a cut edge end in the same points, so the next cut meets them in the same points as well.
+        for (size_t i = 0; i < face.cornerOf.size(); ++i)
+            vertices[ends[i]].position = vertices[ends[face.corners[face.cornerOf[i]]]].position;
+
+        std::vector<uint32_t> capVertices(face.corners.size(), UINT32_MAX);
+        for (const uint32_t corner : face.triangles)
+        {
+            if (capVertices[corner] == UINT32_MAX)
             {
                 resource::Vertex capVertex;
-                capVertex.position = vertices[idx].position;
+                capVertex.position = vertices[ends[face.corners[corner]]].position;
                 capVertex.normal = capNormal;
                 capVertex.texCoords.x = glm::dot(capVertex.position, tangent) * uvScale;
                 capVertex.texCoords.y = glm::dot(capVertex.position, bitangent) * uvScale;
                 capVertex.boneIndices = glm::ivec4(-1);
                 capVertex.boneWeights = glm::vec4(0.0f);
+                capVertices[corner] = static_cast<uint32_t>(vertices.size());
                 vertices.push_back(capVertex);
             }
+            indices.push_back(capVertices[corner]);
+        }
+    }
 
-            for (uint32_t i = 1; i + 1 < static_cast<uint32_t>(loop.size()); ++i)
+    void VoronoiFracture::removeUnused(
+        std::vector<resource::Vertex>& vertices,
+        std::vector<uint32_t>& indices)
+    {
+        std::vector<uint32_t> kept;
+        std::vector<uint32_t> newIndex(vertices.size(), UINT32_MAX);
+        kept.reserve(indices.size());
+        for (size_t i = 0; i + 2 < indices.size(); i += 3)
+        {
+            if (std::max({indices[i], indices[i + 1], indices[i + 2]}) >= vertices.size()) continue;
+            const glm::vec3& a = vertices[indices[i]].position;
+            const glm::vec3& b = vertices[indices[i + 1]].position;
+            const glm::vec3& c = vertices[indices[i + 2]].position;
+            if (a == b || b == c || c == a) continue;
+            for (size_t corner = i; corner < i + 3; ++corner)
             {
-                indices.push_back(baseIndex);
-                indices.push_back(baseIndex + i);
-                indices.push_back(baseIndex + i + 1);
+                kept.push_back(indices[corner]);
+                newIndex[indices[corner]] = 0;
             }
         }
+
+        std::vector<resource::Vertex> used;
+        used.reserve(vertices.size());
+        for (size_t i = 0; i < vertices.size(); ++i)
+        {
+            if (newIndex[i] == UINT32_MAX) continue;
+            newIndex[i] = static_cast<uint32_t>(used.size());
+            used.push_back(vertices[i]);
+        }
+        for (uint32_t& index : kept)
+            index = newIndex[index];
+        vertices = std::move(used);
+        indices = std::move(kept);
     }
 
     void VoronoiFracture::computeBoundingBox(

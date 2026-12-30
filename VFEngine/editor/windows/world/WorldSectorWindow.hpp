@@ -7,6 +7,7 @@
 #include "world/SectorDataLayerOps.hpp"
 #include "world/SectorRepartitionTypes.hpp"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -22,6 +23,7 @@ namespace windows
         static constexpr float REFRESH_INTERVAL = 0.25f;
 
         bool showCreationWizard = false;
+        bool worldCreateFailed = false;
         char worldName[128] = "New World";
         float sectorSize = 128.0f;
         int tilesPerSector = 4;
@@ -44,6 +46,17 @@ namespace windows
         };
         std::vector<CachedSectorInfo> cachedGrid;
         int cachedTilesPerSector = 4;
+        uint32_t strandedEntities = 0; // VK-1845: alive while their sector is not loaded
+
+        // VK-1845: an unload by hand gives up the sector's unsaved edits, so the click asks first. Latched, because the
+        // grid behind the dialog changes with the camera.
+        struct PendingUnload {
+            uint8_t gridIndex = 0;
+            world::SectorCoord coord;
+            std::string refusal; // empty = the dialog offers the unload
+        };
+        std::optional<PendingUnload> pendingUnload;
+        bool openUnloadModal = false;
 
         // Grid navigation
         int gridCenterX = 0;
@@ -104,6 +117,7 @@ namespace windows
         // them, or the next slider drag pushes the previous world's whole config into this one and
         // Save World persists it.
         ::events::SubscriptionToken worldLoadedToken;
+        ::events::SubscriptionToken worldClosedToken;
 
         // ── VK-1596: Data Layers ──────────────────────────────────────────────────────
         // Refreshed on the same 0.25s timer as the sector stats. Polled unconditionally rather
@@ -187,6 +201,8 @@ namespace windows
         void onActiveGridChanged();
 
         void drawSectorGrid();
+        void requestSectorUnload(const world::SectorCoord& coord);
+        void drawUnloadModal(); // at the window root, like drawRepartitionModals
         void drawStreamingConfig();
         // VK-1595: one slider block, driven twice - once for the persisted config and once for the
         // session override - so the two can never drift apart. Callers wrap it in ImGui::PushID.

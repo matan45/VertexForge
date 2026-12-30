@@ -1,5 +1,6 @@
 #include "WorldSectorWindow.hpp"
 #include "events/EventDispatcher.hpp"
+#include "events/world/WorldInspectionEvents.hpp"
 #include "events/world/WorldSectorEvents.hpp"
 #include "events/world/HLODEvents.hpp"
 #include "events/editor/EditorModeEvents.hpp"
@@ -19,21 +20,28 @@ namespace windows
 
     WorldSectorWindow::WorldSectorWindow()
     {
-        // Covers every load path, including the scene-load auto-load that never touches this
-        // window. createWorld and clearWorld do not publish this, so they reset the latches at
-        // their own call sites below.
-        worldLoadedToken = events::EventDispatcher::instance()
-            .subscribe<events::world::WorldLoadedNotification>(
-                [this](const events::world::WorldLoadedNotification&)
-                {
-                    invalidateConfigCaches();
-                });
+        // Every way a world opens or closes, including the scene load, a repartition and the MCP tools, none of
+        // which touch this window.
+        auto& dispatcher = events::EventDispatcher::instance();
+        worldLoadedToken = dispatcher.subscribe<events::world::WorldLoadedNotification>(
+            [this](const events::world::WorldLoadedNotification&)
+            {
+                invalidateConfigCaches();
+            });
+        worldClosedToken = dispatcher.subscribe<events::world::WorldClosedNotification>(
+            [this](const events::world::WorldClosedNotification&)
+            {
+                invalidateConfigCaches();
+            });
     }
 
     WorldSectorWindow::~WorldSectorWindow()
     {
+        auto& dispatcher = events::EventDispatcher::instance();
         if (worldLoadedToken.isValid())
-            events::EventDispatcher::instance().unsubscribe(worldLoadedToken);
+            dispatcher.unsubscribe(worldLoadedToken);
+        if (worldClosedToken.isValid())
+            dispatcher.unsubscribe(worldClosedToken);
     }
 
     void WorldSectorWindow::invalidateConfigCaches()
@@ -44,6 +52,8 @@ namespace windows
         activeGrid = 0;
         cachedGrids.clear();
         gridActionMessage.clear();
+        pendingUnload.reset(); // VK-1845: it names a sector of the outgoing world
+        openUnloadModal = false;
 
         streamingConfigLoaded = false;
         overrideLoaded = false;
@@ -179,7 +189,6 @@ namespace windows
                 {
                     events::world::ClearWorldCommand cmd;
                     dispatcher.execute(cmd);
-                    invalidateConfigCaches(); // clearWorld publishes no WorldLoadedNotification
                 }
 
                 // VK-1597: an always-loaded entity is persisted by the SCENE file, and Save World
@@ -198,6 +207,18 @@ namespace windows
                                           "\"Spatially Loaded\" is unchecked. They now live in the\n"
                                           "scene file, so File > Save Scene is what writes them.");
                 }
+
+                // VK-1845
+                if (strandedEntities > 0)
+                {
+                    ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.2f, 1.0f),
+                                       "%u entity(ies) are in the scene while their sector is not loaded - "
+                                       "Save World does not write them.",
+                                       strandedEntities);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Load their sectors before Save World to keep edits of them.\n"
+                                          "Save World names the sectors in the console.");
+                }
             }
             else
             {
@@ -214,6 +235,7 @@ namespace windows
                 if (createClicked)
                 {
                     showCreationWizard = true;
+                    worldCreateFailed = false;
                     terrainTileSize = events::EventDispatcher::instance().query(
                         events::terrain::GetActiveTerrainTileSizeQuery{});
                 }
@@ -236,6 +258,7 @@ namespace windows
             // its own), and Convert to Flat closes the world, so its Save-Scene prompt has to be
             // reachable on the frame after isWorld goes false.
             drawRepartitionModals();
+            drawUnloadModal();
 
             if (showCreationWizard)
             {
@@ -563,12 +586,7 @@ namespace windows
                 if (ImGui::Button(label, ImVec2(40, 20)))
                 {
                     if (info.state == world::SectorState::Loaded)
-                    {
-                        events::world::UnloadSectorCommand cmd;
-                        cmd.gridIndex = activeGrid;
-                        cmd.coord = info.coord;
-                        dispatcher.execute(cmd);
-                    }
+                        requestSectorUnload(info.coord);
                     // VK-1591: a prefetched sector activates from its cached bytes, so the click
                     // is the same LoadSectorCommand — it just costs no file read.
                     else if (info.state == world::SectorState::Unloaded ||
@@ -1107,9 +1125,8 @@ namespace windows
                     // keeps streaming exactly as it did. Tune them in the Streaming tab.
                     cmd.streamingConfig.lookaheadSeconds = 1.0f;
                     cmd.streamingConfig.burstFrames = 30;
-                    events::EventDispatcher::instance().execute(cmd);
-                    invalidateConfigCaches(); // createWorld publishes no WorldLoadedNotification
-                    showCreationWizard = false;
+                    worldCreateFailed = !events::EventDispatcher::instance().execute(cmd);
+                    showCreationWizard = worldCreateFailed;
                 }
             }
             if (!canCreate) ImGui::EndDisabled();
@@ -1118,14 +1135,90 @@ namespace windows
             {
                 showCreationWizard = false;
             }
+            if (worldCreateFailed)
+            {
+                ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.2f, 1.0f),
+                                   "The world was not created (see the Console). Each world needs a folder of its own.");
+            }
         }
         ImGui::End();
+    }
+
+    void WorldSectorWindow::requestSectorUnload(const world::SectorCoord& coord)
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+        events::world::GetSectorUnloadCheckQuery query;
+        query.gridIndex = activeGrid;
+        query.coord = coord;
+        services::SectorUnloadCheck check = dispatcher.query(query);
+        if (check.unsavedEdits || !check.refusal.empty())
+        {
+            pendingUnload = PendingUnload{activeGrid, coord, std::move(check.refusal)};
+            openUnloadModal = true;
+            return;
+        }
+
+        events::world::UnloadSectorCommand cmd;
+        cmd.gridIndex = activeGrid;
+        cmd.coord = coord;
+        dispatcher.execute(cmd);
+    }
+
+    void WorldSectorWindow::drawUnloadModal()
+    {
+        if (openUnloadModal)
+        {
+            ImGui::OpenPopup("Unload Sector?");
+            openUnloadModal = false;
+        }
+
+        if (!ImGui::BeginPopupModal("Unload Sector?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+
+        // An auto-resizing window has no width of its own for the text to wrap at.
+        ImGui::PushTextWrapPos(460.0f);
+        bool close = !pendingUnload.has_value();
+        if (pendingUnload && !pendingUnload->refusal.empty())
+        {
+            ImGui::TextWrapped("Sector (%d, %d) cannot be unloaded: %s.", pendingUnload->coord.x,
+                               pendingUnload->coord.z, pendingUnload->refusal.c_str());
+            ImGui::Spacing();
+            close = ImGui::Button("OK", ImVec2(110, 0));
+        }
+        else if (pendingUnload)
+        {
+            ImGui::TextWrapped("Sector (%d, %d) has unsaved edits, and unloading it gives them up. Entities that were "
+                               "never saved are deleted. This cannot be undone.",
+                               pendingUnload->coord.x, pendingUnload->coord.z);
+            ImGui::Spacing();
+            if (ImGui::Button("Unload", ImVec2(110, 0)))
+            {
+                events::world::UnloadSectorCommand cmd;
+                cmd.gridIndex = pendingUnload->gridIndex;
+                cmd.coord = pendingUnload->coord;
+                events::EventDispatcher::instance().execute(cmd);
+                close = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(110, 0)))
+                close = true;
+        }
+        ImGui::PopTextWrapPos();
+
+        if (close)
+        {
+            pendingUnload.reset();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
 
     void WorldSectorWindow::refreshStats()
     {
         auto& dispatcher = events::EventDispatcher::instance();
         bool isWorld = dispatcher.query(events::world::IsWorldModeQuery{});
+        strandedEntities =
+            isWorld ? dispatcher.query(events::world::GetWorldFileStatusQuery{}).strandedEntities : 0; // VK-1845
         if (!isWorld)
         {
             totalSectors = loadedSectors = unloadedSectors = loadingSectors = 0;

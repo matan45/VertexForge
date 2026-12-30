@@ -117,64 +117,6 @@ namespace controllers
         return {};
     }
 
-    void OffScreenController::setLightStreamingConfig(const render::lighting::LightStreamingConfig& config)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            gpu->getLightStreamManager()->setConfig(config);
-    }
-
-    render::lighting::LightStreamingConfig OffScreenController::getLightStreamingConfig() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return {};
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            return gpu->getLightStreamManager()->getConfig();
-        return {};
-    }
-
-    render::lighting::LightStreamingStats OffScreenController::getLightStreamingStats() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return {};
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            return gpu->getLightStreamManager()->getStats();
-        return {};
-    }
-
-    void OffScreenController::registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-        {
-            gpu->getLightStreamManager()->registerSectorLights(sectorId, lightEntityIds);
-
-            // Pre-warm shadow maps for shadow-casting lights in the loaded sector
-            if (gpu->getLightBufferManager())
-                gpu->getLightBufferManager()->preWarmShadowsForLights(lightEntityIds);
-        }
-    }
-
-    void OffScreenController::unregisterSectorLights(uint64_t sectorId)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            gpu->getLightStreamManager()->unregisterSectorLights(sectorId);
-    }
-
     bool OffScreenController::registerHLODMesh(const render::mesh::InMemoryMeshData& meshData)
     {
         auto* renderHandler = offScreen->getRenderPassHandler();

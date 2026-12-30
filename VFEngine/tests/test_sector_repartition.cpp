@@ -169,6 +169,7 @@ TEST_SUITE("SectorRepartition")
         SUBCASE("ocean")        { auto e = makeEntity("O");  e.addComponent<components::OceanComponent>();       check(e); }
         SUBCASE("ibl")          { auto e = makeEntity("I");  e.addComponent<components::IBLComponent>();         check(e); }
         SUBCASE("camera")       { auto e = makeEntity("C");  e.addComponent<components::CameraComponent>();      check(e); }
+        SUBCASE("UI canvas")    { auto e = makeEntity("U");  e.addComponent<components::UICanvasComponent>();    check(e); }
     }
 
     TEST_CASE("a node with no transform reports hasTransform == false")

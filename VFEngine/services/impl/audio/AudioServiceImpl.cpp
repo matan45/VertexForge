@@ -4,6 +4,7 @@
 #include "../../events/audio/AudioBusEvents.hpp"
 #include "../../events/audio/AudioEffectEvents.hpp"
 #include "../../events/audio/AudioSnapshotEvents.hpp"
+#include "../../events/audio/VoiceCaptureEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include <cassert>
 
@@ -15,6 +16,16 @@ namespace services {
     }
 
     AudioServiceImpl::~AudioServiceImpl() = default;
+
+    bool AudioServiceImpl::setVoiceCapture(bool VoiceCaptureOwners::* owner, bool enabled) {
+        if (!audioProvider->isInitialized()) {
+            return false;
+        }
+        if (const std::optional<bool> capture = voiceCapture.set(owner, enabled)) {
+            audioProvider->setVoiceDebugEnabled(*capture);
+        }
+        return true;
+    }
 
     void AudioServiceImpl::registerEventHandlers() {
         auto& dispatcher = ::events::EventDispatcher::instance();
@@ -210,7 +221,21 @@ namespace services {
 
         dispatcher.registerCommandHandler<events::audio::SetVoiceDebugEnabledCommand>(
             [this](const auto& cmd) {
-                audioProvider->setVoiceDebugEnabled(cmd.enabled);
+                setVoiceCapture(&VoiceCaptureOwners::editorWindow, cmd.enabled);
+            });
+
+        dispatcher.registerCommandHandler<::events::audio::SetAgentVoiceCaptureCommand>(
+            [this](const auto& cmd) {
+                return setVoiceCapture(&VoiceCaptureOwners::agent, cmd.enabled);
+            });
+
+        dispatcher.registerQueryHandler<::events::audio::GetVoiceCaptureStateQuery>(
+            [this](const auto&) {
+                ::events::audio::VoiceCaptureState state;
+                state.available = audioProvider->isInitialized();
+                state.editorWindow = voiceCapture.editorWindow;
+                state.agent = voiceCapture.agent;
+                return state;
             });
 
         // Audio Bus Commands

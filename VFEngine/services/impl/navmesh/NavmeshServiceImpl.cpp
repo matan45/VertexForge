@@ -1,6 +1,8 @@
 #include "NavmeshServiceImpl.hpp"
 #include "../navigation/SceneGeometryCollector.hpp"
+#include "../../events/navmesh/NavigationDebugEvents.hpp"
 #include "../../events/navmesh/NavmeshEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
 #include "../../events/terrain/HoleBrushEvents.hpp"
@@ -12,6 +14,7 @@
 #include "../../events/render/DebugDrawEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
 #include "../../data/EntityConversion.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
@@ -23,6 +26,7 @@
 #include <cassert>
 #include <cmath>
 #include <exception>
+#include <format>
 
 namespace services
 {
@@ -92,6 +96,14 @@ namespace services
         };
         worldOps.unloadSector = [](const ::world::SectorCoord& coord)
         {
+            // VK-1949: a world bake runs over many frames. A sector the user edited meanwhile stays loaded, because an
+            // unload gives up unsaved edits.
+            ::events::world::GetSectorUnloadCheckQuery check;
+            check.coord = coord;
+            const SectorUnloadCheck unload = ::events::EventDispatcher::instance().query(check);
+            if (unload.unsavedEdits || !unload.refusal.empty())
+                return false;
+
             ::events::world::UnloadSectorCommand cmd;
             cmd.coord = coord;
             return ::events::EventDispatcher::instance().execute(cmd);
@@ -283,6 +295,12 @@ namespace services
                 return agentManager.getGroupCorridor(query.groupId);
             });
 
+        dispatcher.registerQueryHandler<events::navmesh::GetNavigationDebugQuery>(
+            [this](const events::navmesh::GetNavigationDebugQuery&)
+            {
+                return agentManager.getDebugData();
+            });
+
         dispatcher.registerQueryHandler<events::navmesh::HasNavmeshQuery>(
             [this](const events::navmesh::HasNavmeshQuery&)
             {
@@ -407,8 +425,9 @@ namespace services
                     return false;
 
                 // Fresh tiled navmesh with the requested settings — tileManager
-                // holds a reference to lastBakeSettings
-                clearNavmesh();
+                // holds a reference to lastBakeSettings. The scene names its old navmesh
+                // until the new one is complete, so a bake that stops does not lose it.
+                unloadNavmesh();
                 lastBakeSettings = cmd.settings;
                 return worldBaker->start(cmd.outputDirectory);
             });
@@ -554,6 +573,15 @@ namespace services
             return refuse("cellSize, cellHeight and tileSize must be positive");
         }
 
+        const auto failAndRefuse = [&refuse](const std::string& message)
+        {
+            events::navmesh::NavmeshBakeCompleteNotification notification;
+            notification.success = false;
+            notification.message = message;
+            ::events::EventDispatcher::instance().publish(notification);
+            return refuse(message);
+        };
+
         navigation::NavmeshInputGeometry geometry;
         const SceneGeometryCollector collector(geometrySourcesFor(settings));
         if (bounds)
@@ -574,32 +602,31 @@ namespace services
             tiles.max = glm::vec3((std::floor(boxMax.x / tileWorldSize) + 1.0f) * tileWorldSize, boxMax.y,
                                   (std::floor(boxMax.z / tileWorldSize) + 1.0f) * tileWorldSize);
             collector.collect(navigation::expandBoundsForOverlap(tiles, settings), geometry);
-
-            if (!geometry.isEmpty())
-            {
-                geometry.boundsMin = glm::max(geometry.boundsMin, boxMin);
-                geometry.boundsMax = glm::min(geometry.boundsMax, boxMax);
-                if (geometry.boundsMin.x > geometry.boundsMax.x || geometry.boundsMin.y > geometry.boundsMax.y ||
-                    geometry.boundsMin.z > geometry.boundsMax.z)
-                {
-                    geometry = navigation::NavmeshInputGeometry{};
-                }
-            }
         }
         else
         {
             collector.collect(geometry);
         }
 
-        if (geometry.isEmpty())
+        if (geometry.unreadableTerrainTiles > 0)
         {
-            const std::string message = bounds ? "No geometry inside the bake bounds" : "No geometry found in scene";
-            events::navmesh::NavmeshBakeCompleteNotification notification;
-            notification.success = false;
-            notification.message = message;
-            ::events::EventDispatcher::instance().publish(notification);
-            return refuse(message);
+            return failAndRefuse(std::format("{} terrain tile(s) cannot be read, so the navmesh would have holes (see the "
+                                             "log)", geometry.unreadableTerrainTiles));
         }
+
+        if (bounds && !geometry.isEmpty())
+        {
+            geometry.boundsMin = glm::max(geometry.boundsMin, glm::vec3(bounds->min));
+            geometry.boundsMax = glm::min(geometry.boundsMax, glm::vec3(bounds->max));
+            if (geometry.boundsMin.x > geometry.boundsMax.x || geometry.boundsMin.y > geometry.boundsMax.y ||
+                geometry.boundsMin.z > geometry.boundsMax.z)
+            {
+                geometry = navigation::NavmeshInputGeometry{};
+            }
+        }
+
+        if (geometry.isEmpty())
+            return failAndRefuse(bounds ? "No geometry inside the bake bounds" : "No geometry found in scene");
 
         vfLogInfo("NavmeshService: Baking navmesh with {} vertices, {} triangles",
                   geometry.getVertexCount(), geometry.getTriangleCount());
@@ -854,13 +881,7 @@ namespace services
 
     void NavmeshServiceImpl::clearNavmesh()
     {
-        abandonRunningBake();
-        resetCrowdBookkeeping();
-        navmeshProvider->clearNavmesh();
-        tileManager.clear();
-        unsavedBake = false;
-        lastObstaclePositions.clear();
-        lastModifierVolumePositions.clear();
+        unloadNavmesh();
 
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::NavmeshComponent>();
@@ -868,6 +889,17 @@ namespace services
         {
             registry.remove<components::NavmeshComponent>(entity);
         }
+    }
+
+    void NavmeshServiceImpl::unloadNavmesh()
+    {
+        abandonRunningBake();
+        resetCrowdBookkeeping();
+        navmeshProvider->clearNavmesh();
+        tileManager.clear();
+        unsavedBake = false;
+        lastObstaclePositions.clear();
+        lastModifierVolumePositions.clear();
 
         // The debug mesh lives in the editor viewport: the Runtime registers no handler.
         events::render::ClearNavmeshDebugMeshCommand clearCmd;
@@ -953,13 +985,13 @@ namespace services
             // release any avoidance phantom it had registered. Carve obstacles
             // leave their previously-baked footprint in place (a ghost never
             // carved, so there is nothing to undo).
-            lastObstaclePositions.erase(id);
-            if (obstacle.phantomAgentIndex >= 0)
+            if (const auto it = lastObstaclePositions.find(id); it != lastObstaclePositions.end())
             {
-                navmeshProvider->removeCrowdAgent(obstacle.phantomAgentIndex);
-                obstacle.phantomAgentIndex = -1;
-                obstacle.isRegistered = false;
+                releaseObstacleAgent(it->second);
+                lastObstaclePositions.erase(it);
             }
+            obstacle.phantomAgentIndex = -1;
+            obstacle.isRegistered = false;
             return;
         }
 
@@ -984,20 +1016,20 @@ namespace services
         }
 
         obstacle.lastBakedPosition = worldPos;
-        lastObstaclePositions[id] = worldPos;
+        lastObstaclePositions[id].position = worldPos;
     }
 
-    void NavmeshServiceImpl::update(float deltaTime, bool simulateAgents)
+    void NavmeshServiceImpl::update(bool playMode, float gameDelta)
     {
-        playModeActive = simulateAgents;
+        playModeActive = playMode;
         // VK-1422: keep runtime navmesh tile rebuilds in-memory during play (no disk writes).
-        tileManager.setPlayModeActive(simulateAgents);
+        tileManager.setPlayModeActive(playMode);
 
         pollBakeCompletion();
         tileManager.pollTileBakeCompletions();
 
         // World bake is an edit-mode job — entering play mode aborts it
-        if (simulateAgents)
+        if (playMode)
             worldBaker->cancel();
         else
             worldBaker->update();
@@ -1010,8 +1042,8 @@ namespace services
             agentManager.resumeAgentsOnLoadedTiles(streamResult.loaded);
         tileManager.processDirtyTiles();
         tileManager.processOnDemandGeneration();
-        if (simulateAgents)
-            agentManager.updatePositions(deltaTime);
+        if (playMode && gameDelta > 0.0f)
+            agentManager.updatePositions(gameDelta);
 
         const bool debugVisible = navmeshDebugVisible();
         if (debugVisible)
@@ -1051,11 +1083,16 @@ namespace services
         auto view = registry.view<components::NavInvokerComponent, components::TransformComponent>();
 
         std::vector<StreamingSource> sources;
+        bool anySave = false; // does any invoker want to save generated tiles to the cache
         for (auto entity : view)
         {
+            // An open prefab window must not generate tiles, let alone save them.
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             auto& invoker = view.get<components::NavInvokerComponent>(entity);
 
             invoker.isActive = navmeshProvider->hasNavmesh();
+            anySave = anySave || invoker.saveGeneratedToCache;
 
             float unloadRadius = invoker.generationRadius * invoker.unloadRadiusMultiplier;
             sources.push_back({
@@ -1068,17 +1105,6 @@ namespace services
         if (!sources.empty())
         {
             tileManager.ensureTiledNavmeshInitialized();
-
-            // Check if any invoker wants to save generated tiles to cache
-            bool anySave = false;
-            for (auto entity : view)
-            {
-                if (view.get<components::NavInvokerComponent>(entity).saveGeneratedToCache)
-                {
-                    anySave = true;
-                    break;
-                }
-            }
             tileManager.setSaveOnDemandToCache(anySave);
         }
 
@@ -1093,6 +1119,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& invoker = view.get<components::NavInvokerComponent>(entity);
 
             events::debugdraw::DrawSphereCommand sphereCmd;
@@ -1163,6 +1191,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& link = view.get<components::OffMeshLinkComponent>(entity);
             const glm::vec3 origin = scene::composeWorldPosition(registry, entity);
 
@@ -1230,6 +1260,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const glm::vec3 origin = scene::composeWorldPosition(registry, entity);
             uint64_t id = static_cast<uint64_t>(entity);
             liveIds.insert(id);
@@ -1287,6 +1319,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
             // Inert obstacles (e.g. a placement ghost) neither carve nor avoid.
             // Skip before tracking so they never dirty tiles; the stale-entry
@@ -1298,24 +1332,22 @@ namespace services
 
             glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + obstacle.offset;
 
-            // Register avoidance-only phantom agents on first sight
-            if (obstacle.mode == components::NavmeshObstacleMode::AvoidanceOnly && !obstacle.isRegistered)
+            const auto [it, firstSeen] = lastObstaclePositions.try_emplace(id, TrackedObstacle{worldPos});
+            TrackedObstacle& tracked = it->second;
+
+            // Register avoidance-only phantom agents on first sight. A duplicated entity comes with the
+            // isRegistered of its source, but without an agent of its own.
+            if (obstacle.mode == components::NavmeshObstacleMode::AvoidanceOnly && (firstSeen || !obstacle.isRegistered))
             {
-                float obstacleRadius = (obstacle.shape == components::NavmeshObstacleShape::Box)
-                    ? glm::max(obstacle.size.x, obstacle.size.z) * 0.5f
-                    : obstacle.size.x;
-                int idx = navmeshProvider->addCrowdAgent(worldPos, obstacleRadius, obstacle.size.y, 0.0f, 0.0f);
-                obstacle.phantomAgentIndex = idx;
+                placeObstacleAgent(obstacle, tracked, worldPos);
                 obstacle.isRegistered = true;
                 obstacle.lastBakedPosition = worldPos;
-                lastObstaclePositions[id] = worldPos;
+                tracked.position = worldPos;
                 continue;
             }
 
-            auto it = lastObstaclePositions.find(id);
-            if (it == lastObstaclePositions.end())
+            if (firstSeen)
             {
-                lastObstaclePositions[id] = worldPos;
                 obstacle.lastBakedPosition = worldPos;
                 continue;
             }
@@ -1344,35 +1376,25 @@ namespace services
             }
             else if (obstacle.mode == components::NavmeshObstacleMode::AvoidanceOnly)
             {
-                if (obstacle.phantomAgentIndex >= 0)
-                    navmeshProvider->removeCrowdAgent(obstacle.phantomAgentIndex);
-
-                float obstacleRadius = (obstacle.shape == components::NavmeshObstacleShape::Box)
-                    ? glm::max(obstacle.size.x, obstacle.size.z) * 0.5f
-                    : obstacle.size.x;
-                int idx = navmeshProvider->addCrowdAgent(worldPos, obstacleRadius, obstacle.size.y, 0.0f, 0.0f);
-                obstacle.phantomAgentIndex = idx;
+                placeObstacleAgent(obstacle, tracked, worldPos);
             }
 
             obstacle.lastBakedPosition = worldPos;
-            it->second = worldPos;
+            tracked.position = worldPos;
         }
 
-        // Clean up stale entries and phantom agents for destroyed entities
+        // Clean up stale entries and phantom agents: the entity or its component is gone, or it does not count now
         for (auto it = lastObstaclePositions.begin(); it != lastObstaclePositions.end(); )
         {
             if (liveIds.find(it->first) == liveIds.end())
             {
-                // Check if this was a phantom agent that needs cleanup
+                releaseObstacleAgent(it->second);
                 auto enttEntity = static_cast<entt::entity>(it->first);
                 if (registry.valid(enttEntity) && registry.all_of<components::NavmeshObstacleComponent>(enttEntity))
                 {
                     auto& obs = registry.get<components::NavmeshObstacleComponent>(enttEntity);
-                    if (obs.phantomAgentIndex >= 0)
-                    {
-                        navmeshProvider->removeCrowdAgent(obs.phantomAgentIndex);
-                        obs.phantomAgentIndex = -1;
-                    }
+                    obs.phantomAgentIndex = -1;
+                    obs.isRegistered = false;
                 }
                 it = lastObstaclePositions.erase(it);
             }
@@ -1381,19 +1403,38 @@ namespace services
         }
     }
 
+    void NavmeshServiceImpl::placeObstacleAgent(components::NavmeshObstacleComponent& obstacle,
+                                                TrackedObstacle& tracked, const glm::vec3& worldPos)
+    {
+        releaseObstacleAgent(tracked);
+
+        const float radius = (obstacle.shape == components::NavmeshObstacleShape::Box)
+            ? glm::max(obstacle.size.x, obstacle.size.z) * 0.5f
+            : obstacle.size.x;
+        tracked.agentIndex = navmeshProvider->addCrowdAgent(worldPos, radius, obstacle.size.y, 0.0f, 0.0f);
+        obstacle.phantomAgentIndex = tracked.agentIndex;
+    }
+
+    void NavmeshServiceImpl::releaseObstacleAgent(TrackedObstacle& tracked)
+    {
+        if (tracked.agentIndex >= 0)
+            navmeshProvider->removeCrowdAgent(tracked.agentIndex);
+        tracked.agentIndex = -1;
+    }
+
     void NavmeshServiceImpl::cleanupPhantomAgents()
     {
+        // The next crowd gives the same indices to other agents, so none may stay behind here.
+        for (auto& [id, tracked] : lastObstaclePositions)
+            releaseObstacleAgent(tracked);
+
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::NavmeshObstacleComponent>();
 
         for (auto entity : view)
         {
             auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
-            if (obstacle.phantomAgentIndex >= 0)
-            {
-                navmeshProvider->removeCrowdAgent(obstacle.phantomAgentIndex);
-                obstacle.phantomAgentIndex = -1;
-            }
+            obstacle.phantomAgentIndex = -1;
             obstacle.isRegistered = false;
         }
     }
@@ -1406,6 +1447,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
 
             glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + obstacle.offset;
@@ -1448,6 +1491,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& volume = view.get<components::NavmeshModifierVolumeComponent>(entity);
             uint64_t id = static_cast<uint64_t>(entity);
             liveIds.insert(id);
@@ -1499,6 +1544,8 @@ namespace services
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& volume = view.get<components::NavmeshModifierVolumeComponent>(entity);
 
             glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + volume.offset;

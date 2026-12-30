@@ -50,6 +50,7 @@ namespace services
             [this](const events::vegetationBrush::SetVegetationBrushTypeCommand& cmd)
             {
                 currentBrushType = cmd.type;
+                spatialGrids.clear(); // painting numbers its new plants from 0, erasing needs their place in the tile
             });
 
         dispatcher.registerCommandHandler<events::vegetationBrush::ApplyVegetationBrushCommand>(
@@ -146,7 +147,10 @@ namespace services
             hasLastPlacement = false;
             flowAccumulator = 0.0f;
             strokeBeforeSnapshots.clear();
+            // Undo, Clear All, streaming or another terrain may have changed the tiles since the last stroke.
+            spatialGrids.clear();
         }
+        if (brushsampling::isTerrainSaveRunning()) return;
 
         // Query actual tile size from terrain
         auto& registry = scene::EntityRegistry::getRegistry();
@@ -368,6 +372,8 @@ namespace services
             worldPos, normal, paletteIdx, palette[paletteIdx], unitDist);
 
         terrain::TileCoord tileCoord = worldToTileCoord(worldPos.x, worldPos.z);
+        if (!canEditTile(tileCoord))
+            return;
         snapshotTileBefore(tileCoord);
         events::vegetation::AddBillboardInstancesToTileCommand cmd;
         cmd.tileX = tileCoord.x;
@@ -422,6 +428,12 @@ namespace services
         auto& dispatcher = events::EventDispatcher::instance();
         for (auto& [coord, instances] : tileInstances)
         {
+            if (!canEditTile(coord))
+            {
+                placedCount -= static_cast<uint32_t>(instances.size());
+                spatialGrids.erase(coord);
+                continue;
+            }
             snapshotTileBefore(coord);
             events::vegetation::AddBillboardInstancesToTileCommand cmd;
             cmd.tileX = coord.x;
@@ -439,25 +451,6 @@ namespace services
         }
     }
 
-    bool VegetationBrushServiceImpl::ensureSpatialGridForTile(const terrain::TileCoord& coord)
-    {
-        auto gridIt = spatialGrids.find(coord);
-        if (gridIt != spatialGrids.end())
-            return true;
-
-        events::vegetation::GetTileBillboardInstancesQuery query;
-        query.tileX = coord.x;
-        query.tileZ = coord.z;
-        try {
-            auto instances = events::EventDispatcher::instance().query(query);
-            if (instances.empty()) return false;
-            auto& grid = spatialGrids[coord];
-            grid.setCellSize(currentParams.spacing);
-            grid.rebuild(instances);
-            return true;
-        } catch (...) { return false; }
-    }
-
     void VegetationBrushServiceImpl::eraseBillboards(const glm::vec3& worldPos)
     {
         auto affectedTiles = terrain::BrushSampler::getAffectedTiles(
@@ -468,11 +461,10 @@ namespace services
 
         for (const auto& coord : affectedTiles)
         {
-            if (!ensureSpatialGridForTile(coord))
+            if (!canEditTile(coord))
                 continue;
 
-            auto gridIt = spatialGrids.find(coord);
-            auto entries = gridIt->second.queryRadius(worldPos, currentParams.radius);
+            auto entries = ensureSpatialGrid(coord).queryRadius(worldPos, currentParams.radius);
             if (entries.empty()) continue;
 
             // Collect indices, sort descending, remove duplicates
@@ -491,10 +483,8 @@ namespace services
 
             erasedCount += static_cast<uint32_t>(toRemove.size());
 
-            // Rebuild spatial grid (indices changed due to swap-and-pop)
-            // Need to re-read tile data - for now just clear the grid
-            // It will be rebuilt on next brush application
-            spatialGrids.erase(gridIt);
+            // The indices changed (swap-and-pop): the next dab builds the grid again.
+            spatialGrids.erase(coord);
         }
 
         if (erasedCount > 0)
@@ -504,6 +494,14 @@ namespace services
             notif.erasedCount = erasedCount;
             dispatcher.publish(notif);
         }
+    }
+
+    bool VegetationBrushServiceImpl::canEditTile(const terrain::TileCoord& coord) const
+    {
+        events::vegetation::CanEditTileBillboardInstancesQuery query;
+        query.tileX = coord.x;
+        query.tileZ = coord.z;
+        return events::EventDispatcher::instance().query(query);
     }
 
     void VegetationBrushServiceImpl::snapshotTileBefore(const terrain::TileCoord& coord)
@@ -557,12 +555,19 @@ namespace services
     vegetation::VegetationSpatialGrid& VegetationBrushServiceImpl::ensureSpatialGrid(
         const terrain::TileCoord& coord)
     {
-        auto it = spatialGrids.find(coord);
-        if (it != spatialGrids.end())
+        const auto [it, isNew] = spatialGrids.try_emplace(coord);
+        if (!isNew)
             return it->second;
 
-        auto& grid = spatialGrids[coord];
+        auto& grid = it->second;
         grid.setCellSize(currentParams.spacing);
+        events::vegetation::GetTileBillboardInstancesQuery query;
+        query.tileX = coord.x;
+        query.tileZ = coord.z;
+        try {
+            if (canEditTile(coord)) // reads the plants of a tile that are not in memory yet
+                grid.rebuild(events::EventDispatcher::instance().query(query));
+        } catch (...) {}
         return grid;
     }
 }

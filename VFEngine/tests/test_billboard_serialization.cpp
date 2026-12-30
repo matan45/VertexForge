@@ -2,13 +2,15 @@
 //   1. Backward compatibility: a .vfScene written before the animation fields
 //      existed (a "billboard" component block with only the original keys) must
 //      load with the static-billboard defaults (cols=1, rows=1, every
-//      rate/scroll/pulse/spin/animStartTime=0, loopAnimation=true,
+//      rate/scroll/pulse/spin=0, loopAnimation=true,
 //      worldMarker=false).
 //      deserializeBillboard uses j.value(key, default), so a missing key falls
 //      back to the default and older scenes keep rendering.
 //   2. Round-trip: a component with non-default animation values must save and
 //      reload to the same values. Catches a key-name mismatch between
 //      serialize and deserialize.
+//   3. animStartTime is runtime state (VK-1932): a point on a clock that starts at 0
+//      in every process, so it is neither written nor read.
 //
 // serialize/deserializeBillboard are PRIVATE; the public seam is
 // saveScene / loadSceneInto over a SceneGraphSystem, exactly as
@@ -81,6 +83,7 @@ TEST_SUITE("BillboardSerialization")
         // The billboard component block is present in the saved scene.
         auto sceneJson = readJson(scenePath);
         REQUIRE(sceneJson["root"]["components"].contains("billboard"));
+        CHECK_FALSE(sceneJson["root"]["components"]["billboard"].contains("animStartTime"));
 
         scene::SceneGraphSystem loaded;
         REQUIRE(serialization::SceneSerialization::loadSceneInto(scenePath.string(), loaded));
@@ -95,7 +98,7 @@ TEST_SUITE("BillboardSerialization")
         CHECK(after.pulseAmplitude == doctest::Approx(0.6f));
         CHECK(after.pulseFrequency == doctest::Approx(2.0f));
         CHECK(after.spinSpeed == doctest::Approx(1.25f));
-        CHECK(after.animStartTime == doctest::Approx(5.0f));
+        CHECK_FALSE(after.animStartTime.has_value());
         CHECK(after.loopAnimation == false);
         CHECK(after.worldMarker == true);
     }
@@ -119,7 +122,8 @@ TEST_SUITE("BillboardSerialization")
                     {"size", json::array({2.0f, 2.0f})},
                     {"colorTint", json::array({1.0f, 1.0f, 1.0f, 1.0f})},
                     {"editorOnly", false},
-                    {"selectable", true}
+                    {"selectable", true},
+                    {"animStartTime", 500.0f} // written until VK-1932, now ignored
                 }}
             }},
             {"children", json::array()}
@@ -144,7 +148,7 @@ TEST_SUITE("BillboardSerialization")
         CHECK(billboard.pulseAmplitude == doctest::Approx(0.0f));
         CHECK(billboard.pulseFrequency == doctest::Approx(0.0f));
         CHECK(billboard.spinSpeed == doctest::Approx(0.0f));
-        CHECK(billboard.animStartTime == doctest::Approx(0.0f));
+        CHECK_FALSE(billboard.animStartTime.has_value());
         CHECK(billboard.loopAnimation == true); // missing key -> looping default
         CHECK(billboard.worldMarker == false);
 

@@ -19,10 +19,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -84,11 +86,11 @@ namespace
             return meta.guid;
         }
 
-        static void putLayers(const fs::path& file, const asset::AssetGUID& guid)
+        static void putLayers(const fs::path& file, const asset::AssetGUID& guid, uint64_t generation = 7)
         {
             terrain::TerrainLayerSidecarMeta meta;
             meta.terrainGuid = guid.getValue();
-            meta.generationId = 7;
+            meta.generationId = generation;
             REQUIRE(terrain::writeTerrainLayerSidecar(layers(file), meta, terrain::TerrainHeightLayerStore{}));
         }
 
@@ -146,16 +148,26 @@ namespace
             return meta->guid;
         }
 
-        static uint64_t layersGuid(const fs::path& file)
+        static terrain::TerrainLayerSidecarMeta layersMeta(const fs::path& file)
         {
             terrain::TerrainLayerSidecarMeta meta;
             REQUIRE((terrain::peekTerrainLayerSidecar(layers(file), meta) == terrain::TerrainLayerSidecarStatus::Ok));
-            return meta.terrainGuid;
+            return meta;
         }
+        static uint64_t layersGuid(const fs::path& file) { return layersMeta(file).terrainGuid; }
 
         static bool complete(const fs::path& mesh)
         {
             return read(mesh) == "mesh" && read(collider(mesh)) == "hulls" && fs::exists(metaOf(mesh));
+        }
+
+        // As the names are written on disk: Windows finds a file in any case.
+        static std::set<std::string> namesIn(const fs::path& folder)
+        {
+            std::set<std::string> names;
+            for (const auto& entry : fs::directory_iterator(folder))
+                names.insert(entry.path().filename().string());
+            return names;
         }
 
         static bool gone(const fs::path& mesh)
@@ -288,41 +300,287 @@ TEST_SUITE("FileOperationsSidecars")
         CHECK(Project::gone(moved));
     }
 
-    TEST_CASE("undoing a copy keeps the sidecars that were already there")
+    // VK-1930: references resolve through the GUID in a .vfmeta, and .vfterrainlayers may be the only copy of a terrain's
+    // layers. A move used to replace them without a word, and a copy without metadata adopted them.
+    TEST_CASE("VK-1930: an asset does not land on what is left of another one")
     {
-        Project project("VertexForge_VK1902_Orphans");
-
-        SUBCASE("edit layers, which a copy never overwrites")
+        Project project("VertexForge_VK1930_Leftover");
+        const fs::path source = project.addTerrain("island.vfTerrain");
+        const asset::AssetGUID guid = Project::guidOf(source);
+        const fs::path dest = project.dir / "moved" / "island.vfTerrain";
+        fs::path leftover;
+        SUBCASE("metadata")
         {
-            const fs::path source = project.addTerrain("island.vfTerrain");
-            const fs::path copy = project.dir / "moved" / "island.vfTerrain";
-            const asset::AssetGUID lost = asset::AssetGUID::generate();
-            Project::putLayers(copy, lost);
+            leftover = Project::metaOf(dest);
+            Project::putMeta(dest, resource::AssetType::Terrain);
+        }
+        SUBCASE("metadata that cannot be read")
+        {
+            leftover = Project::metaOf(dest);
+            put(leftover, "not json");
+        }
+        SUBCASE("edit layers of another terrain")
+        {
+            leftover = Project::layers(dest);
+            Project::putLayers(dest, asset::AssetGUID::generate());
+        }
+        SUBCASE("edit layers that cannot be read")
+        {
+            leftover = Project::layers(dest);
+            put(leftover, "layers");
+        }
+        const std::string before = read(leftover);
 
-            REQUIRE(project.files.copyFile(source.string(), copy.string()).success);
-            CHECK(Project::layersGuid(copy) == lost.getValue());
+        for (const bool isMove : {true, false})
+        {
+            CAPTURE(isMove);
+            const auto result = isMove ? project.files.moveFile(source.string(), dest.string())
+                                       : project.files.copyFile(source.string(), dest.string());
+            CHECK_FALSE(result.success);
+            CHECK(result.errorMessage.find(leftover.string()) != std::string::npos);
+            REQUIRE(result.conflicts.size() == 1);
+            CHECK(result.conflicts[0] == leftover.string());
+            CHECK(read(leftover) == before);
+            CHECK_FALSE(fs::exists(dest));
+            CHECK((Project::guidOf(source) == guid));
+            CHECK(Project::layersGuid(source) == guid.getValue());
+            CHECK_FALSE(project.history->canUndo());
+        }
+    }
 
+    TEST_CASE("VK-1930: a copy without metadata does not adopt the metadata of a lost asset")
+    {
+        Project project("VertexForge_VK1930_Adopt");
+        const fs::path source = project.dir / "plain.vfMesh";
+        const fs::path copy = project.dir / "moved" / "plain.vfMesh";
+        put(source, "mesh");
+        const asset::AssetGUID lost = Project::putMeta(copy, resource::AssetType::Mesh);
+
+        CHECK_FALSE(project.files.copyFile(source.string(), copy.string()).success);
+        CHECK_FALSE(fs::exists(copy));
+        CHECK((Project::guidOf(copy) == lost));
+    }
+
+    TEST_CASE("VK-1930: edit layers moved before their terrain do not stop it")
+    {
+        Project project("VertexForge_VK1930_LayersFirst");
+        const fs::path island = project.addTerrain("island.vfTerrain");
+        const fs::path moved = project.dir / "moved" / "island.vfTerrain";
+        const uint64_t guid = Project::guidOf(island).getValue();
+
+        REQUIRE(project.files.moveFile(Project::layers(island).string(), Project::layers(moved).string()).success);
+        REQUIRE(project.files.moveFile(island.string(), moved.string()).success);
+        CHECK(Project::layersGuid(moved) == guid);
+
+        REQUIRE(project.history->undo());
+        REQUIRE(project.history->undo());
+        CHECK(Project::layersGuid(island) == guid);
+        REQUIRE(project.history->redo());
+        REQUIRE(project.history->redo());
+        CHECK(Project::layersGuid(moved) == guid);
+        CHECK(read(moved) == "terrain");
+    }
+
+    // Both files name the same terrain: one is a backup, or came back from version control.
+    TEST_CASE("VK-1930: a terrain with edit layers does not replace another version of them")
+    {
+        Project project("VertexForge_VK1930_LayersBackup");
+        const fs::path island = project.addTerrain("island.vfTerrain");
+        const fs::path moved = project.dir / "moved" / "island.vfTerrain";
+        const asset::AssetGUID guid = Project::guidOf(island);
+        const auto undo = [&project] { return project.history->undo(); };
+        std::function<bool()> step = [&] { return project.files.moveFile(island.string(), moved.string()).success; };
+        fs::path target = moved;
+        SUBCASE("move") {}
+        SUBCASE("redo of a move")
+        {
+            REQUIRE(step());
+            REQUIRE(undo());
+            step = [&project] { return project.history->redo(); };
+        }
+        SUBCASE("undo of a move")
+        {
+            REQUIRE(step());
+            step = undo;
+            target = island;
+        }
+        SUBCASE("undo of a delete")
+        {
+            REQUIRE(project.files.deleteFile(island.string()).success);
+            step = undo;
+            target = island;
+        }
+
+        Project::putLayers(target, guid, 5);
+        CHECK_FALSE(step());
+        CHECK_FALSE(fs::exists(target));
+        CHECK(Project::layersMeta(target).generationId == 5);
+
+        fs::remove(Project::layers(target));
+        CHECK(step()); // nothing was lost by the refusal
+        CHECK(read(target) == "terrain");
+        CHECK(Project::layersMeta(target).generationId == 7);
+        CHECK((Project::guidOf(target) == guid));
+    }
+
+    TEST_CASE("VK-1930: a deleted terrain whose own edit layers could not go comes back to them")
+    {
+        Project project("VertexForge_VK1930_LockedLayers");
+        const fs::path island = project.addTerrain("island.vfTerrain");
+        SUBCASE("on delete")
+        {
+            const std::ifstream reader(Project::layers(island), std::ios::binary); // blocks the rename
+            REQUIRE(reader.is_open());
+            REQUIRE(project.files.deleteFile(island.string()).success);
+        }
+        SUBCASE("on redo")
+        {
+            REQUIRE(project.files.deleteFile(island.string()).success);
             REQUIRE(project.history->undo());
-            CHECK_FALSE(fs::exists(copy));
-            CHECK_FALSE(fs::exists(Project::metaOf(copy)));
-            CHECK(Project::layersGuid(copy) == lost.getValue());
-
+            const std::ifstream reader(Project::layers(island), std::ios::binary);
+            REQUIRE(reader.is_open());
             REQUIRE(project.history->redo());
-            REQUIRE(project.history->undo());
-            CHECK(Project::layersGuid(copy) == lost.getValue());
         }
-        SUBCASE("metadata, when the source has none")
-        {
-            const fs::path source = project.dir / "plain.vfMesh";
-            const fs::path copy = project.dir / "moved" / "plain.vfMesh";
-            put(source, "mesh");
-            const asset::AssetGUID lost = Project::putMeta(copy, resource::AssetType::Mesh);
+        REQUIRE_FALSE(fs::exists(island));
+        REQUIRE(fs::exists(Project::layers(island)));
 
-            REQUIRE(project.files.copyFile(source.string(), copy.string()).success);
-            REQUIRE(project.history->undo());
-            CHECK_FALSE(fs::exists(copy));
-            CHECK((Project::guidOf(copy) == lost));
+        REQUIRE(project.history->undo());
+        CHECK(read(island) == "terrain");
+        CHECK(Project::layersMeta(island).generationId == 7);
+    }
+
+    TEST_CASE("VK-1930: undo and redo do not replace what was made at the path since")
+    {
+        Project project("VertexForge_VK1930_Undo");
+        const fs::path mesh = project.addMesh("crate.vfMesh");
+        const fs::path other = project.dir / "moved" / "crate.vfMesh";
+        const auto undo = [&project] { return project.history->undo(); };
+        const auto redo = [&project] { return project.history->redo(); };
+        std::function<bool()> step;
+        fs::path target;
+        SUBCASE("undo of a move")
+        {
+            REQUIRE(project.files.moveFile(mesh.string(), other.string()).success);
+            step = undo;
+            target = mesh;
         }
+        SUBCASE("redo of a move")
+        {
+            REQUIRE(project.files.moveFile(mesh.string(), other.string()).success);
+            REQUIRE(undo());
+            step = redo;
+            target = other;
+        }
+        SUBCASE("redo of a copy")
+        {
+            REQUIRE(project.files.copyFile(mesh.string(), other.string()).success);
+            REQUIRE(undo());
+            step = redo;
+            target = other;
+        }
+        SUBCASE("undo of a delete")
+        {
+            REQUIRE(project.files.deleteFile(mesh.string()).success);
+            step = undo;
+            target = mesh;
+        }
+
+        put(target, "a new mesh");
+        CHECK_FALSE(step());
+        CHECK(read(target) == "a new mesh");
+        fs::remove(target);
+
+        const asset::AssetGUID lost = Project::putMeta(target, resource::AssetType::Mesh);
+        CHECK_FALSE(step());
+        CHECK_FALSE(fs::exists(target));
+        CHECK((Project::guidOf(target) == lost));
+        fs::remove(Project::metaOf(target));
+
+        CHECK(step()); // nothing was lost by the refusals
+        CHECK(Project::complete(target));
+    }
+
+    TEST_CASE("a rename may change only the case of a name")
+    {
+        Project project("VertexForge_VK1930_CaseRename");
+        const fs::path folder = project.dir / "props";
+        const fs::path mesh = project.addMesh("props/Crate.vfMesh");
+        const fs::path island = project.addTerrain("props/Island.vfTerrain");
+        const asset::AssetGUID meshGuid = Project::guidOf(mesh);
+        const std::set<std::string> before = Project::namesIn(folder);
+        REQUIRE(before.size() == 6);
+
+        SUBCASE("a file, with its sidecars")
+        {
+            const std::set<std::string> after{"crate.vfMesh", "crate.vfMesh.vfmeta", "crate.vfMesh.vfCollider",
+                                              "island.vfTerrain", "island.vfTerrain.vfmeta",
+                                              Project::layers("island.vfTerrain").string()};
+            REQUIRE(project.files.moveFile(mesh.string(), (folder / "crate.vfMesh").string()).success);
+            REQUIRE(project.files.moveFile(island.string(), (folder / "island.vfTerrain").string()).success);
+            CHECK((Project::namesIn(folder) == after));
+
+            REQUIRE(project.history->undo());
+            REQUIRE(project.history->undo());
+            CHECK((Project::namesIn(folder) == before));
+            REQUIRE(project.history->redo());
+            REQUIRE(project.history->redo());
+            CHECK((Project::namesIn(folder) == after));
+        }
+        SUBCASE("a folder")
+        {
+            REQUIRE(project.files.moveFile(folder.string(), (project.dir / "Props").string()).success);
+            CHECK(Project::namesIn(project.dir).contains("Props"));
+            REQUIRE(project.history->undo());
+            CHECK(Project::namesIn(project.dir).contains("props"));
+            REQUIRE(project.history->redo());
+            CHECK(Project::namesIn(project.dir).contains("Props"));
+            CHECK((Project::namesIn(folder) == before));
+        }
+        SUBCASE("but another file of that name still stops it")
+        {
+            const fs::path other = project.addMesh("props/box.vfMesh");
+            CHECK_FALSE(project.files.moveFile(mesh.string(), (folder / "BOX.vfMesh").string()).success);
+            CHECK_FALSE(project.files.moveFile(mesh.string(), mesh.string()).success);
+            CHECK_FALSE(project.files.copyFile(mesh.string(), (folder / "crate.vfMesh").string()).success);
+            CHECK(Project::complete(other));
+            CHECK_FALSE(project.history->canUndo());
+        }
+        CHECK(Project::complete(mesh));
+        CHECK((Project::guidOf(mesh) == meshGuid));
+        CHECK(Project::layersGuid(island) == Project::guidOf(island).getValue());
+    }
+
+    // Tests does not compile the editor: pinned as source.
+    TEST_CASE("the rename popup lets a change of case through")
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE_MESSAGE(root.has_value(), "could not locate the repo root from Tests.exe");
+        const std::string code = repo_scan::stripComments(repo_scan::readFile(
+            *root / "VFEngine" / "editor" / "windows" / "contentbrowser" / "ContentBrowserModals.cpp"));
+        CHECK(code.find("!fs::exists(newPath) || launch::renamesCaseOnly(selectedFile, newPath)") !=
+              std::string::npos);
+    }
+
+    TEST_CASE("VK-1930: a deleted asset whose own metadata could not go comes back to it")
+    {
+        Project project("VertexForge_VK1930_OwnMeta");
+        const fs::path mesh = project.addMesh("crate.vfMesh");
+        const asset::AssetGUID guid = Project::guidOf(mesh);
+        {
+            const std::ifstream reader(Project::metaOf(mesh), std::ios::binary); // blocks the rename
+            REQUIRE(reader.is_open());
+            REQUIRE(project.files.deleteFile(mesh.string()).success);
+        }
+        CHECK(fs::exists(Project::metaOf(mesh)));
+
+        REQUIRE(project.history->undo());
+        CHECK(Project::complete(mesh));
+        CHECK((Project::guidOf(mesh) == guid));
+
+        REQUIRE(project.history->redo());
+        CHECK(Project::gone(mesh)); // this time it could
+        REQUIRE(project.history->undo());
+        CHECK((Project::guidOf(mesh) == guid));
     }
 
     // The content browser lists .vfCollider and .vfterrainlayers files, so "select all" holds an asset and its sidecar.

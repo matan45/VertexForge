@@ -27,22 +27,20 @@ namespace render::gpudriven
         core::VulkanAllocation countBufferAllocation;
 
         uint32_t capacity = 0;
-        uint32_t currentInstanceCount = 0;
-        bool pendingCountReset = false;
+        std::vector<BillboardInstanceGPU> instances;
+        bool dirty = false; // recordUpload() has not written instances yet
     public:
         void init(core::Device& device);
         void cleanup();
 
-        void uploadInstances(const std::vector<BillboardInstanceGPU>& instances);
-        void clear();
-
-        // Reset count buffer on GPU timeline (call during command buffer recording)
-        void resetCountBuffer(vk::CommandBuffer cmd);
+        void setInstances(const std::vector<BillboardInstanceGPU>& newInstances);
+        void clear() { instances.clear(); }
+        // Writes the instances of the last setInstances(). Outside a render pass, before the billboards are drawn.
+        void recordUpload(vk::CommandBuffer cmd);
 
         [[nodiscard]] vk::Buffer getInstanceBuffer() const { return instanceBuffer; }
         [[nodiscard]] vk::Buffer getCountBuffer() const { return countBuffer; }
-        [[nodiscard]] uint32_t getInstanceCount() const { return currentInstanceCount; }
+        [[nodiscard]] uint32_t getInstanceCount() const { return static_cast<uint32_t>(instances.size()); }
         [[nodiscard]] uint32_t getCapacity() const { return capacity; }
-        [[nodiscard]] bool needsCountReset() const { return pendingCountReset; }
     };
 }

@@ -337,15 +337,15 @@ namespace services
         dispatcher.unregisterCommandHandler<vol::SetVolumetricAgentDataCommand>();
     }
 
-    void VolumetricNavServiceImpl::update(float deltaTime, bool simulate)
+    void VolumetricNavServiceImpl::update(float realDelta, float gameDelta)
     {
         harvestBakes();
         pruneVolumes();
-        if (simulate)
-            agentManager.update(deltaTime);
+        if (gameDelta > 0.0f)
+            agentManager.update(gameDelta);
         if (debugVisible())
             drawDebug();
-        drawShownPath(deltaTime);
+        drawShownPath(realDelta);
     }
 
     // === Bake ===
@@ -413,6 +413,11 @@ namespace services
         sources.colliders = component->includeColliders;
         sources.obstacles = false;
         SceneGeometryCollector(sources).collectVolumetric(box.min, box.max, *input);
+        if (input->unreadableTerrainTiles > 0)
+        {
+            return refuse(std::format("{} terrain tile(s) inside the volume cannot be read (see the log)",
+                                      input->unreadableTerrainTiles));
+        }
 
         RunningBake bake;
         bake.uuid = *uuid;

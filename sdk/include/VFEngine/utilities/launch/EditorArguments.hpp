@@ -1,5 +1,7 @@
 #pragma once
 
+#include "StreamlineLog.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -10,7 +12,7 @@
 // VK-1682: the Editor.exe command line.
 //
 //   Editor.exe [project.vfproj] [--launch-status <file>] [--mcp] [--mcp-port <n>] [--mcp-token <t>]
-//              [--console]
+//              [--console] [--streamline-log <off|default|verbose>]
 //
 // The first positional argument is the project path; flags may appear in any order. Parsing is
 // strict: an unknown flag, a missing value, an invalid port, a repeated flag or a second
@@ -19,15 +21,18 @@
 // VK-1683: --console opens a console window of the editor's own and mirrors the redirected
 // output into it (launch/EditorConsole.hpp), for a launcher that captures the output in a log.
 //
+// VK-1819: --streamline-log is for a developer or an MCP agent, not the launcher: how much of NVIDIA
+// Streamline's own log reaches the engine log (launch/StreamlineLog.hpp).
+//
 // VK-1684: the arguments are UTF-8 (Editor.exe embeds the UTF-8 code page manifest, see
 // launch/ProcessCodePage.hpp), so a path may hold any character.
 namespace launch
 {
     // VK-1683: the launch-contract revision this editor implements. engine.json carries it as
     // `launchContract` (tools/engine_version.lua reads this line), so a launcher passes only the
-    // flags and argument values this editor accepts. Bump it whenever a flag is added (an older
-    // editor rejects an unknown flag: strict parsing, exit 2) or an argument value becomes valid
-    // that an older editor would receive damaged.
+    // flags and argument values this editor accepts. Bump it whenever the launcher may pass a new
+    // flag (an older editor rejects an unknown flag: strict parsing, exit 2) or an argument value
+    // that an older editor would receive damaged. A flag the launcher never passes needs no bump.
     //   1 = the VK-1682 contract + --console (VK-1683)
     //   2 = arguments may hold any Unicode character (the UTF-8 code page, VK-1684)
     inline constexpr int editorLaunchContract = 2;
@@ -47,6 +52,7 @@ namespace launch
         std::optional<std::string> mcpToken;  // --mcp-token <t>: forces enabled, bearer token
         bool console = false;                 // --console: open a console window of its own and mirror
                                               // the redirected output into it (VK-1683)
+        StreamlineLogLevel streamlineLog = StreamlineLogLevel::Off; // --streamline-log <level> (VK-1819)
     };
 
     struct EditorArgumentsResult

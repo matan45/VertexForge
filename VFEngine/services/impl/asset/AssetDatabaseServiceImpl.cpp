@@ -3,16 +3,23 @@
 #include "../../events/project/ProjectEvents.hpp"
 #include "../../events/project/FileOperationsEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
+#include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "asset/AssetDatabase.hpp"
 #include "asset/AssetTypeRegistry.hpp"
+#include "asset/AssetMetadataRecovery.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/AssetDatabaseMigrator.hpp"
 #include "asset/DependencyScanner.hpp"
+#include "launch/EditorStateDirectory.hpp"
+#include "launch/ProjectPathRules.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <chrono>
 #include <sstream>
 #include <iomanip>
+#include <system_error>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -43,6 +50,94 @@ namespace services
             oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
             metadata.importTimestamp = oss.str();
         }
+
+        // The GUID is already registered; without a .vfmeta it must not get lost (VK-1933).
+        void saveNewMeta(const asset::AssetMetadata& metadata, const fs::path& metaPath)
+        {
+            if (!asset::AssetMetadataSerializer::save(metadata, metaPath))
+                asset::AssetDatabase::instance().noteMetaNotSaved(metadata.guid);
+        }
+
+        const char* describeProblem(asset::MetaFileState state)
+        {
+            switch (state)
+            {
+            case asset::MetaFileState::NoGuid:
+                return "has no ID in it";
+            case asset::MetaFileState::InUse:
+                return "cannot be read, another program may have it open";
+            default:
+                return "is damaged";
+            }
+        }
+
+        void reportRecovery(const asset::MetaRecoveryPlan& plan)
+        {
+            size_t missing = 0;
+            for (const asset::RecoveredAsset& recovered : plan.recovered)
+            {
+                if (recovered.state == asset::MetaFileState::Missing)
+                {
+                    ++missing;
+                    continue;
+                }
+                const bool repairable = recovered.state != asset::MetaFileState::InUse;
+                vfLogError("'{}' {}. The asset keeps its ID for this session.{}",
+                           asset::AssetMetadataSerializer::getMetaPath(recovered.entry.path).string(),
+                           describeProblem(recovered.state),
+                           repairable ? " Use Regenerate Metadata in the content browser to repair the file." : "");
+            }
+            for (const asset::MetaRecoveryCandidate& lost : plan.lost)
+            {
+                vfLogError("'{}' {}, and the ID of the asset is not known, so references to it may be broken. Restore "
+                           "the file from version control, or delete it to give the asset a new ID.",
+                           asset::AssetMetadataSerializer::getMetaPath(lost.assetPath).string(),
+                           describeProblem(lost.state));
+            }
+            if (missing > 0)
+                vfLogInfo("{} assets had no .vfmeta any more and got their IDs back from assetdb.json", missing);
+        }
+
+        // A folder that was copied outside the editor holds the .vfmeta files of its originals. `displaced` comes from
+        // AssetDatabase::rebuildFromMetaFiles().
+        void settleSharedGuids(std::vector<asset::AssetDatabaseEntry> displaced,
+                               const std::vector<asset::AssetDatabaseEntry>& index)
+        {
+            auto& db = asset::AssetDatabase::instance();
+            for (asset::AssetDatabaseEntry& entry : displaced)
+            {
+                // The asset that had the GUID before keeps it, not the one that happens to be read last.
+                const auto before = std::ranges::find(index, entry.guid, &asset::AssetDatabaseEntry::guid);
+                const auto owner = db.getEntry(entry.guid);
+                if (!owner || before == index.end() ||
+                    !launch::componentEquals(fs::path(before->path), fs::path(entry.path)))
+                    continue;
+                db.registerAssetWithGUID(entry.guid, entry.path, entry.type, entry.importSource, entry.pluginTypeId);
+                entry = *owner;
+            }
+            for (const asset::AssetDatabaseEntry& entry : displaced)
+                db.noteSharedGuid(entry.path, db.getPath(entry.guid).value_or(""));
+        }
+
+        // The .vfmeta files of an asset, or of everything in a folder.
+        std::vector<fs::path> metaPathsAt(const fs::path& path)
+        {
+            std::error_code ec;
+            if (!fs::is_directory(path, ec))
+                return {asset::AssetMetadataSerializer::getMetaPath(path)};
+
+            std::vector<fs::path> metaPaths;
+            for (fs::recursive_directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
+            {
+                if (launch::isEditorStateDirectory(it->path()))
+                    it.disable_recursion_pending();
+                else if (it->path().extension() == ".vfmeta")
+                    metaPaths.push_back(it->path());
+            }
+            if (ec)
+                vfLogWarning("Could not list all of the folder {}: {}", path.string(), ec.message());
+            return metaPaths;
+        }
     }
 
     AssetDatabaseServiceImpl::~AssetDatabaseServiceImpl()
@@ -72,20 +167,30 @@ namespace services
                 if (existingMeta)
                 {
                     guid = existingMeta->guid;
-                    db.registerAssetWithGUID(guid, cmd.path, cmd.type, cmd.importSource);
+                    if (!asset::registerFromMeta(guid, cmd.path, cmd.type, cmd.importSource,
+                                                 existingMeta->pluginTypeId))
+                    {
+                        reportSharedGuids();
+                        return guid;
+                    }
                 }
                 else
                 {
                     guid = db.registerAsset(cmd.path, cmd.type, cmd.importSource);
                 }
 
-                // Create .vfmeta sidecar
-                asset::AssetMetadata metadata;
+                // Import options, dependencies and fracture data of an existing .vfmeta stay.
+                asset::AssetMetadata metadata = existingMeta.value_or(asset::AssetMetadata{});
                 metadata.guid = guid;
                 metadata.type = cmd.type;
                 metadata.importSourcePath = cmd.importSource;
+                metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
                 stampImportTimestamp(metadata);
-                asset::AssetMetadataSerializer::save(metadata, metaPath);
+                if (existingMeta)
+                    asset::AssetMetadataSerializer::save(metadata, metaPath);
+                else
+                    saveNewMeta(metadata, metaPath);
+                saveMissingMetadata();
 
                 // Publish notification
                 events::assetdb::AssetRegisteredNotification notification;
@@ -219,6 +324,13 @@ namespace services
                 }));
 
         subscriptions.push_back(
+            dispatcher.subscribe<events::fileops::FileAddedNotification>(
+                [this](const events::fileops::FileAddedNotification& n)
+                {
+                    onFileAdded(n.path);
+                }));
+
+        subscriptions.push_back(
             dispatcher.subscribe<events::resource::ImportCompletedNotification>(
                 [this](const events::resource::ImportCompletedNotification& n)
                 {
@@ -229,6 +341,7 @@ namespace services
                             onImportCompleted(result.outputPath, result.assetType, result.sourcePath);
                         }
                     }
+                    saveMissingMetadata();
                 }));
 
         subscriptions.push_back(
@@ -236,6 +349,22 @@ namespace services
                 [this](const events::resource::AssetSavedNotification& n)
                 {
                     onAssetSaved(n.filePath);
+                    saveMissingMetadata();
+                }));
+
+        // A scene does not announce itself with AssetSavedNotification.
+        subscriptions.push_back(
+            dispatcher.subscribe<events::scene::SceneSavedNotification>(
+                [this](const events::scene::SceneSavedNotification&)
+                {
+                    saveMissingMetadata();
+                }));
+
+        subscriptions.push_back(
+            dispatcher.subscribe<events::scene::SceneLoadedNotification>(
+                [this](const events::scene::SceneLoadedNotification&)
+                {
+                    reportSharedGuids();
                 }));
     }
 
@@ -245,13 +374,15 @@ namespace services
 
         auto& db = asset::AssetDatabase::instance();
 
-        // Always rebuild from .vfmeta files for accuracy
-        db.rebuildFromMetaFiles(projectRoot);
+        // Before the migration: a project that lost every .vfmeta would get new GUIDs for all its assets.
+        const bool scanned = rebuildFromDisk(projectRoot, asset::AssetDatabase::readIndex(projectRoot));
 
-        if (db.getAssetCount() == 0)
+        if (scanned && db.getAssetCount() == 0)
         {
             // First-time migration: generate .vfmeta for all existing assets
             auto migrationResult = asset::AssetDatabaseMigrator::migrateProject(projectRoot);
+            for (const std::string& error : migrationResult.errors)
+                vfLogError("Asset migration: {}", error);
             if (migrationResult.assetsRegistered > 0)
             {
                 vfLogInfo("Migrated project: registered {} assets, created {} meta files",
@@ -260,8 +391,9 @@ namespace services
         }
 
         // Scan dependencies and save index
-        asset::DependencyScanner::scanAll(projectRoot);
-        db.saveIndex(projectRoot);
+        asset::DependencyScanner::scanAll(projectRoot, scanned);
+        saveIndex(projectRoot);
+        saveMissingMetadata();
 
         events::assetdb::AssetDatabaseRebuiltNotification notification;
         notification.assetCount = static_cast<uint32_t>(db.getAssetCount());
@@ -272,46 +404,160 @@ namespace services
 
     void AssetDatabaseServiceImpl::onProjectClosed()
     {
+        saveMissingMetadata();
+        reportedUnsavedMeta.clear();
+
         std::string projRoot = getProjectRoot();
         if (!projRoot.empty())
         {
-            asset::AssetDatabase::instance().saveIndex(projRoot);
+            saveIndex(projRoot);
         }
         asset::AssetDatabase::instance().clear();
+    }
+
+    void AssetDatabaseServiceImpl::reportSharedGuids() const
+    {
+        const std::string projRoot = getProjectRoot();
+        for (const auto& [path, ownerPath] : asset::AssetDatabase::instance().takeSharedGuids())
+        {
+            // Regenerate Metadata does not reach a file outside the project, and another project may need its .vfmeta.
+            if (!projRoot.empty() && !launch::liesInside(projRoot, path))
+            {
+                vfLogWarning("'{}' is not in the project and has the same ID as '{}', which is used instead.", path,
+                             ownerPath);
+                continue;
+            }
+            vfLogError("'{}' has the same ID as '{}'. Delete '{}' and use Regenerate Metadata in the content browser "
+                       "to give it a new one.",
+                       path, ownerPath, asset::AssetMetadataSerializer::getMetaPath(path).string());
+        }
+    }
+
+    void AssetDatabaseServiceImpl::saveMissingMetadata()
+    {
+        auto& db = asset::AssetDatabase::instance();
+        std::vector<std::string> failed;
+        for (const asset::AssetDatabaseEntry& entry : db.getAssetsWithoutSavedMeta())
+        {
+            std::error_code ec;
+            if (!fs::exists(entry.path, ec))
+                continue; // it may still appear
+
+            const fs::path metaPath = asset::AssetMetadataSerializer::getMetaPath(entry.path);
+            const asset::MetaFileContent content = asset::AssetMetadataSerializer::read(metaPath);
+            if (content.state == asset::MetaFileState::Readable)
+            {
+                // Somebody else wrote it, or an undo brought it back: the GUID in the file counts.
+                const asset::AssetMetadata& metadata = *content.metadata;
+                if (metadata.guid != entry.guid)
+                {
+                    db.unregisterAsset(entry.guid);
+                    const bool registered = asset::registerFromMeta(
+                        metadata.guid, entry.path,
+                        metadata.type != resource::AssetType::COUNT ? metadata.type : entry.type,
+                        metadata.importSourcePath, metadata.pluginTypeId);
+                    if (const std::string projRoot = getProjectRoot(); registered && !projRoot.empty())
+                        asset::DependencyScanner::scanAsset(metadata.guid, entry.path, projRoot);
+                }
+                db.noteMetaSaved(entry.guid);
+                continue;
+            }
+
+            if (content.state == asset::MetaFileState::Missing || content.state == asset::MetaFileState::NoGuid)
+            {
+                asset::AssetMetadata metadata = content.metadata.value_or(asset::metadataFromEntry(entry));
+                metadata.guid = entry.guid;
+                if (metadata.type == resource::AssetType::COUNT)
+                    metadata.type = entry.type;
+                if (asset::AssetMetadataSerializer::save(metadata, metaPath))
+                {
+                    db.noteMetaSaved(entry.guid);
+                    continue;
+                }
+            }
+            if (reportedUnsavedMeta.insert(entry.guid).second)
+                failed.push_back(entry.path);
+        }
+        reportSharedGuids();
+        if (failed.empty())
+            return;
+
+        // Now, not only when the project closes: after a crash the next open finds the GUID there.
+        const std::string projRoot = getProjectRoot();
+        const bool inIndex = !projRoot.empty() && saveIndex(projRoot);
+        for (const std::string& path : failed)
+        {
+            vfLogError("The .vfmeta of '{}' could not be written, so its ID is {}. Make the folder writable; the editor "
+                       "tries again at the next save.", path,
+                       inIndex ? "only in assetdb.json" : "lost when the project closes");
+        }
     }
 
     void AssetDatabaseServiceImpl::onFileMoved(const std::string& oldPath, const std::string& newPath)
     {
         auto& db = asset::AssetDatabase::instance();
+        const size_t oldLength = asset::AssetDatabase::normalizePath(oldPath).size();
 
-        // Update database entry
-        bool updated = db.updatePathByOldPath(oldPath, newPath);
-
-        if (updated)
+        // VK-1930: a folder moves every asset in it. FileOperationsServiceImpl has already moved the .vfmeta files.
+        for (const asset::AssetDatabaseEntry& entry : db.getAssetsAt(oldPath))
         {
-            // .vfmeta sidecar is moved by FileOperationsServiceImpl before this notification
-            auto guidOpt = db.getGUID(newPath);
-            if (guidOpt)
-            {
-                events::assetdb::AssetPathChangedNotification notification;
-                notification.guid = *guidOpt;
-                notification.oldPath = oldPath;
-                notification.newPath = newPath;
-                events::EventDispatcher::instance().publish(notification);
-            }
+            const std::string movedPath =
+                asset::AssetDatabase::normalizePath(newPath) + entry.path.substr(oldLength);
+            if (!db.updatePath(entry.guid, movedPath))
+                continue;
+
+            events::assetdb::AssetPathChangedNotification notification;
+            notification.guid = entry.guid;
+            notification.oldPath = entry.path;
+            notification.newPath = movedPath;
+            events::EventDispatcher::instance().publish(notification);
         }
+        db.forgetExtraPathsAt(oldPath);
     }
 
     void AssetDatabaseServiceImpl::onFileDeleted(const std::string& path)
     {
+        // The .vfmeta is handled alongside the asset by FileOperationsServiceImpl
         auto& db = asset::AssetDatabase::instance();
-        auto guidOpt = db.getGUID(path);
-        if (guidOpt)
+        for (const asset::AssetDatabaseEntry& entry : db.getAssetsAt(path))
+            db.unregisterAsset(entry.guid);
+        db.forgetExtraPathsAt(path);
+    }
+
+    void AssetDatabaseServiceImpl::onFileAdded(const std::string& path)
+    {
+        // Creates no .vfmeta: the undo of a copy would not know the file and leave it behind.
+        std::vector<std::pair<asset::AssetGUID, std::string>> added;
+        for (const fs::path& metaPath : metaPathsAt(path))
         {
-            db.unregisterAsset(*guidOpt);
+            std::error_code ec;
+            const std::string assetPath = fs::path(metaPath).replace_extension().string();
+            if (!fs::exists(metaPath, ec) || !fs::is_regular_file(assetPath, ec))
+                continue;
+            const auto metadata = asset::AssetMetadataSerializer::load(metaPath);
+            if (!metadata)
+                continue;
+
+            if (!asset::registerFromMeta(metadata->guid, assetPath, metadata->type, metadata->importSourcePath,
+                                         metadata->pluginTypeId))
+                continue;
+            added.emplace_back(metadata->guid, assetPath);
+
+            events::assetdb::AssetRegisteredNotification notification;
+            notification.guid = metadata->guid;
+            notification.path = assetPath;
+            notification.type = metadata->type;
+            events::EventDispatcher::instance().publish(notification);
         }
 
-        // The .vfmeta is handled alongside the asset by FileOperationsServiceImpl
+        reportSharedGuids();
+
+        // After all of them are known: the assets of a folder refer to each other.
+        const std::string projRoot = getProjectRoot();
+        if (projRoot.empty())
+            return;
+        for (const auto& [guid, assetPath] : added)
+            asset::DependencyScanner::scanAsset(guid, assetPath, projRoot);
     }
 
     void AssetDatabaseServiceImpl::onImportCompleted(const std::string& outputPath,
@@ -320,8 +566,9 @@ namespace services
     {
         auto& db = asset::AssetDatabase::instance();
 
-        // Check if already registered in the in-memory database
-        if (db.getGUID(outputPath).has_value())
+        // Already registered. An import names its output after the source: for ROCK.tga it reports ROCK.vfImage, but an
+        // existing rock.vfImage keeps its name.
+        if (db.getOwnGUID(outputPath).has_value())
         {
             return;
         }
@@ -339,7 +586,8 @@ namespace services
         if (existingMeta.has_value())
         {
             guid = existingMeta->guid;
-            db.registerAssetWithGUID(guid, outputPath, type, sourcePath);
+            if (!asset::registerFromMeta(guid, outputPath, type, sourcePath, existingMeta->pluginTypeId))
+                return;
         }
         else
         {
@@ -351,7 +599,7 @@ namespace services
             metadata.type = type;
             metadata.importSourcePath = sourcePath;
             stampImportTimestamp(metadata);
-            asset::AssetMetadataSerializer::save(metadata, metaPath);
+            saveNewMeta(metadata, metaPath);
         }
 
         events::assetdb::AssetRegisteredNotification notification;
@@ -364,7 +612,7 @@ namespace services
     void AssetDatabaseServiceImpl::onAssetSaved(const std::string& filePath)
     {
         auto& db = asset::AssetDatabase::instance();
-        auto guidOpt = db.getGUID(filePath);
+        auto guidOpt = db.getOwnGUID(filePath);
 
         if (!guidOpt)
         {
@@ -389,8 +637,9 @@ namespace services
                     if (pluginTypeId.empty())
                         pluginTypeId = detectedPluginTypeId;
 
-                    db.registerAssetWithGUID(guid, filePath, effectiveType,
-                                             existingMeta->importSourcePath, pluginTypeId);
+                    if (!asset::registerFromMeta(guid, filePath, effectiveType, existingMeta->importSourcePath,
+                                                 pluginTypeId))
+                        return;
 
                     if (existingMeta->type == resource::AssetType::COUNT ||
                         existingMeta->pluginTypeId != pluginTypeId)
@@ -411,7 +660,7 @@ namespace services
                     metadata.type = type;
                     metadata.pluginTypeId = pluginTypeId;
                     stampImportTimestamp(metadata);
-                    asset::AssetMetadataSerializer::save(metadata, metaPath);
+                    saveNewMeta(metadata, metaPath);
                 }
 
                 guidOpt = guid;
@@ -480,7 +729,7 @@ namespace services
         asset::DependencyScanner::scanAll(projRoot);
 
         // Save the index
-        const bool saved = db.saveIndex(projRoot);
+        const bool saved = saveIndex(projRoot);
 
         events::assetdb::AssetDatabaseRebuiltNotification notification;
         notification.assetCount = static_cast<uint32_t>(db.getAssetCount());
@@ -494,13 +743,38 @@ namespace services
         std::string projRoot = getProjectRoot();
         if (projRoot.empty()) return false;
 
-        auto& db = asset::AssetDatabase::instance();
-
-        // Rebuild from .vfmeta files
-        if (!db.rebuildFromMetaFiles(projRoot)) return false;
+        // What the database knows now is newer than the index on disk, unless it never saw all of the project.
+        const auto index = scanIncomplete ? asset::AssetDatabase::readIndex(projRoot)
+                                          : asset::AssetDatabase::instance().getAllAssets();
+        if (!rebuildFromDisk(projRoot, index)) return false;
 
         finalizeDatabaseRebuild(projRoot);
+        saveMissingMetadata();
         return true;
+    }
+
+    bool AssetDatabaseServiceImpl::rebuildFromDisk(const std::string& projectRoot,
+                                                   const std::vector<asset::AssetDatabaseEntry>& index)
+    {
+        asset::MetaFileProblems problems;
+        scanIncomplete = true;
+        if (!asset::AssetDatabase::instance().rebuildFromMetaFiles(projectRoot, &problems))
+        {
+            vfLogError("Only a part of the project could be scanned, so references to assets may be broken. The scan "
+                       "stopped at {}. Correct that, for example by making the path shorter, and open the project "
+                       "again. assetdb.json is not changed until then.", problems.failure);
+            return false;
+        }
+        scanIncomplete = false;
+
+        reportRecovery(asset::recoverAssets(projectRoot, index, problems.unreadable));
+        settleSharedGuids(std::move(problems.displaced), index);
+        return true;
+    }
+
+    bool AssetDatabaseServiceImpl::saveIndex(const std::string& projectRoot) const
+    {
+        return !scanIncomplete && asset::AssetDatabase::instance().saveIndex(projectRoot);
     }
 
     ::events::assetdb::RegenerateMetadataResult AssetDatabaseServiceImpl::regenerateMissingMetadata()
@@ -514,9 +788,19 @@ namespace services
             return result;
         }
 
+        saveMissingMetadata();
+        // Else an asset that lost its .vfmeta would get a new ID, although assetdb.json may know the old one.
+        if (scanIncomplete && !rebuildDatabase())
+        {
+            result.failures.push_back("Only a part of the project could be scanned. The log says where it stopped.");
+            return result;
+        }
+
         const auto migrationResult = asset::AssetDatabaseMigrator::migrateProject(projRoot);
         result.assetsScanned = migrationResult.assetsScanned;
         result.metaFilesCreated = migrationResult.metaFilesCreated;
+        result.metaFilesRepaired = migrationResult.metaFilesRepaired;
+        result.assetsRegistered = migrationResult.assetsRegistered;
         result.failures = migrationResult.errors;
 
         for (const auto& failure : result.failures)
@@ -526,7 +810,7 @@ namespace services
 
         // Nothing was regenerated: the database state is unchanged, so skip the full-project
         // dependency rescan + index save + rebuilt notification (all of which run on the UI thread).
-        if (result.metaFilesCreated == 0)
+        if (result.metaFilesCreated == 0 && result.metaFilesRepaired == 0 && result.assetsRegistered == 0)
         {
             vfLogInfo("RegenerateMissingMetadata: scanned {}, nothing to regenerate", result.assetsScanned);
             return result;
@@ -538,8 +822,9 @@ namespace services
             vfLogError("RegenerateMissingMetadata: failed to save asset database index");
         }
 
-        vfLogInfo("RegenerateMissingMetadata: scanned {}, regenerated {}, failures {}",
-                  result.assetsScanned, result.metaFilesCreated, result.failures.size());
+        vfLogInfo("RegenerateMissingMetadata: scanned {}, created {}, repaired {}, registered {}, failures {}",
+                  result.assetsScanned, result.metaFilesCreated, result.metaFilesRepaired, result.assetsRegistered,
+                  result.failures.size());
         return result;
     }
 

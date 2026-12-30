@@ -1,10 +1,20 @@
 #include "TerrainFileCache.hpp"
+#include "TerrainFileAccess.hpp"
 #include "../print/Log.hpp"
 #include "TerrainTile.hpp"
 #include "../resource/Types.hpp"
 
 namespace terrain
 {
+    namespace
+    {
+        bool readIndex(const std::string& path, TerrainFileIndex& outIndex)
+        {
+            outIndex.relocationEpoch = terrainFileRelocationEpoch(); // before the read, so a rewrite after it is noticed
+            return TerrainSerializer::readHeader(path, outIndex.header, outIndex.entries, &outIndex.tableOffset);
+        }
+    }
+
     TerrainFileCache::TerrainFileCache(const std::string& filePath,
                                        const TerrainFileHeader& header,
                                        const std::vector<TileIndexEntry>& index,
@@ -12,6 +22,7 @@ namespace terrain
         : filePath(filePath)
         , header(header)
         , indexTableOffset(indexTableOffset)
+        , relocationEpoch(terrainFileRelocationEpoch())
     {
         for (const auto& entry : index)
         {
@@ -25,6 +36,8 @@ namespace terrain
     {
         if (tile.hasAnyLODData())
             return true;
+        if (!ensureIndexCurrent())
+            return false;
 
         const TileIndexEntry* entry = findIndex(tile.coord);
         if (!entry)
@@ -103,6 +116,8 @@ namespace terrain
     {
         if (tile.hasHeightData())
             return true;
+        if (!ensureIndexCurrent())
+            return false;
 
         const TileIndexEntry* entry = findIndex(tile.coord);
         if (!entry)
@@ -123,6 +138,18 @@ namespace terrain
             vfLogError("TerrainFileCache: Failed to read heights for tile ({}, {})", tile.coord.x, tile.coord.z);
             return false;
         }
+
+        // initializeFromHeights() makes such a tile flat, and the next save would write that over the ground in the file.
+        const size_t vertexCount = tile.config.getVertexCount();
+        if (!heights.empty() && heights.size() != vertexCount * vertexCount)
+        {
+            vfLogError("TerrainFileCache: Tile ({}, {}) is damaged in {}: {} heights instead of {}", tile.coord.x,
+                       tile.coord.z, filePath, heights.size(), vertexCount * vertexCount);
+            return false;
+        }
+        if (heights.empty())
+            vfLogWarning("TerrainFileCache: Tile ({}, {}) has no heights in {}. It is flat now.", tile.coord.x,
+                         tile.coord.z, filePath);
 
         tile.initializeFromHeights(heights);
 
@@ -171,6 +198,8 @@ namespace terrain
     {
         if (tile.hasCaveData())
             return true;
+        if (!ensureIndexCurrent())
+            return false;
 
         const TileIndexEntry* entry = findIndex(tile.coord);
         if (!entry || entry->caveSdfDataOffset == 0)
@@ -219,6 +248,16 @@ namespace terrain
         dirtyCoords.insert(coord);
     }
 
+    void TerrainFileCache::markPlantsDirty(const TileCoord& coord)
+    {
+        dirtyPlantCoords.insert(coord);
+    }
+
+    void TerrainFileCache::clearDirtyPlants()
+    {
+        dirtyPlantCoords.clear();
+    }
+
     void TerrainFileCache::addNewTileEntry(const TileCoord& coord)
     {
         TileIndexEntry entry{};
@@ -239,35 +278,93 @@ namespace terrain
     {
         indexMap.erase(coord);
         dirtyCoords.erase(coord);
+        dirtyPlantCoords.erase(coord);
         tilesAddedOrRemoved = true;
     }
 
     bool TerrainFileCache::refreshIndex(const std::string& newPath)
     {
-        TerrainFileHeader newHeader;
-        std::vector<TileIndexEntry> newIndex;
-        uint64_t newIndexOffset = 0;
-
-        if (!TerrainSerializer::readHeader(newPath, newHeader, newIndex, &newIndexOffset))
+        TerrainFileIndex onDisk;
+        if (!readIndex(newPath, onDisk))
         {
             vfLogError("TerrainFileCache: Failed to refresh index from {}", newPath);
             return false;
         }
 
+        adoptIndex(newPath, onDisk);
+        return true;
+    }
+
+    void TerrainFileCache::adoptIndex(const std::string& newPath, const TerrainFileIndex& written)
+    {
         filePath = newPath;
-        header = newHeader;
-        indexTableOffset = newIndexOffset;
+        header = written.header;
+        indexTableOffset = written.tableOffset;
+        relocationEpoch = written.relocationEpoch;
         tilesAddedOrRemoved = false;
+        wholeSavePrepared = false;
 
         indexMap.clear();
-        for (const auto& entry : newIndex)
-        {
-            TileCoord coord{entry.coordX, entry.coordZ};
-            indexMap[coord] = entry;
-        }
+        for (const auto& entry : written.entries)
+            indexMap[TileCoord{entry.coordX, entry.coordZ}] = entry;
 
         dirtyCoords.clear();
+    }
+
+    bool TerrainFileCache::followFile()
+    {
+        // A commit that was interrupted leaves an index that is only half written.
+        TerrainFileIndex onDisk;
+        if (TerrainSerializer::recoverPending(filePath) == TerrainRecoveryResult::Failed || !readIndex(filePath, onDisk))
+            return false;
+
+        header = onDisk.header;
+        indexTableOffset = onDisk.tableOffset;
+        relocationEpoch = onDisk.relocationEpoch;
+
+        std::unordered_map<TileCoord, TileIndexEntry, TileCoordHash> inFile;
+        for (const auto& entry : onDisk.entries)
+            inFile[TileCoord{entry.coordX, entry.coordZ}] = entry;
+
+        std::vector<TileCoord> goneFromFile;
+        for (auto& [coord, entry] : indexMap)
+        {
+            if (entry.heightDataOffset == 0)
+                continue; // added since the last save
+            if (const auto found = inFile.find(coord); found != inFile.end())
+                entry = found->second;
+            else
+                goneFromFile.push_back(coord);
+        }
+
+        // After a removal here, a tile that only the file has is the removed one.
+        if (!tilesAddedOrRemoved)
+            indexMap.insert(inFile.begin(), inFile.end());
+        for (const TileCoord& coord : goneFromFile)
+            addNewTileEntry(coord);
         return true;
+    }
+
+    bool TerrainFileCache::ensureIndexCurrent()
+    {
+        return isIndexCurrent() || followFile();
+    }
+
+    bool TerrainFileCache::isIndexCurrent() const
+    {
+        return relocationEpoch == terrainFileRelocationEpoch();
+    }
+
+    bool TerrainFileCache::pollIndexCurrent()
+    {
+        if (isIndexCurrent())
+            return true;
+        if (std::chrono::steady_clock::now() < nextPoll)
+            return false;
+        if (followFile())
+            return true;
+        nextPoll = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        return false;
     }
 
     std::vector<TileCoord> TerrainFileCache::getAvailableCoords() const
@@ -300,7 +397,7 @@ namespace terrain
 
     bool TerrainFileCache::isTileDirty(const TileCoord& coord) const
     {
-        return dirtyCoords.count(coord) > 0;
+        return dirtyCoords.contains(coord) || dirtyPlantCoords.contains(coord);
     }
 
     const std::unordered_set<TileCoord, TileCoordHash>& TerrainFileCache::getDirtyCoords() const

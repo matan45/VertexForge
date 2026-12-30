@@ -7,7 +7,7 @@
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
 #include "../../core/BufferUtilities.hpp"
-#include <cstring>
+#include "../common/UniformBufferUpdate.hpp"
 
 namespace render::volumetric
 {
@@ -78,7 +78,6 @@ namespace render::volumetric
 
         if (paramsBuffer)
         {
-            paramsBufferMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
         }
 
@@ -132,7 +131,7 @@ namespace render::volumetric
         if (!integrationGate.shouldComposite(volumetricPipeline->getIntegratedSerial()))
             return;
 
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         vk::Image sceneColor = offscreenResources.colorImages[imageIndex].colorImage;
         core::ImageUtilities::transitionImageLayout(commandBuffer, sceneColor,
@@ -183,7 +182,7 @@ namespace render::volumetric
         if (!integrationGate.shouldComposite(volumetricPipeline->getIntegratedSerial()))
             return;
 
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         // Scene color and depth transitions handled by render graph
 
@@ -240,12 +239,10 @@ namespace render::volumetric
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(VolumetricCompositeParams);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
     }
 
     void VolumetricFogComposite::createDescriptorSetLayout()
@@ -446,11 +443,8 @@ namespace render::volumetric
         pipeline = dev.createGraphicsPipeline(nullptr, pipelineInfo).value;
     }
 
-    void VolumetricFogComposite::updateParamsBuffer()
+    void VolumetricFogComposite::updateParamsBuffer(const vk::CommandBuffer& commandBuffer)
     {
-        if (!paramsBufferMapped || !volumetricPipeline)
-            return;
-
         const auto& dims = volumetricPipeline->getDimensions();
 
         VolumetricCompositeParams params{};
@@ -461,7 +455,7 @@ namespace render::volumetric
         params.gridHeight = dims.height;
         params.gridDepth = dims.depth;
 
-        std::memcpy(paramsBufferMapped, &params, sizeof(VolumetricCompositeParams));
+        common::recordUniformUpdate(commandBuffer, paramsBuffer, params, vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     void VolumetricFogComposite::cleanupPipeline()

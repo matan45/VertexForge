@@ -45,6 +45,18 @@ namespace services::events::rendertexture {
         std::string_view getName() const override { return "SetRenderTextureEnabled"; }
     };
 
+    struct SetRenderTextureUpdateModeCommand : ::events::ICommand<void> {
+        ::rendertexture::RenderTextureId textureId;
+        ::rendertexture::UpdateMode mode;
+        std::string_view getName() const override { return "SetRenderTextureUpdateMode"; }
+    };
+
+    struct SetRenderTexturePriorityCommand : ::events::ICommand<void> {
+        ::rendertexture::RenderTextureId textureId;
+        uint32_t priority; // lower renders first
+        std::string_view getName() const override { return "SetRenderTexturePriority"; }
+    };
+
     struct RequestRenderTextureRenderCommand : ::events::ICommand<void> {
         ::rendertexture::RenderTextureId textureId;
         std::string_view getName() const override { return "RequestRenderTextureRender"; }

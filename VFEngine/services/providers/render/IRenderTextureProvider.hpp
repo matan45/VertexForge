@@ -35,6 +35,9 @@ namespace services {
         virtual void requestRender(rendertexture::RenderTextureId id) = 0;
 
         virtual std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const = 0;
+
+        // Lower renders first.
+        virtual void setPriority(rendertexture::RenderTextureId id, uint32_t priority) = 0;
     };
 
 }

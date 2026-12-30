@@ -56,8 +56,7 @@ namespace render::gpudriven
 
         void markDirty() { std::lock_guard<std::mutex> lock(mutex_); dirty_ = true; }
 
-        // Record a staging copy + barrier into cmd if the mirror changed. Cheap
-        // (12 KB) — safe to call every frame alongside the SVT upload.
+        // Writes the mirror (12 KB) if it changed. Outside a render pass; safe to call every frame.
         void uploadIfDirty(vk::CommandBuffer cmd);
 
         vk::Buffer getBuffer() const { return deviceBuffer_; }  // STABLE for lifetime
@@ -76,8 +75,6 @@ namespace render::gpudriven
 
         vk::Buffer deviceBuffer_;
         core::VulkanAllocation deviceAlloc_;
-        vk::Buffer stagingBuffer_;
-        core::VulkanAllocation stagingAlloc_;
 
         std::array<ToonProfileGPU, TOON_PROFILE_TABLE_CAPACITY> cpuMirror_{};
         std::unordered_map<std::string, uint8_t> pathToIndex_;

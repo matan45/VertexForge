@@ -9,10 +9,29 @@
 #include "DestructionHelpers.hpp"
 #include <print/Log.hpp>
 #include <algorithm>
+#include <vector>
 
 namespace services
 {
     using namespace services::destruction_internal;
+
+    namespace
+    {
+        // Closer than this to the centre there is no direction to read.
+        constexpr float centreDistance = 0.001f;
+
+        // VK-1844: an entity exactly at the centre (an agent passes the position it read) gets the full effect,
+        // upwards. It was skipped, so the most direct hit did nothing.
+        float falloffAt(float distance, float radius)
+        {
+            return distance < centreDistance ? 1.0f : 1.0f - (distance / radius);
+        }
+
+        glm::vec3 directionFrom(const glm::vec3& centre, const glm::vec3& position, float distance)
+        {
+            return distance < centreDistance ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::normalize(position - centre);
+        }
+    }
 
     DamagePropagationManager::DamagePropagationManager(PropagationConfig config)
         : config(config)
@@ -93,14 +112,23 @@ namespace services
             return;
         }
 
+        if (!(request.radius > 0.0f))
+        {
+            return;
+        }
+
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
 
+        // VK-1844: damage deletes an entity that breaks, and its children, so the view must not be walked meanwhile:
+        // it could skip an entity or read a deleted one. Collected first, each is checked again at its turn.
         auto view = registry.view<components::DestructibleComponent, components::TransformComponent>();
-        for (auto entity : view)
+        const std::vector<entt::entity> targets(view.begin(), view.end());
+        for (const entt::entity entity : targets)
         {
-            const auto& destructible = view.get<components::DestructibleComponent>(entity);
-            if (destructible.isDestroyed)
+            if (!registry.valid(entity) ||
+                !registry.all_of<components::DestructibleComponent, components::TransformComponent>(entity) ||
+                registry.get<components::DestructibleComponent>(entity).isDestroyed)
             {
                 continue;
             }
@@ -108,19 +136,18 @@ namespace services
             const glm::vec3 position = scene::composeWorldPosition(registry, entity); // VK-1874
             float dist = glm::distance(position, request.epicenter);
 
-            if (dist > request.radius || dist < 0.001f)
+            if (dist > request.radius)
             {
                 continue;
             }
 
-            float falloff = 1.0f - (dist / request.radius);
-            float actualDamage = request.baseDamage * falloff;
+            float actualDamage = request.baseDamage * falloffAt(dist, request.radius);
             if (actualDamage < 0.1f)
             {
                 continue;
             }
 
-            glm::vec3 direction = glm::normalize(position - request.epicenter);
+            glm::vec3 direction = directionFrom(request.epicenter, position, dist);
 
             EntityHandle handle;
             handle.id = static_cast<uint64_t>(static_cast<uint32_t>(entity));
@@ -143,6 +170,11 @@ namespace services
     void DamagePropagationManager::applyExplosionForces(const glm::vec3& center, float radius,
                                                          float force, float upwardBias)
     {
+        if (!(radius > 0.0f))
+        {
+            return;
+        }
+
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
 
@@ -152,13 +184,13 @@ namespace services
             const glm::vec3 position = scene::composeWorldPosition(registry, entity); // VK-1874
             float dist = glm::distance(position, center);
 
-            if (dist > radius || dist < 0.001f)
+            if (dist > radius)
             {
                 continue;
             }
 
-            float falloff = 1.0f - (dist / radius);
-            glm::vec3 direction = glm::normalize(position - center);
+            float falloff = falloffAt(dist, radius);
+            glm::vec3 direction = directionFrom(center, position, dist);
 
             glm::vec3 impulse = direction * force * falloff;
             impulse.y += force * upwardBias * falloff;

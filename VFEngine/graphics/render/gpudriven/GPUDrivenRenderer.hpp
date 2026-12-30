@@ -22,7 +22,6 @@
 #include "../lighting/LightCullingPipeline.hpp"
 #include "../shadow/ShadowSystem.hpp"
 #include "../volumetric/VolumetricPipeline.hpp"
-#include "../lighting/LightStreamManager.hpp"
 #include "../gi/GITypes.hpp"
 #include "../gi/RadianceCascadeManager.hpp"
 #include "../gi/GIDebugRenderer.hpp"
@@ -31,6 +30,7 @@
 #include <glm/glm.hpp>
 #include <memory>
 #include <array>
+#include <string_view>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -191,9 +191,6 @@ namespace render::gpudriven
         std::unique_ptr<volumetric::FogVolumeBufferManager> fogVolumeBufferManager;
         ::postprocess::VolumetricFogSettings cachedVolumetricSettings;
 
-        // Light streaming
-        std::unique_ptr<lighting::LightStreamManager> lightStreamManager;
-
         // Global Illumination
         std::unique_ptr<gi::RadianceCascadeManager> giCascadeManager;
         std::unique_ptr<gi::ProbeTracePipeline> giTracePipeline;
@@ -353,9 +350,9 @@ namespace render::gpudriven
         // VK-1493 toon profile GPU table (set-1 binding 6). Created with the mesh pipelines,
         // always present so binding 6 has a live buffer. Null only before init / after teardown.
         std::unique_ptr<ToonProfileGpuTable> toonProfileTable;
-        // path -> SVT-tagged index (SVT_TAG_BIT | imageId) for textures opted into SVT; the texture
+        // texture -> SVT-tagged index (SVT_TAG_BIT | imageId) for textures opted into SVT; the texture
         // resolver returns this instead of the plain bindless index so the mesh shader pages them.
-        std::unordered_map<std::string, uint32_t> svtTaggedIndices;
+        std::unordered_map<core::TextureKey, uint32_t> svtTaggedIndices;
 
         detail::WaterState water;
         detail::VegetationState vegetation;
@@ -364,6 +361,7 @@ namespace render::gpudriven
         detail::MaterialState materials;
         detail::CullingConfig culling;
         detail::CachedCamera cachedCamera;
+        double shaderTime = 0.0; // Timer::getShaderTime(), set once per frame on the main thread
         bool wireframeMode = false;
 
         // VK-1334: the active cull descriptor set and the terrain view-projection override are
@@ -430,11 +428,18 @@ namespace render::gpudriven
         // correct cull descriptor / terrain view-projection for the current recording thread,
         // letting main and RTT record concurrently without stomping on each other.
         static vk::DescriptorSet getThreadLocalCullDescriptorSet();
+        static vk::DescriptorSet getThreadLocalCameraDescriptorSet(); // GPUDrivenCameraBuffer's set; null in the main view
         static bool tryGetThreadLocalTerrainViewProjection(glm::mat4& outVP);
         static uint32_t getThreadLocalRTTCullingMask();
         // VK-1604: true while an RTT / reflection-probe view is being recorded on this thread.
         // Distinct from the culling mask, whose "all layers" default is ambiguous.
         static bool isThreadLocalRTTContext();
+
+        // Writes the camera, wind, terrain, water and billboard data that the scene updates left on the CPU. Outside a
+        // render pass, before anything of this frame reads them. A render texture reads the data of the frame before.
+        void recordSceneUploads(vk::CommandBuffer cmd);
+        // The RT shadow dispatches switch their flags after the light upload of the frame.
+        void recordLightCounts(vk::CommandBuffer cmd);
 
         void dispatchCompute(vk::CommandBuffer cmd, uint32_t imageIndex = 0);
 
@@ -447,6 +452,9 @@ namespace render::gpudriven
         // the async path did, so RT shadows were silently dead whenever async compute was off.
         // Pure code motion; must be called after the transfer->compute barrier.
         void buildAccelerationStructures(vk::CommandBuffer cmd, uint32_t imageIndex);
+        // VK-1929: the TLAS still names mesh or terrain instances. When nothing is left to draw, this view still
+        // needs a compute dispatch, which empties it.
+        [[nodiscard]] bool hasTracedInstances() const;
         // Records light culling, grass compute, GI probe update on async compute queue
         void dispatchAsyncCompute(vk::CommandBuffer asyncCmd);
 
@@ -590,6 +598,8 @@ namespace render::gpudriven
         void onCullingStatsFenceWaited(uint32_t slot);
         // The counters of the most recent completed main-view frame. No GPU access, any thread.
         CullingStatsSnapshot getCullingStatsSnapshot() const;
+        // VK-1816: the VK-1807 draw canary; nullptr without a terrain pipeline.
+        const TerrainDrawCanary* getTerrainDrawCanary() const;
 
         void setMaterialTextureCache(mesh::MaterialTextureCache* cache) { materials.textureCache = cache; }
 
@@ -636,10 +646,6 @@ namespace render::gpudriven
         void setDeletionQueue(core::DeferredDeletionQueue* queue);
 
         void setWireframeMode(bool enabled);
-
-        // Light streaming
-        lighting::LightStreamManager* getLightStreamManager() const { return lightStreamManager.get(); }
-        void initLightStreaming(const lighting::LightStreamingConfig& config = {});
 
         // Global Illumination
         void initGI(const gi::GISettings& settings);
@@ -722,8 +728,6 @@ namespace render::gpudriven
         // path, so it must stay cheap.
         void updateTerrainSurfaceMaskPixels(const std::vector<uint8_t>& rgba);
         void clearTerrainSurfaceMask();
-        // Records the pending mask copy. MUST be called outside any render pass.
-        void flushTerrainSurfaceMaskUploads(const vk::CommandBuffer& cmd);
 
         // VK-1209 — apply virtual-texturing settings (RVT/SVT enable, pool budgets,
         // page-per-frame + eviction age). Pool byte budgets are restart-scoped; the live
@@ -810,29 +814,28 @@ namespace render::gpudriven
                                      const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
         void renderGrassDraw(vk::CommandBuffer cmd,
                              uint32_t screenWidth = 0, uint32_t screenHeight = 0);
-        void updateWind(float time, const ::vegetation::WindConfig& config);
+        void setShaderTime(double time) { shaderTime = time; }
+        void updateWind(const ::vegetation::WindConfig& config);
         void updateVegetationStreaming(const std::vector<terrain::TerrainTile*>& visibleTiles,
                                        const std::vector<terrain::TerrainTile*>& allLoadedTiles,
                                        const glm::vec3& cameraPosition);
         void setGrassRenderingEnabled(bool enabled) { vegetation.grassRenderingEnabled = enabled; }
         bool isGrassRenderingEnabled() const { return vegetation.grassRenderingEnabled; }
         void setGrassRenderConfig(const ::vegetation::GrassRenderConfig& config) { vegetation.grassConfig = config; }
-        void setBillboardPalette(const std::vector<detail::VegetationState::BillboardGPUEntry>& entries) { vegetation.billboardPalette = entries; }
         void setActiveBillboardEntry(int32_t index) { vegetation.activeBillboardEntry = index; }
         uint32_t getBillboardPaletteSize() const { return static_cast<uint32_t>(vegetation.billboardPalette.size()); }
-        void setBillboardPaletteLoader(std::function<std::vector<::vegetation::BillboardPaletteEntry>()> loader)
-        {
-            vegetation.billboardPaletteLoader = std::move(loader);
-        }
-        // VK-1443: body in GPUDrivenRendererVegetation.cpp (resolves billboard texture
-        // paths through the bindless texture stream manager).
+        // Only copies: refreshBillboardPalette asks for the textures.
         void setBillboardPaletteFromEntries(const std::vector<::vegetation::BillboardPaletteEntry>& entries);
         void addVegetationTile(int32_t coordX, int32_t coordZ);
         void removeVegetationTile(int32_t coordX, int32_t coordZ);
         void clearVegetationData();
         void markVegetationTileDirty(int32_t coordX, int32_t coordZ);
         void dispatchGrassCompute(vk::CommandBuffer cmd, const std::vector<terrain::TerrainTile*>& visibleTiles);
+        // Takes the palette of the scene when there is none yet. Reads the registry: main thread.
         void autoLoadBillboardPaletteFromECS();
+        // Gives every palette entry its slot and reports how far away it is drawn. True when a slot changed: the
+        // instances carry it.
+        bool refreshBillboardPalette(const std::vector<terrain::TerrainTile*>& visibleTiles);
         bool needsVegetationUpload(const std::vector<terrain::TerrainTile*>& tiles) const;
         std::vector<vegetation::GrassInstanceGPU> collectBillboardInstances(const std::vector<terrain::TerrainTile*>& tiles);
         void ensureInstanceStagingCapacity(detail::VegetationState::InstanceStaging& staging, vk::DeviceSize requiredSize);
@@ -843,15 +846,13 @@ namespace render::gpudriven
         // Texture-resolving overload: texturePaths[i] is the .vfImage/texture path for
         // instances[i] (empty = default texture). The bindless index is resolved here
         // (where the bindless texture manager lives) and written into each instance
-        // before upload. Paths are resolved idempotently, so calling per-frame is cheap.
+        // before upload, each path once per call.
         void updateBillboards(std::vector<BillboardInstanceGPU> instances,
                               const std::vector<std::string>& texturePaths);
         void renderBillboardDraw(vk::CommandBuffer cmd, vk::DescriptorSet iblDescriptorSet,
                                   float time = 0.0f,
                                   uint32_t screenWidth = 0, uint32_t screenHeight = 0);
-        void clearBillboardData();
-        void setBillboardRenderingEnabled(bool enabled) { billboard.renderingEnabled = enabled; }
-        bool isBillboardRenderingEnabled() const { return billboard.renderingEnabled; }
+        bool hasBillboards() const { return billboard.initialized && billboard.bufferManager->getInstanceCount() > 0; }
         const BillboardRenderStats& getBillboardStats() const { return billboard.stats; }
 
         void setBrushOverlay(const glm::vec3& worldPos, float worldRadius, float falloff, float shape, float stampRotation = 0.0f);
@@ -882,20 +883,31 @@ namespace render::gpudriven
         const TerrainStreamingStats* getTerrainStreamingStats() const;
 
     private:
-        bool registerMaterialTextures(const std::string& materialPath);
-        // Lets SVT page the rewritten file: the atlas holds tiles of the old one. slot = the whole image's.
-        void renewSVTRegistration(const std::string& texturePath, uint32_t slot);
+        // The drawn materials, each with the distance of its nearest object. The views point into the draw list.
+        using MaterialDistances = std::unordered_map<std::string_view, float>;
+
+        // The slot that shows this file in this colour space, or INVALID_TEXTURE_INDEX. A .vfImage always lives in the
+        // streamer and any other file in the material cache, so a slot has one owner. May be asked every frame.
+        uint32_t resolveTextureSlot(const core::TextureKey& key, TextureResidency residency = TextureResidency::Full);
+        // Also offers it to SVT. False while it has no slot.
+        bool registerMaterialTexture(const core::TextureKey& key);
+        void registerMaterialTextures(const std::string& materialPath);
+        bool loadMaterialValues(const std::string& materialPath, mesh::ExtractedPBRValues& out);
+        // Lets SVT page the rewritten file: the atlas holds tiles of the old one.
+        void renewSVTRegistration(const core::TextureKey& key);
+        static MaterialDistances nearestMaterialDistances(const std::vector<mesh::MeshRenderData>& opaqueObjects,
+                                                          const glm::vec3& cameraPosition);
+        void reportMaterialDistances(const MaterialDistances& drawnMaterials);
         void registerTerrainLayerTextures(const std::string& materialPath);
         void registerTextureDependencies(const std::string& materialPath,
                                           const std::vector<std::string>& texturePaths);
 
-        void updateMeshStreaming(const std::vector<mesh::MeshRenderData>& opaqueObjects,
-                                 const glm::vec3& cameraPosition);
+        void updateMeshStreaming(const std::vector<mesh::MeshRenderData>& opaqueObjects);
         // VK-1539: assemble + publish per-asset VRAM attribution from the streaming managers for
         // the editor Memory Diagnostics window. Called once per frame from updateScene; gated by
         // GpuAllocationStats::diagnosticsActive and throttled to kVramAttributionInterval frames.
         void publishVramAttribution();
-        void registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects);
+        void registerSceneMaterialTextures(const MaterialDistances& drawnMaterials);
         TextureIndexResolver createTextureResolver();
         BoneOffsetResolver updateAnimationBones();
         void updateClusterGrid(const glm::mat4& projection, float nearPlane, float farPlane);
@@ -960,6 +972,8 @@ namespace render::gpudriven
         // dispatchAsyncCompute already culls the lights on its own queue.
         void dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling);
         void dispatchGIProbeUpdate(vk::CommandBuffer cmd);
+        [[nodiscard]] bool needsAccelerationStructure() const;
+        void emptyAccelerationStructure(vk::CommandBuffer cmd, uint32_t imageIndex);
 
         static uint64_t makeTileKey(int32_t x, int32_t z);
     };

@@ -1,0 +1,230 @@
+#include <doctest.h>
+
+#include "events/EventDispatcher.hpp"
+#include "events/audio/AudioSettingsEvents.hpp"
+#include "events/audio/VoiceCaptureEvents.hpp"
+#include "impl/audio/AudioServiceImpl.hpp"
+
+#include <cctype>
+#include <string>
+#include <vector>
+
+#include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
+
+// VK-1818: AudioServiceImpl turns the votes of the Audio Debug window and of the agent into calls to the audio
+// provider (the votes alone: test_voice_capture_owners), and the agent's vote ends with the MCP server.
+namespace
+{
+    // No audio device: only isInitialized() and setVoiceDebugEnabled() matter here.
+    class FakeAudioProvider : public services::IAudioProvider
+    {
+    public:
+        bool deviceOpen = true;
+        std::vector<bool> captureCalls;
+
+        bool isInitialized() const override { return deviceOpen; }
+        void setVoiceDebugEnabled(bool enabled) override { captureCalls.push_back(enabled); }
+
+        bool init() override { return true; }
+        void cleanUp() override {}
+        void update() override {}
+
+        services::AudioHandleId playSound3D(const std::string&, const glm::vec3&,
+                                            const services::AudioPlayParams&) override { return 0; }
+        services::AudioHandleId playStreamingSound(const std::string&, const services::AudioPlayParams&) override
+        {
+            return 0;
+        }
+
+        void stopSound(services::AudioHandleId) override {}
+        void fadeOutAndRelease(services::AudioHandleId, float) override {}
+        void pauseSound(services::AudioHandleId) override {}
+        void resumeSound(services::AudioHandleId) override {}
+        bool isPlaying(services::AudioHandleId) const override { return false; }
+        types::SoundStatus getSoundStatus(services::AudioHandleId) const override { return {}; }
+        void setVolume(services::AudioHandleId, float) override {}
+        void setPitch(services::AudioHandleId, float) override {}
+        void setSourceTransform(services::AudioHandleId, const glm::vec3&, const glm::vec3&,
+                                const glm::vec3&) override {}
+        void setSourceOcclusion(services::AudioHandleId, float, float, float) override {}
+        void setListenerPosition(const glm::vec3&, const glm::vec3&, const glm::vec3&, const glm::vec3&) override {}
+
+        float getPlaybackPosition(services::AudioHandleId) const override { return 0.0f; }
+        bool setPlaybackPosition(services::AudioHandleId, float) override { return false; }
+        float getDuration(services::AudioHandleId) const override { return 0.0f; }
+
+        void applySettings(const types::AudioSettings&) override {}
+        types::AudioSettings getCurrentSettings() const override { return {}; }
+        types::AudioHrtfStatus getHrtfStatus() const override { return types::AudioHrtfStatus::Disabled; }
+        types::AudioVoiceStats getVoiceStats() const override { return {}; }
+        std::vector<types::AudioVoiceRow> getActiveVoices() const override { return {}; }
+
+        void createBus(const std::string&, const std::string&) override {}
+        void setBusVolume(const std::string&, float) override {}
+        void setBusMuted(const std::string&, bool) override {}
+        void setBusSoloed(const std::string&, bool) override {}
+        float getBusVolume(const std::string&) const override { return 1.0f; }
+        bool isBusMuted(const std::string&) const override { return false; }
+        bool isBusSoloed(const std::string&) const override { return false; }
+        std::vector<std::string> getBusNames() const override { return {}; }
+        std::vector<types::AudioBusLevel> getBusLevels() const override { return {}; }
+        void setBusDuck(const std::string&, const types::BusDuckConfig&) override {}
+        void removeBusDuck(const std::string&) override {}
+        std::optional<types::BusDuckConfig> getBusDuck(const std::string&) const override { return std::nullopt; }
+        void saveMixSnapshot(const std::string&) override {}
+        void loadMixSnapshot(const std::string&) override {}
+        void deleteMixSnapshot(const std::string&) override {}
+        std::vector<std::string> getSnapshotNames() const override { return {}; }
+
+        bool addBusEffect(const std::string&, const types::BusEffectConfig&) override { return false; }
+        bool removeBusEffect(const std::string&, uint32_t) override { return false; }
+        bool updateBusEffect(const std::string&, uint32_t, const types::BusEffectConfig&) override { return false; }
+        bool setBusEffectEnabled(const std::string&, uint32_t, bool) override { return false; }
+        bool setBusEffectWetDry(const std::string&, uint32_t, float) override { return false; }
+        std::vector<types::BusEffectConfig> getBusEffectChain(const std::string&) const override { return {}; }
+        int getMaxEffectsPerBus() const override { return 0; }
+
+        void* getReverbZoneManager() override { return nullptr; }
+    };
+
+    // The service never unregisters its handlers.
+    struct DispatcherScope
+    {
+        DispatcherScope() { events::EventDispatcher::instance().clear(); }
+        ~DispatcherScope() { events::EventDispatcher::instance().clear(); }
+    };
+
+    struct CaptureFixture
+    {
+        DispatcherScope dispatcherScope;
+        FakeAudioProvider provider;
+        services::AudioServiceImpl service{&provider};
+
+        CaptureFixture() { service.registerEventHandlers(); }
+
+        void window(bool enabled)
+        {
+            events::audio::SetVoiceDebugEnabledCommand command;
+            command.enabled = enabled;
+            events::EventDispatcher::instance().execute(command);
+        }
+
+        bool agent(bool enabled)
+        {
+            events::audio::SetAgentVoiceCaptureCommand command;
+            command.enabled = enabled;
+            return events::EventDispatcher::instance().execute(command);
+        }
+
+        events::audio::VoiceCaptureState state() const
+        {
+            return events::EventDispatcher::instance().query(events::audio::GetVoiceCaptureStateQuery{});
+        }
+    };
+
+    // An engine source file without comments and without any whitespace, so the checks survive reformatting.
+    std::string compactSource(const char* relative)
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE_MESSAGE(root.has_value(), "could not locate the repo root from Tests.exe");
+        const auto path = *root / "VFEngine" / relative;
+        REQUIRE_MESSAGE(std::filesystem::exists(path), "missing " << path.string());
+        std::string code = repo_scan::stripComments(repo_scan::readFile(path));
+        std::erase_if(code, [](unsigned char c) { return std::isspace(c) != 0; });
+        return code;
+    }
+}
+
+TEST_SUITE("AudioVoiceCaptureService")
+{
+    TEST_CASE("closing the window keeps the agent's capture running")
+    {
+        CaptureFixture fixture;
+        fixture.window(true);
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true});
+        CHECK(fixture.agent(true));
+        fixture.window(false);
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true}); // the provider heard nothing more
+        CHECK_FALSE(fixture.state().editorWindow);
+        CHECK(fixture.state().agent);
+
+        CHECK(fixture.agent(false));
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true, false});
+        CHECK_FALSE(fixture.state().agent);
+    }
+
+    TEST_CASE("the agent switching off keeps an open window's list")
+    {
+        CaptureFixture fixture;
+        CHECK(fixture.agent(true));
+        fixture.window(true);
+        CHECK(fixture.agent(false));
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true});
+        CHECK(fixture.state().editorWindow);
+
+        fixture.window(false);
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true, false});
+    }
+
+    TEST_CASE("a switch repeated never reaches the provider")
+    {
+        CaptureFixture fixture;
+        CHECK(fixture.agent(false)); // what the editor sends whenever the MCP server stops
+        CHECK(fixture.provider.captureCalls.empty());
+        CHECK(fixture.agent(true));
+        CHECK(fixture.agent(true));
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true});
+    }
+
+    TEST_CASE("without an audio device no vote is stored")
+    {
+        CaptureFixture fixture;
+        fixture.provider.deviceOpen = false;
+        CHECK_FALSE(fixture.agent(true));
+        fixture.window(true);
+        CHECK(fixture.provider.captureCalls.empty());
+        CHECK_FALSE(fixture.state().available);
+
+        // A stored vote would hide the next one: the switch would seem to be on already.
+        fixture.provider.deviceOpen = true;
+        CHECK(fixture.state().available);
+        CHECK_FALSE(fixture.state().agent);
+        CHECK_FALSE(fixture.state().editorWindow);
+        CHECK(fixture.agent(true));
+        CHECK(fixture.provider.captureCalls == std::vector<bool>{true});
+    }
+
+    TEST_CASE("the agent's capture ends whenever the MCP server stops")
+    {
+        const std::string host = compactSource("editor/mcp/EditorMcpHost.cpp");
+        const size_t apply = host.find("voidEditorMcpHost::applyEndpoint(");
+        const size_t shutdown = host.find("voidEditorMcpHost::shutdown(");
+        const size_t status = host.find("EditorMcpHost::status()const");
+        REQUIRE(apply != std::string::npos);
+        REQUIRE(shutdown != std::string::npos);
+        REQUIRE(status != std::string::npos);
+        REQUIRE(apply < shutdown);
+        REQUIRE(shutdown < status);
+
+        // Switched off, a bad port and a restart: all after the one release.
+        const std::string applyBody = host.substr(apply, shutdown - apply);
+        const size_t unchanged = applyBody.find("if(running&&endpoint==active)return;");
+        const size_t release = applyBody.find("releaseVoiceCapture();");
+        REQUIRE(unchanged != std::string::npos);
+        REQUIRE(release != std::string::npos);
+        CHECK(unchanged < release); // a server that goes on keeps the capture
+        CHECK(release < applyBody.find("service->stop();"));
+        CHECK(release < applyBody.find("service->start("));
+
+        const std::string shutdownBody = host.substr(shutdown, status - shutdown);
+        CHECK(shutdownBody.find("releaseVoiceCapture();") != std::string::npos);
+
+        // At exit the audio service must still be there to hear it.
+        const std::string handler = compactSource("editor/handlers/EditorHandler.cpp");
+        const size_t hostStops = handler.find("mcpHost->shutdown();");
+        const size_t audioGone = handler.find("audioService.reset();");
+        REQUIRE(hostStops != std::string::npos);
+        REQUIRE(audioGone != std::string::npos);
+        CHECK(hostStops < audioGone);
+    }
+}

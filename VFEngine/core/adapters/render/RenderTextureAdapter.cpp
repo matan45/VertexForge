@@ -103,12 +103,13 @@ namespace core
         // Hold the mutex for the full body: the local `enabled`/`toRender` vectors hold raw
         // RenderTextureController* into the map's owned unique_ptrs, and we call render() on
         // each. render() submits and does not wait for that submission, only for the texture's
-        // last one for the same swapchain image. If we released the lock between snapshot and
+        // last one into the same image. If we released the lock between snapshot and
         // use, the main thread could destroy a controller (Stop button → exitPlayMode →
         // destroyRenderTexture) and leave us dereferencing freed memory. Mutator contention is
         // limited to play-mode transitions and explicit resize/setEnabled calls — those will
         // block until the current renderAll frame finishes, which is acceptable.
         std::lock_guard lock(controllersMutex);
+        submittedLastFrame.clear();
 
         std::vector<std::pair<rendertexture::RenderTextureId, ::controllers::RenderTextureController*>> enabled;
         std::vector<std::pair<rendertexture::RenderTextureId, ::controllers::RenderTextureController*>> toRender;
@@ -142,7 +143,10 @@ namespace core
         std::sort(toRender.begin(), toRender.end(),
             [](const auto& a, const auto& b)
             {
-                return a.second->getPriority() < b.second->getPriority();
+                // Equal priorities: by id, or the order would be the map's.
+                return a.second->getPriority() != b.second->getPriority()
+                           ? a.second->getPriority() < b.second->getPriority()
+                           : a.first < b.first;
             });
 
         for (auto& [id, ctrl] : toRender)
@@ -150,6 +154,7 @@ namespace core
             ctrl->render(passHandler);
             if (ctrl->didSubmitLastRender())
             {
+                submittedLastFrame.push_back(id);
                 render::OffScreenViewPort::addPendingRenderWait({
                     ctrl->getLastRenderCompleteSemaphore(),
                     vk::PipelineStageFlagBits::eFragmentShader,
@@ -257,6 +262,16 @@ namespace core
         }
     }
 
+    void RenderTextureAdapter::setPriority(rendertexture::RenderTextureId id, uint32_t priority)
+    {
+        std::lock_guard lock(controllersMutex);
+        auto* controller = getController(id);
+        if (controller)
+        {
+            controller->setPriority(priority);
+        }
+    }
+
     void RenderTextureAdapter::requestRender(rendertexture::RenderTextureId id)
     {
         std::lock_guard lock(controllersMutex);
@@ -287,15 +302,16 @@ namespace core
             info.priority = ctrl->getPriority();
             info.enabled = ctrl->isEnabled();
             info.hasRendered = ctrl->hasRendered();
-            info.submittedLastFrame = ctrl->didSubmitLastRender();
+            info.submittedLastFrame =
+                std::find(submittedLastFrame.begin(), submittedLastFrame.end(), id) != submittedLastFrame.end();
             result.push_back(info);
         }
 
-        // Sort ascending by priority so the returned order matches the render order in renderAll().
+        // Sort as renderAll() does, so the returned order matches the render order.
         std::sort(result.begin(), result.end(),
             [](const services::RenderTextureDebugInfo& a, const services::RenderTextureDebugInfo& b)
             {
-                return a.priority < b.priority;
+                return a.priority != b.priority ? a.priority < b.priority : a.textureId < b.textureId;
             });
 
         return result;

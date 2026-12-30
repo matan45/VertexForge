@@ -305,7 +305,6 @@ namespace render::gpudriven
         // there is no manager, so this only guards against a direct call.
         if (!terrainRVT)
             return;
-        terrainRVT->markFeedbackReady();   // the prior frame's copy has completed (fence-gated caller)
         terrainRVT->beginFrameReadback();  // decode requested pages
 
         // Coverage gate: only make a page resident if its border-expanded world rect overlaps a
@@ -541,14 +540,6 @@ namespace render::gpudriven
         syncTerrainCompositePermutation();
     }
 
-    void GPUDrivenRenderer::flushTerrainSurfaceMaskUploads(const vk::CommandBuffer& cmd)
-    {
-        if (!initialized || !terrain.pipeline)
-            return;
-
-        terrain.pipeline->flushSurfaceMaskUploads(cmd);
-    }
-
     void GPUDrivenRenderer::syncTerrainRVTWorldHeight()
     {
         const bool requested = vtCache.rvtWorldHeight;
@@ -661,7 +652,12 @@ namespace render::gpudriven
         const bool matSourceDirty = terrain.materialSourceDirty.exchange(false, std::memory_order_relaxed);
         if (materialPath == terrain.currentMaterialPath && !terrain.layerDataDirty && !matSourceDirty)
         {
-            return;
+            const bool repaired = std::any_of(terrain.missingTextures.begin(), terrain.missingTextures.end(),
+                [this](const core::TextureKey& key)
+                {
+                    return resolveTextureSlot(key, TextureResidency::Pinned) != INVALID_TEXTURE_INDEX;
+                });
+            if (!repaired) return;
         }
 
         if (!bindlessTextures || !materials.textureCache)
@@ -677,15 +673,18 @@ namespace render::gpudriven
 
         terrain.layerData.clear();
         terrain.layerData.resize(materialData->activeLayerCount);
+        terrain.missingTextures.clear();
+        if (textureStreamManager) textureStreamManager->unpinAll(); // the layers that stay are pinned again below
 
-        auto tryRegisterLayerTex = [&](const std::string& texPath, vk::Format format = vk::Format::eR8G8B8A8Unorm) -> uint32_t
+        // 0 = the layer has no such texture. Pinned: the RVT pages are baked from it.
+        auto tryRegisterLayerTex = [this](const std::string& texPath, bool srgb) -> uint32_t
         {
             if (texPath.empty()) return 0;
-            if (!materials.textureCache->loadTexture(texPath, format)) return 0;
-            vk::ImageView view = materials.textureCache->getViewForPath(texPath);
-            vk::Sampler sampler = materials.textureCache->getSamplerForPath(texPath);
-            if (!view || !sampler) return 0;
-            return bindlessTextures->registerTexture(texPath, view, sampler);
+            core::TextureKey key(texPath, srgb);
+            const uint32_t slot = resolveTextureSlot(key, TextureResidency::Pinned);
+            if (slot != INVALID_TEXTURE_INDEX) return slot;
+            terrain.missingTextures.push_back(std::move(key));
+            return 0;
         };
 
         // VK-1486: warn at most once per source material that carries PBR data terrain cannot represent.
@@ -765,16 +764,16 @@ namespace render::gpudriven
             const ResolvedTerrainLayerPBR& r = resolvedLayers[i];
             TerrainLayerGPUData& gpuLayer = terrain.layerData[i];
 
-            gpuLayer.albedoTextureIndex = tryRegisterLayerTex(r.albedoPath, vk::Format::eR8G8B8A8Srgb);
+            gpuLayer.albedoTextureIndex = tryRegisterLayerTex(r.albedoPath, true);
             // Normal + emission textures are sampled only by the detail-maps shader permutation
             // (the non-detail composite drops the normal fetch and uses scalar emission), so skip
             // uploading them to VRAM / the bindless table when detail maps are off. The sync above
             // has already settled the effective flag for exactly this material, so these register
             // or drop together with the permutation that samples them.
-            gpuLayer.normalTextureIndex = terrain.detailMaps ? tryRegisterLayerTex(r.normalPath) : 0;
-            gpuLayer.ormTextureIndex = tryRegisterLayerTex(r.ormPath);
+            gpuLayer.normalTextureIndex = terrain.detailMaps ? tryRegisterLayerTex(r.normalPath, false) : 0;
+            gpuLayer.ormTextureIndex = tryRegisterLayerTex(r.ormPath, false);
             gpuLayer.emissionTextureIndex = terrain.detailMaps
-                ? tryRegisterLayerTex(r.emissionPath, vk::Format::eR8G8B8A8Srgb)
+                ? tryRegisterLayerTex(r.emissionPath, true)
                 : 0;
 
             gpuLayer.tilingScale = r.tilingScale;
@@ -1073,6 +1072,8 @@ namespace render::gpudriven
         terrain.lastUploadedTileDataVersion = 0;
         terrain.currentMaterialPath.clear();
         terrain.layerData.clear();
+        terrain.missingTextures.clear();
+        if (textureStreamManager) textureStreamManager->unpinAll();
 
         if (terrain.pipeline)
         {

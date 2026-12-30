@@ -242,14 +242,16 @@ namespace core::api
         // _native_billboard_isAnimationFinished(entityId) -> bool
         // True only for a one-shot (loopAnimation==false) flipbook whose single
         // cycle has completed: (shaderTime - animStartTime)*frameRate >= cols*rows.
-        // Returns false for looping or non-animated billboards (they never finish).
+        // Returns false for looping or non-animated billboards (they never finish) and
+        // for one that has not started: never visible while its entity was active. The
+        // camera does not matter, so one behind it starts too.
         interpreter->registerNativeFunction("_native_billboard_isAnimationFinished",
             {nullptr, [](void*, environment::NativeContext&, std::span<const value::Value> args) -> value::Value{
                 if (args.empty()) return value::Value(false);
                 auto* comp = resolveBillboard(args[0]);
-                if (!comp) return value::Value(false);
+                if (!comp || !comp->animStartTime) return value::Value(false);
 
-                const float t = static_cast<float>(engineTime::Timer::getShaderTime()) - comp->animStartTime;
+                const float t = static_cast<float>(engineTime::Timer::getShaderTime()) - *comp->animStartTime;
                 return value::Value(render::flipbookFinished(
                     t, comp->flipbookFrameRate,
                     static_cast<int>(comp->flipbookColumns),

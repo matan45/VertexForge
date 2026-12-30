@@ -5,6 +5,81 @@
 
 namespace resource
 {
+    namespace
+    {
+        // The file is opened for each read: thousands of textures would hold too many OS file handles.
+        bool reopenFile(const std::string& filePath, std::ifstream& file)
+        {
+            if (resource::VirtualFileSystem::instance().isArchiveMode())
+            {
+                auto region = resource::VirtualFileSystem::instance().openStream(filePath);
+                if (!region)
+                {
+                    vfLogError("TextureStreamHandle: Failed to re-open file from archive for mip read: {}", filePath);
+                    return false;
+                }
+                file = std::move(region->stream);
+            }
+            else
+            {
+                file.open(filePath, std::ios::binary);
+            }
+
+            if (!file)
+            {
+                vfLogError("TextureStreamHandle: Failed to re-open file for mip read: {}", filePath);
+                return false;
+            }
+            return true;
+        }
+
+        bool readLevel(std::ifstream& file, const TextureStreamHeader& header, std::streampos baseOffset,
+                       uint32_t level, const std::string& filePath, MipLevelData& out)
+        {
+            const auto& mipInfo = header.mipInfos[level];
+
+            // Seek to the mip's file position (baseOffset + relative offset)
+            file.seekg(baseOffset + mipInfo.fileOffset);
+            if (!file)
+            {
+                vfLogError("TextureStreamHandle: Failed to seek to mip level {} in {}", level, filePath);
+                return false;
+            }
+
+            const uint32_t mipWidth = endian::readLE<uint32_t>(file);
+            const uint32_t mipHeight = endian::readLE<uint32_t>(file);
+            const uint32_t mipDataSize = endian::readLE<uint32_t>(file);
+
+            // When the file was rewritten after the header was read, this lands inside other data. Those numbers must
+            // not decide how much memory is taken. An uncompressed mip has its size from its dimensions.
+            const bool compressed = header.compression != TextureCompressionFormat::Uncompressed;
+            if (!file || mipWidth != mipInfo.width || mipHeight != mipInfo.height ||
+                (compressed && mipDataSize != mipInfo.dataSize))
+            {
+                vfLogError("TextureStreamHandle: Mip level {} of {} is not what the header says", level, filePath);
+                return false;
+            }
+
+            out.width = mipInfo.width;
+            out.height = mipInfo.height;
+            out.dataSize = mipInfo.dataSize;
+            out.data.resize(mipInfo.dataSize);
+            file.read(reinterpret_cast<char*>(out.data.data()), static_cast<std::streamsize>(mipInfo.dataSize));
+            if (!file)
+            {
+                vfLogError("TextureStreamHandle: Failed to read mip level {} data in {}", level, filePath);
+                return false;
+            }
+
+            if (!compressed)
+            {
+                // TGA order: BGRA -> RGBA
+                for (size_t i = 0; i + 3 < out.data.size(); i += 4) std::swap(out.data[i], out.data[i + 2]);
+            }
+            return true;
+        }
+    }
+
     TextureStreamHandle::~TextureStreamHandle() = default;
 
     TextureStreamHandle::TextureStreamHandle(TextureStreamHandle&& other) noexcept
@@ -174,78 +249,8 @@ namespace resource
         }
 
         std::lock_guard lock(fileMutex);
-
-        // Open file on demand — avoids holding OS file descriptors indefinitely
         std::ifstream file;
-
-        if (resource::VirtualFileSystem::instance().isArchiveMode())
-        {
-            auto region = resource::VirtualFileSystem::instance().openStream(filePath);
-            if (!region)
-            {
-                vfLogError("TextureStreamHandle: Failed to re-open file from archive for mip read: {}", filePath);
-                return false;
-            }
-            file = std::move(region->stream);
-        }
-        else
-        {
-            file.open(filePath, std::ios::binary);
-        }
-
-        if (!file)
-        {
-            vfLogError("TextureStreamHandle: Failed to re-open file for mip read: {}", filePath);
-            return false;
-        }
-
-        const auto& mipInfo = header.mipInfos[level];
-
-        // Seek to the mip's file position (baseOffset + relative offset)
-        file.seekg(baseOffset + mipInfo.fileOffset);
-        if (!file)
-        {
-            vfLogError("TextureStreamHandle: Failed to seek to mip level {} in {}", level, filePath);
-            return false;
-        }
-
-        // Read past the per-mip header (width, height, dataSize)
-        uint32_t mipWidth = endian::readLE<uint32_t>(file);
-        uint32_t mipHeight = endian::readLE<uint32_t>(file);
-        uint32_t mipDataSize = endian::readLE<uint32_t>(file);
-
-        out.width = mipWidth;
-        out.height = mipHeight;
-
-        if (header.compression == TextureCompressionFormat::Uncompressed)
-        {
-            // Read and do BGRA->RGBA swap (TGA format)
-            size_t pixelDataSize = mipWidth * mipHeight * 4;
-            out.data.resize(pixelDataSize);
-            file.read(reinterpret_cast<char*>(out.data.data()), pixelDataSize);
-
-            for (size_t i = 0; i < pixelDataSize; i += 4)
-            {
-                std::swap(out.data[i], out.data[i + 2]); // Swap B and R
-            }
-
-            out.dataSize = static_cast<uint32_t>(pixelDataSize);
-        }
-        else
-        {
-            // Compressed data — read directly
-            out.data.resize(mipDataSize);
-            file.read(reinterpret_cast<char*>(out.data.data()), mipDataSize);
-            out.dataSize = mipDataSize;
-        }
-
-        if (!file)
-        {
-            vfLogError("TextureStreamHandle: Failed to read mip level {} data in {}", level, filePath);
-            return false;
-        }
-
-        return true;
+        return reopenFile(filePath, file) && readLevel(file, header, baseOffset, level, filePath, out);
     }
 
     bool TextureStreamHandle::readMipRange(uint32_t fromLevel, uint32_t toLevel, std::vector<MipLevelData>& out)
@@ -257,15 +262,15 @@ namespace resource
             return false;
         }
 
+        std::lock_guard lock(fileMutex);
+        std::ifstream file;
+        if (!reopenFile(filePath, file)) return false;
+
         out.resize(toLevel - fromLevel + 1);
         for (uint32_t level = fromLevel; level <= toLevel; ++level)
         {
-            if (!readMipLevel(level, out[level - fromLevel]))
-            {
-                return false;
-            }
+            if (!readLevel(file, header, baseOffset, level, filePath, out[level - fromLevel])) return false;
         }
-
         return true;
     }
 

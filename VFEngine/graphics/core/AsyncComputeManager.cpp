@@ -12,17 +12,14 @@ namespace core
 
     void AsyncComputeManager::init()
     {
-        const auto& indices = device.getQueueFamilyIndices();
-        if (!asyncComputeAllowed(device.hasAsyncComputeQueue(), indices.hasDedicatedComputeFamily()))
+        if (!device.hasAsyncComputeQueue())
         {
-            vfLogInfo("Async compute disabled: {}", device.hasAsyncComputeQueue()
-                          ? "the compute queue is in another queue family"
-                          : "no async compute queue available");
+            vfLogInfo("Async compute disabled: no async compute queue available");
             enabled = false;
             return;
         }
 
-        uint32_t computeQueueFamily = indices.asyncComputeFamily.value();
+        uint32_t computeQueueFamily = device.getQueueFamilyIndices().asyncComputeFamily.value();
 
         // Create per-frame command pools, buffers, and fences
         for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)

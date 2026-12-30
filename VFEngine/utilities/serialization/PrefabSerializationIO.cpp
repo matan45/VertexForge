@@ -4,8 +4,8 @@
 #include "JsonConverters.hpp"
 #include "../scene/SceneGraphSystem.hpp"
 #include "../components/Components.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "SerializationFileAccess.hpp"
-#include <fstream>
 
 namespace serialization
 {
@@ -18,21 +18,12 @@ namespace serialization
             prefabJson["prefab"]["name"] = entity.getName();
             prefabJson["prefab"]["entity"] = serializeEntityTree(entity);
 
-            std::string filePath{filename};
-            std::ofstream file{filePath};
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(std::string{filename}, prefabJson.dump(2), error))
             {
-                vfLogError("Failed to open file for writing: {}", filename);
+                vfLogError("Failed to save prefab: {}", error);
                 return false;
             }
-
-            file << prefabJson.dump(2);
-            if (!file.good())
-            {
-                vfLogError("Failed to write prefab data to: {}", filename);
-                return false;
-            }
-            file.close();
 
             vfLogInfo("Prefab saved successfully to: {}", filename);
             return true;

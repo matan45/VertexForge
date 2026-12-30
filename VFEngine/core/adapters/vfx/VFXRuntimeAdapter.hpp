@@ -117,5 +117,6 @@ namespace core
         void setQualityTier(vfx::VFXQualityTier tier) override;
         void setSignificanceBudget(uint32_t budget) override;
         std::vector<InstanceDebugInfo> getInstanceDebugInfo() const override;
+        std::vector<services::VFXInstanceRow> getInstanceRows() const override;
     };
 }

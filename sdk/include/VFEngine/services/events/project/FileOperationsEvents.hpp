@@ -44,6 +44,14 @@ namespace events::fileops {
         std::string_view getName() const override { return "FileDeleted"; }
     };
 
+    // VK-1930: a file or a whole folder appeared together with its .vfmeta files: a copy, its redo, or a deleted
+    // folder that an undo brought back. May come from a worker thread.
+    struct FileAddedNotification : INotification {
+        std::string path;
+
+        std::string_view getName() const override { return "FileAdded"; }
+    };
+
     struct FolderCreatedNotification : INotification {
         std::string path;
 

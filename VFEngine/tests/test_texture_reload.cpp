@@ -7,8 +7,10 @@
 #include <events/project/ResourceEvents.hpp>
 #include <render/decal/DecalTextureKey.hpp>
 #include <render/gpudriven/scene/TextureMipCheck.hpp>
+#include <config/Config.hpp>
 #include <render/ibl/HdrSourceEpoch.hpp>
 #include <resource/AssetTypes.hpp>
+#include <resource/TextureStreamHandle.hpp>
 #include <windows/asset/GeneratedTextureAsset.hpp>
 
 #include <cctype>
@@ -142,24 +144,75 @@ TEST_SUITE("TextureReload")
         CHECK_FALSE(render::gpudriven::isMipOfHeader(header, 0, mip));
     }
 
-    TEST_CASE("VK-1900: evicting fine mips frees no image, so it leaves the allocated bytes alone")
+    TEST_CASE("VK-1900: the numbers of a rewritten file do not decide how much of it is read")
     {
-        CHECK(render::gpudriven::residentTailStart(12, 5) == 7);
-        CHECK(render::gpudriven::residentTailStart(5, 5) == 0);
-        CHECK(render::gpudriven::residentTailStart(3, 5) == 0); // the subtraction used to wrap around
-        CHECK(render::gpudriven::residentTailStart(0, 5) == 0);
+        // One BC7 texture of 8x8 with all its mips: 64, 16, 16 and 16 bytes.
+        struct Mip
+        {
+            uint32_t size = 0;
+            uint32_t bytes = 0;
+            uint32_t claimedBytes = 0;
+        };
+        TempFolder temp("vf_texture_stream_rewritten");
+        const std::string path = (temp.dir / "rock.vfImage").string();
+        const auto writeImage = [&path](TextureCompressionFormat compression, const std::vector<Mip>& mips)
+        {
+            std::ofstream file(path, std::ios::binary | std::ios::trunc);
+            const auto write32 = [&file](uint32_t value) { file.write(reinterpret_cast<const char*>(&value), 4); };
+            const auto write8 = [&file](uint8_t value) { file.put(static_cast<char>(value)); };
+            write8(static_cast<uint8_t>(resource::FileType::TEXTURE));
+            for (const uint32_t part : {AssetFormatVersion::major, AssetFormatVersion::minor, AssetFormatVersion::patch})
+                write32(part);
+            for (const uint32_t part : {mips[0].size, mips[0].size, 4u, static_cast<uint32_t>(mips.size())}) write32(part);
+            write8(static_cast<uint8_t>(compression));
+            for (const Mip& mip : mips)
+            {
+                write32(mip.size);
+                write32(mip.size);
+                write32(mip.claimedBytes);
+                for (uint32_t i = 0; i < mip.bytes; ++i) write8(static_cast<uint8_t>(i));
+            }
+        };
 
-        // The image keeps the memory of its whole chain until retireImage gives all of it back.
-        const std::string code = compactSource("graphics/render/gpudriven/scene/TextureStreamManagerUpdate.cpp");
-        const size_t at = code.find("voidTextureStreamManager::processEvictions(");
-        REQUIRE(at != std::string::npos);
-        const std::string evict = code.substr(at);
-        checkInOrder(evict, {"bytesInUse+=estimateMipVRAM(", "if(budgetShare(bytesInUse)<config.evictionThreshold)return;",
-                             "if(budgetShare(bytesInUse)<=config.evictionTarget)break;",
-                             "residentTailStart(tex.totalMipLevels,config.tailMipCount);",
-                             "bytesInUse-=std::min(freedBytes,bytesInUse);"});
-        CHECK_FALSE(contains(evict, "currentVRAMUsage="));
-        CHECK_FALSE(contains(evict, "currentVRAMUsage-="));
+        writeImage(TextureCompressionFormat::BC7, {{8, 64, 64}, {4, 16, 16}, {2, 16, 16}, {1, 16, 16}});
+        const auto stream = resource::TextureStreamResource::openStream(path);
+        REQUIRE(stream != nullptr);
+        std::vector<resource::MipLevelData> mips;
+        REQUIRE(stream->readMipRange(1, 3, mips));
+        REQUIRE(mips.size() == 3);
+        CHECK(mips[0].width == 4);
+        CHECK(mips[2].width == 1);
+        CHECK(mips[2].data.size() == 16);
+        CHECK(mips[2].data[15] == 15);
+
+        resource::MipLevelData mip;
+        SUBCASE("a broken size")
+        {
+            writeImage(TextureCompressionFormat::BC7, {{8, 64, 0xFFFFFFF0u}, {4, 16, 16}, {2, 16, 16}, {1, 16, 16}});
+            CHECK_FALSE(stream->readMipLevel(0, mip));
+            CHECK(mip.data.empty());
+            CHECK_FALSE(stream->readMipRange(0, 3, mips));
+        }
+        SUBCASE("other dimensions")
+        {
+            writeImage(TextureCompressionFormat::BC7, {{16, 256, 256}, {8, 64, 64}, {4, 16, 16}});
+            CHECK_FALSE(stream->readMipLevel(0, mip));
+            CHECK(mip.data.empty());
+        }
+        SUBCASE("a shorter file")
+        {
+            writeImage(TextureCompressionFormat::BC7, {{8, 64, 64}});
+            CHECK(stream->readMipLevel(0, mip));
+            CHECK_FALSE(stream->readMipLevel(1, mip));
+        }
+        SUBCASE("an uncompressed file is stored as BGRA")
+        {
+            writeImage(TextureCompressionFormat::Uncompressed, {{1, 4, 4}});
+            const auto pixels = resource::TextureStreamResource::openStream(path);
+            REQUIRE(pixels != nullptr);
+            REQUIRE(pixels->readMipLevel(0, mip));
+            CHECK((mip.data == std::vector<uint8_t>{2, 1, 0, 3}));
+        }
     }
 
     TEST_CASE("VK-1900: a decal set is found by any of its three textures")
@@ -223,7 +276,7 @@ TEST_SUITE("TextureReload")
                  Owner{"graphics/render/decal/DecalPipelineRender.cpp", "DecalPipeline",
                        "replaced.push_back(std::exchange(texture,std::move(fresh)));", "freeDescriptorSets("},
                  Owner{"graphics/render/material/MaterialTextureCache.cpp", "MaterialTextureCache",
-                       "replaced.push_back(std::exchange(texture,std::move(fresh)));", "freeMaterialDescriptorSets();"},
+                       "replaced.push_back(std::exchange(cached.texture,std::move(fresh)));", "freeMaterialDescriptorSets();"},
              })
         {
             CAPTURE(owner.file);
@@ -240,19 +293,15 @@ TEST_SUITE("TextureReload")
     TEST_CASE("VK-1900: the streamer swaps the image behind a slot that never changes")
     {
         const std::string code = compactSource("graphics/render/gpudriven/scene/TextureStreamManager.cpp");
-        checkInOrder(bodyOf(code, "voidTextureStreamManager::replaceImage(", "TextureStreamManager::"),
-                     {"fresh.bindlessIndex=current.bindlessIndex;",
-                      "bindlessTextures.updateDescriptor(fresh.bindlessIndex,fresh.view,fresh.currentSampler);",
-                      "retireImage(current);", "current=std::move(fresh);"});
-
-        // Reads of the old file are over before its handle goes, and a file that cannot be read keeps the old image.
-        const std::string reload = bodyOf(code, "boolTextureStreamManager::reloadTexture(", "boolTextureStreamManager::");
-        checkInOrder(reload, {"drainReads(path);", "fresh.requestedFormat=current.requestedFormat;",
-                              "TextureStreamResource::openStream(path)", "if(!created){", "returnfalse;",
-                              "replaceImage(current,std::move(fresh));", "streamHandles[path]=std::move(handle);"});
+        // A file that cannot be read keeps the old image, and nobody reads it with the old offsets any more.
+        checkInOrder(bodyOf(code, "boolTextureStreamManager::reloadTexture(", "boolTextureStreamManager::"),
+                     {"loadTexture(", "current.handle.reset();", "retries.failed(", "returnfalse;",
+                      "fresh.bindlessIndex=current.bindlessIndex;", "fresh.tailOnly=current.tailOnly;",
+                      "fresh.pinned=current.pinned;",
+                      "bindlessTextures.updateTexture(fresh.bindlessIndex,fresh.gpu.view,sampler);",
+                      "retireImage(current.gpu);", "current=std::move(fresh);", "retries.forget(key);"});
 
         // The two places that read mips check them against the header they were asked for.
-        CHECK(contains(code, "isMipOfHeader(header,firstMip+i,mips[i])"));
         CHECK(contains(compactSource("graphics/render/gpudriven/scene/TextureStreamManagerUpdate.cpp"), "isMipOfHeader("));
         CHECK(contains(compactSource("graphics/render/virtualtexture/svt/SVTManager.cpp"), "isMipOfHeader("));
     }
@@ -293,20 +342,27 @@ TEST_SUITE("TextureReload")
         const std::string code = compactSource("graphics/render/gpudriven/GPUDrivenRendererScene.cpp");
         const std::string reload = bodyOf(code, "voidGPUDrivenRenderer::reloadTextureAsset(",
                                           "voidGPUDrivenRenderer::renewSVTRegistration(");
-        // The keys are collected before the cache replaces its copies, and a slot of the streamer is left to it.
-        checkInOrder(reload, {"materials.textureCache->keysOf(source.getPath())",
+        // The keys are collected before anything is replaced, and a slot of the streamer is left to it.
+        checkInOrder(reload, {"constcore::TextureFileMatchfile(source.getPath());",
+                              "streamed=textureStreamManager->keysOf(file);",
+                              "cached=materials.textureCache->keysOf(file);",
                               "if(materials.textureCache->reloadTexture(source))invalidateTerrainLayerData();",
-                              "textureStreamManager->reloadTexture(key);", "bindlessTextures->getTextureIndex(key)",
-                              "if(!streamed&&slot!=INVALID_TEXTURE_INDEX&&cached.contains(key)){",
-                              "bindlessTextures->updateTexture(slot,", "renewSVTRegistration(key,slot);",
-                              "materials.registeredPaths.erase(materialPath);", "shadowSystem->notifySceneChanged();"});
+                              "textureStreamManager->isRegistered(key)))continue;",
+                              "bindlessTextures->updateTexture(bindlessTextures->getTextureIndex(key.text()),",
+                              "textureStreamManager->forgetFailed(source.getPath());",
+                              "if(textureStreamManager->isPinned(key))invalidateTerrainLayerData();",
+                              "textureStreamManager->reloadTexture(key);", "renewSVTRegistration(key);",
+                              "materials.registeredMaterials.erase(materialPath);", "shadowSystem->notifySceneChanged();"});
 
-        // The atlas is read from the old tag before the tag goes.
-        const std::string renew = bodyOf(code, "voidGPUDrivenRenderer::renewSVTRegistration(", "GPUDrivenRenderer::");
-        checkInOrder(renew, {"svtManager->isSrgbImage(tag->second);", "svtManager->unregisterTexture(texturePath);",
-                             "svtTaggedIndices.erase(tag);", "slot<4096u",
-                             "svtManager->registerTexture(texturePath,srgb);", "svtManager->setFallbackIndex(",
-                             "return;", "textureStreamManager->promoteToFull(texturePath);"});
+        // The old tag goes before SVT is asked again, and what SVT refuses streams as a whole image.
+        checkInOrder(bodyOf(code, "voidGPUDrivenRenderer::renewSVTRegistration(", "GPUDrivenRenderer::"),
+                     {"svtTaggedIndices.erase(key)==0)return;", "svtManager->unregisterTexture(key.path(),key.srgb());",
+                      "registerMaterialTexture(key);"});
+        checkInOrder(bodyOf(code, "boolGPUDrivenRenderer::registerMaterialTexture(", "GPUDrivenRenderer::"),
+                     {"resolveTextureSlot(key,mayPage?TextureResidency::TailOnly:TextureResidency::Full);",
+                      "if(slot==INVALID_TEXTURE_INDEX)returnfalse;", "svtManager->registerTexture(key.path(),key.srgb());",
+                      "svtTaggedIndices[key]=tagged;", "svtManager->setFallbackIndex(", "tagged==INVALID_TEXTURE_INDEX||",
+                      "textureStreamManager->registerTexture(key,TextureResidency::Full);"});
     }
 
     TEST_CASE("VK-1900: a material texture that could not be loaded is asked for again after a reimport")
@@ -314,11 +370,11 @@ TEST_SUITE("TextureReload")
         const std::string code = compactSource("graphics/render/material/MaterialTextureCache.cpp");
         const size_t load = code.find("boolMaterialTextureCache::loadTexture(");
         REQUIRE(load != std::string::npos);
-        checkInOrder(code.substr(load), {"failedPaths.insert(path);returnfalse;", "failedPaths.insert(path);returnfalse;",
-                            "failedPaths.erase(path);"});
-        CHECK(contains(bodyOf(code, "boolMaterialTextureCache::usesTexture(", "MaterialTextureCache::"), "failedPaths.begin()"));
+        checkInOrder(code.substr(load), {"failedTextures.failed(key,now);returnfalse;", "failedTextures.failed(key,now);returnfalse;",
+                            "failedTextures.forget(key);"});
+        CHECK(contains(bodyOf(code, "boolMaterialTextureCache::usesTexture(", "MaterialTextureCache::"), "failedTextures.any("));
         checkInOrder(bodyOf(code, "boolMaterialTextureCache::reloadTexture(", "MaterialTextureCache::"),
-                     {"std::erase_if(failedPaths,", "if(replaced.empty()&&retried==0)returnfalse;"});
+                     {"failedTextures.forgetIf(", "if(replaced.empty()&&retried==0)returnfalse;"});
     }
 
     TEST_CASE("VK-1900: every preview takes the new texture")
@@ -375,6 +431,41 @@ TEST_SUITE("TextureReload")
                               "source.matches(materialMapPaths[i])", "pushConstants.materialFlags=loadedMaterialFlags();",
                               "updateDescriptorSets();"});
         CHECK(contains(code, "paths{resolved.albedoPath,resolved.normalPath,ormPath,resolved.emissivePath};"));
+    }
+
+    TEST_CASE("VK-1936: an effect preview remembers a texture that could not be loaded, so a reimport repairs it")
+    {
+        struct Pipeline
+        {
+            const char* file;
+            const char* type;
+        };
+        for (const Pipeline& pipeline : {
+                 Pipeline{"graphics/render/vfx/billboard/VFXBillboardPipelineRender.cpp", "VFXBillboardPipeline"},
+                 Pipeline{"graphics/render/vfx/mesh/VFXMeshPreviewPipelineRender.cpp", "VFXMeshPreviewPipeline"},
+                 Pipeline{"graphics/render/vfx/ribbon/VFXRibbonPreviewPipelineRender.cpp", "VFXRibbonPreviewPipeline"},
+             })
+        {
+            CAPTURE(pipeline.file);
+            const std::string type = pipeline.type;
+            const std::string code = compactSource(pipeline.file);
+
+            const std::string set = bodyOf(code, "void" + type + "::setTexture(", type + "::");
+            checkInOrder(set, {"if(texturePath==currentTexturePath&&(customTexture||texturePath.empty())){return;}",
+                               "waitIdle();", "customTexture.reset();", "currentTexturePath=texturePath;",
+                               "loadTextureFromFile("});
+            CHECK_FALSE(contains(set, "currentTexturePath.clear("));
+
+            const std::string uses = bodyOf(code, "bool" + type + "::usesTexture(", type + "::");
+            CHECK(contains(uses, "asset::isSameAsset(currentTexturePath,path)"));
+            CHECK_FALSE(contains(uses, "customTexture"));
+
+            const std::string reload = bodyOf(code, "bool" + type + "::reloadTexture(", type + "::");
+            CHECK(contains(reload, "source.matches(currentTexturePath)"));
+            CHECK_FALSE(contains(reload, "customTexture&&source.matches("));
+            CHECK_FALSE(contains(reload, "!customTexture||"));
+            CHECK(contains(reload, "vk::Format::eR8G8B8A8Srgb"));
+        }
     }
 
     TEST_CASE("VK-1900: the material preview reads values as values, and drops an old texture only on an idle GPU")
@@ -439,14 +530,15 @@ TEST_SUITE("TextureReload")
                       "currentTexturePath=std::exchange(failedTexturePath,{});", "updateDescriptorSet();"});
     }
 
-    TEST_CASE("VK-1900: a tail-only image can still become a full one after a reload that could not read the file")
+    TEST_CASE("VK-1900: a texture whose file could not be read is opened again when its retry is due")
     {
-        const std::string code = compactSource("graphics/render/gpudriven/scene/TextureStreamManager.cpp");
-        checkInOrder(bodyOf(code, "boolTextureStreamManager::promoteToFull(", "TextureStreamManager::createMipClampedSampler("),
-                     {"if(handleIt==streamHandles.end()){", "reopened=resource::TextureStreamResource::openStream(path);",
-                      "handleIt=streamHandles.emplace(path,std::move(reopened)).first;",
-                      "createResidentImage(full,*handleIt->second,TextureResidency::Full)",
-                      "streamHandles.erase(handleIt);", "replaceImage(it->second,std::move(full));"});
+        const std::string code = compactSource("graphics/render/gpudriven/scene/TextureStreamManagerUpdate.cpp");
+        checkInOrder(bodyOf(code, "boolTextureStreamManager::reopenFiles(", "TextureStreamManager::planMips("),
+                     {"if(!texture.handle&&!retries.blocked(key,now))due.push_back(key);",
+                      "if(reloadTexture(key)&&isPinned(key))pinnedChanged=true;"});
+        // Before the plan, so that the mips of the new file are planned at once.
+        checkInOrder(bodyOf(code, "boolTextureStreamManager::update(", "TextureStreamManager::collectReads("),
+                     {"collectReads(now);", "reopenFiles(now);", "planMips();", "applyPlan(now);", "startReads(now);"});
     }
 
     TEST_CASE("VK-1900: nobody empties the pixels other loaders still read")

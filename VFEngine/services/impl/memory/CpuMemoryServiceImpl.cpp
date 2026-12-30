@@ -3,7 +3,10 @@
 #include "../../events/memory/CpuMemoryEvents.hpp"
 #include "../../events/editor/EditorSettingsEvents.hpp"
 #include "../../events/lifecycle/AssetLifecycleEvents.hpp"
+#include "cpumem/CpuMemoryBudget.hpp"
 #include "cpumem/CpuMemoryManager.hpp"
+#include "print/Log.hpp"
+#include "resource/AssetLifecycleManager.hpp"
 
 namespace services {
 
@@ -14,7 +17,17 @@ namespace services {
 		dispatcher.registerCommandHandler<events::memory::SetCpuMemoryBudgetCommand>(
 			[](const events::memory::SetCpuMemoryBudgetCommand& cmd) -> bool
 			{
-				::memory::CpuMemoryManager::instance().setBudget(cmd.budgetBytes);
+				auto& manager = ::memory::CpuMemoryManager::instance();
+				// The same sum the load gate compares with the budget.
+				const uint64_t usedBytes = resource::AssetLifecycleManager::instance().getTotalTrackedBytes() +
+					manager.outstandingReservations();
+				if (!::memory::budgetHolds(cmd.budgetBytes, usedBytes))
+				{
+					vfLogWarning("A memory budget of {} MB was refused: {} MB are in use",
+						cmd.budgetBytes / ::memory::bytesPerMB, ::memory::smallestBudgetMB(usedBytes));
+					return false;
+				}
+				manager.setBudget(cmd.budgetBytes);
 
 					// VK-1434 fix: keep the AssetLifecycleManager eviction budget in lock-step
 					// with the gate budget. The gate only DEFERS new loads; eviction of

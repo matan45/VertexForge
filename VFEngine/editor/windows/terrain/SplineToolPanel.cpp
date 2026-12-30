@@ -440,8 +440,10 @@ namespace windows
         {
             events::splineTerrain::FinalizeSplineCommand cmd;
             dispatcher.execute(cmd);
-            pointCount = 0;
-            editingRoadName.clear();
+            // The points stay when it is refused, for example while a terrain save runs.
+            pointCount = dispatcher.query(events::splineTerrain::GetActiveSplinePointCountQuery{});
+            if (pointCount == 0)
+                editingRoadName.clear();
             ++previewRevision;
         }
         ImGui::EndDisabled();

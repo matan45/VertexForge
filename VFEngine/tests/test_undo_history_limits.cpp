@@ -5,6 +5,7 @@
 #include "events/editor/UndoRedoEvents.hpp"
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -219,6 +220,69 @@ TEST_SUITE("UndoHistoryLimits")
         batch.addCommand(makeFake("a", 2 * oneMiB));
         batch.addCommand(makeFake("b", 3 * oneMiB));
         CHECK(batch.getMemoryFootprint() == 5 * oneMiB);
+    }
+
+    TEST_CASE("VK-1930: a batch that stops half way goes on from there")
+    {
+        // Each step may run only from the state the step before it left.
+        class Step : public services::IUndoableCommand
+        {
+        public:
+            Step(int number, int& doneSteps, bool& isBlocked)
+                : index(number), done(doneSteps), blocked(isBlocked)
+            {
+            }
+
+            void execute() override
+            {
+                stopIfBlocked();
+                CHECK(done == index);
+                ++done;
+            }
+            void undo() override
+            {
+                stopIfBlocked();
+                CHECK(done == index + 1);
+                --done;
+            }
+            std::string getDescription() const override { return "step"; }
+
+        private:
+            void stopIfBlocked() const
+            {
+                if (blocked && index == 1)
+                    throw std::runtime_error("the file exists already");
+            }
+
+            int index;
+            int& done;
+            bool& blocked;
+        };
+
+        int done = 3; // steps are pushed after they were carried out
+        bool blocked = true;
+        services::UndoRedoServiceImpl service;
+        service.beginBatch("Move 3 items");
+        for (int i = 0; i < 3; ++i)
+            service.pushCommand(std::make_unique<Step>(i, done, blocked));
+        service.endBatch();
+
+        CHECK_FALSE(service.undo());
+        CHECK(done == 2);
+        CHECK_FALSE(service.undo());
+        CHECK(done == 2);
+        blocked = false;
+        CHECK(service.undo());
+        CHECK(done == 0);
+
+        blocked = true;
+        CHECK_FALSE(service.redo());
+        CHECK(done == 1);
+        blocked = false;
+        CHECK(service.redo());
+        CHECK(done == 3);
+        CHECK(service.undo());
+        CHECK(done == 0);
     }
 
     TEST_CASE("a batch is accounted for once, by its children's total")

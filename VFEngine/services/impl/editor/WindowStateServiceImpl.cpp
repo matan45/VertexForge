@@ -3,10 +3,66 @@
 #include "../../Window/window/Window.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/project/ApplicationEvents.hpp"
+#include "../../events/project/MainWindowEvents.hpp"
 #include "../../events/input/InputEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
 
 namespace services {
+
+    namespace {
+        static_assert(minMainWindowWidth == window::placement::minContentWidth &&
+                      minMainWindowHeight == window::placement::minContentHeight);
+
+        MainWindowState mainWindowState(const window::Window& window) {
+            const window::WindowState now = window.state();
+            MainWindowState state;
+            state.width = static_cast<uint32_t>(now.width);
+            state.height = static_cast<uint32_t>(now.height);
+            state.contentScale = now.contentScale;
+            state.maximized = now.maximized;
+            state.minimized = now.minimized;
+            state.focused = now.focused;
+            state.minWidth = static_cast<uint32_t>(now.limits.minWidth);
+            state.minHeight = static_cast<uint32_t>(now.limits.minHeight);
+            state.maxWidth = static_cast<uint32_t>(now.limits.maxWidth);
+            state.maxHeight = static_cast<uint32_t>(now.limits.maxHeight);
+            return state;
+        }
+
+        MainWindowChange changeMainWindow(window::Window& window, const events::application::SetMainWindowCommand& cmd) {
+            using Status = MainWindowChange::Status;
+
+            MainWindowChange change;
+            change.before = mainWindowState(window);
+            change.after = change.before;
+
+            if (change.before.minimized) {
+                change.status = Status::Minimized;
+                return change;
+            }
+
+            if (cmd.size) {
+                const auto [width, height] = *cmd.size;
+                if (width < change.before.minWidth || width > change.before.maxWidth ||
+                    height < change.before.minHeight || height > change.before.maxHeight) {
+                    change.status = Status::OutOfRange;
+                    return change;
+                }
+                if (!change.before.maximized && width == change.before.width && height == change.before.height) {
+                    return change;
+                }
+                window.resizeContent(static_cast<int>(width), static_cast<int>(height));
+            } else if (cmd.maximized && *cmd.maximized != change.before.maximized) {
+                window.setMaximized(*cmd.maximized);
+            } else {
+                return change;
+            }
+
+            change.status = Status::Applied;
+            change.after = mainWindowState(window);
+            return change;
+        }
+    }
 
     WindowStateServiceImpl::WindowStateServiceImpl(window::Window* window)
         : window(window)
@@ -86,6 +142,16 @@ namespace services {
         dispatcher.registerCommandHandler<events::application::CloseCommand>(
             [this](const events::application::CloseCommand&) {
                 requestClose();
+            });
+
+        // VK-1819: the editor's size and state for tools.
+        dispatcher.registerQueryHandler<events::application::GetMainWindowStateQuery>(
+            [this](const events::application::GetMainWindowStateQuery&) {
+                return window ? mainWindowState(*window) : MainWindowState{};
+            });
+        dispatcher.registerCommandHandler<events::application::SetMainWindowCommand>(
+            [this](const events::application::SetMainWindowCommand& cmd) {
+                return window ? changeMainWindow(*window, cmd) : MainWindowChange{};
             });
 
         // Track the editor's play-viewport rect so scripts can query panel-relative coords.

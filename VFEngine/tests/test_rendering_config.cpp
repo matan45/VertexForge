@@ -123,10 +123,6 @@ TEST_CASE("RenderSettings: createDefault produces valid sub-settings") {
 
     // Distance culling distances positive
     CHECK(rs.distanceCulling.staticMeshDistance > 0.0f);
-
-    // Light streaming
-    CHECK(rs.lightStreaming.maxPointLights > 0);
-    CHECK(rs.lightStreaming.maxSpotLights > 0);
 }
 
 // ---- VFXLODSettings ----
@@ -151,7 +147,6 @@ TEST_CASE("AnimationLODSettings: distances are monotonically increasing") {
     types::AnimationLODSettings anim;
     CHECK(anim.lod0Distance < anim.lod1Distance);
     CHECK(anim.lod1Distance < anim.lod2Distance);
-    CHECK(anim.lod2Distance < anim.lod3Distance);
 }
 
 TEST_CASE("AnimationLODSettings: all distances are positive") {
@@ -159,7 +154,6 @@ TEST_CASE("AnimationLODSettings: all distances are positive") {
     CHECK(anim.lod0Distance > 0.0f);
     CHECK(anim.lod1Distance > 0.0f);
     CHECK(anim.lod2Distance > 0.0f);
-    CHECK(anim.lod3Distance > 0.0f);
 }
 
 TEST_CASE("AnimationLODSettings: intervals are positive and increasing") {

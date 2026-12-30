@@ -103,10 +103,107 @@ namespace
         }
         return obj;
     }
+
+    // Two assets from one file, written as AssetImporter::process() asks a plugin to.
+    class TwoAssetImporter : public import::AssetImporter
+    {
+    public:
+        std::vector<import::FormatInfo> formats() const override
+        {
+            return {{"VFTWOFMT", "Test Files", {"vftwofmt"}, "vfTestOut", resource::AssetType::COUNT, 1000}};
+        }
+
+        bool matches(const std::string& fileType, const import::DetectionInput& input) const override
+        {
+            constexpr std::string_view signature = "VFTWOFMT";
+            return fileType == "VFTWOFMT" && input.header.size() >= signature.size() &&
+                std::string(input.header.begin(), input.header.begin() + signature.size()) == signature;
+        }
+
+        void process(pipeline::ImportContext& context) override
+        {
+            std::ifstream source(context.file.path, std::ios::binary);
+            const std::string bytes{std::istreambuf_iterator<char>(source), {}};
+            for (const char* name : {"first.vfTestOut", "second.vfTestOut"})
+            {
+                const std::string path = (fs::path(context.location) / name).string();
+                context.writeOutput(path, bytes);
+                context.outputFiles.push_back({path});
+                if (contains(bytes, "broken"))
+                    throw std::runtime_error("the second part is broken");
+            }
+        }
+    };
+
+    struct TwoAssetImporterScope
+    {
+        TwoAssetImporterScope()
+        {
+            controllers::Import::registerImporter(std::make_unique<TwoAssetImporter>(), "test_import_failure");
+        }
+        ~TwoAssetImporterScope() { controllers::Import::unregisterImportersByOwner("test_import_failure"); }
+        TwoAssetImporterScope(const TwoAssetImporterScope&) = delete;
+        TwoAssetImporterScope& operator=(const TwoAssetImporterScope&) = delete;
+    };
 }
 
 TEST_SUITE("ImportFailure")
 {
+    TEST_CASE("VK-1938: what an importer writes with writeOutput is replaced together or not at all")
+    {
+        const ImportFolder folder("VertexForge_VK1938_WriteOutput");
+        const TwoAssetImporterScope importer;
+        const std::string bytes = "VFTWOFMT one\r\n" + std::string(3, '\0') + "\n";
+        folder.put("pair.vftwofmt", bytes);
+        const auto first = folder.import({"pair.vftwofmt"});
+        CHECK(first.failureCount == 0);
+        CHECK(first.fileResults.size() == 2);
+        auto before = folder.snapshot();
+        CHECK((before.at("first.vfTestOut") == bytes));
+        CHECK((before.at("second.vfTestOut") == bytes));
+        CHECK(before.size() == 3); // no temporary file
+
+        SUBCASE("the importer throws after its first asset")
+        {
+            folder.put("pair.vftwofmt", "VFTWOFMT broken");
+            before = folder.snapshot();
+            const auto result = folder.import({"pair.vftwofmt"});
+            CHECK(result.successCount == 0);
+            CHECK(result.failureCount == 1);
+            REQUIRE((firstFailure(result) != nullptr));
+            CHECK(firstFailure(result)->errorMessage == "Processing failed: the second part is broken");
+            CHECK((folder.snapshot() == before));
+        }
+        SUBCASE("the second asset is in use")
+        {
+            folder.put("pair.vftwofmt", "VFTWOFMT two");
+            before = folder.snapshot();
+            {
+                const Obstacle inUse(folder.dir / "second.vfTestOut", "in use");
+                const auto result = folder.import({"pair.vftwofmt"});
+                CHECK(result.successCount == 0);
+                CHECK(result.failureCount == 1);
+                REQUIRE((firstFailure(result) != nullptr));
+                CHECK(contains(firstFailure(result)->errorMessage, "second.vfTestOut"));
+            }
+            CHECK((folder.snapshot() == before));
+
+            CHECK(folder.import({"pair.vftwofmt"}).failureCount == 0);
+            CHECK((folder.snapshot().at("first.vfTestOut") == "VFTWOFMT two"));
+            CHECK((folder.snapshot().at("second.vfTestOut") == "VFTWOFMT two"));
+        }
+        SUBCASE("the folder is missing")
+        {
+            importConfig::ImportConfig config;
+            const auto result = controllers::Import::importFilesInto(
+                {importConfig::ImportFiles((folder.dir / "pair.vftwofmt").string(), config)},
+                (folder.dir / "missing").string());
+            CHECK(result.failureCount == 1);
+            REQUIRE((firstFailure(result) != nullptr));
+            CHECK(contains(firstFailure(result)->errorMessage, "first.vfTestOut"));
+        }
+    }
+
     TEST_CASE("VK-1903: a reimport over an asset in use fails, says so and changes nothing")
     {
         for (const Asset& asset : assetKinds())

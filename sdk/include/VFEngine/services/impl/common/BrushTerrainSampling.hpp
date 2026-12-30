@@ -13,6 +13,7 @@
 // by the scatter bakers on the direct-array path.
 
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/terrain/TerrainAuthoringEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include <glm/glm.hpp>
 
@@ -42,5 +43,18 @@ namespace services::brushsampling
         float hU = sample(worldX, worldZ + eps, hC);
         glm::vec3 n(hL - hR, 2.0f * eps, hD - hU);
         return glm::normalize(n);
+    }
+
+    // TerrainService refuses every plant edit then, so a brush must not count its dabs as placed.
+    inline bool isTerrainSaveRunning()
+    {
+        try
+        {
+            return events::EventDispatcher::instance().query(events::terrainAuthoring::IsTerrainSaveLockedQuery{});
+        }
+        catch (...)
+        {
+            return false;
+        }
     }
 }

@@ -2,6 +2,7 @@
 #include "CoreTools.hpp"
 #include "SettingsTable.hpp"
 #include "ToolHelpers.hpp"
+#include "WorldToolSupport.hpp"
 #include "../protocol/ArgReader.hpp"
 #include "../undo/McpUndo.hpp"
 #include "../undo/SocketUndo.hpp"
@@ -363,8 +364,9 @@ namespace mcp::tools
                 "chain of socket links leads back to the child). The link is stored by entity UUID and, after a "
                 "prefab / JSON round trip (an undone entity_delete, entity_instantiate_json), re-resolved by the "
                 "parent's NAME: keep parent names unique. One undo step (restores the previous attachment and the "
-                "child's transform). Returns {changed, previous, socketWorld {position, rotationEuler} (null when "
-                "the socket cannot be placed), warnings}.";
+                "child's transform). In World mode, in Edit mode, a root child whose sector has a file that is not "
+                "loaded is refused: load the sector first (world_sector_load). Returns {changed, previous, socketWorld "
+                "{position, rotationEuler} (null when the socket cannot be placed), warnings}.";
             tool.inputSchema = closedObject({
                 {"child", schema::entity("The entity to attach")},
                 {"parent", schema::entity("The entity whose mesh has the socket")},
@@ -436,6 +438,16 @@ namespace mcp::tools
                                        before.socket == socket && before.active == active);
                 if (changed)
                 {
+                    // VK-1845: the socket moves the child now, and later wherever the parent goes.
+                    const worldtool::SectorExit leaving = worldtool::checkSectorExit(child, "attach");
+                    if (!leaving.refusal.empty())
+                    {
+                        return ToolResult::error(leaving.refusal);
+                    }
+                    if (!leaving.warning.empty())
+                    {
+                        warnings.push_back(leaving.warning);
+                    }
                     if (const std::optional<std::string> warning = unrestorableLinkWarning(previous))
                     {
                         warnings.push_back(*warning);
@@ -606,7 +618,9 @@ namespace mcp::tools
             tool.description =
                 "Switch an entity's socket attachment on or off without detaching it: while off, the entity no longer "
                 "follows the socket. It keeps its place, but its local rotation and scale (the offsets from the "
-                "socket) are then relative to its hierarchy parent. One undo step. Returns {changed, attachment}.";
+                "socket) are then relative to its hierarchy parent. In World mode, in Edit mode, a root entity whose "
+                "sector has a file that is not loaded cannot be switched on: load the sector first (world_sector_load). "
+                "One undo step. Returns {changed, attachment}, and warnings when there are any.";
             tool.inputSchema = closedObject({
                 {"child", schema::entity("The attached entity")},
                 {"active", schema::boolean("true = follow the socket")}
@@ -625,6 +639,15 @@ namespace mcp::tools
                 }
                 const bool before = link->isActive;
                 const bool changed = before != active;
+                worldtool::SectorExit leaving;
+                if (changed && active)
+                {
+                    leaving = worldtool::checkSectorExit(child, "switch on the socket attachment of"); // it moves there
+                }
+                if (!leaving.refusal.empty())
+                {
+                    return ToolResult::error(leaving.refusal);
+                }
                 if (changed)
                 {
                     const std::optional<services::TransformData> transform = rig::localTransform(child.handle);
@@ -645,6 +668,10 @@ namespace mcp::tools
                     {"changed", changed},
                     {"attachment", attachmentJson(rig::socketAttachment(child.handle))}
                 };
+                if (!leaving.warning.empty())
+                {
+                    out["warnings"] = nlohmann::json::array({leaving.warning});
+                }
                 const std::string summary = (changed ? std::string(active ? "Activated" : "Deactivated")
                                                      : std::string("Unchanged:")) +
                     " the socket attachment of " + entityLabel(child) + ".";

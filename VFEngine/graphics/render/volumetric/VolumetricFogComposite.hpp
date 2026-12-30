@@ -55,7 +55,6 @@ namespace render::volumetric
 
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
 
         float currentIntensity = 1.0f;
         float cachedNear = 0.1f;
@@ -95,7 +94,7 @@ namespace render::volumetric
         void loadShader();
         void createPipeline();
 
-        void updateParamsBuffer();
+        void updateParamsBuffer(const vk::CommandBuffer& commandBuffer);
         void cleanupPipeline();
     };
 }

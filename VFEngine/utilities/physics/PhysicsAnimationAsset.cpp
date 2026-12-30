@@ -1,8 +1,8 @@
 #include "PhysicsAnimationAsset.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <filesystem>
 
 namespace physics
@@ -311,14 +311,12 @@ namespace physics
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create physics animation file: {}", path);
+                vfLogError("Failed to save physics animation: {}", error);
                 return false;
             }
-
-            file << j.dump(4);
 
             vfLogInfo("Saved physics animation config to '{}': {} bone mappings, {} joint limits",
                       path, config.boneBodyMappings.size(), config.jointLimits.size());

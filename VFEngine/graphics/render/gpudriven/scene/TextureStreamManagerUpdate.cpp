@@ -1,426 +1,170 @@
 #include "TextureStreamManager.hpp"
 #include "BindlessTextureManager.hpp"
 #include "TextureMipCheck.hpp"
+#include "TextureResidencyPlan.hpp"
 #include "../../../core/Device.hpp"
-#include "../../../core/BufferUtilities.hpp"
 #include "../../../core/ImageUtilities.hpp"
-#include "../../../core/DeferredDeletionQueue.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
-#include <cmath>
+#include <cstring>
 #include <exception>
 #include <limits>
+#include <span>
+#include <utility>
 
 namespace render::gpudriven
 {
-    bool TextureStreamManager::createStreamableImage(
-        StreamableTexture& tex,
-        const resource::TextureStreamHeader& header,
-        const std::vector<resource::MipLevelData>& tailMips)
+    namespace
     {
-        vk::Device vkDevice = device.getLogicalDevice();
+        // Every reader of the bindless table samples in the fragment stage, the RVT bake too.
+        constexpr vk::PipelineStageFlags SAMPLING_STAGES = vk::PipelineStageFlagBits::eFragmentShader;
 
+        // A copy starts at a multiple of the texel block: 16 bytes in BC7, 4 in RGBA8.
+        size_t stagingBytes(const resource::MipLevelData& mip) { return (static_cast<size_t>(mip.dataSize) + 15) & ~size_t{15}; }
+
+        vk::ImageSubresourceLayers mipLayer(uint32_t level)
+        {
+            return vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, level, 0, 1);
+        }
+    }
+
+    bool TextureStreamManager::readMips(resource::TextureStreamHandle& handle, uint32_t firstMip, uint32_t lastMip,
+                                        std::vector<resource::MipLevelData>& mips)
+    {
+        if (!handle.readMipRange(firstMip, lastMip, mips)) return false;
+        for (uint32_t i = 0; i < static_cast<uint32_t>(mips.size()); ++i)
+        {
+            if (!isMipOfHeader(handle.getHeader(), firstMip + i, mips[i])) return false;
+        }
+        return true;
+    }
+
+    StreamImage TextureStreamManager::createImage(const StreamableTexture& texture, uint32_t firstMip)
+    {
+        const vk::Device vkDevice = device.getLogicalDevice();
+        const auto& base = texture.header.mipInfos[firstMip];
+        const uint32_t levels = texture.header.mipLevels - firstMip;
+
+        StreamImage image;
         core::ImageInfoRequest imageInfo(
             vkDevice, device.getPhysicalDevice(),
-            header.width, header.height, 1, header.mipLevels,
-            tex.format, vk::ImageTiling::eOptimal,
-            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+            base.width, base.height, 1, levels,
+            texture.format, vk::ImageTiling::eOptimal,
+            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst |
+                vk::ImageUsageFlagBits::eTransferSrc,
             vk::MemoryPropertyFlagBits::eDeviceLocal
         );
-        core::ImageUtilities::createImage(imageInfo, tex.image, tex.allocation, device.getMemoryManager());
+        core::ImageUtilities::createImage(imageInfo, image.image, image.allocation, device.getMemoryManager());
 
-        tex.gpuMemoryUsage = estimateFullImageVRAM(header.width, header.height, header.mipLevels, tex.format);
-        currentVRAMUsage += tex.gpuMemoryUsage;
+        try
+        {
+            core::ImageViewInfoRequest viewInfo(
+                vkDevice, image.image, texture.format,
+                vk::ImageAspectFlagBits::eColor,
+                vk::ImageViewType::e2D, 1, levels
+            );
+            core::ImageUtilities::createImageView(viewInfo, image.view);
+        }
+        catch (...)
+        {
+            destroyImage(image);
+            throw;
+        }
+        return image;
+    }
 
-        core::ImageViewInfoRequest viewInfo(
-            vkDevice, tex.image, tex.format,
-            vk::ImageAspectFlagBits::eColor,
-            vk::ImageViewType::e2D, 1, header.mipLevels
-        );
-        core::ImageUtilities::createImageView(viewInfo, tex.view);
-
-        vk::CommandBufferAllocateInfo cmdAllocInfo{};
-        cmdAllocInfo.level = vk::CommandBufferLevel::ePrimary;
-        cmdAllocInfo.commandPool = commandPool;
-        cmdAllocInfo.commandBufferCount = 1;
-        auto cmdBuffers = vkDevice.allocateCommandBuffers(cmdAllocInfo);
-        vk::CommandBuffer cmd = cmdBuffers[0];
-
-        vk::CommandBufferBeginInfo beginInfo{};
-        beginInfo.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
-        cmd.begin(beginInfo);
+    void TextureStreamManager::recordStep(vk::CommandBuffer cmd, const ImageStep& step, vk::Image target,
+                                          size_t& stagingOffset)
+    {
+        const StreamableTexture& texture = *step.texture;
+        const uint32_t mipLevels = texture.header.mipLevels;
 
         vk::ImageMemoryBarrier barrier{};
-        barrier.oldLayout = vk::ImageLayout::eUndefined;
-        barrier.newLayout = vk::ImageLayout::eTransferDstOptimal;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = tex.image;
-        barrier.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
-        barrier.subresourceRange.baseMipLevel = 0;
-        barrier.subresourceRange.levelCount = header.mipLevels;
-        barrier.subresourceRange.baseArrayLayer = 0;
-        barrier.subresourceRange.layerCount = 1;
-        barrier.srcAccessMask = {};
+        barrier.image = target;
+        barrier.subresourceRange = vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0,
+                                                             mipLevels - step.firstMip, 0, 1);
+        barrier.oldLayout = vk::ImageLayout::eUndefined;
+        barrier.newLayout = vk::ImageLayout::eTransferDstOptimal;
         barrier.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
-
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-                            vk::PipelineStageFlagBits::eTransfer,
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
                             {}, nullptr, nullptr, barrier);
 
-        size_t totalTailSize = 0;
-        for (const auto& mip : tailMips)
-            totalTailSize += mip.dataSize;
-        if (totalTailSize > stagingBufferSize)
-            createStagingBuffer(totalTailSize * 2);
-
-        size_t stagingOffset = 0;
-        uint32_t tailStart = tex.lowestLoadedMip;
-
-        for (uint32_t i = 0; i < static_cast<uint32_t>(tailMips.size()); ++i)
+        for (uint32_t level = 0; level < static_cast<uint32_t>(step.newMips.size()); ++level)
         {
-            const auto& mip = tailMips[i];
-            uint32_t mipLevel = tailStart + i;
+            const resource::MipLevelData& mip = step.newMips[level];
+            std::memcpy(static_cast<char*>(stagingMapped) + stagingOffset, mip.data.data(), mip.dataSize);
 
-            memcpy(static_cast<char*>(stagingMapped) + stagingOffset, mip.data.data(), mip.dataSize);
+            vk::BufferImageCopy region{};
+            region.bufferOffset = static_cast<vk::DeviceSize>(stagingOffset);
+            region.imageSubresource = mipLayer(level);
+            region.imageExtent = vk::Extent3D{mip.width, mip.height, 1};
+            cmd.copyBufferToImage(stagingBuffer, target, vk::ImageLayout::eTransferDstOptimal, region);
 
-            vk::BufferImageCopy copyRegion{};
-            copyRegion.bufferOffset = static_cast<vk::DeviceSize>(stagingOffset);
-            copyRegion.imageSubresource.aspectMask = vk::ImageAspectFlagBits::eColor;
-            copyRegion.imageSubresource.mipLevel = mipLevel;
-            copyRegion.imageSubresource.baseArrayLayer = 0;
-            copyRegion.imageSubresource.layerCount = 1;
-            copyRegion.imageExtent = vk::Extent3D{mip.width, mip.height, 1};
+            stagingOffset += stagingBytes(mip);
+        }
 
-            cmd.copyBufferToImage(stagingBuffer, tex.image,
-                                  vk::ImageLayout::eTransferDstOptimal, copyRegion);
+        if (texture.gpu.image)
+        {
+            // It stays a copy source: from the end of this step on its slot shows the target.
+            vk::ImageMemoryBarrier source = barrier;
+            source.image = texture.gpu.image;
+            source.subresourceRange.levelCount = mipLevels - texture.residentMip;
+            source.oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+            source.newLayout = vk::ImageLayout::eTransferSrcOptimal;
+            source.srcAccessMask = vk::AccessFlagBits::eShaderRead;
+            source.dstAccessMask = vk::AccessFlagBits::eTransferRead;
+            cmd.pipelineBarrier(SAMPLING_STAGES, vk::PipelineStageFlagBits::eTransfer, {}, nullptr, nullptr, source);
 
-            stagingOffset += mip.dataSize;
+            std::vector<vk::ImageCopy> kept;
+            for (uint32_t mip = std::max(step.firstMip, texture.residentMip); mip < mipLevels; ++mip)
+            {
+                const auto& info = texture.header.mipInfos[mip];
+                kept.push_back(vk::ImageCopy(mipLayer(mip - texture.residentMip), {}, mipLayer(mip - step.firstMip), {},
+                                             vk::Extent3D{info.width, info.height, 1}));
+            }
+            cmd.copyImage(texture.gpu.image, vk::ImageLayout::eTransferSrcOptimal,
+                          target, vk::ImageLayout::eTransferDstOptimal, kept);
         }
 
         barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
         barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
         barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
         barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                            vk::PipelineStageFlagBits::eFragmentShader,
-                            {}, nullptr, nullptr, barrier);
-
-        cmd.end();
-
-        vk::SubmitInfo submitInfo{};
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &cmd;
-        device.submitGraphics(submitInfo);
-        device.waitGraphicsIdle();
-
-        vkDevice.freeCommandBuffers(commandPool, cmd);
-
-        tex.currentSampler = createMipClampedSampler(tex.lowestLoadedMip, header.mipLevels - 1);
-
-        return true;
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, SAMPLING_STAGES, {}, nullptr, nullptr, barrier);
     }
 
-    bool TextureStreamManager::createTailOnlyImage(
-        StreamableTexture& tex,
-        uint32_t /*startMip*/,
-        const std::vector<resource::MipLevelData>& retainedMips)
+    bool TextureStreamManager::buildImages(std::span<const ImageStep> steps)
     {
-        // VK-1480: a small image holding ONLY the retained tail mips (source mip startMip -> image mip
-        // 0). Base dims are the tail base (retainedMips[0]); all its levels are uploaded at creation so
-        // it's a permanently-valid fallback with no streaming.
-        vk::Device vkDevice = device.getLogicalDevice();
+        if (steps.empty()) return true;
 
-        const uint32_t baseW = retainedMips.front().width;
-        const uint32_t baseH = retainedMips.front().height;
-        const uint32_t levels = static_cast<uint32_t>(retainedMips.size());
-
-        core::ImageInfoRequest imageInfo(
-            vkDevice, device.getPhysicalDevice(),
-            baseW, baseH, 1, levels,
-            tex.format, vk::ImageTiling::eOptimal,
-            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
-            vk::MemoryPropertyFlagBits::eDeviceLocal
-        );
-        core::ImageUtilities::createImage(imageInfo, tex.image, tex.allocation, device.getMemoryManager());
-
-        size_t retainedBytes = 0;
-        for (const auto& mip : retainedMips)
-            retainedBytes += mip.dataSize;
-        tex.gpuMemoryUsage = retainedBytes;
-        currentVRAMUsage += tex.gpuMemoryUsage;
-
-        core::ImageViewInfoRequest viewInfo(
-            vkDevice, tex.image, tex.format,
-            vk::ImageAspectFlagBits::eColor,
-            vk::ImageViewType::e2D, 1, levels
-        );
-        core::ImageUtilities::createImageView(viewInfo, tex.view);
-
-        vk::CommandBufferAllocateInfo cmdAllocInfo{};
-        cmdAllocInfo.level = vk::CommandBufferLevel::ePrimary;
-        cmdAllocInfo.commandPool = commandPool;
-        cmdAllocInfo.commandBufferCount = 1;
-        auto cmdBuffers = vkDevice.allocateCommandBuffers(cmdAllocInfo);
-        vk::CommandBuffer cmd = cmdBuffers[0];
-
-        vk::CommandBufferBeginInfo beginInfo{};
-        beginInfo.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
-        cmd.begin(beginInfo);
-
-        vk::ImageMemoryBarrier barrier{};
-        barrier.oldLayout = vk::ImageLayout::eUndefined;
-        barrier.newLayout = vk::ImageLayout::eTransferDstOptimal;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = tex.image;
-        barrier.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
-        barrier.subresourceRange.baseMipLevel = 0;
-        barrier.subresourceRange.levelCount = levels;
-        barrier.subresourceRange.baseArrayLayer = 0;
-        barrier.subresourceRange.layerCount = 1;
-        barrier.srcAccessMask = {};
-        barrier.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
-
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-                            vk::PipelineStageFlagBits::eTransfer,
-                            {}, nullptr, nullptr, barrier);
-
-        if (retainedBytes > stagingBufferSize)
-            createStagingBuffer(retainedBytes * 2);
-
-        size_t stagingOffset = 0;
-        for (uint32_t i = 0; i < levels; ++i)
+        const vk::Device vkDevice = device.getLogicalDevice();
+        std::vector<StreamImage> images;
+        vk::CommandBuffer cmd;
+        try
         {
-            const auto& mip = retainedMips[i];
-            memcpy(static_cast<char*>(stagingMapped) + stagingOffset, mip.data.data(), mip.dataSize);
-
-            vk::BufferImageCopy copyRegion{};
-            copyRegion.bufferOffset = static_cast<vk::DeviceSize>(stagingOffset);
-            copyRegion.imageSubresource.aspectMask = vk::ImageAspectFlagBits::eColor;
-            copyRegion.imageSubresource.mipLevel = i; // source mip startMip+i -> image mip i
-            copyRegion.imageSubresource.baseArrayLayer = 0;
-            copyRegion.imageSubresource.layerCount = 1;
-            copyRegion.imageExtent = vk::Extent3D{mip.width, mip.height, 1};
-
-            cmd.copyBufferToImage(stagingBuffer, tex.image,
-                                  vk::ImageLayout::eTransferDstOptimal, copyRegion);
-
-            stagingOffset += mip.dataSize;
-        }
-
-        barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
-        barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                            vk::PipelineStageFlagBits::eFragmentShader,
-                            {}, nullptr, nullptr, barrier);
-
-        cmd.end();
-
-        vk::SubmitInfo submitInfo{};
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &cmd;
-        device.submitGraphics(submitInfo);
-        device.waitGraphicsIdle();
-
-        vkDevice.freeCommandBuffers(commandPool, cmd);
-
-        tex.currentSampler = createMipClampedSampler(0, levels - 1);
-
-        return true;
-    }
-
-    void TextureStreamManager::update(const glm::vec3& cameraPos, uint64_t frameIndex)
-    {
-        currentFrame = frameIndex;
-        stats = {};
-        stats.vramBudgetBytes = config.vramBudgetBytes;
-        stats.vramUsedBytes = currentVRAMUsage;
-
-        processCompletedReads();
-        processUploads(cameraPos);
-        updatePriorities(cameraPos);
-        submitReadRequests();
-        processEvictions();
-
-        stats.totalRegistered = static_cast<uint32_t>(textures.size());
-        stats.pendingReads = static_cast<uint32_t>(pendingReads.size());
-        stats.vramUsedBytes = currentVRAMUsage;
-
-        uint32_t fullyLoaded = 0;
-        uint32_t partiallyLoaded = 0;
-        uint32_t tailOnlyCount = 0;
-        size_t tailOnlyBytesSaved = 0;
-        for (const auto& [path, tex] : textures)
-        {
-            if (tex.tailOnly)
+            size_t stagingSize = 0;
+            images.reserve(steps.size());
+            for (const ImageStep& step : steps)
             {
-                ++tailOnlyCount;
-                // Bytes the full pyramid would have cost minus the tiny tail actually held.
-                auto hIt = streamHandles.find(path);
-                if (hIt != streamHandles.end())
-                {
-                    const auto& hdr = hIt->second->getHeader();
-                    const size_t full = estimateFullImageVRAM(hdr.width, hdr.height, hdr.mipLevels, tex.format);
-                    if (full > tex.gpuMemoryUsage)
-                        tailOnlyBytesSaved += full - tex.gpuMemoryUsage;
-                }
-                continue;
+                images.push_back(createImage(*step.texture, step.firstMip));
+                for (const resource::MipLevelData& mip : step.newMips) stagingSize += stagingBytes(mip);
             }
-            if (tex.lowestLoadedMip == 0) fullyLoaded++;
-            else partiallyLoaded++;
-        }
-        stats.fullyLoaded = fullyLoaded;
-        stats.partiallyLoaded = partiallyLoaded;
-        stats.tailOnlyCount = tailOnlyCount;
-        stats.tailOnlyBytesSaved = tailOnlyBytesSaved;
-    }
+            // Nothing reads the old one: every earlier submit was waited for.
+            if (stagingSize > stagingBufferSize) createStagingBuffer(stagingSize);
 
-    void TextureStreamManager::processCompletedReads()
-    {
-        auto it = pendingReads.begin();
-        while (it != pendingReads.end())
-        {
-            if (it->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
-            {
-                auto result = it->get();
-                inFlightReads.erase({result.path, result.mipLevel});
-                if (result.success)
-                {
-                    std::lock_guard lock(uploadQueueMutex);
-                    uploadQueue.push_back(std::move(result));
-                }
-                it = pendingReads.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-    }
-
-    void TextureStreamManager::processUploads(const glm::vec3& cameraPos)
-    {
-        std::vector<TextureMipReadResult> toUpload;
-        {
-            std::lock_guard lock(uploadQueueMutex);
-            toUpload = std::move(uploadQueue);
-            uploadQueue.clear();
-        }
-
-        struct PendingUpload
-        {
-            std::string path;
-            uint32_t mipLevel;
-            resource::MipLevelData mipData;
-        };
-        std::vector<PendingUpload> validUploads;
-        std::vector<TextureMipReadResult> excess;
-
-        uint32_t uploads = 0;
-        size_t bytesUploaded = 0;
-
-        for (auto& result : toUpload)
-        {
-            if (uploads >= config.maxUploadsPerFrame || bytesUploaded >= config.maxBytesPerFrame)
-            {
-                excess.push_back(std::move(result));
-                continue;
-            }
-
-            auto texIt = textures.find(result.path);
-            if (texIt == textures.end()) continue;
-
-            auto& tex = texIt->second;
-            if (result.mipLevel >= tex.lowestLoadedMip) continue;
-
-            bytesUploaded += result.mipData.dataSize;
-            uploads++;
-            validUploads.push_back({result.path, result.mipLevel, std::move(result.mipData)});
-        }
-
-        if (!excess.empty())
-        {
-            std::lock_guard lock(uploadQueueMutex);
-            for (auto& e : excess)
-                uploadQueue.push_back(std::move(e));
-        }
-
-        if (!validUploads.empty())
-        {
-            size_t totalSize = 0;
-            for (const auto& up : validUploads)
-                totalSize += up.mipData.dataSize;
-            if (totalSize > stagingBufferSize)
-                createStagingBuffer(totalSize * 2);
-
-            vk::Device vkDevice = device.getLogicalDevice();
-
-            vk::CommandBufferAllocateInfo cmdAllocInfo{};
-            cmdAllocInfo.level = vk::CommandBufferLevel::ePrimary;
-            cmdAllocInfo.commandPool = commandPool;
-            cmdAllocInfo.commandBufferCount = 1;
-            auto cmdBuffers = vkDevice.allocateCommandBuffers(cmdAllocInfo);
-            vk::CommandBuffer cmd = cmdBuffers[0];
+            vk::CommandBufferAllocateInfo allocInfo{};
+            allocInfo.level = vk::CommandBufferLevel::ePrimary;
+            allocInfo.commandPool = commandPool;
+            allocInfo.commandBufferCount = 1;
+            cmd = vkDevice.allocateCommandBuffers(allocInfo)[0];
 
             vk::CommandBufferBeginInfo beginInfo{};
             beginInfo.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
             cmd.begin(beginInfo);
-
             size_t stagingOffset = 0;
-            for (const auto& up : validUploads)
-            {
-                memcpy(static_cast<char*>(stagingMapped) + stagingOffset,
-                       up.mipData.data.data(), up.mipData.dataSize);
-
-                auto texIt = textures.find(up.path);
-                auto& tex = texIt->second;
-
-                vk::ImageMemoryBarrier barrier{};
-                barrier.oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-                barrier.newLayout = vk::ImageLayout::eTransferDstOptimal;
-                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.image = tex.image;
-                barrier.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
-                barrier.subresourceRange.baseMipLevel = up.mipLevel;
-                barrier.subresourceRange.levelCount = 1;
-                barrier.subresourceRange.baseArrayLayer = 0;
-                barrier.subresourceRange.layerCount = 1;
-                barrier.srcAccessMask = vk::AccessFlagBits::eShaderRead;
-                barrier.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
-
-                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader,
-                                    vk::PipelineStageFlagBits::eTransfer,
-                                    {}, nullptr, nullptr, barrier);
-
-                vk::BufferImageCopy copyRegion{};
-                copyRegion.bufferOffset = static_cast<vk::DeviceSize>(stagingOffset);
-                copyRegion.imageSubresource.aspectMask = vk::ImageAspectFlagBits::eColor;
-                copyRegion.imageSubresource.mipLevel = up.mipLevel;
-                copyRegion.imageSubresource.baseArrayLayer = 0;
-                copyRegion.imageSubresource.layerCount = 1;
-                copyRegion.imageExtent = vk::Extent3D{up.mipData.width, up.mipData.height, 1};
-
-                cmd.copyBufferToImage(stagingBuffer, tex.image,
-                                      vk::ImageLayout::eTransferDstOptimal, copyRegion);
-
-                barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
-                barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-                barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-                barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-
-                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                                    vk::PipelineStageFlagBits::eFragmentShader,
-                                    {}, nullptr, nullptr, barrier);
-
-                stagingOffset += up.mipData.dataSize;
-            }
-
+            for (size_t i = 0; i < steps.size(); ++i) recordStep(cmd, steps[i], images[i].image, stagingOffset);
             cmd.end();
 
             vk::SubmitInfo submitInfo{};
@@ -428,159 +172,287 @@ namespace render::gpudriven
             submitInfo.pCommandBuffers = &cmd;
             device.submitGraphics(submitInfo);
             device.waitGraphicsIdle();
-
-            vkDevice.freeCommandBuffers(commandPool, cmd);
-
-            for (const auto& up : validUploads)
-            {
-                auto texIt = textures.find(up.path);
-                auto& tex = texIt->second;
-                tex.lowestLoadedMip = up.mipLevel;
-                updateSamplerAndDescriptor(tex);
-            }
         }
+        catch (const std::exception& e)
+        {
+            vfLogError("TextureStreamManager: Building {} image(s), '{}' first, failed: {}", steps.size(),
+                       steps.front().key->path(), e.what());
+            if (cmd) vkDevice.freeCommandBuffers(commandPool, cmd);
+            for (StreamImage& image : images) destroyImage(image);
+            return false;
+        }
+        vkDevice.freeCommandBuffers(commandPool, cmd);
 
-        stats.uploadsThisFrame = uploads;
-        stats.bytesUploadedThisFrame = bytesUploaded;
+        // No submitted frame reads a slot any more, so those in use may get their new image (VK-1926).
+        for (size_t i = 0; i < steps.size(); ++i)
+        {
+            StreamableTexture& texture = *steps[i].texture;
+            bindlessTextures.updateTexture(texture.bindlessIndex, images[i].view, sampler);
+            retireImage(texture.gpu);
+            texture.gpu = images[i];
+            texture.residentMip = steps[i].firstMip;
+        }
+        return true;
     }
 
-    void TextureStreamManager::updatePriorities(const glm::vec3& cameraPos)
+    bool TextureStreamManager::update()
     {
-        for (auto& [path, tex] : textures)
-        {
-            tex.lastAccessFrame = currentFrame;
-            if (tex.distanceToCamera >= std::numeric_limits<float>::max())
-                tex.distanceToCamera = 10000.0f;
-        }
+        const TimePoint now = std::chrono::steady_clock::now();
+        ++updateCount;
+        stats = {};
+        stats.vramBudgetBytes = static_cast<size_t>(config.vramBudgetBytes);
+
+        // The bindless table counted the same scene update, so their slots show the default texture already.
+        releasedImages.onSceneUpdate([this](StreamImage& image) { retireImage(image); });
+
+        collectReads(now);
+        const bool pinnedReopened = reopenFiles(now);
+        planMips();
+        const bool pinnedGrew = applyPlan(now);
+        startReads(now);
+        updateStats();
+
+        for (auto& [key, texture] : textures) texture.nearestUse = std::numeric_limits<float>::max();
+        return pinnedReopened || pinnedGrew;
     }
 
-    void TextureStreamManager::submitReadRequests()
+    void TextureStreamManager::collectReads(TimePoint now)
     {
-        std::priority_queue<TextureStreamPriorityEntry> priorityQueue;
-
-        for (const auto& [path, tex] : textures)
+        for (auto read = pendingReads.begin(); read != pendingReads.end();)
         {
-            if (tex.tailOnly) continue; // VK-1480: tail-only fallbacks are fully resident, never stream
-            uint32_t desiredMip = calculateDesiredMip(tex.distanceToCamera, tex.totalMipLevels);
-            if (desiredMip < tex.lowestLoadedMip)
+            if (read->mips.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             {
-                float priority = calculatePriority(tex.lowestLoadedMip, desiredMip, tex.distanceToCamera);
-                priorityQueue.push({path, desiredMip, priority});
+                ++read;
+                continue;
             }
-        }
 
-        uint32_t readsSubmitted = 0;
-        constexpr uint32_t maxReadsPerFrame = 4;
-
-        while (!priorityQueue.empty() && readsSubmitted < maxReadsPerFrame)
-        {
-            auto entry = priorityQueue.top();
-            priorityQueue.pop();
-
-            auto texIt = textures.find(entry.path);
-            if (texIt == textures.end()) continue;
-
-            auto& tex = texIt->second;
-            uint32_t nextMip = tex.lowestLoadedMip - 1;
-
-            auto handleIt = streamHandles.find(entry.path);
-            if (handleIt == streamHandles.end()) continue;
-
-            auto readKey = std::make_pair(entry.path, nextMip);
-            if (inFlightReads.contains(readKey)) continue;
-
-            auto* handlePtr = handleIt->second.get();
-            std::string pathCopy = entry.path;
-
-            inFlightReads.insert(readKey);
-
-            pendingReads.push_back(std::async(std::launch::async,
-                [handlePtr, nextMip, pathCopy]() -> TextureMipReadResult
+            std::vector<resource::MipLevelData> mips = read->mips.get();
+            const auto it = textures.find(read->key);
+            if (it != textures.end() && it->second.serial == read->serial)
+            {
+                if (mips.empty())
                 {
-                    TextureMipReadResult result;
-                    result.path = pathCopy;
-                    result.mipLevel = nextMip;
-                    try
-                    {
-                        result.success = handlePtr->readMipLevel(nextMip, result.mipData) &&
-                            isMipOfHeader(handlePtr->getHeader(), nextMip, result.mipData);
-                    }
-                    catch (const std::exception& e)
-                    {
-                        // A size read at an offset of the previous file can ask for more memory than there is.
-                        vfLogError("TextureStreamManager: Reading mip {} of '{}' failed: {}", nextMip, pathCopy, e.what());
-                    }
-                    return result;
-                }));
-
-            readsSubmitted++;
+                    it->second.reading = false;
+                    retries.failed(read->key, now);
+                }
+                else
+                {
+                    completedReads.push_back({read->key, read->serial, read->firstMip, std::move(mips)});
+                }
+            }
+            read = pendingReads.erase(read);
         }
     }
 
-    void TextureStreamManager::processEvictions()
+    bool TextureStreamManager::reopenFiles(TimePoint now)
     {
-        // An image keeps the memory of its whole mip chain, so evicting only stops the use of its fine mips and
-        // currentVRAMUsage stays as it is. The budget is held against the mips in use, never more than allocated.
-        const auto budgetShare = [this](size_t bytes)
+        std::vector<core::TextureKey> due;
+        for (const auto& [key, texture] : textures)
         {
-            return static_cast<float>(bytes) / static_cast<float>(config.vramBudgetBytes);
-        };
-        if (budgetShare(currentVRAMUsage) < config.evictionThreshold) return;
-
-        size_t bytesInUse = 0;
-        for (const auto& [path, tex] : textures)
-        {
-            for (uint32_t m = tex.lowestLoadedMip; m < tex.totalMipLevels; ++m)
-                bytesInUse += estimateMipVRAM(tex.width, tex.height, m, tex.format);
+            if (!texture.handle && !retries.blocked(key, now)) due.push_back(key);
         }
-        if (budgetShare(bytesInUse) < config.evictionThreshold) return;
 
-        struct EvictionCandidate
+        bool pinnedChanged = false;
+        for (const core::TextureKey& key : due)
         {
-            std::string path;
-            float score;
-        };
+            if (reloadTexture(key) && isPinned(key)) pinnedChanged = true;
+        }
+        return pinnedChanged;
+    }
 
-        std::vector<EvictionCandidate> candidates;
-        for (const auto& [path, tex] : textures)
+    void TextureStreamManager::planMips()
+    {
+        std::vector<ResidencyRequest> requests;
+        std::vector<StreamableTexture*> planned;
+        requests.reserve(textures.size());
+        planned.reserve(textures.size());
+
+        for (auto& [key, texture] : textures)
         {
-            if (tex.tailOnly) continue; // VK-1480: never evict tail-only fallbacks
-            if (tex.lowestLoadedMip < residentTailStart(tex.totalMipLevels, config.tailMipCount))
+            ResidencyRequest request;
+            if (texture.pinned)
             {
-                float ageFactor = static_cast<float>(currentFrame - tex.lastAccessFrame + 1);
-                candidates.push_back({path, tex.distanceToCamera * ageFactor});
+                request.kind = ResidencyRequest::Kind::Fixed;
+                request.desiredMip = 0;
+            }
+            else if (texture.tailOnly)
+            {
+                request.kind = ResidencyRequest::Kind::Fixed;
+                request.desiredMip = texture.floorMip;
+            }
+            else if (texture.nearestUse < std::numeric_limits<float>::max())
+            {
+                request.kind = ResidencyRequest::Kind::Used;
+                request.desiredMip = desiredMip(texture.nearestUse, texture.header.mipLevels);
+                texture.lastUsedUpdate = updateCount;
+            }
+            request.bytesFrom = texture.bytesFrom.data();
+            request.floorMip = texture.floorMip;
+            request.residentMip = texture.residentMip;
+            request.lastUsedUpdate = texture.lastUsedUpdate;
+            request.serial = texture.serial;
+            requests.push_back(request);
+            planned.push_back(&texture);
+        }
+
+        const uint64_t pinnedBytes = fixedBytes(requests);
+        const bool overHalf = pinnedBytes > config.vramBudgetBytes / 2;
+        if (overHalf && !pinnedOverHalf)
+        {
+            constexpr uint64_t MIB = 1024 * 1024;
+            vfLogWarning("TextureStreamManager: Terrain layers and SVT fallbacks take {} MB, more than half of the {} MB for "
+                         "textures. All others share {} MB, so they may look blurred.", pinnedBytes / MIB,
+                         config.vramBudgetBytes / MIB, config.vramBudgetBytes / 2 / MIB);
+        }
+        pinnedOverHalf = overHalf;
+
+        const std::vector<uint32_t> targets = planResidency(requests, config.vramBudgetBytes);
+        for (size_t i = 0; i < planned.size(); ++i) planned[i]->targetMip = targets[i];
+    }
+
+    bool TextureStreamManager::applyPlan(TimePoint now)
+    {
+        std::vector<ImageStep> steps;
+
+        // What gets smaller comes first: it pays for the rest. It needs no file, so a failed read does not stop it.
+        for (auto& [key, texture] : textures)
+        {
+            if (steps.size() >= config.maxUploadsPerFrame) break;
+            if (texture.targetMip > texture.residentMip && !failedImages.blocked(key, now))
+                steps.push_back({&key, &texture, texture.targetMip, {}});
+        }
+
+        std::vector<MipRead> waiting;
+        uint64_t bytesUploaded = 0;
+        for (MipRead& read : completedReads)
+        {
+            if (steps.size() >= config.maxUploadsPerFrame || bytesUploaded >= config.maxBytesPerFrame)
+            {
+                waiting.push_back(std::move(read));
+                continue;
+            }
+
+            const auto it = textures.find(read.key);
+            if (it == textures.end() || it->second.serial != read.serial) continue;
+            StreamableTexture& texture = it->second;
+            texture.reading = false;
+
+            // The plan may have changed since the read began: then only a part of it is still wanted, or nothing.
+            const uint32_t end = read.firstMip + static_cast<uint32_t>(read.mips.size());
+            const uint32_t first = std::max(read.firstMip, texture.targetMip);
+            if (end != texture.residentMip || first >= end || failedImages.blocked(it->first, now)) continue;
+
+            read.mips.erase(read.mips.begin(), read.mips.begin() + (first - read.firstMip));
+            bytesUploaded += texture.bytesFrom[first] - texture.bytesFrom[end];
+            steps.push_back({&it->first, &texture, first, std::move(read.mips)});
+        }
+        completedReads = std::move(waiting);
+
+        // One image that finds no memory must not hold back the others, so then each step gets a try of its own.
+        const bool allBuilt = buildImages(steps);
+        bool pinnedChanged = false;
+        for (const ImageStep& step : steps)
+        {
+            if (!allBuilt && (steps.size() == 1 || !buildImages({&step, 1})))
+            {
+                failedImages.failed(*step.key, now);
+                continue;
+            }
+            failedImages.forget(*step.key);
+            pinnedChanged |= step.texture->pinned;
+
+            if (step.newMips.empty())
+            {
+                ++stats.evictionsThisFrame;
+                continue;
+            }
+            retries.forget(*step.key);
+            ++stats.uploadsThisFrame;
+            for (const resource::MipLevelData& mip : step.newMips) stats.bytesUploadedThisFrame += mip.dataSize;
+        }
+        return pinnedChanged;
+    }
+
+    void TextureStreamManager::startReads(TimePoint now)
+    {
+        struct Wanted
+        {
+            const core::TextureKey* key;
+            StreamableTexture* texture;
+        };
+        std::vector<Wanted> wanted;
+        for (auto& [key, texture] : textures)
+        {
+            if (texture.targetMip < texture.residentMip && texture.handle && !texture.reading &&
+                !retries.blocked(key, now) && !failedImages.blocked(key, now))
+                wanted.push_back({&key, &texture});
+        }
+
+        // What misses the most levels first, then what is nearest.
+        std::sort(wanted.begin(), wanted.end(), [](const Wanted& a, const Wanted& b)
+        {
+            const uint32_t missingA = a.texture->residentMip - a.texture->targetMip;
+            const uint32_t missingB = b.texture->residentMip - b.texture->targetMip;
+            if (missingA != missingB) return missingA > missingB;
+            if (a.texture->nearestUse != b.texture->nearestUse) return a.texture->nearestUse < b.texture->nearestUse;
+            return a.texture->serial < b.texture->serial;
+        });
+
+        for (const Wanted& entry : wanted)
+        {
+            // The mips that wait for their upload count too: this bounds the CPU memory.
+            if (pendingReads.size() + completedReads.size() >= config.maxReadsInFlight) break;
+
+            StreamableTexture& texture = *entry.texture;
+            const uint32_t first = nextReadMip(texture.bytesFrom.data(), texture.residentMip, texture.targetMip,
+                                               config.maxBytesPerFrame);
+            const uint32_t last = texture.residentMip - 1;
+            try
+            {
+                pendingReads.push_back({*entry.key, texture.serial, first, std::async(std::launch::async,
+                    [handle = texture.handle, first, last]()
+                    {
+                        std::vector<resource::MipLevelData> mips;
+                        try
+                        {
+                            if (readMips(*handle, first, last, mips)) return mips;
+                            vfLogWarning("TextureStreamManager: The mips {} to {} of '{}' could not be read", first, last,
+                                         handle->getPath());
+                        }
+                        catch (const std::exception& e)
+                        {
+                            // A size read at an offset of the previous file can ask for more memory than there is.
+                            vfLogError("TextureStreamManager: Reading the mips {} to {} of '{}' failed: {}", first, last,
+                                       handle->getPath(), e.what());
+                        }
+                        return std::vector<resource::MipLevelData>{};
+                    })});
+                texture.reading = true;
+            }
+            catch (const std::exception& e)
+            {
+                vfLogError("TextureStreamManager: No thread to read '{}': {}", entry.key->path(), e.what());
+                retries.failed(*entry.key, now);
             }
         }
+    }
 
-        std::sort(candidates.begin(), candidates.end(),
-                  [](const auto& a, const auto& b) { return a.score > b.score; });
-
-        uint32_t evictions = 0;
-        for (const auto& candidate : candidates)
+    void TextureStreamManager::updateStats()
+    {
+        stats.totalRegistered = static_cast<uint32_t>(textures.size());
+        stats.pendingReads = static_cast<uint32_t>(pendingReads.size());
+        stats.pendingUploads = static_cast<uint32_t>(completedReads.size());
+        for (const auto& [key, texture] : textures)
         {
-            if (budgetShare(bytesInUse) <= config.evictionTarget)
-                break;
-
-            auto texIt = textures.find(candidate.path);
-            if (texIt == textures.end()) continue;
-
-            auto& tex = texIt->second;
-
-            const uint32_t newLowestMip = residentTailStart(tex.totalMipLevels, config.tailMipCount);
-            if (newLowestMip > tex.lowestLoadedMip)
+            const uint64_t resident = texture.bytesFrom[texture.residentMip];
+            stats.vramUsedBytes += static_cast<size_t>(resident);
+            if (texture.tailOnly)
             {
-                size_t freedBytes = 0;
-                for (uint32_t m = tex.lowestLoadedMip; m < newLowestMip; ++m)
-                    freedBytes += estimateMipVRAM(tex.width, tex.height, m, tex.format);
-
-                bytesInUse -= std::min(freedBytes, bytesInUse);
-
-                tex.lowestLoadedMip = newLowestMip;
-                updateSamplerAndDescriptor(tex);
-                evictions++;
+                ++stats.tailOnlyCount;
+                stats.tailOnlyBytesSaved += static_cast<size_t>(texture.bytesFrom[0] - resident);
             }
+            else if (texture.residentMip == 0) ++stats.fullyLoaded;
+            else ++stats.partiallyLoaded;
         }
-
-        stats.evictionsThisFrame = evictions;
     }
 }

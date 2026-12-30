@@ -2,6 +2,7 @@
 #include "../../interfaces/audio/IAudioService.hpp"
 #include "../../providers/audio/IAudioProvider.hpp"
 #include "../../events/audio/AudioEvents.hpp"
+#include "VoiceCaptureOwners.hpp"
 
 namespace services {
 
@@ -68,6 +69,10 @@ namespace services {
     private:
         AudioPlayParams convertParams(const AudioParams& params) const;
 
+        // VK-1818: false when no audio device is open; the vote is then not stored, because the
+        // audio thread would never hear of it.
+        bool setVoiceCapture(bool VoiceCaptureOwners::* owner, bool enabled);
+
         IAudioProvider* audioProvider;
 
         // VK-1511: main-thread cache of the last listener pose. Written by the
@@ -77,6 +82,8 @@ namespace services {
         // Leading :: — inside `namespace services` a plain `events::` binds to the
         // `services::events` namespace (VFXPreviewEvents.hpp), not global ::events.
         ::events::audio::ListenerState cachedListener;
+
+        VoiceCaptureOwners voiceCapture;
     };
 
 }

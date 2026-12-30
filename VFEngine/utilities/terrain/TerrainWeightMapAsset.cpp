@@ -1,6 +1,7 @@
 #include "TerrainWeightMapAsset.hpp"
 #include "TerrainFileAccess.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/EndianUtils.hpp"
 #include <fstream>
 #include <sstream>
@@ -40,13 +41,8 @@ namespace terrain
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath, std::ios::binary);
-            if (!file.is_open())
-            {
-                vfLogError("TerrainWeightMapAsset: Failed to create file: {}", path);
-                return false;
-            }
-
+            resource::AtomicFileWriter writer(filePath);
+            std::ofstream& file = writer.stream();
             file.write(WEIGHT_MAP_MAGIC.data(), 4);
 
             writeLE(file, FORMAT_VERSION_MAJOR);
@@ -83,17 +79,9 @@ namespace terrain
                 }
             }
 
-            file.flush();
-            if (!file.good())
+            if (!writer.commit())
             {
-                vfLogError("TerrainWeightMapAsset: Failed to flush file: {}", path);
-                return false;
-            }
-
-            file.close();
-            if (file.fail())
-            {
-                vfLogError("TerrainWeightMapAsset: Failed to close file: {}", path);
+                vfLogError("TerrainWeightMapAsset: {}", writer.error());
                 return false;
             }
 

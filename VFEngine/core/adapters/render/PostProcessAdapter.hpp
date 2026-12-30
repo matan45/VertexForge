@@ -12,10 +12,18 @@ namespace core
     {
     private:
         controllers::OffScreen* offScreen;
+        bool handlersRegistered = false;
 
     public:
         explicit PostProcessAdapter(controllers::OffScreen* offScreen);
-        ~PostProcessAdapter() override = default;
+        ~PostProcessAdapter() override;
+
+        PostProcessAdapter(const PostProcessAdapter&) = delete;
+        PostProcessAdapter& operator=(const PostProcessAdapter&) = delete;
+
+        // VK-1821: registers the GetUpscaleSupportQuery handler. Editor only; the Runtime never calls it.
+        void init();
+        void cleanUp(); // unregisters it
 
         void applyPostProcessSettings(const postprocess::PostProcessSettings& settings) override;
         postprocess::PostProcessSettings getPostProcessSettings() const override;

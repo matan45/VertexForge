@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vulkan/vulkan.hpp>
+#include "../../core/TextureKey.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <glm/glm.hpp>
 #include <vector>
@@ -79,7 +80,7 @@ namespace render::decal
         std::vector<services::DecalRenderData> currentDecals;
 
         // Individual texture cache: path -> loaded Texture
-        std::unordered_map<std::string, std::unique_ptr<core::Texture>> textureCache;
+        std::unordered_map<core::TextureKey, std::unique_ptr<core::Texture>> textureCache;
 
         // Per-decal descriptor set cache: "albedo|normal|orm" key -> descriptor set
         std::unordered_map<std::string, vk::DescriptorSet> decalDescriptorCache;
@@ -127,13 +128,13 @@ namespace render::decal
         void createFallbackTexture();
 
         void updateGlobalDescriptorSet();
-        void uploadDecalData();
-        void uploadCameraUBO();
+        void uploadDecalData(const vk::CommandBuffer& cmd);
+        void uploadCameraUBO(const vk::CommandBuffer& cmd);
 
         vk::DescriptorSet getOrCreateDecalTextureSet(const std::string& albedoPath,
                                                        const std::string& normalPath,
                                                        const std::string& ormPath);
-        core::Texture* getOrLoadTexture(const std::string& path, vk::Format format);
+        core::Texture* getOrLoadTexture(const core::TextureKey& key);
 
         void transitionDepthToReadOnly(const vk::CommandBuffer& cmd);
         void transitionDepthToAttachment(const vk::CommandBuffer& cmd);

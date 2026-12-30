@@ -104,6 +104,29 @@ TEST_CASE("terrain draw canary: a rebuilt, zeroed stats buffer restarts the coun
     CHECK(canary.onMainViewDispatch(0));
 }
 
+TEST_CASE("terrain draw canary: the stats tools read its state")
+{
+    TerrainDrawCanary canary;
+    CHECK(canary.getSilentDispatches() == 0);
+    CHECK_FALSE(canary.isAlarmRaised());
+
+    CHECK(feed(canary, 0, 3) == 0);
+    CHECK(canary.getSilentDispatches() == 3);
+    CHECK_FALSE(canary.isAlarmRaised());
+
+    CHECK(feed(canary, 0, TerrainDrawCanary::kSilentDispatchLimit - 3) == 1);
+    CHECK(canary.getSilentDispatches() == TerrainDrawCanary::kSilentDispatchLimit);
+    CHECK(canary.isAlarmRaised());
+    // The count stops at the limit.
+    CHECK(feed(canary, 0, 5) == 0);
+    CHECK(canary.getSilentDispatches() == TerrainDrawCanary::kSilentDispatchLimit);
+
+    CHECK(feed(canary, 9, 1) == 0);
+    CHECK(canary.getLastHeartbeat() == 9);
+    CHECK(canary.getSilentDispatches() == 0);
+    CHECK_FALSE(canary.isAlarmRaised());
+}
+
 TEST_CASE("terrain stats: the heartbeat takes the first former padding word, the layout is unchanged")
 {
     // task_terrain.glsl declares twelve uints, mainViewHeartbeat, then padding[2] in a std430 block.

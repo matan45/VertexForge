@@ -20,7 +20,8 @@ namespace render::preview
 
     void PreviewGridRenderer::init()
     {
-        gridRenderer->init(swapChain.getSceneColorFormat(), swapChain.getSwapchainDepthStencilFormat());
+        gridRenderer->init(offscreenResources.extent, swapChain.getSceneColorFormat(),
+                           swapChain.getSwapchainDepthStencilFormat());
         initialized = true;
     }
 
@@ -55,7 +56,7 @@ namespace render::preview
         orderDepthStencilPasses(commandBuffer); // the grid tests against the depth the meshes wrote
 
         core::DynamicRenderingInfo renderingInfo{};
-        renderingInfo.extent = swapChain.getSwapchainExtent();
+        renderingInfo.extent = offscreenResources.extent;
         renderingInfo.colorAttachments = {core::colorLoad(colorView)};
         renderingInfo.depthAttachment = core::depthLoad(depthView);
 

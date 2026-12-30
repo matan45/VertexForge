@@ -261,6 +261,7 @@ namespace controllers
         glm::mat4 currentProjection{1.0f};
         glm::vec3 currentCameraPos{0.0f};
         float currentTime = 0.0f;
+        double noiseTime = 0.0; // summed tick deltas; one clock for all emitters, so neighbours share a noise field
 
         uint32_t activeDistortionCount = 0;
 
@@ -458,7 +459,7 @@ namespace controllers
 
         VFXBudgetStats getBudgetStats() const;
 
-        // VK-1453 (Phase 4) — per-instance snapshot for the VFX debug window (capped).
+        // VK-1453 (Phase 4) — per-instance snapshot for the VFX debug window.
         struct VFXInstanceDebugInfo
         {
             VFXInstanceId id = 0;
@@ -470,6 +471,9 @@ namespace controllers
             uint8_t priority = 2;
         };
         std::vector<VFXInstanceDebugInfo> getInstanceDebugInfo() const;
+
+        // VK-1818: one row per live instance; dormant (pooled) ones are left out.
+        std::vector<services::VFXInstanceRow> getInstanceRows() const;
 
         struct VFXLODConfig
         {

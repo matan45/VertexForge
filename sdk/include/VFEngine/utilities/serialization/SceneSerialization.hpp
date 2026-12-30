@@ -288,6 +288,9 @@ namespace serialization
         static json serializeSpotLight(const components::SpotLightComponent& light);
         static void deserializeSpotLight(const json& j, components::SpotLightComponent& light);
 
+        static json serializeShadowOverride(const components::ShadowOverrideComponent& shadow);
+        static void deserializeShadowOverride(const json& j, components::ShadowOverrideComponent& shadow);
+
         static json serializePhysicsSettings(const types::PhysicsSettings& settings);
         static void deserializePhysicsSettings(const json& j, types::PhysicsSettings& settings);
 

@@ -297,8 +297,9 @@ namespace services
             if (!samples[i].onTerrain)
                 continue;
 
-            // Streamed out: bring it back the way the sculpt brush does (TerrainBrushOps.cpp).
-            if (!tile && pageIn && fileCached)
+            // Streamed out: bring it back the way the sculpt brush does (TerrainBrushOps.cpp). Not during
+            // a save, whose worker reads the grid.
+            if (!tile && pageIn && fileCached && !saveInProgress.load(std::memory_order_acquire))
             {
                 streamInTile(resolved, coord.x, coord.z);
                 tile = grid->getTile(coord);

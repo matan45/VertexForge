@@ -327,14 +327,12 @@ TEST_CASE("VK-1449: pluginTypeId persists through .vfmeta and the asset DB index
 
         REQUIRE(db.saveIndex(tmp.string()));
         db.clear();
-        REQUIRE(db.loadIndex(tmp.string()));
 
-        auto entry = db.getEntry(guid);
-        REQUIRE(entry.has_value());
-        CHECK(entry->type == AssetType::PluginAsset);
-        CHECK(entry->pluginTypeId == "gas.effect");
-
-        db.clear();
+        const auto index = asset::AssetDatabase::readIndex(tmp.string());
+        REQUIRE(index.size() == 1);
+        CHECK(index[0].guid == guid);
+        CHECK(index[0].type == AssetType::PluginAsset);
+        CHECK(index[0].pluginTypeId == "gas.effect");
     }
 
     fs::remove_all(tmp, ec);

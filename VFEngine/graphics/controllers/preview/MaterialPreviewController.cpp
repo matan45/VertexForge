@@ -239,7 +239,8 @@ namespace controllers
 
         try
         {
-            auto textureData = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(path));
+            auto textureData = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(path),
+                resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
             auto texturePtr = textureData.get();
             if (!texturePtr || texturePtr->mipData.empty())
             {
@@ -487,6 +488,29 @@ namespace controllers
         }
         const auto paths = slots;
         loadAndAssignTextures(paths);
+        requestDescriptorUpdate();
+    }
+
+    void MaterialPreviewController::releaseMaterials()
+    {
+        if (!initialized) return;
+
+        device.getLogicalDevice().waitIdle();
+        if (auto* meshPipeline = offScreen->getRenderHandler()->getMeshPipeline())
+        {
+            meshPipeline->releaseMaterials();
+        }
+
+        for (auto& [key, texture] : textureManager->textureCache)
+        {
+            destroyTextureImpl(device, texture);
+        }
+        textureManager->textureCache.clear();
+        for (auto& slot : textureManager->textureSlots)
+        {
+            slot.clear();
+        }
+        // The sets still name the freed views; each is written before its image is recorded again.
         requestDescriptorUpdate();
     }
 

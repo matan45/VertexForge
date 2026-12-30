@@ -39,7 +39,13 @@ namespace resource {
 		size_t getTotalTrackedBytes() const;
 		bool isOverBudget() const;
 
-		void forceRelease(const asset::AssetGUID& guid);
+		// Releases an unreferenced asset now instead of after its grace period. False, and nothing happens, when the
+		// asset is not tracked or still referenced (VK-1817): its users would keep drawing freed GPU memory, and the
+		// reference counts would stay wrong until the scene is reloaded.
+		bool forceRelease(const asset::AssetGUID& guid);
+
+		// How long an unreferenced asset waits before tick() releases it.
+		float getGracePeriodSeconds() const;
 
 		void addDependency(const asset::AssetGUID& parent, const asset::AssetGUID& child, AssetType childType);
 		void removeDependencies(const asset::AssetGUID& parent);

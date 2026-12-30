@@ -32,14 +32,6 @@ namespace asset
             const std::string& searchRoot
         );
 
-        static std::vector<std::pair<std::string, std::string>> getOriginalContents(
-            const std::vector<std::string>& referencingFiles
-        );
-        
-        static bool restoreOriginalContents(
-            const std::vector<std::pair<std::string, std::string>>& originalContents
-        );
-
     private:
       
         static bool scanSceneOrPrefabFile(const fs::path& filePath, const std::string& targetPath);
