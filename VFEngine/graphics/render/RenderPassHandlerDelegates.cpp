@@ -330,10 +330,13 @@ namespace render
 
     void RenderPassHandler::setBillboardRenderingEnabled(bool enabled)
     {
-        if (gpuDrivenRendererInitialized && gpuDrivenRenderer)
-        {
-            gpuDrivenRenderer->setBillboardRenderingEnabled(enabled);
-        }
+        billboardRenderingEnabled = enabled;
+    }
+
+    bool RenderPassHandler::hasBillboardsToDraw() const
+    {
+        return billboardRenderingEnabled && gpuDrivenRendererInitialized && gpuDrivenRenderer &&
+               gpuDrivenRenderer->hasBillboards();
     }
 
     void RenderPassHandler::updateBillboards(

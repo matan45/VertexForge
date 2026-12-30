@@ -60,7 +60,5 @@ namespace render::gpudriven
     {
         uint32_t totalInstances = 0;
         uint32_t visibleInstances = 0;
-        uint32_t culledByFrustum = 0;
-        uint32_t culledByDistance = 0;
     };
 }

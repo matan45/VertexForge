@@ -224,6 +224,9 @@ namespace render
         std::unique_ptr<decal::DecalPipeline> decalPipeline;
         bool decalRenderingEnabled = true;
 
+        // The switch of the billboard service; world markers only.
+        bool billboardRenderingEnabled = true;
+
         std::unique_ptr<vfx::DistortionResources> distortionResources;
         std::unique_ptr<vfx::VFXDistortionComposite> distortionComposite;
         bool distortionInitialized = false;
@@ -832,6 +835,7 @@ namespace render
         void capturePreTransparencyColor(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const;
 
         // Render graph
+        bool hasBillboardsToDraw() const;
         void importFrameResources(uint32_t imageIndex);
         void buildFrameGraph(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex);
 

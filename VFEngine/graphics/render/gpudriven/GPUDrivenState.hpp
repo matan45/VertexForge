@@ -292,7 +292,6 @@ namespace render::gpudriven::detail
         std::unique_ptr<BillboardStreamManager> streamManager;
         std::vector<BillboardInstanceGPU> instanceList;
         BillboardRenderStats stats;
-        bool renderingEnabled = true;
         bool initialized = false;
     };
 

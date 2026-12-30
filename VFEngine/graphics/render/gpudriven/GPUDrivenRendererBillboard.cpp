@@ -52,14 +52,14 @@ namespace render::gpudriven
 
     void GPUDrivenRenderer::updateBillboards(const std::vector<BillboardInstanceGPU>& instances)
     {
-        if (!initialized || !billboard.initialized || !billboard.renderingEnabled) return;
+        if (!initialized || !billboard.initialized) return;
 
-        billboard.instanceList = instances;
         billboard.stats.totalInstances = static_cast<uint32_t>(instances.size());
 
         if (instances.empty())
         {
             billboard.bufferManager->clear();
+            billboard.stats.visibleInstances = 0;
             return;
         }
 
@@ -75,7 +75,7 @@ namespace render::gpudriven
     void GPUDrivenRenderer::updateBillboards(std::vector<BillboardInstanceGPU> instances,
                                               const std::vector<std::string>& texturePaths)
     {
-        if (!initialized || !billboard.initialized || !billboard.renderingEnabled) return;
+        if (!initialized || !billboard.initialized) return;
 
         // Resolve each instance's texture path to a bindless index. Registration is
         // idempotent (BindlessTextureManager / MaterialTextureCache cache by path),
@@ -129,13 +129,7 @@ namespace render::gpudriven
     void GPUDrivenRenderer::renderBillboardDraw(vk::CommandBuffer cmd, vk::DescriptorSet iblDescriptorSet,
                                                   float time, uint32_t screenWidth, uint32_t screenHeight)
     {
-        if (!initialized || !billboard.initialized || !billboard.renderingEnabled) return;
-
-        // Reset GPU count buffer if a clear was requested
-        if (billboard.bufferManager->needsCountReset())
-        {
-            billboard.bufferManager->resetCountBuffer(cmd);
-        }
+        if (!initialized || !billboard.initialized) return;
 
         uint32_t count = billboard.bufferManager->getInstanceCount();
         if (count == 0) return;
@@ -168,15 +162,6 @@ namespace render::gpudriven
         billboard.meshShaderPipeline->dispatch(cmd, count, time);
 
         billboard.stats.visibleInstances = count;
-    }
-
-    void GPUDrivenRenderer::clearBillboardData()
-    {
-        if (!billboard.initialized) return;
-
-        billboard.instanceList.clear();
-        billboard.bufferManager->clear();
-        billboard.stats = {};
     }
 
 }

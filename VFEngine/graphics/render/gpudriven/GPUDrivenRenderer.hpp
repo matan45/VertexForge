@@ -845,9 +845,7 @@ namespace render::gpudriven
         void renderBillboardDraw(vk::CommandBuffer cmd, vk::DescriptorSet iblDescriptorSet,
                                   float time = 0.0f,
                                   uint32_t screenWidth = 0, uint32_t screenHeight = 0);
-        void clearBillboardData();
-        void setBillboardRenderingEnabled(bool enabled) { billboard.renderingEnabled = enabled; }
-        bool isBillboardRenderingEnabled() const { return billboard.renderingEnabled; }
+        bool hasBillboards() const { return billboard.initialized && billboard.bufferManager->getInstanceCount() > 0; }
         const BillboardRenderStats& getBillboardStats() const { return billboard.stats; }
 
         void setBrushOverlay(const glm::vec3& worldPos, float worldRadius, float falloff, float shape, float stampRotation = 0.0f);

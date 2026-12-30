@@ -192,9 +192,7 @@ namespace services {
 
         // Shadow cache stats for static lights
         uint32_t totalStaticLights = 0;
-        uint32_t cachedShadowMaps = 0;
         uint32_t renderedThisFrame = 0;
-        uint32_t skippedThisFrame = 0;
 
         // Page-level cache stats
         uint32_t totalPages = 0;

@@ -158,9 +158,7 @@ namespace controllers
 
         auto cacheStats = shadowSystem->getShadowCacheStats();
         stats.totalStaticLights = cacheStats.totalStaticLights;
-        stats.cachedShadowMaps = cacheStats.cachedShadowMaps;
         stats.renderedThisFrame = cacheStats.renderedThisFrame;
-        stats.skippedThisFrame = cacheStats.skippedThisFrame;
         stats.totalPages = cacheStats.totalPages;
         stats.renderedPages = cacheStats.renderedPages;
         stats.cachedPages = cacheStats.cachedPages;
@@ -606,18 +604,14 @@ namespace controllers
     services::BillboardRenderStats OffScreenController::getBillboardStats() const
     {
         services::BillboardRenderStats stats;
-        stats.renderingEnabled = false;
 
         auto* rh = offScreen->getRenderPassHandler();
         auto* gpuDriven = rh ? rh->getGPUDrivenRenderer() : nullptr;
-        if (!gpuDriven || !gpuDriven->isBillboardRenderingEnabled()) return stats;
+        if (!gpuDriven) return stats;
 
         const auto& gpuStats = gpuDriven->getBillboardStats();
-        stats.renderingEnabled = true;
         stats.totalInstances = gpuStats.totalInstances;
         stats.visibleInstances = gpuStats.visibleInstances;
-        stats.culledByFrustum = gpuStats.culledByFrustum;
-        stats.culledByDistance = gpuStats.culledByDistance;
         return stats;
     }
 

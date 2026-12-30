@@ -739,7 +739,7 @@ namespace render
         bool hasWaterToRender = gpuDrivenRenderer && gpuDrivenRenderer->isWaterRenderingEnabled()
             && oceanRenderProvider && oceanRenderProvider->hasWaterToRender();
 
-        bool hasBillboardsToRender = gpuDrivenRenderer && gpuDrivenRenderer->isBillboardRenderingEnabled();
+        const bool hasBillboardsToRender = hasBillboardsToDraw();
 
         // VK-1805: the fog volume is integrated by the GPU-driven compute dispatch, so a frame with fog on
         // takes the GPU-driven branch even when nothing else asks for it. That branch already runs with no
@@ -1019,7 +1019,7 @@ namespace render
         bool hasTerrain = gpuDrivenRenderer->isTerrainRenderingEnabled();
         bool hasGrass = gpuDrivenRenderer->isGrassRenderingEnabled();
         bool hasWater = gpuDrivenRenderer->isWaterRenderingEnabled();
-        bool hasBillboards = gpuDrivenRenderer->isBillboardRenderingEnabled();
+        const bool hasBillboards = hasBillboardsToDraw();
 
         vk::CommandBuffer meshCmd{nullptr};
         vk::CommandBuffer terrainCmd{nullptr};
@@ -1248,7 +1248,7 @@ namespace render
             commandBuffer.setScissor(0, waterScissor);
         }
 
-        if (gpuDrivenRenderer->isBillboardRenderingEnabled())
+        if (hasBillboardsToDraw())
             gpuDrivenRenderer->renderBillboardDraw(commandBuffer, iblDescriptorSet, currentTime);
 
         if (hasCustomShaderMeshes)

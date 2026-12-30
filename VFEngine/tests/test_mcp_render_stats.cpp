@@ -576,7 +576,7 @@ TEST_SUITE("McpRenderStats")
         CHECK(f.call("stats_culling", {{"sections", {"drawCalls"}}}).text == "91 draw calls.");
     }
 
-    TEST_CASE("stats_shadows reports every counter and leaves out the two nothing writes")
+    TEST_CASE("stats_shadows reports every counter")
     {
         RenderStatsFixture f;
         f.engine.scene.rtShadows.enabled = true;
@@ -602,8 +602,6 @@ TEST_SUITE("McpRenderStats")
         CHECK(out.at("casters").size() == shadowCasters.size());
         checkNumbers(out.at("cache"), shadowCache, 200.0);
         CHECK(out.at("cache").size() == shadowCache.size());
-        CHECK_FALSE(out.at("cache").contains("cachedShadowMaps"));
-        CHECK_FALSE(out.at("cache").contains("skippedThisFrame"));
 
         CHECK(out.at("streaming") == json{{"pagesAllocatedThisFrame", 7},
                                           {"pagesEvictedThisFrame", 3},

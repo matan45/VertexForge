@@ -413,8 +413,6 @@ namespace mcp::tools::renderstats
 
     nlohmann::json miscJson(const services::BillboardRenderStats& billboards, const services::PipelineWarmupStats& warmup)
     {
-        // culledByFrustum / culledByDistance are left out: nothing in the engine counts them, and a 0 would read
-        // as "nothing was culled".
         return {
             {"billboards", {
                 {"renderingEnabled", billboards.renderingEnabled},

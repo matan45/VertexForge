@@ -43,6 +43,5 @@ namespace render::gpudriven
         [[nodiscard]] vk::Buffer getCountBuffer() const { return countBuffer; }
         [[nodiscard]] uint32_t getInstanceCount() const { return currentInstanceCount; }
         [[nodiscard]] uint32_t getCapacity() const { return capacity; }
-        [[nodiscard]] bool needsCountReset() const { return pendingCountReset; }
     };
 }

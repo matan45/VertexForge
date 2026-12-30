@@ -127,6 +127,7 @@ namespace controllers::offscreen
         if (!renderHandler->isBillboardPipelineInitialized())
         {
             renderHandler->setBillboardDrawList({});
+            renderHandler->updateBillboards({}, {});
             return;
         }
         renderHandler->setBillboardDrawList(gatherBillboardData(ctx));
@@ -202,7 +203,6 @@ namespace controllers::offscreen
             gpuTexturePaths.push_back(std::move(texturePath));
         }
 
-        ctx.renderHandler->setBillboardRenderingEnabled(!gpuInstances.empty());
         ctx.renderHandler->updateBillboards(std::move(gpuInstances), gpuTexturePaths);
     }
 
@@ -271,7 +271,8 @@ namespace controllers::offscreen
         }
         else
         {
-            renderHandler->setBillboardRenderingEnabled(false);
+            // Markers must not stay from an earlier frame.
+            renderHandler->updateBillboards({}, {});
         }
 
         prepareDecals(ctx);

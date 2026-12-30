@@ -214,10 +214,7 @@ namespace windows
         if (shadowStats.totalStaticLights > 0)
         {
             ImGui::Text("  Static lights: %u", shadowStats.totalStaticLights);
-            ImGui::Text("  View cache: %u cached, %u rendered, %u skipped",
-                       shadowStats.cachedShadowMaps,
-                       shadowStats.renderedThisFrame,
-                       shadowStats.skippedThisFrame);
+            ImGui::Text("  Lights rendered this frame: %u", shadowStats.renderedThisFrame);
         }
 
         if (shadowStats.totalPages > 0)
