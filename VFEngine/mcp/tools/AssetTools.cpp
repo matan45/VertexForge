@@ -316,12 +316,15 @@ namespace mcp::tools
             tool.name = "assets_rescan";
             tool.title = "Rescan project assets";
             tool.description =
-                "Register the project's asset files that have no .vfmeta sidecar yet, e.g. files copied into the "
+                "Register the project's asset files that the editor does not know yet, e.g. files copied into the "
                 "project outside the editor (the engine's assets/vfx/library copied to <project>/assets/vfx/library): "
                 "each gets a .vfmeta with a new GUID, so assets_list, vfx_list_assets and the asset fields find it. A "
-                "file copied together with its .vfmeta is left alone (the database loads it at the next project_open). "
+                "file copied together with its .vfmeta is registered with the GUID in it. A damaged .vfmeta is written "
+                "again with the GUID the project knew (the old file is kept in .vertexforge/damaged-meta); without a "
+                "known GUID it is listed in failures and left as it is. "
                 "Not undoable (the .vfmeta files stay); refused in Play mode and while a scene load is pending. Returns "
-                "{scanned (asset files found), metaFilesCreated, failures}.";
+                "{scanned (asset files found), assetsRegistered (that were not known), metaFilesCreated, "
+                "metaFilesRepaired, failures}.";
             tool.inputSchema = closedObject(nlohmann::json::object());
             tool.timeout = std::chrono::milliseconds(120000);
             tool.handler = [](const nlohmann::json& args) -> ToolResult
@@ -336,14 +339,18 @@ namespace mcp::tools
 
                 nlohmann::json out{
                     {"scanned", result.assetsScanned},
+                    {"assetsRegistered", result.assetsRegistered},
                     {"metaFilesCreated", result.metaFilesCreated},
+                    {"metaFilesRepaired", result.metaFilesRepaired},
                     {"failures", result.failures}
                 };
-                std::string summary = "Scanned " + std::to_string(result.assetsScanned) + " asset file(s) and registered " +
-                                      std::to_string(result.metaFilesCreated) + " new one(s)";
+                std::string summary = "Scanned " + std::to_string(result.assetsScanned) + " asset file(s), registered " +
+                                      std::to_string(result.assetsRegistered) + " new one(s), created " +
+                                      std::to_string(result.metaFilesCreated) + " and repaired " +
+                                      std::to_string(result.metaFilesRepaired) + " .vfmeta file(s)";
                 summary += result.failures.empty() ? std::string(".")
                                                    : "; " + std::to_string(result.failures.size()) + " failure(s).";
-                if (result.metaFilesCreated > 0)
+                if (result.assetsRegistered > 0)
                 {
                     summary += " assets_list and vfx_list_assets list them now.";
                 }

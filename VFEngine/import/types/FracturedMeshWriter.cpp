@@ -5,6 +5,7 @@
 #include "MeshFileLayout.hpp"
 #include "MeshLODGenerator.hpp"
 #include "MeshSerializer.hpp"
+#include "asset/AssetDatabase.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "destruction/VoronoiFracture.hpp"
 #include "print/Log.hpp"
@@ -85,7 +86,7 @@ namespace types
             if (auto existing = asset::AssetMetadataSerializer::load(metaPath))
                 meta = std::move(*existing);
             else if (asset::AssetMetadataSerializer::mayCreate(metaPath))
-                meta.guid = asset::AssetGUID::generate();
+                meta.guid = asset::AssetDatabase::instance().guidForNewMeta(target.string());
             else
                 throw std::runtime_error("cannot read '" + metaPath.string() + "'");
             meta.type = resource::AssetType::Mesh;

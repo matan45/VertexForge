@@ -4,6 +4,7 @@
 // is just vegetation::loadScatterProfileFile — no metadata needed on read.
 #include "vegetation/VegetationScatterTypes.hpp"
 #include "vegetation/ScatterProfileSerialization.hpp"
+#include "asset/AssetDatabase.hpp"
 #include "asset/AssetMetadata.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/AssetGUID.hpp"
@@ -25,11 +26,13 @@ namespace windows
             return true; // the profile itself is saved
 
         asset::AssetMetadata meta;
-        meta.guid = existing ? existing->guid : asset::AssetGUID::generate(); // saving again keeps it
+        auto& db = asset::AssetDatabase::instance();
+        meta.guid = existing ? existing->guid : db.guidForNewMeta(path); // saving again keeps it
         meta.type = resource::AssetType::ScatterProfile;
         meta.importSourcePath = "editor://scatterprofile";
         meta.formatVersion = 1;
-        asset::AssetMetadataSerializer::save(meta, metaPath);
+        if (!asset::AssetMetadataSerializer::save(meta, metaPath) && !existing)
+            db.noteMetaNotSaved(meta.guid);
         return true;
     }
 }

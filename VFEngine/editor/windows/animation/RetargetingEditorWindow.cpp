@@ -8,6 +8,7 @@
 #include "retargeting/HumanoidBoneAutoMap.hpp"
 #include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
+#include "asset/AssetDatabase.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "nfd/FileDialog.hpp"
 #include "events/EventDispatcher.hpp"
@@ -48,11 +49,13 @@ namespace windows
         {
             const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(assetPath);
 
+            auto& db = asset::AssetDatabase::instance();
             asset::AssetMetadata meta;
-            if (auto existing = asset::AssetMetadataSerializer::load(metaPath))
+            const auto existing = asset::AssetMetadataSerializer::load(metaPath);
+            if (existing)
                 meta.guid = existing->guid; // preserve GUID across re-saves
             else if (asset::AssetMetadataSerializer::mayCreate(metaPath))
-                meta.guid = asset::AssetGUID::generate();
+                meta.guid = db.guidForNewMeta(assetPath);
             else
             {
                 outGuidHex = asset::AssetRef::fromPath(assetPath).getGUID().toString(); // the known one, or invalid
@@ -74,7 +77,12 @@ namespace windows
             std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
             meta.importTimestamp = buf;
 
-            asset::AssetMetadataSerializer::save(meta, metaPath);
+            if (!asset::AssetMetadataSerializer::save(meta, metaPath) && !existing)
+            {
+                // The .vfRetarget refers to this GUID, so the asset has to be known under it.
+                db.registerAssetWithGUID(meta.guid, assetPath, type, meta.importSourcePath);
+                db.noteMetaNotSaved(meta.guid);
+            }
             outGuidHex = meta.guid.toString();
         }
     }

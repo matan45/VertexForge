@@ -4,8 +4,10 @@
 #include "asset/AssetReferenceScanner.hpp"
 #include "asset/AssetGUID.hpp"
 #include "asset/AssetDatabase.hpp"
+#include "asset/AssetDatabaseMigrator.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "asset/DependencyScanner.hpp"
+#include "launch/ProjectPathRules.hpp"
 #include "resource/ConvexDecompositionSidecar.hpp"
 #include "resource/ResourceManager.hpp"
 #include "terrain/TerrainLayerSidecar.hpp"
@@ -17,7 +19,10 @@
 #include <chrono>
 #include <iomanip>
 #include <map>
+#include <optional>
+#include <set>
 #include <sstream>
+#include <stdexcept>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -100,27 +105,27 @@ namespace
     }
 
     // Gives a copied asset sidecars of its own. A copy is a distinct asset, so its .vfmeta gets a new GUID, or copyGuid
-    // when a redo makes the same copy again: later commands may refer to it. Returns that GUID, an invalid one when the
-    // source has no .vfmeta. `created` gets every file written here, for the undo.
+    // when a redo makes the same copy again: later commands may refer to it. Returns that GUID, an invalid one when
+    // there is no copyGuid and the source has no .vfmeta. `created` gets every file written here, for the undo.
     asset::AssetGUID copyAssetSidecars(const fs::path& source, const fs::path& dest,
                                        const asset::AssetGUID& copyGuid, std::vector<std::string>& created)
     {
         std::error_code ec;
         asset::AssetGUID writtenGuid;
-        const auto sourceMeta = asset::AssetMetadataSerializer::getMetaPath(source);
-        if (fs::exists(sourceMeta, ec))
+        const auto originalMeta =
+            asset::AssetMetadataSerializer::load(asset::AssetMetadataSerializer::getMetaPath(source));
+        if (originalMeta || copyGuid.isValid())
         {
-            if (const auto originalMeta = asset::AssetMetadataSerializer::load(sourceMeta))
-            {
-                asset::AssetMetadata newMeta = *originalMeta;
-                newMeta.guid = copyGuid.isValid() ? copyGuid : asset::AssetGUID::generate();
-                writtenGuid = newMeta.guid;
-                const auto destMeta = asset::AssetMetadataSerializer::getMetaPath(dest);
-                if (asset::AssetMetadataSerializer::save(newMeta, destMeta))
-                    created.push_back(destMeta.string());
-                else
-                    vfLogWarning("Copied {} but could not write the copy's {}.", source.string(), destMeta.string());
-            }
+            asset::AssetMetadata newMeta = originalMeta.value_or(asset::AssetMetadata{});
+            newMeta.guid = copyGuid.isValid() ? copyGuid : asset::AssetGUID::generate();
+            if (!originalMeta)
+                newMeta.type = asset::AssetDatabaseMigrator::detectAssetTypeFromPath(dest.string());
+            writtenGuid = newMeta.guid;
+            const auto destMeta = asset::AssetMetadataSerializer::getMetaPath(dest);
+            if (asset::AssetMetadataSerializer::save(newMeta, destMeta))
+                created.push_back(destMeta.string());
+            else
+                vfLogWarning("Copied {} but could not write the copy's {}.", source.string(), destMeta.string());
         }
 
         // VK-1646: duplicate a terrain and its authoring state comes along, otherwise the copy
@@ -195,6 +200,68 @@ namespace
             else
                 vfLogWarning("The copy's {} still has the GUID of its original.", metaPath.string());
         }
+    }
+
+    services::SidecarArrival arrivalOfMoved(const fs::path& asset)
+    {
+        std::error_code ec;
+        return fs::exists(terrain::terrainLayerSidecarPath(asset), ec) ? services::SidecarArrival::MovedWithLayers
+                                                                      : services::SidecarArrival::Moved;
+    }
+
+    // Undo and redo must not replace what was made at the path since. Throws; UndoRedoServiceImpl logs it and keeps the
+    // entry, so it works once there is room.
+    void requireFreePath(const fs::path& target, const fs::path& sourceMeta, services::SidecarArrival arrival)
+    {
+        std::error_code ec;
+        if (fs::exists(target, ec))
+            throw std::runtime_error("'" + target.string() + "' exists already. Move or rename it, then try again.");
+        if (const auto leftover = services::leftoverSidecar(sourceMeta, target, arrival))
+            throw std::runtime_error(services::leftoverSidecarError(*leftover));
+    }
+
+    // False when `dest` can be taken; else `result` says why not.
+    bool refuseLeftover(const fs::path& source, const fs::path& dest, services::SidecarArrival arrival,
+                        services::FileOperationResult& result)
+    {
+        const auto leftover =
+            services::leftoverSidecar(asset::AssetMetadataSerializer::getMetaPath(source), dest, arrival);
+        if (!leftover)
+            return false;
+
+        result.success = false;
+        result.errorMessage = services::leftoverSidecarError(*leftover);
+        result.conflicts.push_back(leftover->string());
+        return true;
+    }
+
+    // What else refers to the asset, or to an asset in the folder, that is about to go.
+    std::vector<std::string> outsideDependents(const std::string& path)
+    {
+        const auto& db = asset::AssetDatabase::instance();
+        const auto assets = db.getAssetsAt(path);
+        std::set<asset::AssetGUID> inside;
+        for (const asset::AssetDatabaseEntry& entry : assets)
+            inside.insert(entry.guid);
+
+        std::set<std::string> dependents;
+        for (const asset::AssetGUID& guid : inside)
+        {
+            for (const asset::AssetGUID& dependent : db.getDependents(guid))
+            {
+                const auto dependentPath = inside.contains(dependent) ? std::nullopt : db.getPath(dependent);
+                if (dependentPath)
+                    dependents.insert(*dependentPath);
+            }
+        }
+        return {dependents.begin(), dependents.end()};
+    }
+
+    void publishFileAdded(const fs::path& path)
+    {
+        events::fileops::FileAddedNotification notification;
+        notification.path = path.string();
+        events::EventDispatcher::instance().publish(notification);
     }
 }
 
@@ -323,12 +390,15 @@ namespace services
             return result;
         }
 
-        if (fs::is_directory(dest))
+        // The target is the source itself then: no folder to move into, and no file or sidecar of another asset.
+        const bool caseOnly = launch::renamesCaseOnly(source, dest);
+
+        if (!caseOnly && fs::is_directory(dest))
         {
             dest = dest / source.filename();
         }
 
-        if (fs::exists(dest))
+        if (!caseOnly && fs::exists(dest))
         {
             result.success = false;
             result.errorMessage = "Destination already exists: " + dest.string();
@@ -336,21 +406,17 @@ namespace services
             return result;
         }
 
-        if (fs::is_directory(source) && isSubPath(dest, source))
+        if (!caseOnly && fs::is_directory(source) && isSubPath(dest, source))
         {
             result.success = false;
             result.errorMessage = "Cannot move a folder into itself";
             return result;
         }
 
-        std::string projRoot = getProjectRoot();
+        if (!caseOnly && refuseLeftover(source, dest, arrivalOfMoved(source), result))
+            return result;
 
-        std::vector<std::pair<std::string, std::string>> originalContents;
-        if (!projRoot.empty())
-        {
-            auto scanResult = asset::AssetReferenceScanner::findReferencingFiles(sourcePath, projRoot);
-            originalContents = asset::AssetReferenceScanner::getOriginalContents(scanResult.referencingFiles);
-        }
+        std::string projRoot = getProjectRoot();
 
         std::error_code ec;
         fs::rename(source, dest, ec);
@@ -379,10 +445,8 @@ namespace services
         {
             try
             {
-                auto undoCmd = std::make_unique<MoveFileUndoCommand>(sourcePath, dest.string(),
-                                                                     result.updatedReferences, projRoot);
-                undoCmd->originalRefContents.insert(originalContents.begin(), originalContents.end());
-                undoRedoService->pushCommand(std::move(undoCmd));
+                undoRedoService->pushCommand(std::make_unique<MoveFileUndoCommand>(
+                    sourcePath, dest.string(), result.updatedReferences, projRoot));
             }
             catch (const std::exception& e)
             {
@@ -442,6 +506,9 @@ namespace services
             return result;
         }
 
+        if (refuseLeftover(source, dest, SidecarArrival::Copied, result))
+            return result;
+
         std::error_code ec;
         if (fs::is_directory(source))
         {
@@ -482,6 +549,15 @@ namespace services
             }
         }
 
+        try
+        {
+            publishFileAdded(dest);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("Failed to publish file added notification: {}", e.what());
+        }
+
         result.success = true;
         vfLogInfo("Copied {} to {}", sourcePath, dest.string());
         return result;
@@ -517,20 +593,8 @@ namespace services
         // Capture referencing assets before the database entry disappears,
         // so undo can restore their dependency-graph edges
         std::string projRoot = getProjectRoot();
-        std::vector<std::string> dependentPaths;
-        {
-            auto& db = asset::AssetDatabase::instance();
-            if (auto guidOpt = db.getGUID(path))
-            {
-                for (const auto& dependent : db.getDependents(*guidOpt))
-                {
-                    if (auto depPath = db.getPath(dependent))
-                    {
-                        dependentPaths.push_back(*depPath);
-                    }
-                }
-            }
-        }
+        std::vector<std::string> dependentPaths = outsideDependents(path);
+        std::vector<asset::AssetDatabaseEntry> ownedAssets = asset::AssetDatabase::instance().getAssetsAt(path);
 
         std::string trashPath = generateTrashPath(path);
 
@@ -568,12 +632,10 @@ namespace services
         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(filePath);
         if (fs::exists(metaPath, ec))
         {
-            std::string metaTrashPath = generateTrashPath(metaPath.string());
-            if (renameSidecar(metaPath, metaTrashPath))
-            {
-                metaOriginalPath = metaPath.string();
-                metaBackupPath = metaTrashPath;
-            }
+            // Kept also when it cannot go: the undo must know that a .vfmeta still there is the asset's own.
+            metaOriginalPath = metaPath.string();
+            metaBackupPath = generateTrashPath(metaOriginalPath);
+            renameSidecar(metaOriginalPath, metaBackupPath);
         }
 
         // VK-1646: the terrain's edit-layer sidecar goes to the trash alongside it, so undo can
@@ -621,6 +683,7 @@ namespace services
                 undoCmd->colliderOriginalPath = colliderOriginalPath;
                 undoCmd->colliderBackupPath = colliderBackupPath;
                 undoCmd->dependentPaths = std::move(dependentPaths);
+                undoCmd->ownedAssets = std::move(ownedAssets);
                 undoCmd->projectRoot = projRoot;
                 undoRedoService->pushCommand(std::move(undoCmd));
             }
@@ -652,6 +715,10 @@ namespace services
 
     void MoveFileUndoCommand::execute()
     {
+        if (!launch::renamesCaseOnly(sourcePath, destPath))
+            requireFreePath(destPath, asset::AssetMetadataSerializer::getMetaPath(sourcePath),
+                            arrivalOfMoved(sourcePath));
+
         std::error_code ec;
         fs::rename(sourcePath, destPath, ec);
         if (ec)
@@ -664,7 +731,8 @@ namespace services
 
         if (!projectRoot.empty())
         {
-            asset::AssetReferenceScanner::updateReferences(sourcePath, destPath, projectRoot);
+            updatedReferences =
+                asset::AssetReferenceScanner::updateReferences(sourcePath, destPath, projectRoot).updatedFiles;
         }
 
         // With GUID-keyed caches, no migration needed
@@ -690,6 +758,9 @@ namespace services
         if (isAssetSidecar(destPath) && !fs::exists(destPath, ec) && fs::exists(sourcePath, ec))
             return;
 
+        if (!launch::renamesCaseOnly(destPath, sourcePath))
+            requireFreePath(sourcePath, asset::AssetMetadataSerializer::getMetaPath(destPath), arrivalOfMoved(destPath));
+
         fs::rename(destPath, sourcePath, ec);
         if (ec)
         {
@@ -701,9 +772,12 @@ namespace services
         // moveAssetSidecars().
         moveAssetSidecars(destPath, sourcePath);
 
-        asset::AssetReferenceScanner::restoreOriginalContents(
-            std::vector<std::pair<std::string, std::string>>(
-                originalRefContents.begin(), originalRefContents.end()));
+        // Only the references: the files may hold edits that were saved after the move.
+        if (!projectRoot.empty())
+        {
+            updatedReferences =
+                asset::AssetReferenceScanner::updateReferences(destPath, sourcePath, projectRoot).updatedFiles;
+        }
 
         // With GUID-keyed caches, no migration needed
 
@@ -713,7 +787,7 @@ namespace services
         notification.newPath = sourcePath;
         events::EventDispatcher::instance().publish(notification);
 
-        // Database maps the original path again — re-scan the restored
+        // Database maps the original path again — re-scan the rewritten
         // referencing files so graph and .vfmeta deps stay in sync
         if (!projectRoot.empty())
         {
@@ -723,6 +797,8 @@ namespace services
 
     void CopyFileUndoCommand::execute()
     {
+        requireFreePath(destPath, asset::AssetMetadataSerializer::getMetaPath(sourcePath), SidecarArrival::Copied);
+
         std::error_code ec;
         fs::path source(sourcePath);
         if (fs::is_directory(source))
@@ -743,6 +819,8 @@ namespace services
         copyGuid = copyAssetSidecars(source, destPath, redoneGuid, createdSidecars).getValue();
         if (fs::is_directory(destPath, ec))
             renewFolderGuids(destPath, folderGuids);
+
+        publishFileAdded(destPath);
     }
 
     void CopyFileUndoCommand::undo()
@@ -754,7 +832,19 @@ namespace services
             throw std::runtime_error("Failed to undo copy: " + ec.message());
         }
 
-        for (const std::string& sidecar : createdSidecars)
+        const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(destPath);
+        if (copyGuid == 0)
+        {
+            // For a redo: what was saved since may refer to the copy.
+            if (const auto laterMeta = asset::AssetMetadataSerializer::load(metaPath))
+                copyGuid = laterMeta->guid.getValue();
+        }
+
+        // Also a .vfmeta that the copy got later, when something referred to it: the copy would have been refused if one
+        // had been there before.
+        std::vector<std::string> sidecars = createdSidecars;
+        sidecars.push_back(metaPath.string());
+        for (const std::string& sidecar : sidecars)
         {
             fs::remove(sidecar, ec);
             if (ec)
@@ -823,6 +913,15 @@ namespace services
     void DeleteFileUndoCommand::undo()
     {
         std::error_code ec;
+        const bool metaInTrash = !metaBackupPath.empty() && fs::exists(metaBackupPath, ec);
+        const bool layersInTrash = !layersBackupPath.empty() && fs::exists(layersBackupPath, ec);
+        requireFreePath(originalPath, metaInTrash ? metaBackupPath : metaOriginalPath,
+                        layersInTrash ? SidecarArrival::MovedWithLayers : SidecarArrival::Moved);
+
+        // The .vfmeta before the asset: a worker thread that finds the asset without one writes one with a new GUID.
+        if (metaInTrash)
+            renameSidecar(metaBackupPath, metaOriginalPath);
+
         fs::rename(backupPath, originalPath, ec);
         if (ec)
         {
@@ -838,14 +937,10 @@ namespace services
 
             if (ec)
             {
+                if (metaInTrash)
+                    renameSidecar(metaOriginalPath, metaBackupPath);
                 throw std::runtime_error("Failed to restore deleted file: " + ec.message());
             }
-        }
-
-        // Restore the .vfmeta sidecar so the asset keeps its GUID
-        if (!metaBackupPath.empty())
-        {
-            renameSidecar(metaBackupPath, metaOriginalPath);
         }
 
         // ...and the edit-layer sidecar, so the restored terrain keeps its layer stack (VK-1646)
@@ -859,11 +954,28 @@ namespace services
             renameSidecar(colliderBackupPath, colliderOriginalPath);
         }
 
+        // A copy made outside the editor may have got the GUID while its owner was gone, or may get it now from a worker
+        // thread that names it. So the owners have their GUIDs before anybody hears of the undo.
+        auto& db = asset::AssetDatabase::instance();
+        for (const asset::AssetDatabaseEntry& entry : ownedAssets)
+        {
+            db.registerAssetWithGUID(entry.guid, entry.path, entry.type, entry.importSource, entry.pluginTypeId);
+            if (!fs::exists(asset::AssetMetadataSerializer::getMetaPath(entry.path), ec))
+                db.noteMetaNotSaved(entry.guid);
+        }
+
         // Re-register the asset (reuses the GUID from the restored .vfmeta)
         // and re-scan its own dependencies
-        events::resource::AssetSavedNotification savedNotification;
-        savedNotification.filePath = originalPath;
-        events::EventDispatcher::instance().publish(savedNotification);
+        if (fs::is_directory(originalPath, ec))
+        {
+            publishFileAdded(originalPath);
+        }
+        else
+        {
+            events::resource::AssetSavedNotification savedNotification;
+            savedNotification.filePath = originalPath;
+            events::EventDispatcher::instance().publish(savedNotification);
+        }
 
         // Referencing assets lost their edges when this GUID was
         // unregistered — re-scan them to restore the graph

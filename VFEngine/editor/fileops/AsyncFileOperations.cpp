@@ -222,7 +222,7 @@ namespace windows
                 auto& dispatcher = events::EventDispatcher::instance();
 
                 bool allSucceeded = true;
-                std::string lastError;
+                std::string errors;
                 std::vector<std::string> conflicts;
                 const uint32_t total = static_cast<uint32_t>(paths.size());
 
@@ -239,7 +239,7 @@ namespace windows
                     if (!opResult.success)
                     {
                         allSucceeded = false;
-                        lastError = opResult.errorMessage;
+                        errors += opResult.errorMessage + "\n";
                     }
                     conflicts.insert(conflicts.end(), opResult.conflicts.begin(), opResult.conflicts.end());
 
@@ -254,7 +254,7 @@ namespace windows
 
                 events::fileops::FileOpBatchCompletedNotification completeNotif;
                 completeNotif.success = allSucceeded;
-                completeNotif.errorMessage = lastError;
+                completeNotif.errorMessage = errors;
                 completeNotif.conflicts = conflicts;
                 dispatcher.publish(completeNotif);
 

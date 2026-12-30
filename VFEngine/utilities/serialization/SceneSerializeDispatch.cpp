@@ -357,7 +357,9 @@ namespace serialization
         }
 
         asset::AssetMetadata metadata;
-        metadata.guid = existingMeta.has_value() ? existingMeta->guid : asset::AssetGUID::generate();
+        metadata.guid = existingMeta.has_value()
+                            ? existingMeta->guid
+                            : asset::AssetDatabase::instance().guidForNewMeta(settingsPath.string());
         metadata.type = resource::AssetType::Scene;
         metadata.importSourcePath = settingsPath.string();
 

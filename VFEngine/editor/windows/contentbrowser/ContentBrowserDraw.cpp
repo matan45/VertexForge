@@ -236,8 +236,9 @@ namespace windows
                     events::assetdb::RegenerateMissingMetadataCommand{});
 
                 std::string summary = "Scanned " + std::to_string(result.assetsScanned) +
-                    " asset(s); regenerated " + std::to_string(result.metaFilesCreated) +
-                    " .vfmeta file(s).";
+                    " asset(s); created " + std::to_string(result.metaFilesCreated) +
+                    " and repaired " + std::to_string(result.metaFilesRepaired) +
+                    " .vfmeta file(s); registered " + std::to_string(result.assetsRegistered) + " new asset(s).";
                 summary += result.failures.empty()
                     ? "\nNo failures."
                     : "\n" + std::to_string(result.failures.size()) + " failure(s):";
@@ -252,7 +253,7 @@ namespace windows
             }
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Regenerate missing .vfmeta files");
+            ImGui::SetTooltip("Regenerate Metadata: create missing and repair damaged .vfmeta files");
 
         ImGui::SameLine();
 

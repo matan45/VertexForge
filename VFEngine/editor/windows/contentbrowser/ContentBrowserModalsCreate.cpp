@@ -9,6 +9,7 @@
 #include <material/MaterialAsset.hpp>
 #include <material/ToonProfileManager.hpp>
 #include <asset/AssetMetadata.hpp>
+#include <asset/AssetDatabase.hpp>
 #include <asset/AssetMetadataSerializer.hpp>
 #include <asset/AssetGUID.hpp>
 #include <resource/AssetTypes.hpp>
@@ -129,11 +130,13 @@ namespace windows
                         if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
                         {
                             asset::AssetMetadata metadata;
-                            metadata.guid = existing ? existing->guid : asset::AssetGUID::generate();
+                            auto& db = asset::AssetDatabase::instance();
+                            metadata.guid = existing ? existing->guid : db.guidForNewMeta(pathStr);
                             metadata.type = resource::AssetType::ToonProfile;
                             metadata.importSourcePath = "editor://toonprofile";
                             metadata.formatVersion = 1;
-                            asset::AssetMetadataSerializer::save(metadata, metaPath);
+                            if (!asset::AssetMetadataSerializer::save(metadata, metaPath) && !existing)
+                                db.noteMetaNotSaved(metadata.guid);
                         }
 
                         events::resource::AssetSavedNotification assetNotif;

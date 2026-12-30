@@ -393,8 +393,11 @@ namespace services
             if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
                 return result; // the world itself is saved
 
-            asset::AssetMetadata metadata;
-            metadata.guid = existingMeta.has_value() ? existingMeta->guid : asset::AssetGUID::generate();
+            auto& db = asset::AssetDatabase::instance();
+            asset::AssetMetadata metadata = existingMeta.value_or(asset::AssetMetadata{});
+            if (!existingMeta)
+                metadata.guid = db.guidForNewMeta(path);
+            metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
             metadata.type = resource::AssetType::World;
             metadata.importSourcePath = path;
             {
@@ -406,13 +409,14 @@ namespace services
                 oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
                 metadata.importTimestamp = oss.str();
             }
-            asset::AssetMetadataSerializer::save(metadata, metaPath);
+            const bool saved = asset::AssetMetadataSerializer::save(metadata, metaPath);
 
-            auto& db = asset::AssetDatabase::instance();
             if (!db.getGUID(path).has_value())
             {
                 db.registerAssetWithGUID(metadata.guid, path, resource::AssetType::World);
             }
+            if (!saved && !existingMeta)
+                db.noteMetaNotSaved(metadata.guid);
         }
 
         return result;

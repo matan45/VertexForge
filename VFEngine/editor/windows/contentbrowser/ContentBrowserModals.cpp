@@ -9,6 +9,7 @@
 #include "../scene/FolderStructureWindow.hpp"
 #include "../import/ImportOptionsWidgets.hpp"
 #include "../../fileops/AsyncFileOperations.hpp"
+#include "launch/ProjectPathRules.hpp"
 #include <asset/AssetTypeRegistry.hpp>
 #include <algorithm>
 #include <map>
@@ -540,7 +541,7 @@ namespace windows
                     fs::path newPath = selectedFile.parent_path() / (renameFileName + selectedFile.extension().
                         string());
 
-                    if (!fs::exists(newPath))
+                    if (!fs::exists(newPath) || launch::renamesCaseOnly(selectedFile, newPath))
                     {
                         events::fileops::MoveFileCommand cmd;
                         cmd.sourcePath = StringUtil::wstringToUtf8(selectedFile.wstring());
@@ -553,11 +554,12 @@ namespace windows
                         else
                         {
                             vfLogError("Failed to rename file: {}", result.errorMessage);
+                            showError("Cannot rename", result.errorMessage, result.conflicts);
                         }
                     }
                     else
                     {
-                        vfLogError("A file with that name already exists");
+                        showError("Cannot rename", "A file with that name already exists.", {newPath.string()});
                     }
                 }
                 ImGui::CloseCurrentPopup();

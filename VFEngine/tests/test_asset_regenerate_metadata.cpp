@@ -72,7 +72,7 @@ TEST_CASE("migrateProject regenerates only missing sidecars and ignores noise")
     const auto result = asset::AssetDatabaseMigrator::migrateProject(proj.root.string());
 
     CHECK(result.assetsScanned == 2);
-    CHECK(result.assetsRegistered == 1);
+    CHECK(result.assetsRegistered == 2); // VK-1933: the one with a .vfmeta was not known either
     CHECK(result.metaFilesCreated == 1);
     CHECK(result.errors.empty());
 
@@ -104,7 +104,7 @@ TEST_CASE("migrateProject preserves known GUID when sidecar was deleted")
     const auto result = asset::AssetDatabaseMigrator::migrateProject(proj.root.string());
 
     CHECK(result.assetsScanned == 1);
-    CHECK(result.assetsRegistered == 1);
+    CHECK(result.assetsRegistered == 0); // it was known
     CHECK(result.metaFilesCreated == 1);
     CHECK(result.errors.empty());
 

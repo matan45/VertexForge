@@ -4,10 +4,10 @@
 #include "../terrain/TerrainSerializer.hpp"
 #include "../threading/JobSystem.hpp"
 #include "../resource/AtomicFileReplace.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
-#include <sstream>
 #include <algorithm>
 #include <regex>
 
@@ -183,7 +183,7 @@ namespace asset
                 }
                 else
                 {
-                    j = newPath;
+                    j = newPathNorm;
                 }
                 modified = true;
             }
@@ -240,15 +240,12 @@ namespace asset
 
             if (modified)
             {
-                std::ofstream outFile(filePath);
-                if (!outFile.is_open())
+                std::string error;
+                if (!resource::writeTextFileAtomically(filePath, j.dump(2), error))
                 {
-                    vfLogError("Failed to open file for writing: {}", filePath.string());
+                    vfLogError("Failed to update the references: {}", error);
                     return false;
                 }
-
-                outFile << j.dump(2);
-                outFile.close();
 
                 vfLogInfo("Updated references in: {}", filePath.string());
                 return true;
@@ -347,6 +344,8 @@ namespace asset
             else if (ext == ".vfterrain")
             {
                 success = updateTerrainFile(filePath, oldPath, newPath);
+                if (!success)
+                    vfLogError("The terrain {} still refers to {}", file, oldPath);
             }
 
             if (success)
@@ -360,63 +359,5 @@ namespace asset
         }
 
         return result;
-    }
-
-    std::vector<std::pair<std::string, std::string>> AssetReferenceScanner::getOriginalContents(
-        const std::vector<std::string>& referencingFiles)
-    {
-        std::vector<std::pair<std::string, std::string>> contents;
-
-        for (const auto& file : referencingFiles)
-        {
-            try
-            {
-                std::ifstream inFile(file);
-                if (inFile.is_open())
-                {
-                    std::stringstream buffer;
-                    buffer << inFile.rdbuf();
-                    contents.emplace_back(file, buffer.str());
-                }
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("Failed to read original content of {}: {}", file, e.what());
-            }
-        }
-
-        return contents;
-    }
-
-    bool AssetReferenceScanner::restoreOriginalContents(
-        const std::vector<std::pair<std::string, std::string>>& originalContents)
-    {
-        bool allSuccess = true;
-
-        for (const auto& [file, content] : originalContents)
-        {
-            try
-            {
-                std::ofstream outFile(file);
-                if (outFile.is_open())
-                {
-                    outFile << content;
-                    outFile.close();
-                    vfLogInfo("Restored original content: {}", file);
-                }
-                else
-                {
-                    vfLogError("Failed to restore file: {}", file);
-                    allSuccess = false;
-                }
-            }
-            catch (const std::exception& e)
-            {
-                vfLogError("Failed to restore {}: {}", file, e.what());
-                allSuccess = false;
-            }
-        }
-
-        return allSuccess;
     }
 }

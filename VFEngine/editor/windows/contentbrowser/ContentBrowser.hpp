@@ -63,6 +63,7 @@ namespace windows
         events::SubscriptionToken assetSavedToken;
         events::SubscriptionToken fileMovedToken;
         events::SubscriptionToken fileDeletedToken;
+        events::SubscriptionToken fileAddedToken;
         events::SubscriptionToken folderSelectedToken;
         events::SubscriptionToken projectLoadedToken;
         events::SubscriptionToken batchCompletedToken;

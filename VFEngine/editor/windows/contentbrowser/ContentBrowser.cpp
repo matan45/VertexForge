@@ -126,6 +126,13 @@ namespace windows
                 fileChanges.fileGone(notification.path);
             });
 
+        fileAddedToken = dispatcher.subscribe<events::fileops::FileAddedNotification>(
+            [this](const events::fileops::FileAddedNotification&)
+            {
+                projectResultsStale.store(true);
+                fileChanges.folderChanged();
+            });
+
         folderSelectedToken = dispatcher.subscribe<FolderSelectedNotification>(
             [this](const FolderSelectedNotification& notification)
             {
@@ -167,6 +174,7 @@ namespace windows
         if (assetSavedToken.isValid()) dispatcher.unsubscribe(assetSavedToken);
         if (fileMovedToken.isValid()) dispatcher.unsubscribe(fileMovedToken);
         if (fileDeletedToken.isValid()) dispatcher.unsubscribe(fileDeletedToken);
+        if (fileAddedToken.isValid()) dispatcher.unsubscribe(fileAddedToken);
         if (folderSelectedToken.isValid()) dispatcher.unsubscribe(folderSelectedToken);
         if (batchCompletedToken.isValid()) dispatcher.unsubscribe(batchCompletedToken);
         if (openMeshPreviewToken.isValid()) dispatcher.unsubscribe(openMeshPreviewToken);

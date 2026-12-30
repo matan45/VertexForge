@@ -3,6 +3,7 @@
 #include "threading/JobSystem.hpp"
 #include "asset/AssetGUID.hpp"
 #include "asset/AssetMetadata.hpp"
+#include "asset/AssetDatabase.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include <filesystem>
 #include <future>
@@ -84,7 +85,7 @@ namespace controllers
 
             asset::AssetMetadata metadata = existing.value_or(asset::AssetMetadata{});
             if (!existing)
-                metadata.guid = asset::AssetGUID::generate();
+                metadata.guid = asset::AssetDatabase::instance().guidForNewMeta(outputPath);
             metadata.type = assetType;
             metadata.importSourcePath = sourcePath;
             metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;

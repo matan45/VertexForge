@@ -1,4 +1,5 @@
 #pragma once
+#include <asset/AssetDatabase.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -53,9 +54,8 @@ namespace services
 
         std::string sourcePath;
         std::string destPath;
-        std::vector<std::string> updatedReferences;
+        std::vector<std::string> updatedReferences; // rewritten by the move, or by its last undo or redo
         std::string projectRoot;
-        std::map<std::string, std::string> originalRefContents;
     };
 
 
@@ -75,7 +75,7 @@ namespace services
         std::string sourcePath;
         std::string destPath;
         uint64_t copyGuid = 0; // the copy's AssetGUID, which a redo gives it again; 0 = none
-        std::vector<std::string> createdSidecars; // written by the copy: undo removes these and no other file
+        std::vector<std::string> createdSidecars; // written by the copy; undo also removes a .vfmeta it got later
         std::map<std::string, uint64_t> folderGuids; // a copied folder: the GUID of each .vfmeta in it, for a redo
     };
 
@@ -96,7 +96,8 @@ namespace services
         std::string originalPath;
         std::string backupPath;
 
-        // .vfmeta sidecar backup so undo restores the asset's GUID
+        // .vfmeta sidecar backup so undo restores the asset's GUID. Also set when the .vfmeta could not go to the
+        // trash and is still beside the place of the asset.
         std::string metaOriginalPath;
         std::string metaBackupPath;
 
@@ -114,6 +115,8 @@ namespace services
         // Assets that referenced this one at delete time; re-scanned on undo
         // to restore their dependency-graph edges
         std::vector<std::string> dependentPaths;
+        // The deleted assets as the database knew them; undo takes their GUIDs back from a copy that got one since
+        std::vector<asset::AssetDatabaseEntry> ownedAssets;
         std::string projectRoot;
     };
 
@@ -154,6 +157,9 @@ namespace services
     private:
         std::string description;
         std::vector<std::unique_ptr<IUndoableCommand>> commands;
+        // VK-1930: commands[0, applied) are done, the others undone. A command that throws stops the batch there, and
+        // the next undo or redo goes on from there instead of repeating the ones before it.
+        size_t applied = 0;
 
     public:
         explicit BatchUndoCommand(std::string desc)
@@ -161,9 +167,11 @@ namespace services
         {
         }
 
+        // The command has been carried out already.
         void addCommand(std::unique_ptr<IUndoableCommand> cmd)
         {
             commands.push_back(std::move(cmd));
+            applied = commands.size();
         }
 
         bool hasCommands() const
@@ -178,17 +186,17 @@ namespace services
 
         void execute() override
         {
-            for (auto& cmd : commands)
+            for (; applied < commands.size(); ++applied)
             {
-                cmd->execute();
+                commands[applied]->execute();
             }
         }
 
         void undo() override
         {
-            for (auto it = commands.rbegin(); it != commands.rend(); ++it)
+            for (; applied > 0; --applied)
             {
-                (*it)->undo();
+                commands[applied - 1]->undo();
             }
         }
 

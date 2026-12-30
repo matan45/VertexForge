@@ -383,7 +383,7 @@ TEST_CASE("re-scan after a move keeps edges once the database maps the new path"
     proj.writeFile("textures/moved/wood.vfimage", "binary");
     proj.writeFile("materials/wood.vfmat",
         "{ \"albedoTextureRefPath\": \"" + newTexFwd + "\" }");
-    REQUIRE(db.updatePathByOldPath(texPath.string(), newTexPath.string()));
+    REQUIRE(db.updatePath(texGuid, newTexPath.string()));
 
     // Re-scan resolves the new path to the same GUID — edge survives
     asset::DependencyScanner::scanAsset(matGuid, matPath.string(), proj.root.string());

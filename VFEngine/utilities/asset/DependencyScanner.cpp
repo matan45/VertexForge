@@ -139,7 +139,7 @@ namespace asset
     }
 
     std::vector<AssetGUID> DependencyScanner::scanAsset(const AssetGUID& guid, const std::string& assetPath,
-                                                        const std::string& projectRoot)
+                                                        const std::string& projectRoot, bool updateMeta)
     {
         (void)projectRoot;
 
@@ -149,12 +149,12 @@ namespace asset
         auto deps = extractDependenciesFromJson(guid, assetPath);
 
         AssetDatabase::instance().setDependencies(guid, deps);
-        updateMetaDependencies(assetPath, deps);
+        if (updateMeta) updateMetaDependencies(assetPath, deps);
 
         return deps;
     }
 
-    void DependencyScanner::scanAll(const std::string& projectRoot)
+    void DependencyScanner::scanAll(const std::string& projectRoot, bool updateMeta)
     {
         auto& db = AssetDatabase::instance();
         auto allAssets = db.getAllAssets();
@@ -162,7 +162,7 @@ namespace asset
         uint32_t scanned = 0;
         for (const auto& entry : allAssets)
         {
-            scanAsset(entry.guid, entry.path, projectRoot);
+            scanAsset(entry.guid, entry.path, projectRoot, updateMeta);
             scanned++;
         }
 
