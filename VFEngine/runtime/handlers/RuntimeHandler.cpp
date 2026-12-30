@@ -691,6 +691,12 @@ namespace {
             }
         });
 
+        // Exclusive stage: destroying a render texture waits for the GPU and frees ImGui descriptors, so the render
+        // thread must be idle and this frame's ImGui not drawn yet. Last, after everything that destroys entities.
+        frameTaskGraph->addExclusiveStage("RenderTextures", [this]() {
+            if (renderTexturePlayModeHandler) renderTexturePlayModeHandler->syncWithComponents();
+        });
+
         // Structural: key and mouse notifications call script action callbacks inline (ScriptInputActionEventBridge).
         frameTaskGraph->addTask("Input", services::RegistryAccess::Structural, [this]() {
             if (inputService) inputService->update();

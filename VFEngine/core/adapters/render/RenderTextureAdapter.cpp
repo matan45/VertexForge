@@ -103,7 +103,7 @@ namespace core
         // Hold the mutex for the full body: the local `enabled`/`toRender` vectors hold raw
         // RenderTextureController* into the map's owned unique_ptrs, and we call render() on
         // each. render() submits and does not wait for that submission, only for the texture's
-        // last one for the same swapchain image. If we released the lock between snapshot and
+        // last one into the same image. If we released the lock between snapshot and
         // use, the main thread could destroy a controller (Stop button → exitPlayMode →
         // destroyRenderTexture) and leave us dereferencing freed memory. Mutator contention is
         // limited to play-mode transitions and explicit resize/setEnabled calls — those will
@@ -259,6 +259,16 @@ namespace core
         if (controller)
         {
             controller->setUpdateMode(mode);
+        }
+    }
+
+    void RenderTextureAdapter::setPriority(rendertexture::RenderTextureId id, uint32_t priority)
+    {
+        std::lock_guard lock(controllersMutex);
+        auto* controller = getController(id);
+        if (controller)
+        {
+            controller->setPriority(priority);
         }
     }
 

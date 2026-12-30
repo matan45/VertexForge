@@ -71,6 +71,7 @@ namespace core
         void requestRender(rendertexture::RenderTextureId id) override;
 
         std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override;
+        void setPriority(rendertexture::RenderTextureId id, uint32_t priority) override;
 
     private:
         ::controllers::RenderTextureController* getController(rendertexture::RenderTextureId id) const;

@@ -307,9 +307,9 @@ namespace mcp::tools
             tool.title = "Active render textures";
             tool.description =
                 "List the live render textures (minimaps, mirrors, monitors) in render order: id, entity and name of the "
-                "RenderTexture component that owns it (null = created by a script or a plugin), width, height, updateMode "
-                "EveryFrame | OnDemand | FixedInterval, priority (lower renders first), enabled and state: rendered (drawn "
-                "in the last Play frame), idle (kept from an earlier frame), pending (not drawn yet), disabled. "
+                "RenderTexture component that owns it (null = no entity owns it; it is destroyed in the next frame), "
+                "width, height, updateMode EveryFrame | OnDemand | FixedInterval, priority (lower renders first), enabled "
+                "and state: rendered (drawn in the last Play frame), idle (kept from an earlier frame), pending (not drawn yet), disabled. "
                 "everyFrame {active, advisedMax}: each EveryFrame texture draws the whole scene again. Cameras and "
                 "scripts create render textures in Play mode, so the list is normally empty in Edit mode.";
             tool.inputSchema = closedObject({

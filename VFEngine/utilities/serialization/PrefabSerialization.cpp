@@ -46,6 +46,12 @@ namespace serialization
             out["text"] = SceneSerialization::serializeText(
                 entity.getComponent<components::TextComponent>());
         }
+
+        if (entity.hasComponent<components::RenderTextureComponent>())
+        {
+            out["renderTexture"] = SceneSerialization::serializeRenderTexture(
+                entity.getComponent<components::RenderTextureComponent>());
+        }
     }
 
     void PrefabSerialization::serializePhysicsAndEffectComponents(const scene::Entity& entity, json& out)
@@ -458,6 +464,12 @@ namespace serialization
         {
             auto& matComp = entity.addOrReplaceComponent<components::MaterialComponent>();
             SceneSerialization::deserializeMaterial(componentsJson["material"], matComp);
+        }
+
+        if (componentsJson.contains("renderTexture"))
+        {
+            auto& textureComp = entity.addOrReplaceComponent<components::RenderTextureComponent>();
+            SceneSerialization::deserializeRenderTexture(componentsJson["renderTexture"], textureComp);
         }
     }
 

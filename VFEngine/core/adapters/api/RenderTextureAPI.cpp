@@ -1,19 +1,67 @@
 // mType headers must come first to avoid Windows macro conflicts
 #include <services/ScriptInterpreter.hpp>
 #include <environment/NativeContext.hpp>
+#include <algorithm>
+#include <limits>
+#include <optional>
 #include <span>
 
 #include "RenderTextureAPI.hpp"
 #include "NativeHelpers.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/render/RenderTextureEvents.hpp"
-#include "events/scene/ComponentMediaEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/CoreComponents.hpp"
 #include "data/EntityConversion.hpp"
 
 namespace core::api
 {
+    namespace
+    {
+        constexpr int64_t MAX_TEXTURE_SIZE = 16384; // the usual limit of desktop GPUs
+
+        std::optional<rendertexture::UpdateMode> toUpdateMode(int64_t mode)
+        {
+            if (mode < 0 || mode > static_cast<int64_t>(rendertexture::UpdateMode::FixedInterval))
+            {
+                vfLogWarning("[Script] RenderTexture: {} is not an update mode", mode);
+                return std::nullopt;
+            }
+            return static_cast<rendertexture::UpdateMode>(mode);
+        }
+
+        uint32_t sizeOrDefault(int64_t size)
+        {
+            return size < 1 ? 512u : static_cast<uint32_t>(std::min(size, MAX_TEXTURE_SIZE));
+        }
+
+        // For an entity whose RenderTextureComponent has no texture. The rest of the settings are the component's.
+        void createTexture(entt::registry& registry, entt::entity entity, uint32_t width, uint32_t height,
+                           rendertexture::UpdateMode updateMode)
+        {
+            const auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+            services::events::rendertexture::CreateRenderTextureCommand cmd;
+            cmd.desc.width = width;
+            cmd.desc.height = height;
+            cmd.desc.updateMode = updateMode;
+            cmd.desc.fixedIntervalSeconds = rttComp.fixedIntervalSeconds;
+            cmd.desc.clearColor = rttComp.clearColor;
+            cmd.desc.priority = rttComp.priority;
+            cmd.desc.renderShadows = rttComp.renderShadows;
+            cmd.desc.tonemap = rttComp.tonemap;
+
+            const auto textureId = events::EventDispatcher::instance().execute(cmd);
+            if (auto* created = registry.try_get<components::RenderTextureComponent>(entity))
+            {
+                created->textureId = textureId;
+                created->width = width;
+                created->height = height;
+                created->updateMode = updateMode;
+                created->enabled = true;
+            }
+        }
+    }
+
     void RenderTextureAPI::registerAPI(services::ScriptInterpreter* interpreter)
     {
         auto& dispatcher = events::EventDispatcher::instance();
@@ -83,9 +131,13 @@ namespace core::api
                     return value::Value(std::monostate{});
                 }
 
-                const auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+                auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+                rttComp.enabled = enabled; // also for a texture that the end of this frame makes
                 if (rttComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
                 {
+                    // The engine skipped it while it was disabled, and asks again only when something arrives.
+                    if (enabled)
+                        createTexture(registry, entity, rttComp.width, rttComp.height, rttComp.updateMode);
                     return value::Value(std::monostate{});
                 }
 
@@ -125,7 +177,6 @@ namespace core::api
 
         interpreter->registerNativeFunction("_native_rtt_create",
             {nullptr, [](void*, environment::NativeContext&, std::span<const value::Value> args) -> value::Value{
-                auto& dispatcher = events::EventDispatcher::instance();
                 if (args.size() < 4) return value::Value(std::monostate{});
                 int64_t id = extractInt64(args[0]);
                 if (id < 0) return value::Value(std::monostate{});
@@ -138,30 +189,13 @@ namespace core::api
                 if (!registry.all_of<components::RenderTextureComponent>(entity))
                     return value::Value(std::monostate{});
 
-                auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+                const auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
                 if (rttComp.textureId != rendertexture::INVALID_RENDER_TEXTURE_ID)
                     return value::Value(std::monostate{}); // already created
 
-                uint32_t width = static_cast<uint32_t>(extractInt64(args[1]));
-                uint32_t height = static_cast<uint32_t>(extractInt64(args[2]));
-                uint32_t mode = static_cast<uint32_t>(extractInt64(args[3]));
-
-                rendertexture::RenderTextureDesc desc;
-                desc.width = width > 0 ? width : 512;
-                desc.height = height > 0 ? height : 512;
-                desc.updateMode = static_cast<rendertexture::UpdateMode>(mode);
-                desc.priority = rttComp.priority;
-                desc.renderShadows = rttComp.renderShadows;
-                desc.tonemap = rttComp.tonemap;
-
-                services::events::rendertexture::CreateRenderTextureCommand cmd;
-                cmd.desc = desc;
-                auto textureId = dispatcher.execute(cmd);
-                rttComp.textureId = textureId;
-                rttComp.width = desc.width;
-                rttComp.height = desc.height;
-                rttComp.updateMode = desc.updateMode;
-
+                createTexture(registry, entity, sizeOrDefault(extractInt64(args[1])),
+                              sizeOrDefault(extractInt64(args[2])),
+                              toUpdateMode(extractInt64(args[3])).value_or(rttComp.updateMode));
                 return value::Value(std::monostate{});
             }});
 
@@ -181,13 +215,14 @@ namespace core::api
                     return value::Value(std::monostate{});
 
                 auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+                rttComp.enabled = false; // or the next loaded scene or sector would bring it back
                 if (rttComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
                     return value::Value(std::monostate{});
 
                 services::events::rendertexture::DestroyRenderTextureCommand cmd;
                 cmd.textureId = rttComp.textureId;
-                dispatcher.execute(cmd);
                 rttComp.textureId = rendertexture::INVALID_RENDER_TEXTURE_ID;
+                dispatcher.execute(cmd);
 
                 return value::Value(std::monostate{});
             }});
@@ -207,20 +242,26 @@ namespace core::api
                     !registry.all_of<components::RenderTextureComponent>(entity))
                     return value::Value(std::monostate{});
 
+                const int64_t w = extractInt64(args[1]);
+                const int64_t h = extractInt64(args[2]);
+                if (std::min(w, h) < 1 || std::max(w, h) > MAX_TEXTURE_SIZE)
+                {
+                    vfLogWarning("[Script] RenderTexture::resize: {}x{} is not a size of 1 to {}", w, h,
+                                 MAX_TEXTURE_SIZE);
+                    return value::Value(std::monostate{});
+                }
+
                 auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+                rttComp.width = static_cast<uint32_t>(w);
+                rttComp.height = static_cast<uint32_t>(h);
                 if (rttComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
                     return value::Value(std::monostate{});
 
-                uint32_t w = static_cast<uint32_t>(extractInt64(args[1]));
-                uint32_t h = static_cast<uint32_t>(extractInt64(args[2]));
-
                 services::events::rendertexture::ResizeRenderTextureCommand cmd;
                 cmd.textureId = rttComp.textureId;
-                cmd.width = w;
-                cmd.height = h;
+                cmd.width = rttComp.width;
+                cmd.height = rttComp.height;
                 dispatcher.execute(cmd);
-                rttComp.width = w;
-                rttComp.height = h;
 
                 return value::Value(std::monostate{});
             }});
@@ -314,43 +355,43 @@ namespace core::api
 
         interpreter->registerNativeFunction("_native_rtt_setPriority",
             {nullptr, [](void*, environment::NativeContext&, std::span<const value::Value> args) -> value::Value{
-                auto& dispatcher = events::EventDispatcher::instance();
                 if (args.size() < 2) return value::Value(std::monostate{});
-                auto handle = intToEntity(extractInt64(args[0]));
-                uint32_t priority = static_cast<uint32_t>(extractInt64(args[1]));
+                const auto entity = resolveEntity(args[0]);
+                if (!entity) return value::Value(std::monostate{});
+                auto* rttComp =
+                    scene::EntityRegistry::getRegistry().try_get<components::RenderTextureComponent>(*entity);
+                if (!rttComp) return value::Value(std::monostate{});
 
-                events::scene::GetRenderTextureDataQuery q;
-                q.entity = handle;
-                auto data = dispatcher.query(q);
-                if (!data.has_value()) return value::Value(std::monostate{});
+                rttComp->priority = static_cast<uint32_t>(
+                    std::clamp<int64_t>(extractInt64(args[1]), 0, std::numeric_limits<uint32_t>::max()));
+                if (rttComp->textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
+                    return value::Value(std::monostate{});
 
-                data->priority = priority;
-
-                events::scene::SetRenderTextureDataCommand cmd;
-                cmd.entity = handle;
-                cmd.renderTextureData = *data;
-                dispatcher.execute(cmd);
+                services::events::rendertexture::SetRenderTexturePriorityCommand cmd;
+                cmd.textureId = rttComp->textureId;
+                cmd.priority = rttComp->priority;
+                events::EventDispatcher::instance().execute(cmd);
                 return value::Value(std::monostate{});
             }});
 
         interpreter->registerNativeFunction("_native_rtt_setUpdateMode",
             {nullptr, [](void*, environment::NativeContext&, std::span<const value::Value> args) -> value::Value{
-                auto& dispatcher = events::EventDispatcher::instance();
                 if (args.size() < 2) return value::Value(std::monostate{});
-                auto handle = intToEntity(extractInt64(args[0]));
-                uint8_t mode = static_cast<uint8_t>(extractInt64(args[1]));
+                const auto entity = resolveEntity(args[0]);
+                const auto mode = toUpdateMode(extractInt64(args[1]));
+                if (!entity || !mode) return value::Value(std::monostate{});
+                auto* rttComp =
+                    scene::EntityRegistry::getRegistry().try_get<components::RenderTextureComponent>(*entity);
+                if (!rttComp) return value::Value(std::monostate{});
 
-                events::scene::GetRenderTextureDataQuery q;
-                q.entity = handle;
-                auto data = dispatcher.query(q);
-                if (!data.has_value()) return value::Value(std::monostate{});
+                rttComp->updateMode = *mode;
+                if (rttComp->textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
+                    return value::Value(std::monostate{});
 
-                data->updateMode = mode;
-
-                events::scene::SetRenderTextureDataCommand cmd;
-                cmd.entity = handle;
-                cmd.renderTextureData = *data;
-                dispatcher.execute(cmd);
+                services::events::rendertexture::SetRenderTextureUpdateModeCommand cmd;
+                cmd.textureId = rttComp->textureId;
+                cmd.mode = *mode;
+                events::EventDispatcher::instance().execute(cmd);
                 return value::Value(std::monostate{});
             }});
 

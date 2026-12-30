@@ -58,6 +58,15 @@ namespace components
     }
 
     template <>
+    inline void resetClonedRuntimeState<RenderTextureComponent>(RenderTextureComponent& c)
+    {
+        // The live texture belongs to the source: its id is the record of who owns it.
+        c.textureId = rendertexture::INVALID_RENDER_TEXTURE_ID;
+        c.needsRender = true;
+        c.timeSinceLastRender = 0.0f;
+    }
+
+    template <>
     inline void resetClonedRuntimeState<MeshBrushInstanceComponent>(MeshBrushInstanceComponent& c)
     {
         // VK-1570: brushGroupId is a per-(palette,sector) provenance hash of the SOURCE instance.

@@ -443,9 +443,8 @@ TEST_SUITE("AsyncComputeSync")
         const std::string capture = bodyOf(compactSource("graphics/render/probe/ReflectionProbeManager.cpp"),
                                            "voidReflectionProbeManager::ensureCaptureViewport(",
                                            "ReflectionProbeManager::selectNextDirtyProbe(");
-        checkInOrder(capture, {"if(captureViewport&&captureViewport->getImageCount()!=swapChain.getImageCount()){",
-                               "captureViewport->cleanUp();captureViewport.reset();", "if(captureViewport)return;",
-                               "captureViewport->setSignalsRenderComplete(false);", "captureViewport->init("});
+        checkInOrder(capture, {"if(captureViewport)return;", "captureViewport->setSignalsRenderComplete(false);",
+                               "captureViewport->init("});
 
         const std::string render = bodyOf(compactSource("graphics/render/RenderTextureViewPort.cpp"),
                                           "RenderTextureViewPort::render(", "voidRenderTextureViewPort::cleanUp(");
@@ -461,14 +460,6 @@ TEST_SUITE("AsyncComputeSync")
                                             "voidOffScreenViewPort::recreate(){", "renderPassHandler->recreate();");
         checkInOrder(recreate, {"device.getLogicalDevice().waitIdle();", "commandPool->recreate();",
                                 "tailCommandPool->recreate();"});
-
-        const std::string viewport = compactSource("graphics/render/RenderTextureViewPort.cpp");
-        checkInOrder(bodyOf(viewport, "RenderTextureViewPort::render(", "voidRenderTextureViewPort::cleanUp("),
-                     {"if(!hasResourcesFor(imageIndex)){return", "ensurePerRTTResources(mainPassHandler);",
-                      "lastRenderedImageIndex=imageIndex;", "inFlightFences[imageIndex]"});
-        const std::string sets = bodyOf(viewport, "voidRenderTextureViewPort::ensurePerRTTDescriptorResources(",
-                                        "voidRenderTextureViewPort::cleanupPerRTTDescriptorResources(");
-        CHECK(sets.find("imageCount=static_cast<uint32_t>(rttMeshCameraUBOs.size());") != std::string::npos);
-        CHECK(sets.find("swapChain.getImageCount()") == std::string::npos);
+        // A render texture and a probe have images of their own (VK-1924, test_render_texture_ownership).
     }
 }

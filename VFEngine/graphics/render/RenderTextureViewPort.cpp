@@ -17,6 +17,7 @@
 #include "gpudriven/scene/GPUCullLODPipeline.hpp"
 #include "math/Frustum.hpp"
 #include "print/Log.hpp"
+#include "rendertexture/RenderTextureImages.hpp"
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 #include <cstring>
@@ -26,7 +27,7 @@ namespace render
     RenderTextureViewPort::RenderTextureViewPort(core::Device& device, core::SwapChain& swapChain)
         : device{device}
         , swapChain{swapChain}
-        , commandPool{std::make_unique<core::CommandPool>(device, swapChain)}
+        , commandPool{std::make_unique<core::CommandPool>(device, swapChain, IMAGE_COUNT)}
     {
     }
 
@@ -48,8 +49,8 @@ namespace render
 
         vk::FenceCreateInfo fenceInfo{vk::FenceCreateFlagBits::eSignaled};
         vk::SemaphoreCreateInfo semaphoreInfo{};
-        inFlightFences.resize(swapChain.getImageCount());
-        renderCompleteSemaphores.resize(swapChain.getImageCount());
+        inFlightFences.resize(IMAGE_COUNT);
+        renderCompleteSemaphores.resize(IMAGE_COUNT);
         for (auto& fence : inFlightFences)
         {
             fence = device.getLogicalDevice().createFence(fenceInfo);
@@ -117,26 +118,16 @@ namespace render
             return nullptr;
         }
 
-        const uint32_t imageIndex = core::RenderManager::getImageIndex();
-        if (!hasResourcesFor(imageIndex))
-        {
-            // VK-1905: the swapchain has more images now than this view was built for. Keep the last picture.
-            return lastRenderedImageIndex < offscreenResources.colorImages.size()
-                ? offscreenResources.colorImages[lastRenderedImageIndex].descriptorSet
-                : vk::DescriptorSet{};
-        }
+        // The scene this pass draws may show this very texture, so never draw into the image shown last.
+        const uint32_t imageIndex = rendertexture::nextImage(lastRenderedImageIndex, IMAGE_COUNT);
 
         // VK-1334: lazy-init per-RTT camera buffers + descriptor sets the first time we have a
         // RenderPassHandler in hand. They live for the viewport's lifetime; no shared CameraUBO
         // is ever mutated by RTT.
         ensurePerRTTResources(mainPassHandler);
 
-        lastRenderedImageIndex = imageIndex;
-
-        vk::Result result = device.getLogicalDevice().waitForFences(
+        [[maybe_unused]] vk::Result result = device.getLogicalDevice().waitForFences(
             1, &inFlightFences[imageIndex], VK_TRUE, UINT64_MAX);
-        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
-        (void)result;
 
         // Write per-RTT mesh-pipeline CameraUBO (set 0 / binding 0 of the per-RTT IBL set).
         // Mirrors the layout of `CameraUBO` consumed by mesh / task / fragment shaders.
@@ -201,8 +192,9 @@ namespace render
         commandBuffer.begin(vk::CommandBufferBeginInfo{});
         rttGPUDrivenCameraBuffers[imageIndex]->recordUpload(commandBuffer);
 
-        // VK-1398: pass the RTT image index so set-13 RT-mask binds use this submission's ring slot.
-        gpuRenderer->dispatchCompute(commandBuffer, imageIndex);
+        // The swapchain's index, for the renderer's own data per swapchain image: the RT shadow masks (set 13, VK-1398)
+        // and its profiler slot.
+        gpuRenderer->dispatchCompute(commandBuffer, core::RenderManager::getImageIndex());
 
         // Transition RTT color image from the known post-pass layout
         // (eShaderReadOnlyOptimal - set by createOffscreenResources on first frame and by
@@ -417,8 +409,11 @@ namespace render
             signalsRenderComplete ? 1u : 0u, &signalSemaphore
         );
 
+        // Only now: a throw above must not leave a fence that nothing will signal.
+        result = device.getLogicalDevice().resetFences(1, &inFlightFences[imageIndex]);
         device.submitGraphics(submitInfo, inFlightFences[imageIndex]);
 
+        lastRenderedImageIndex = imageIndex;
         lastRenderSubmitted = true;
         lastRenderCompleteSemaphore = signalSemaphore;
 
@@ -428,10 +423,9 @@ namespace render
 
     void RenderTextureViewPort::cleanUp()
     {
-        if (!initialized)
-            return;
-
-        device.getLogicalDevice().waitIdle();
+        // Also after an init() that threw halfway: nothing was drawn then, so there is nothing to wait for.
+        if (initialized)
+            device.getLogicalDevice().waitIdle();
 
         cleanupPerRTTResources();
 
@@ -469,6 +463,7 @@ namespace render
         }
 
         device.getLogicalDevice().destroySampler(sampler);
+        sampler = nullptr;
 
         cleanupOffscreenResources();
 
@@ -516,7 +511,7 @@ namespace render
             return;
         }
 
-        const uint32_t imageCount = swapChain.getImageCount();
+        const uint32_t imageCount = IMAGE_COUNT;
         const auto logicalDevice = device.getLogicalDevice();
 
         // --- per-image mesh-pipeline CameraUBO ---
@@ -588,12 +583,6 @@ namespace render
         ensurePerRTTDescriptorResources(mainPassHandler);
     }
 
-    bool RenderTextureViewPort::hasResourcesFor(uint32_t imageIndex) const
-    {
-        return imageIndex < inFlightFences.size() && imageIndex < offscreenResources.colorImages.size() &&
-               (!perRTTResourcesInitialized || imageIndex < rttMeshCameraUBOs.size());
-    }
-
     void RenderTextureViewPort::ensurePerRTTDescriptorResources(RenderPassHandler* mainPassHandler)
     {
         if (!mainPassHandler || !perRTTResourcesInitialized)
@@ -615,8 +604,7 @@ namespace render
 
         cleanupPerRTTDescriptorResources();
 
-        // Not the swapchain's count: it may have grown since the camera buffers were created.
-        const uint32_t imageCount = static_cast<uint32_t>(rttMeshCameraUBOs.size());
+        const uint32_t imageCount = IMAGE_COUNT;
         const auto logicalDevice = device.getLogicalDevice();
 
         // Mesh IBL descriptor pool sized for `imageCount` mirror sets. Each set is
@@ -789,12 +777,13 @@ namespace render
                              | vk::ImageUsageFlagBits::eSampled;
         imageDepthInfo.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
-        offscreenResources.colorImages.reserve(swapChain.getImageCount());
-        depthImages.reserve(swapChain.getImageCount());
+        offscreenResources.colorImages.reserve(IMAGE_COUNT);
+        depthImages.reserve(IMAGE_COUNT);
 
-        for (size_t i = 0; i < swapChain.getImageCount(); i++)
+        // Each image is in its list before it is made: cleanupOffscreenResources finds what a throw leaves behind.
+        for (uint32_t i = 0; i < IMAGE_COUNT; i++)
         {
-            core::DepthImage depth;
+            core::DepthImage& depth = depthImages.emplace_back();
             core::ImageUtilities::createImage(imageDepthInfo, depth.depthImage, depth.depthImageAllocation, device.getMemoryManager());
             core::ImageViewInfoRequest imageDepthRequest(device.getLogicalDevice(), depth.depthImage);
             imageDepthRequest.format = depthFormat;
@@ -809,7 +798,7 @@ namespace render
                                                         vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil);
             core::Utilities::endSingleTimeCommands(device, transitionDepthImage);
 
-            core::ColorImage color;
+            core::ColorImage& color = offscreenResources.colorImages.emplace_back();
             core::ImageUtilities::createImage(imageColorInfo, color.colorImage, color.colorImageAllocation, device.getMemoryManager());
             core::ImageViewInfoRequest imageColorViewRequest(device.getLogicalDevice(), color.colorImage);
             imageColorViewRequest.format = colorFormat;
@@ -837,17 +826,14 @@ namespace render
             core::Utilities::endSingleTimeCommands(device, initColorImage);
 
             updateDescriptorSets(color.descriptorSet, color.colorImageView);
-
-            depthImages.push_back(std::move(depth));
-            offscreenResources.colorImages.push_back(std::move(color));
         }
 
-        // VK-1419: tonemap pass resources. One scratch color image per swapchain image (HDR, same
-        // format as colorImages), a self-contained ToneMappingEffect at the RTT extent, and a
+        // VK-1419: tonemap pass resources. One scratch color image per color image (HDR, same
+        // format), a self-contained ToneMappingEffect at the RTT extent, and a
         // combined-image-sampler descriptor set per image bound to that image's colorImageView.
         if (tonemap)
         {
-            const uint32_t imageCount = swapChain.getImageCount();
+            const uint32_t imageCount = IMAGE_COUNT;
             const auto logicalDevice = device.getLogicalDevice();
 
             core::ImageInfoRequest scratchInfo(logicalDevice, device.getPhysicalDevice());
@@ -863,13 +849,12 @@ namespace render
             tonemapScratchImages.reserve(imageCount);
             for (uint32_t i = 0; i < imageCount; ++i)
             {
-                core::ColorImage scratch;
+                core::ColorImage& scratch = tonemapScratchImages.emplace_back();
                 core::ImageUtilities::createImage(scratchInfo, scratch.colorImage,
                     scratch.colorImageAllocation, device.getMemoryManager());
                 core::ImageViewInfoRequest scratchViewReq(logicalDevice, scratch.colorImage);
                 scratchViewReq.format = colorFormat;
                 core::ImageUtilities::createImageView(scratchViewReq, scratch.colorImageView);
-                tonemapScratchImages.push_back(std::move(scratch));
             }
 
             tonemapEffect = std::make_unique<render::postprocess::ToneMappingEffect>(device);

@@ -36,5 +36,7 @@ namespace services
         std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override;
 
         void registerEventHandlers() override;
+
+        void setPriority(rendertexture::RenderTextureId id, uint32_t priority) override;
     };
 }

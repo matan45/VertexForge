@@ -3,8 +3,8 @@
 //
 // Usage examples:
 //   int rttEntity = Entity::findByName("SecurityCamera");
-//   RenderTexture::create(rttEntity, 256, 256, RenderTextureUpdateMode::CONTINUOUS);
-//   RenderTexture::setCamera(rttEntity, cameraEntity);
+//   RenderTexture::create(rttEntity, 256, 256, RenderTextureUpdateMode::EVERY_FRAME);
+//   RenderTexture::setSourceCamera(rttEntity, cameraEntity);
 //   RenderTexture::setPriority(rttEntity, 1);
 //   RenderTexture::requestRender(rttEntity);
 //   RenderTexture::destroy(rttEntity);
@@ -25,7 +25,8 @@ public class RenderTexture {
         _native_rtt_create(entityId, width, height, updateMode);
     }
 
-    // Destroy the render texture associated with an entity.
+    // Destroy the render texture associated with an entity, or keep the engine
+    // from making it when it is not made yet. create() brings it back.
     public static function destroy(int entityId): void {
         _native_rtt_destroy(entityId);
     }
@@ -34,13 +35,15 @@ public class RenderTexture {
     // Configuration
     // ============================================
 
-    // Resize the render texture.
+    // Resize the render texture. A texture that is not made yet gets this size.
     public static function resize(int entityId, int width, int height): void {
         _native_rtt_resize(entityId, width, height);
     }
 
     // Assign a camera to this RTT. One-shot: pushes the camera's CURRENT
-    // view/projection once. Use setSourceCamera for a persistent binding.
+    // view/projection once. It holds only while the RTT entity has no camera
+    // of its own and no source camera: the engine pushes that camera's view
+    // every frame. Use setSourceCamera for a persistent binding.
     public static function setCamera(int rttEntityId, int cameraEntityId): void {
         _native_rtt_setCamera(rttEntityId, cameraEntityId);
     }
@@ -58,7 +61,7 @@ public class RenderTexture {
         _native_rtt_setSourceCamera(rttEntityId, -1);
     }
 
-    // Set the rendering priority (higher renders first).
+    // Set the rendering priority (lower renders first).
     public static function setPriority(int entityId, int priority): void {
         _native_rtt_setPriority(entityId, priority);
     }
@@ -78,7 +81,9 @@ public class RenderTexture {
         _native_rtt_requestRender(entityId);
     }
 
-    // Enable or disable the RTT camera on the entity.
+    // Enable or disable the RTT camera on the entity. Disabling an entity whose
+    // texture is not made yet keeps the engine from making it. Enabling an entity
+    // without a texture makes one with the size and update mode of its component.
     public static function setEnabled(int entityId, bool enabled): void {
         _native_rtt_setEnabled(entityId, enabled);
     }

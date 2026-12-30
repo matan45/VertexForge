@@ -5,7 +5,8 @@
 
 namespace core {
 
-	CommandPool::CommandPool(Device& device, SwapChain& swapChain) : device{ device }, swapChain{ swapChain } {
+	CommandPool::CommandPool(Device& device, SwapChain& swapChain, uint32_t bufferCount)
+		: device{ device }, swapChain{ swapChain }, bufferCount{ bufferCount } {
 		createCommandPool();
 		allocateCommandBuffers();
 	}
@@ -14,7 +15,7 @@ namespace core {
 		vk::CommandBufferAllocateInfo allocInfo{};
 		allocInfo.commandPool = commandPool.get();  // Using vk::UniqueCommandPool
 		allocInfo.level = vk::CommandBufferLevel::ePrimary;
-		allocInfo.commandBufferCount = swapChain.getImageCount();
+		allocInfo.commandBufferCount = bufferCount > 0 ? bufferCount : swapChain.getImageCount();
 
 		try {
 			commandBuffers = device.getLogicalDevice().allocateCommandBuffersUnique(allocInfo);

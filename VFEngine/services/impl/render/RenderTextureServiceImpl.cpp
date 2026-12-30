@@ -46,6 +46,18 @@ namespace services
                 setEnabled(cmd.textureId, cmd.enabled);
             });
 
+        dispatcher.registerCommandHandler<events::rendertexture::SetRenderTextureUpdateModeCommand>(
+            [this](const events::rendertexture::SetRenderTextureUpdateModeCommand& cmd)
+            {
+                setUpdateMode(cmd.textureId, cmd.mode);
+            });
+
+        dispatcher.registerCommandHandler<events::rendertexture::SetRenderTexturePriorityCommand>(
+            [this](const events::rendertexture::SetRenderTexturePriorityCommand& cmd)
+            {
+                setPriority(cmd.textureId, cmd.priority);
+            });
+
         dispatcher.registerCommandHandler<events::rendertexture::RequestRenderTextureRenderCommand>(
             [this](const events::rendertexture::RequestRenderTextureRenderCommand& cmd)
             {
@@ -132,6 +144,11 @@ namespace services
                                                   rendertexture::UpdateMode mode)
     {
         provider->setUpdateMode(id, mode);
+    }
+
+    void RenderTextureServiceImpl::setPriority(rendertexture::RenderTextureId id, uint32_t priority)
+    {
+        provider->setPriority(id, priority);
     }
 
     void RenderTextureServiceImpl::requestRender(rendertexture::RenderTextureId id)

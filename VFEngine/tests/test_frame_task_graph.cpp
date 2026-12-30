@@ -335,14 +335,17 @@ TEST_SUITE("FrameTaskGraph")
         }
     }
 
-    TEST_CASE("VK-1822..1824: both hosts register WindowState, WorldSector and AssetLifecycle as stages, Render as "
-              "the handoff, and throw on a refused compile")
+    TEST_CASE("VK-1822..1824, VK-1924: both hosts register WindowState, WorldSector, AssetLifecycle and RenderTextures "
+              "as stages, Render as the handoff, and throw on a refused compile")
     {
         const std::string stages[] = {
             "addExclusiveStage(\"WindowState\",[this](){if(windowStateService)windowStateService->update();});",
             "addExclusiveStage(\"WorldSector\",[this](){if(worldSectorService)worldSectorService->update();});",
             "addExclusiveStage(\"AssetLifecycle\",[this](){if(assetLifecycleService){floatdt=static_cast<float>"
             "(engineTime::Timer::getDeltaTime());assetLifecycleService->update(dt);}});",
+            // Last, after everything that destroys entities.
+            "assetLifecycleService->update(dt);}});frameTaskGraph->addExclusiveStage(\"RenderTextures\",[this](){"
+            "if(renderTexturePlayModeHandler)renderTexturePlayModeHandler->syncWithComponents();});",
         };
         for (const char* file : {"VFEngine/editor/handlers/EditorFrameTaskGraph.cpp",
                                  "VFEngine/runtime/handlers/RuntimeHandler.cpp"})
@@ -354,7 +357,7 @@ TEST_SUITE("FrameTaskGraph")
                 CAPTURE(stage);
                 CHECK(countOccurrences(code, stage) == 1);
             }
-            for (const char* name : {"WindowState", "WorldSector", "AssetLifecycle"})
+            for (const char* name : {"WindowState", "WorldSector", "AssetLifecycle", "RenderTextures"})
             {
                 CAPTURE(name);
                 const std::string quoted = std::string("\"") + name + "\"";
@@ -575,7 +578,7 @@ TEST_SUITE("FrameTaskGraph")
             CHECK(plan.dependencies.size() == countOccurrences(code, "addDependency("));
             REQUIRE(plan.taskCalls > 0);
             CHECK(plan.handoffCalls == 1);
-            CHECK(plan.stages.size() == 4);
+            CHECK(plan.stages.size() == 5);
 
             const auto destruction = std::find_if(plan.tasks.begin(), plan.tasks.end(),
                 [](const services::FrameTaskDecl& task) { return task.name == "Destruction"; });

@@ -6,6 +6,7 @@
 #include "impl/vfx/VFXRuntimeServiceImpl.hpp"
 #include "impl/vfx/VFXEditPreviewHandler.hpp"
 #include "impl/ai/BehaviorTreePlayModeHandler.hpp"
+#include "impl/render/RenderTexturePlayModeHandler.hpp"
 #include "impl/threading/FrameTaskGraph.hpp"
 #include "core/PluginManager.hpp"
 #include "../../core/audio/AudioSceneUpdater.hpp"
@@ -84,6 +85,12 @@ namespace handlers
                 float dt = static_cast<float>(engineTime::Timer::getDeltaTime());
                 assetLifecycleService->update(dt);
             }
+        });
+
+        // Exclusive stage: destroying a render texture waits for the GPU and frees ImGui descriptors, so the render
+        // thread must be idle and this frame's ImGui not drawn yet. Last, after everything that destroys entities.
+        frameTaskGraph->addExclusiveStage("RenderTextures", [this]() {
+            if (renderTexturePlayModeHandler) renderTexturePlayModeHandler->syncWithComponents();
         });
 
         // Structural: in Play, key and mouse notifications call script onActionPressed/onActionReleased inline
