@@ -22,6 +22,7 @@
 #include "scene/SceneGraphSystem.hpp"
 #include "components/Components.hpp"
 #include "types/NavmeshTypes.hpp"
+#include "navigation/NavmeshTileCache.hpp"
 #include <entt/entt.hpp>
 #include <atomic>
 #include <cmath>
@@ -72,6 +73,9 @@ namespace
         navigation::NavmeshStats builtStats;
         std::atomic<bool> mesh{false};
         int clearCalls = 0;
+        std::atomic<bool> buildsTiles{false};
+        int addedTiles = 0;
+        int tiledInits = 0;
 
         int nextAgent = 0;
         std::unordered_map<int, glm::vec3> agentPositions;
@@ -115,13 +119,31 @@ namespace
             return progress;
         }
 
-        bool initTiledNavmesh(const types::NavmeshBakeSettings&, const glm::vec3&, const glm::vec3&) override { return true; }
-        navigation::NavmeshTileData buildSingleTile(int, int, const navigation::NavmeshInputGeometry&,
+        bool initTiledNavmesh(const types::NavmeshBakeSettings&, const glm::vec3&, const glm::vec3&) override
+        {
+            ++tiledInits;
+            return true;
+        }
+        navigation::NavmeshTileData buildSingleTile(int x, int z, const navigation::NavmeshInputGeometry&,
                                                     const types::NavmeshBakeSettings&,
                                                     const navigation::NavmeshOffMeshConnections&,
                                                     const std::vector<navigation::NavmeshAreaModifier>&,
-                                                    uint8_t) override { return {}; }
-        bool addNavmeshTile(const navigation::NavmeshTileData&) override { return true; }
+                                                    uint8_t) override
+        {
+            navigation::NavmeshTileData tile;
+            if (!buildsTiles)
+                return tile;
+            tile.x = x;
+            tile.y = z;
+            tile.data = {1, 2, 3, 4};
+            tile.dataSize = 4;
+            return tile;
+        }
+        bool addNavmeshTile(const navigation::NavmeshTileData&) override
+        {
+            ++addedTiles;
+            return true;
+        }
         bool removeNavmeshTile(int, int) override { return true; }
 
         std::vector<navigation::NavmeshTileData> serializeNavmesh() const override { return {}; }
@@ -312,7 +334,7 @@ namespace
         {
             for (int frame = 0; frame < kMaxPumpFrames; ++frame)
             {
-                service.update(0.016f, false);
+                service.update(false, 0.0f);
                 const auto current = outcome(ticket);
                 if (current.state != NavmeshBakeState::Running)
                     return current;
@@ -593,9 +615,74 @@ TEST_SUITE("NavmeshAuthoringEvents")
 
         // Write-back: the transform sits baseOffset above the point the crowd moved.
         f.provider.agentPositions[index] = kSite + glm::vec3(3.0f, 0.0f, 0.0f);
-        f.service.update(0.016f, true);
+        f.service.update(true, 0.016f);
         const auto& transform = scene::EntityRegistry::getRegistry().get<components::TransformComponent>(agent);
         CHECK(vecApprox(transform.position, kSite + glm::vec3(3.0f, 1.0f, 0.0f)));
+
+        // VK-1931: paused Play (no game time) holds the agent, the next running frame moves it.
+        f.provider.agentPositions[index] = kSite + glm::vec3(5.0f, 0.0f, 0.0f);
+        f.service.update(true, 0.0f);
+        CHECK(vecApprox(transform.position, kSite + glm::vec3(3.0f, 1.0f, 0.0f)));
+        f.service.update(true, 0.016f);
+        CHECK(vecApprox(transform.position, kSite + glm::vec3(5.0f, 1.0f, 0.0f)));
+    }
+
+    TEST_CASE("VK-1931: a tile rebuilt while Play is paused is not written to the project")
+    {
+        const fs::path directory = fs::temp_directory_path() / "vf_test_nav_paused_play";
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+        fs::create_directories(directory);
+        const auto writtenTiles = [&directory]
+        {
+            int count = 0;
+            for (const auto& entry : fs::directory_iterator(directory))
+                count += entry.path().extension() == ".vfNavTile" ? 1 : 0;
+            return count;
+        };
+
+        {
+            NavmeshFixture f;
+            f.provider.mesh = true;
+            f.provider.buildsTiles = true;
+            // No scene root, so the load does not register the temporary index as an asset.
+            events::EventDispatcher::instance().registerQueryHandler<events::scene::GetRootEntityQuery>(
+                [](const events::scene::GetRootEntityQuery&) { return services::EntityHandle::invalid(); });
+            navigation::NavmeshTileIndex index;
+            index.settings = collidersOnly();
+            REQUIRE(navigation::NavmeshTileCache(directory.string()).saveIndex(index));
+            REQUIRE(f.service.loadNavmeshTiled(directory.string()));
+
+            f.makeGround();
+            const entt::entity crate = f.make(kSite);
+            scene::EntityRegistry::getRegistry().emplace<components::NavmeshObstacleComponent>(crate).enabled = false;
+
+            // An obstacle that turns active rebuilds the tiles under it.
+            const auto rebuildTiles = [&](bool playMode)
+            {
+                events::navmesh::SetNavmeshObstacleActiveCommand activate;
+                activate.entity = NavmeshFixture::handle(crate);
+                activate.active = false;
+                events::EventDispatcher::instance().execute(activate);
+                activate.active = true;
+                events::EventDispatcher::instance().execute(activate);
+
+                const int before = f.provider.addedTiles;
+                for (int frame = 0; frame < kMaxPumpFrames && f.provider.addedTiles == before; ++frame)
+                {
+                    f.service.update(playMode, 0.0f);
+                    std::this_thread::yield();
+                }
+                return f.provider.addedTiles > before;
+            };
+
+            REQUIRE(rebuildTiles(/*playMode=*/true));
+            CHECK(writtenTiles() == 0);
+            REQUIRE(rebuildTiles(/*playMode=*/false)); // Edit mode still saves
+            CHECK(writtenTiles() > 0);
+            f.service.clearNavmesh(); // waits for the bakes still running
+        }
+        fs::remove_all(directory, ignored);
     }
 
     TEST_CASE("stoppingDistance stops the crowd agent short of its destination")
@@ -616,17 +703,17 @@ TEST_SUITE("NavmeshAuthoringEvents")
             CHECK(f.provider.targets.back().first == index);
 
             f.provider.agentPositions[index] = target - glm::vec3(2.0f, 0.0f, 0.0f);
-            f.service.update(0.016f, true);
+            f.service.update(true, 0.016f);
             CHECK(f.arrivals == 0);
             CHECK(f.provider.stoppedAgents.empty());
 
             f.provider.agentPositions[index] = target - glm::vec3(0.8f, 0.0f, 0.0f);
-            f.service.update(0.016f, true);
+            f.service.update(true, 0.016f);
             CHECK(f.arrivals == 1);
             CHECK(f.provider.stoppedAgents.empty()); // still closing in
 
             f.provider.agentPositions[index] = target - glm::vec3(0.4f, 0.0f, 0.0f);
-            f.service.update(0.016f, true);
+            f.service.update(true, 0.016f);
             CHECK(f.arrivals == 1);
             REQUIRE(f.provider.stoppedAgents.size() == 1);
             CHECK(f.provider.stoppedAgents[0] == index);
@@ -642,7 +729,7 @@ TEST_SUITE("NavmeshAuthoringEvents")
             REQUIRE(index >= 0);
 
             f.provider.agentPositions[index] = target - glm::vec3(1.2f, 0.0f, 0.0f);
-            f.service.update(0.016f, true);
+            f.service.update(true, 0.016f);
             CHECK(f.arrivals == 1);
             REQUIRE(f.provider.stoppedAgents.size() == 1);
             CHECK(f.provider.stoppedAgents[0] == index);
@@ -658,7 +745,7 @@ TEST_SUITE("NavmeshAuthoringEvents")
             REQUIRE(index >= 0);
 
             f.provider.agentPositions[index] = target;
-            f.service.update(0.016f, true);
+            f.service.update(true, 0.016f);
             CHECK(f.arrivals == 1);
             CHECK(f.provider.stoppedAgents.empty());
         }

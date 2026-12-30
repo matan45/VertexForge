@@ -395,7 +395,7 @@ TEST_SUITE("NavmeshWorldBake")
         bool edited = false;
         const bool finished = f.updateUntil([&]
         {
-            navmesh.update(0.016f, false);
+            navmesh.update(false, 0.0f);
             if (!edited && f.stateOf(wt::origin) == ::world::SectorState::Loaded)
             {
                 f.setIntensity(services::internal::toHandle(scene::EntityRegistry::findByUUID(lampUuid)), 5.0f);
@@ -413,5 +413,41 @@ TEST_SUITE("NavmeshWorldBake")
         CHECK(f.intensityOf(lampUuid) == 5.0f);
         CHECK(f.stateOf(unedited) == ::world::SectorState::Unloaded);
         CHECK_FALSE(f.alive(rockUuid));
+    }
+
+    TEST_CASE("VK-1931: paused Play is Play: it stops a world bake and refuses a new one")
+    {
+        namespace wt = world_test;
+        wt::InspectionFixture f("VertexForge_VK1931_Bake");
+        BakeStubProvider provider;
+        services::NavmeshServiceImpl navmesh(&provider);
+        navmesh.registerEventHandlers();
+        f.dispatcher().registerQueryHandler<events::render::GetShowNavmeshDebugQuery>(
+            [](const events::render::GetShowNavmeshDebugQuery&) { return false; });
+        test_scene_stubs::stubCommand<events::render::ClearNavmeshDebugMeshCommand>();
+
+        f.createWorld();
+        const auto lamp = f.createEntity("Lamp", wt::originPosition);
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld({}));
+        f.reopenWorld({lamp});
+
+        events::navmesh::BakeWorldNavmeshCommand bake;
+        bake.outputDirectory = (f.project / "navmesh").string();
+        bake.settings.includeTerrain = false;
+        bake.settings.includeFoliage = false;
+        const auto bakeState = [&] { return f.dispatcher().query(events::navmesh::GetWorldNavmeshBakeProgressQuery{}).state; };
+
+        navmesh.update(false, 0.0f);
+        REQUIRE(f.dispatcher().execute(bake));
+        REQUIRE(bakeState() == events::navmesh::WorldNavmeshBakeState::Baking);
+
+        navmesh.update(true, 0.0f); // Play is paused: no game time
+        CHECK(bakeState() == events::navmesh::WorldNavmeshBakeState::Cancelled);
+        CHECK_FALSE(f.dispatcher().execute(bake));
+
+        navmesh.update(false, 0.0f); // back in Edit mode
+        CHECK(f.dispatcher().execute(bake));
+        f.dispatcher().execute(events::navmesh::CancelWorldNavmeshBakeCommand{});
     }
 }

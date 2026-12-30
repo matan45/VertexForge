@@ -369,6 +369,47 @@ TEST_SUITE("FrameTaskGraph")
         }
     }
 
+    TEST_CASE("VK-1931: the world runs on game time in both hosts; the raw delta stays with overlays, asset pacing "
+              "and Edit mode")
+    {
+        const std::string raw = "engineTime::Timer::getDeltaTime()";
+        const std::string gameDelta = "static_cast<float>(engineTime::Timer::getGameDeltaTime())";
+
+        const std::string runtime = compactSource("VFEngine/runtime/handlers/RuntimeHandler.cpp");
+        CHECK(countOccurrences(runtime, "navmeshService->update(true," + gameDelta + ");") == 1);
+        const std::string editor = compactSource("VFEngine/editor/handlers/EditorFrameTaskGraph.cpp");
+        CHECK(countOccurrences(editor, "constfloatgameDelta=playing?" + gameDelta + ":0.0f;navmeshService->update("
+                                       "playing,gameDelta);") == 1);
+        CHECK(countOccurrences(editor, "return" + gameDelta.substr(0, gameDelta.find("engineTime")) +
+                                       "playing?engineTime::Timer::getGameDeltaTime():" + raw + ");") == 1);
+
+        for (const std::string* code : {&runtime, &editor})
+        {
+            CAPTURE(code == &runtime);
+            CHECK(countOccurrences(*code, "volumetricNavService->update(realDelta,gameDelta);") == 1);
+            for (const char* command : {"weather::UpdateWeatherCommand", "ocean::UpdateOceanCommand",
+                                        "atmosphere::UpdateDayNightCommand"})
+            {
+                CAPTURE(command);
+                CHECK(countOccurrences(*code, std::string("events::") + command + "cmd;") == 1);
+            }
+        }
+        for (const char* command : {"weather::UpdateWeatherCommand", "ocean::UpdateOceanCommand"})
+        {
+            CAPTURE(command);
+            const std::string declared = std::string("events::") + command + "cmd;";
+            CHECK(countOccurrences(runtime, "floatdt=" + gameDelta + ";" + declared + "cmd.deltaTime=dt;") == 1);
+            CHECK(countOccurrences(editor, declared + "cmd.deltaTime=worldDelta(editorModeService&&"
+                                                      "editorModeService->isPlayMode());") == 1);
+        }
+        CHECK(countOccurrences(runtime, "floatdt=" + gameDelta + ";events::atmosphere::UpdateDayNightCommandcmd;") == 1);
+
+        // Runtime: render-texture pacing, AssetLifecycle, EQS, Volumetric. Editor: worldDelta, AssetLifecycle, EQS, the
+        // Edit-mode VFX tick, Volumetric. A new reader must say here why it is not on game time.
+        CHECK(countOccurrences(runtime, raw) == 4);
+        CHECK(countOccurrences(editor, raw) == 5);
+    }
+
     TEST_CASE("the editor applies a script-fatal Stop at the top of the frame callback, before the MCP drain")
     {
         const std::string code = compactSource("VFEngine/editor/handlers/EditorHandler.cpp");

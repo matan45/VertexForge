@@ -1003,17 +1003,17 @@ namespace services
         lastObstaclePositions[id] = worldPos;
     }
 
-    void NavmeshServiceImpl::update(float deltaTime, bool simulateAgents)
+    void NavmeshServiceImpl::update(bool playMode, float gameDelta)
     {
-        playModeActive = simulateAgents;
+        playModeActive = playMode;
         // VK-1422: keep runtime navmesh tile rebuilds in-memory during play (no disk writes).
-        tileManager.setPlayModeActive(simulateAgents);
+        tileManager.setPlayModeActive(playMode);
 
         pollBakeCompletion();
         tileManager.pollTileBakeCompletions();
 
         // World bake is an edit-mode job — entering play mode aborts it
-        if (simulateAgents)
+        if (playMode)
             worldBaker->cancel();
         else
             worldBaker->update();
@@ -1026,8 +1026,8 @@ namespace services
             agentManager.resumeAgentsOnLoadedTiles(streamResult.loaded);
         tileManager.processDirtyTiles();
         tileManager.processOnDemandGeneration();
-        if (simulateAgents)
-            agentManager.updatePositions(deltaTime);
+        if (playMode && gameDelta > 0.0f)
+            agentManager.updatePositions(gameDelta);
 
         const bool debugVisible = navmeshDebugVisible();
         if (debugVisible)

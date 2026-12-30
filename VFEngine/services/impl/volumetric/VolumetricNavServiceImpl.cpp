@@ -337,15 +337,15 @@ namespace services
         dispatcher.unregisterCommandHandler<vol::SetVolumetricAgentDataCommand>();
     }
 
-    void VolumetricNavServiceImpl::update(float deltaTime, bool simulate)
+    void VolumetricNavServiceImpl::update(float realDelta, float gameDelta)
     {
         harvestBakes();
         pruneVolumes();
-        if (simulate)
-            agentManager.update(deltaTime);
+        if (gameDelta > 0.0f)
+            agentManager.update(gameDelta);
         if (debugVisible())
             drawDebug();
-        drawShownPath(deltaTime);
+        drawShownPath(realDelta);
     }
 
     // === Bake ===
