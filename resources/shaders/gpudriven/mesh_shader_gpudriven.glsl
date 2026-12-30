@@ -561,16 +561,19 @@ const uint FLAG_ALPHA_MASK = 1u << 4;
 const uint FLAG_TRANSLUCENT = 1u << 5;
 const uint FLAG_ADDITIVE_BLEND = 1u << 10;
 
+const uint MAX_BINDLESS_TEXTURES = 16384u; // core/BindlessConstants.hpp
+
+// Neither INVALID_TEXTURE_INDEX nor an index with SVT_TAG_BIT is that small.
 bool isValidTexture(uint index) {
-    return index != INVALID_TEXTURE_INDEX && index != 0xFFu && index < 4096u;
+    return index < MAX_BINDLESS_TEXTURES;
 }
 
 #ifdef SVT_ENABLED
 // VK-1482: INVALID_TEXTURE_INDEX (0xFFFFFFFF) has bit 31 set and would alias SVT_TAG_BIT — an
 // unbound material slot must never route into the SVT path (it OOB-read svtImageInfo[0x7FFFFFFF]
 // and OOB-atomicOr'd the feedback buffer, corrupting ao/normal/emission on every unbound slot).
-// C++ producers only ever emit a bindless slot (bit 31 clear), SVT_TAG_BIT | imageId, or the
-// INVALID_TEXTURE_INDEX / 0xFFu sentinels, so excluding the sentinel exactly isolates real tags.
+// C++ producers only ever emit a bindless slot (bit 31 clear), SVT_TAG_BIT | imageId, or
+// INVALID_TEXTURE_INDEX, so excluding the sentinel exactly isolates real tags.
 // Mirror: render::gpudriven::svtIsTaggedIndex (SVTManager.hpp).
 bool isSVTTagged(uint index) {
     return index != INVALID_TEXTURE_INDEX && (index & SVT_TAG_BIT) != 0u;

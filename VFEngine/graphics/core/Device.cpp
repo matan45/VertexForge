@@ -520,6 +520,8 @@ namespace core
         vulkan12Features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         vulkan12Features.runtimeDescriptorArray = VK_TRUE;
         vulkan12Features.descriptorBindingPartiallyBound = VK_TRUE;
+        // Mandatory with descriptorIndexing. A new bindless slot is written while submitted frames use the others.
+        vulkan12Features.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
         vulkan12Features.descriptorBindingVariableDescriptorCount = VK_TRUE;
         vulkan12Features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
         vulkan12Features.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;

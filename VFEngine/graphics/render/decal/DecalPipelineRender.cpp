@@ -121,23 +121,24 @@ namespace render::decal
         vkDevice.updateDescriptorSets(writes, {});
     }
 
-    core::Texture* DecalPipeline::getOrLoadTexture(const std::string& path, vk::Format format)
+    core::Texture* DecalPipeline::getOrLoadTexture(const core::TextureKey& key)
     {
-        auto it = textureCache.find(path);
+        auto it = textureCache.find(key);
         if (it != textureCache.end()) return it->second.get();
 
+        const std::string path = key.path();
         try
         {
             auto tex = std::make_unique<core::Texture>(device);
             // A failed load leaves a texture without a view, which must reach no descriptor. The set then takes the
             // fallback, and a reimport of the file rebuilds it (reloadTexture).
-            if (!tex->loadTextureFromFile(path, format, false) || !tex->getImageView())
+            if (!tex->loadTextureFromFile(path, key.format(), false) || !tex->getImageView())
             {
                 vfLogError("DecalPipeline: Failed to load texture '{}'", path);
                 return nullptr;
             }
             auto* ptr = tex.get();
-            textureCache[path] = std::move(tex);
+            textureCache.emplace(key, std::move(tex));
             return ptr;
         }
         catch (const std::exception& e)
@@ -160,9 +161,9 @@ namespace render::decal
             return fallbackDescriptorSet;
         }
 
-        core::Texture* albedoTex = albedoPath.empty() ? fallbackWhiteTexture.get() : getOrLoadTexture(albedoPath, vk::Format::eR8G8B8A8Srgb);
-        core::Texture* normalTex = normalPath.empty() ? fallbackNormalTexture.get() : getOrLoadTexture(normalPath, vk::Format::eR8G8B8A8Unorm);
-        core::Texture* ormTex = ormPath.empty() ? fallbackWhiteTexture.get() : getOrLoadTexture(ormPath, vk::Format::eR8G8B8A8Unorm);
+        core::Texture* albedoTex = albedoPath.empty() ? fallbackWhiteTexture.get() : getOrLoadTexture({albedoPath, true});
+        core::Texture* normalTex = normalPath.empty() ? fallbackNormalTexture.get() : getOrLoadTexture({normalPath, false});
+        core::Texture* ormTex = ormPath.empty() ? fallbackWhiteTexture.get() : getOrLoadTexture({ormPath, false});
 
         if (!albedoTex) albedoTex = fallbackWhiteTexture.get();
         if (!normalTex) normalTex = fallbackNormalTexture.get();
@@ -204,9 +205,9 @@ namespace render::decal
     bool DecalPipeline::reloadTexture(core::TextureReloadSource& source)
     {
         std::vector<std::unique_ptr<core::Texture>> replaced;
-        for (auto& [path, texture] : textureCache)
+        for (auto& [key, texture] : textureCache)
         {
-            if (!source.matches(path)) continue;
+            if (!source.matches(key.path())) continue;
             if (auto fresh = source.create(texture->getRequestedFormat()))
             {
                 replaced.push_back(std::exchange(texture, std::move(fresh)));

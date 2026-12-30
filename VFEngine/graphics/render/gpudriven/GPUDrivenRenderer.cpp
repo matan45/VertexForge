@@ -242,16 +242,19 @@ namespace render::gpudriven
             materials.changeCallbackId = material::MaterialManager::instance().registerChangeCallback(
                 [this](const std::string& materialPath) {
                     materials.pbrCache.erase(materialPath);
-                    materials.registeredPaths.erase(materialPath);
+                    materials.registeredMaterials.erase(materialPath);
+                    materials.failedMaterials.forget(materialPath);
 
                     if (!material::isInstanceFile(materialPath))
                     {
                         std::erase_if(materials.pbrCache, [](const auto& pair) {
                             return material::isInstanceFile(pair.first);
                         });
-                        std::erase_if(materials.registeredPaths, [](const std::string& path) {
-                            return material::isInstanceFile(path);
+                        std::erase_if(materials.registeredMaterials, [](const auto& pair) {
+                            return material::isInstanceFile(pair.first);
                         });
+                        materials.failedMaterials.forgetIf(
+                            [](const std::string& path) { return material::isInstanceFile(path); });
                     }
 
                     // VK-1486: a terrain layer may source this material for its PBR data. Flag the
@@ -344,7 +347,8 @@ namespace render::gpudriven
         }
 
         materials.pbrCache.clear();
-        materials.registeredPaths.clear();
+        materials.registeredMaterials.clear();
+        materials.failedMaterials.clear();
 
         vk::Device vkDevice = device.getLogicalDevice();
         vkDevice.waitIdle();

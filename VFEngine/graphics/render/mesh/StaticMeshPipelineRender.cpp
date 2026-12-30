@@ -428,22 +428,15 @@ namespace render::mesh
 
             ExtractedPBRValues pbr = MaterialPBRExtractor::extractPBRFromMaterial(*matData);
 
-            if (!pbr.albedoTexturePath.empty())
-                textureCache->loadTexture(pbr.albedoTexturePath, vk::Format::eR8G8B8A8Srgb);
-            if (!pbr.normalTexturePath.empty())
-                textureCache->loadTexture(pbr.normalTexturePath);
-            if (!pbr.ormTexturePath.empty())
-                textureCache->loadTexture(pbr.ormTexturePath);
-            if (!pbr.metallicTexturePath.empty())
-                textureCache->loadTexture(pbr.metallicTexturePath);
-            if (!pbr.roughnessTexturePath.empty())
-                textureCache->loadTexture(pbr.roughnessTexturePath);
-            if (!pbr.aoTexturePath.empty())
-                textureCache->loadTexture(pbr.aoTexturePath);
-            if (!pbr.emissionTexturePath.empty())
-                textureCache->loadTexture(pbr.emissionTexturePath, vk::Format::eR8G8B8A8Srgb);
-            if (!pbr.heightTexturePath.empty())
-                textureCache->loadTexture(pbr.heightTexturePath);
+            // An empty path loads nothing. Albedo and emission are colours.
+            textureCache->loadTexture({pbr.albedoTexturePath, true});
+            textureCache->loadTexture({pbr.normalTexturePath, false});
+            textureCache->loadTexture({pbr.ormTexturePath, false});
+            textureCache->loadTexture({pbr.metallicTexturePath, false});
+            textureCache->loadTexture({pbr.roughnessTexturePath, false});
+            textureCache->loadTexture({pbr.aoTexturePath, false});
+            textureCache->loadTexture({pbr.emissionTexturePath, true});
+            textureCache->loadTexture({pbr.heightTexturePath, false});
         };
 
         for (const auto& meshData : meshDrawList)

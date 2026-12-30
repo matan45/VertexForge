@@ -103,10 +103,7 @@ namespace render::mesh
         perSlotIndex.fill(SKINNED_TEXTURE_INDEX_NONE);
         for (uint8_t i = 0; i < static_cast<uint8_t>(slots.size()); ++i)
         {
-            const auto& s = slots[i];
-            if (s.path.empty()) continue;
-            vk::Format fmt = s.srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-            if (materialTextureCache->loadTexture(s.path, fmt))
+            if (materialTextureCache->loadTexture({slots[i].path, slots[i].srgb}))
             {
                 perSlotIndex[i] = i;
             }
@@ -118,12 +115,15 @@ namespace render::mesh
         std::array<vk::DescriptorImageInfo, SKINNED_MATERIAL_TEXTURE_SLOTS> imageInfos{};
         for (uint32_t i = 0; i < SKINNED_MATERIAL_TEXTURE_SLOTS; ++i)
         {
-            const std::string& path = (i < slots.size() && perSlotIndex[i] != SKINNED_TEXTURE_INDEX_NONE)
-                ? slots[i].path
-                : std::string{};
             imageInfos[i].imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            imageInfos[i].imageView = materialTextureCache->getViewForPath(path);
-            imageInfos[i].sampler = materialTextureCache->getSamplerForPath(path);
+            imageInfos[i].imageView = materialTextureCache->getDefaultView();
+            imageInfos[i].sampler = materialTextureCache->getDefaultSampler();
+            if (i < slots.size() && perSlotIndex[i] != SKINNED_TEXTURE_INDEX_NONE)
+            {
+                const core::TextureKey key(slots[i].path, slots[i].srgb);
+                imageInfos[i].imageView = materialTextureCache->getView(key);
+                imageInfos[i].sampler = materialTextureCache->getSampler(key);
+            }
         }
 
         vk::WriteDescriptorSet textureWrite{};

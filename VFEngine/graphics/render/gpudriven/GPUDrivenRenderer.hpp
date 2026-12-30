@@ -30,6 +30,7 @@
 #include <glm/glm.hpp>
 #include <memory>
 #include <array>
+#include <string_view>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -349,9 +350,9 @@ namespace render::gpudriven
         // VK-1493 toon profile GPU table (set-1 binding 6). Created with the mesh pipelines,
         // always present so binding 6 has a live buffer. Null only before init / after teardown.
         std::unique_ptr<ToonProfileGpuTable> toonProfileTable;
-        // path -> SVT-tagged index (SVT_TAG_BIT | imageId) for textures opted into SVT; the texture
+        // texture -> SVT-tagged index (SVT_TAG_BIT | imageId) for textures opted into SVT; the texture
         // resolver returns this instead of the plain bindless index so the mesh shader pages them.
-        std::unordered_map<std::string, uint32_t> svtTaggedIndices;
+        std::unordered_map<core::TextureKey, uint32_t> svtTaggedIndices;
 
         detail::WaterState water;
         detail::VegetationState vegetation;
@@ -823,7 +824,6 @@ namespace render::gpudriven
         void setGrassRenderingEnabled(bool enabled) { vegetation.grassRenderingEnabled = enabled; }
         bool isGrassRenderingEnabled() const { return vegetation.grassRenderingEnabled; }
         void setGrassRenderConfig(const ::vegetation::GrassRenderConfig& config) { vegetation.grassConfig = config; }
-        void setBillboardPalette(const std::vector<detail::VegetationState::BillboardGPUEntry>& entries) { vegetation.billboardPalette = entries; }
         void setActiveBillboardEntry(int32_t index) { vegetation.activeBillboardEntry = index; }
         uint32_t getBillboardPaletteSize() const { return static_cast<uint32_t>(vegetation.billboardPalette.size()); }
         void setBillboardPaletteLoader(std::function<std::vector<::vegetation::BillboardPaletteEntry>()> loader)
@@ -838,7 +838,11 @@ namespace render::gpudriven
         void clearVegetationData();
         void markVegetationTileDirty(int32_t coordX, int32_t coordZ);
         void dispatchGrassCompute(vk::CommandBuffer cmd, const std::vector<terrain::TerrainTile*>& visibleTiles);
+        // Takes the palette of the scene when there is none yet. Reads the registry: main thread.
         void autoLoadBillboardPaletteFromECS();
+        // Gives every palette entry its slot and reports how far away it is drawn. True when a slot changed: the
+        // instances carry it.
+        bool refreshBillboardPalette(const std::vector<terrain::TerrainTile*>& visibleTiles);
         bool needsVegetationUpload(const std::vector<terrain::TerrainTile*>& tiles) const;
         std::vector<vegetation::GrassInstanceGPU> collectBillboardInstances(const std::vector<terrain::TerrainTile*>& tiles);
         void ensureInstanceStagingCapacity(detail::VegetationState::InstanceStaging& staging, vk::DeviceSize requiredSize);
@@ -849,7 +853,7 @@ namespace render::gpudriven
         // Texture-resolving overload: texturePaths[i] is the .vfImage/texture path for
         // instances[i] (empty = default texture). The bindless index is resolved here
         // (where the bindless texture manager lives) and written into each instance
-        // before upload. Paths are resolved idempotently, so calling per-frame is cheap.
+        // before upload, each path once per call.
         void updateBillboards(std::vector<BillboardInstanceGPU> instances,
                               const std::vector<std::string>& texturePaths);
         void renderBillboardDraw(vk::CommandBuffer cmd, vk::DescriptorSet iblDescriptorSet,
@@ -886,20 +890,31 @@ namespace render::gpudriven
         const TerrainStreamingStats* getTerrainStreamingStats() const;
 
     private:
-        bool registerMaterialTextures(const std::string& materialPath);
-        // Lets SVT page the rewritten file: the atlas holds tiles of the old one. slot = the whole image's.
-        void renewSVTRegistration(const std::string& texturePath, uint32_t slot);
+        // The drawn materials, each with the distance of its nearest object. The views point into the draw list.
+        using MaterialDistances = std::unordered_map<std::string_view, float>;
+
+        // The slot that shows this file in this colour space, or INVALID_TEXTURE_INDEX. A .vfImage always lives in the
+        // streamer and any other file in the material cache, so a slot has one owner. May be asked every frame.
+        uint32_t resolveTextureSlot(const core::TextureKey& key, TextureResidency residency = TextureResidency::Full);
+        // Also offers it to SVT. False while it has no slot.
+        bool registerMaterialTexture(const core::TextureKey& key);
+        void registerMaterialTextures(const std::string& materialPath);
+        bool loadMaterialValues(const std::string& materialPath, mesh::ExtractedPBRValues& out);
+        // Lets SVT page the rewritten file: the atlas holds tiles of the old one.
+        void renewSVTRegistration(const core::TextureKey& key);
+        static MaterialDistances nearestMaterialDistances(const std::vector<mesh::MeshRenderData>& opaqueObjects,
+                                                          const glm::vec3& cameraPosition);
+        void reportMaterialDistances(const MaterialDistances& drawnMaterials);
         void registerTerrainLayerTextures(const std::string& materialPath);
         void registerTextureDependencies(const std::string& materialPath,
                                           const std::vector<std::string>& texturePaths);
 
-        void updateMeshStreaming(const std::vector<mesh::MeshRenderData>& opaqueObjects,
-                                 const glm::vec3& cameraPosition);
+        void updateMeshStreaming(const std::vector<mesh::MeshRenderData>& opaqueObjects);
         // VK-1539: assemble + publish per-asset VRAM attribution from the streaming managers for
         // the editor Memory Diagnostics window. Called once per frame from updateScene; gated by
         // GpuAllocationStats::diagnosticsActive and throttled to kVramAttributionInterval frames.
         void publishVramAttribution();
-        void registerSceneMaterialTextures(const std::vector<mesh::MeshRenderData>& opaqueObjects);
+        void registerSceneMaterialTextures(const MaterialDistances& drawnMaterials);
         TextureIndexResolver createTextureResolver();
         BoneOffsetResolver updateAnimationBones();
         void updateClusterGrid(const glm::mat4& projection, float nearPlane, float farPlane);

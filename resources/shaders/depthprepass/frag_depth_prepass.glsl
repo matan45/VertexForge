@@ -22,8 +22,11 @@ layout(set = 2, binding = 0) uniform sampler2D bindlessTextures[];
 layout(location = 1) out vec4 outDiffuseAlbedo;
 layout(location = 2) out vec4 outSpecularAlbedo;
 
+const uint MAX_BINDLESS_TEXTURES = 16384u; // core/BindlessConstants.hpp
+
+// Neither "no texture" (0xFFFFFFFF) nor an index with the SVT tag (bit 31) is that small.
 bool isValidTexture(uint index) {
-    return index != 0xFFFFFFFFu && index != 0xFFu && index < 4096u;
+    return index < MAX_BINDLESS_TEXTURES;
 }
 
 // Karis' analytic environment BRDF approximation (UE4 mobile). Produces the

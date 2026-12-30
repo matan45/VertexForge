@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../GPUDrivenTypes.hpp"
+#include "SceneUpdateDelay.hpp"
 #include <vulkan/vulkan.hpp>
 #include <string>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace core {
     class Device;
@@ -12,11 +14,7 @@ namespace core {
 
 namespace render::gpudriven {
 
-    class TextureStreamManager;
-
     class BindlessTextureManager {
-        friend class TextureStreamManager;
-
     private:
         core::Device& device;
         
@@ -28,6 +26,8 @@ namespace render::gpudriven {
         std::unordered_map<std::string, uint32_t> texturePathToIndex;
         uint32_t nextTextureIndex = 1; // Index 0 is reserved for default texture
         std::vector<uint32_t> freeIndices;
+        SceneUpdateDelay<uint32_t> releasedSlots; // no key any more, but submitted frames may still name them
+        bool tableFullLogged = false;
 
         uint32_t requestedMaxTextures = MAX_BINDLESS_TEXTURES;
         uint32_t effectiveMaxTextures = MAX_BINDLESS_TEXTURES;
@@ -54,7 +54,16 @@ namespace render::gpudriven {
         // an in-flight submission at the time of the write.
         void updateTexture(uint32_t index, vk::ImageView imageView, vk::Sampler sampler);
 
+        // Gives the slot back at once, so only for a caller that knows that no submitted frame names it any more.
         void unregisterTexture(const std::string& path);
+
+        // VK-1926: for a slot that submitted frames may still name. The key is free at once: registering it again
+        // takes another slot. This one keeps its descriptor until onSceneUpdate hands it out, so the caller keeps the
+        // image for as long.
+        void releaseTexture(const std::string& path);
+
+        // Once per scene update, before anything asks for a slot.
+        void onSceneUpdate();
 
         uint32_t getTextureIndex(const std::string& path) const;
 

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <limits>
+#include <utility>
 #include "../vegetation/GrassMeshShaderPipeline.hpp"
 #include "../vegetation/WindSystem.hpp"
 #include "../vegetation/VegetationGPUTypes.hpp"
@@ -16,6 +18,7 @@
 #include "vegetation/VegetationTypes.hpp"
 #include "vegetation/WindConfig.hpp"
 #include "scene/BindlessTextureManager.hpp"
+#include "scene/TextureResidencyPlan.hpp"
 
 // Windows defines MemoryBarrier as a macro - undefine it to use vk::MemoryBarrier
 #ifdef MemoryBarrier
@@ -30,8 +33,6 @@ namespace render::gpudriven
                static_cast<uint64_t>(static_cast<uint32_t>(z));
     }
 
-    // VK-1443: moved out of GPUDrivenRenderer.hpp to slim that header. Behavior is
-    // identical to the prior inline body.
     void GPUDrivenRenderer::setBillboardPaletteFromEntries(const std::vector<::vegetation::BillboardPaletteEntry>& entries)
     {
         vegetation.billboardPalette.clear();
@@ -43,17 +44,36 @@ namespace render::gpudriven
             gpu.scaleMin = e.scaleRange.x;
             gpu.scaleMax = e.scaleRange.y;
             gpu.visible = e.visible;
-
-            // Register texture with bindless system if path is set
-            gpu.bindlessIndex = 0xFFFFFFFF;
-            if (!e.texturePath.empty() && textureStreamManager)
-            {
-                gpu.bindlessIndex = textureStreamManager->registerTexture(
-                    e.texturePath, vk::Format::eR8G8B8A8Srgb);
-            }
-
-            vegetation.billboardPalette.push_back(gpu);
+            gpu.texturePath = e.texturePath;
+            vegetation.billboardPalette.push_back(std::move(gpu));
         }
+    }
+
+    bool GPUDrivenRenderer::refreshBillboardPalette(const std::vector<terrain::TerrainTile*>& visibleTiles)
+    {
+        constexpr float notDrawn = std::numeric_limits<float>::max();
+        const glm::vec2 camera(cachedCamera.position.x, cachedCamera.position.z);
+        float distance = notDrawn;
+        for (const auto* tile : visibleTiles)
+        {
+            if (!tile || tile->billboardInstances.empty()) continue;
+            const float size = tile->config.worldTileSize;
+            distance = std::min(distance, distanceToSquare(camera, glm::vec2(tile->coord.x, tile->coord.z) * size, size));
+        }
+
+        bool slotsChanged = false;
+        for (auto& entry : vegetation.billboardPalette)
+        {
+            if (entry.texturePath.empty()) continue;
+
+            const core::TextureKey key(entry.texturePath, true);
+            const uint32_t slot = resolveTextureSlot(key);
+            slotsChanged |= slot != entry.bindlessIndex;
+            entry.bindlessIndex = slot;
+            if (textureStreamManager && entry.visible && distance != notDrawn)
+                textureStreamManager->reportUse(key, distance);
+        }
+        return slotsChanged;
     }
 
     void GPUDrivenRenderer::createGrassBuffers(uint32_t maxInstances)
@@ -136,8 +156,6 @@ namespace render::gpudriven
                                                        const glm::vec3& cameraPosition)
     {
         if (!initialized || !vegetation.grassInitialized) return;
-
-        autoLoadBillboardPaletteFromECS();
 
         // Cache ALL loaded tiles for grass compute dispatch later in the frame
         // Using allLoadedTiles instead of visibleTiles prevents grass from disappearing
@@ -369,9 +387,8 @@ namespace render::gpudriven
         // earlier in the frame, any number of times, and draws what the last frame uploaded.
         if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
 
-        autoLoadBillboardPaletteFromECS();
-
-        if (!needsVegetationUpload(visibleTiles) && vegetation.currentGrassInstanceCount > 0)
+        const bool slotsChanged = refreshBillboardPalette(visibleTiles);
+        if (!slotsChanged && !needsVegetationUpload(visibleTiles) && vegetation.currentGrassInstanceCount > 0)
             return;
 
         auto allInstances = collectBillboardInstances(visibleTiles);

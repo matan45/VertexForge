@@ -3,6 +3,7 @@
 #include "../../render/RenderPassHandler.hpp"
 #include "../../render/billboard/BillboardTypes.hpp"
 #include "../../render/billboard/BillboardPipeline.hpp"
+#include "../../render/gpudriven/GPUDrivenRenderer.hpp"
 #include "../../render/gpudriven/billboard/BillboardGPUTypes.hpp"
 #include "render/FlipbookMath.hpp"
 #include "../../render/text/TextTypes.hpp"
@@ -274,6 +275,9 @@ namespace controllers::offscreen
             // Markers must not stay from an earlier frame.
             renderHandler->updateBillboards({}, {});
         }
+
+        // Here and not while recording: it reads the registry.
+        if (auto* gpuDriven = renderHandler->getGPUDrivenRenderer()) gpuDriven->autoLoadBillboardPaletteFromECS();
 
         prepareDecals(ctx);
     }

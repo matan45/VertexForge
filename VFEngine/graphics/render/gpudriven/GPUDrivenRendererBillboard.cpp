@@ -1,10 +1,13 @@
 #include "GPUDrivenRenderer.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
-#include "../material/MaterialTextureCache.hpp"
 #include "scene/BindlessTextureManager.hpp"
 #include "scene/TextureStreamManager.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
+#include <limits>
+#include <string_view>
+#include <unordered_map>
 
 namespace render::gpudriven
 {
@@ -71,50 +74,34 @@ namespace render::gpudriven
     {
         if (!initialized || !billboard.initialized) return;
 
-        // Resolve each instance's texture path to a bindless index. Registration is
-        // idempotent (BindlessTextureManager / MaterialTextureCache cache by path),
-        // so this is cheap after the first frame a given texture is seen. Mirrors the
-        // single-texture resolve pattern used for terrain layers.
-        auto resolveTexture = [&](const std::string& texPath) -> uint32_t
+        // Many markers share a texture, so each path is resolved and reported once.
+        struct Use
         {
-            if (texPath.empty() || !bindlessTextures || !materials.textureCache)
-            {
-                return 0; // default texture slot
-            }
-
-            // .vfImage files prefer the mip-streaming path (same as material textures).
-            if (textureStreamManager && texPath.ends_with(".vfImage"))
-            {
-                uint32_t idx = textureStreamManager->registerTexture(texPath, vk::Format::eR8G8B8A8Srgb);
-                if (idx != INVALID_TEXTURE_INDEX)
-                {
-                    return idx;
-                }
-                // Fall through to legacy cache path on failure.
-            }
-
-            if (!materials.textureCache->loadTexture(texPath, vk::Format::eR8G8B8A8Srgb))
-            {
-                return 0;
-            }
-
-            vk::ImageView view = materials.textureCache->getViewForPath(texPath);
-            vk::Sampler sampler = materials.textureCache->getSamplerForPath(texPath);
-            if (!view || !sampler)
-            {
-                return 0;
-            }
-
-            uint32_t idx = bindlessTextures->registerTexture(texPath, view, sampler);
-            return (idx == INVALID_TEXTURE_INDEX) ? 0u : idx;
+            uint32_t slot = 0; // the default texture
+            float distance = std::numeric_limits<float>::max();
         };
+        std::unordered_map<std::string_view, Use> uses;
 
-        static const std::string emptyPath;
-        const size_t pathCount = texturePaths.size();
+        const size_t pathCount = std::min(instances.size(), texturePaths.size());
         for (size_t i = 0; i < instances.size(); ++i)
         {
-            const std::string& path = (i < pathCount) ? texturePaths[i] : emptyPath;
-            instances[i].bindlessTextureIndex = resolveTexture(path);
+            instances[i].bindlessTextureIndex = 0;
+            if (i >= pathCount || texturePaths[i].empty()) continue;
+
+            const auto [use, isNew] = uses.try_emplace(texturePaths[i]);
+            if (isNew)
+            {
+                const uint32_t slot = resolveTextureSlot({texturePaths[i], true});
+                if (slot != INVALID_TEXTURE_INDEX) use->second.slot = slot;
+            }
+            instances[i].bindlessTextureIndex = use->second.slot;
+            // The camera is still the last frame's, which is good enough to choose a mip.
+            use->second.distance = std::min(use->second.distance,
+                                            glm::length(glm::vec3(instances[i].positionAndScale) - cachedCamera.position));
+        }
+        if (textureStreamManager)
+        {
+            for (const auto& [path, use] : uses) textureStreamManager->reportUse({path, true}, use.distance);
         }
 
         updateBillboards(instances);

@@ -33,6 +33,8 @@
 #include "material/MaterialManager.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include "../../core/GraphicsConstants.hpp"
+#include "../../core/RetryTable.hpp"
+#include "../../core/TextureKey.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <memory>
@@ -104,6 +106,7 @@ namespace render::gpudriven::detail
         bool rvtWorldHeight = false;
         std::string currentMaterialPath;
         std::vector<TerrainLayerGPUData> layerData;
+        std::vector<core::TextureKey> missingTextures; // of these layers: they are asked for again every frame
         // VK-1611: the material-global anti-tiling scalars last uploaded to the weight-map set's
         // binding 2, kept here because the composite permutation is derived from them (a rescale
         // strength of 0 means the extra textureGrad is never compiled) and the derivation runs
@@ -250,7 +253,8 @@ namespace render::gpudriven::detail
         // Billboard palette: resolved entries
         struct BillboardGPUEntry
         {
-            uint32_t bindlessIndex = 0xFFFFFFFF;
+            std::string texturePath;
+            uint32_t bindlessIndex = 0xFFFFFFFF; // refreshBillboardPalette asks for it every frame
             uint32_t mode = 0;
             float weight = 1.0f;
             float scaleMin = 0.0f;
@@ -310,7 +314,9 @@ namespace render::gpudriven::detail
     struct MaterialState
     {
         mesh::MaterialTextureCache* textureCache = nullptr;
-        std::unordered_set<std::string> registeredPaths;
+        // The materials whose textures were asked for, each with those that have no slot yet: they are asked for again.
+        std::unordered_map<std::string, std::vector<core::TextureKey>> registeredMaterials;
+        core::RetryTable<std::string> failedMaterials;
         std::unordered_map<std::string, std::shared_ptr<material::MaterialData>> loaded;
         std::unordered_map<std::string, mesh::ExtractedPBRValues> pbrCache;
         material::CallbackId changeCallbackId{};

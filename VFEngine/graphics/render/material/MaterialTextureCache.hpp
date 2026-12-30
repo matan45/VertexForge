@@ -1,17 +1,21 @@
 #pragma once
 #include <vulkan/vulkan.hpp>
+#include "../../core/RetryTable.hpp"
+#include "../../core/TextureKey.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
+#include "asset/AssetGUID.hpp"
+#include "MaterialSetPool.hpp"
 #include <array>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace core
 {
     class Device;
     class Texture;
+    class TextureFileMatch;
     class TextureReloadSource;
 }
 
@@ -84,9 +88,13 @@ namespace render::mesh
             vk::Sampler sampler;
         };
 
-        // Texture cache (path -> Texture object)
-        std::unordered_map<std::string, std::unique_ptr<core::Texture>> textureCache;
-        std::unordered_set<std::string> failedPaths; // could not be loaded: a reimport may repair them
+        struct CachedTexture
+        {
+            std::unique_ptr<core::Texture> texture;
+            asset::AssetGUID guid; // core::TextureFileMatch::guidOf its file
+        };
+        std::unordered_map<core::TextureKey, CachedTexture> textureCache;
+        core::RetryTable<core::TextureKey> failedTextures; // also repaired by a reimport
 
         DefaultTexture defaultTexture{};
         bool defaultTextureCreated = false;
@@ -115,7 +123,12 @@ namespace render::mesh
 
         void cleanUp();
 
-        bool loadTexture(const std::string& path, vk::Format format = vk::Format::eR8G8B8A8Unorm);
+        // Drops every texture and material set; the pools and the default texture stay. The caller has waited for the GPU.
+        void releaseMaterials();
+
+        // False when it cannot be loaded. The file is not opened again before its retry time, so this may be asked
+        // every frame.
+        bool loadTexture(const core::TextureKey& key);
 
         vk::DescriptorSet getOrCreateMaterialDescriptorSet(
             const std::string& materialPath,
@@ -129,20 +142,23 @@ namespace render::mesh
         bool hasDefaultTexture() const { return defaultTextureCreated; }
         bool hasDescriptorResources() const { return descriptorPoolCreated; }
         
-        void unloadTexture(const std::string& path);
+        void unloadTexture(const core::TextureKey& key);
 
         // VK-1900: the file behind path was rewritten. reloadTexture replaces every copy of it and frees the
         // material sets, which are written again on their next draw. A path that could not be loaded counts as used:
         // it is forgotten, so whoever draws it loads the new file. The caller has waited for the device.
         bool usesTexture(const std::string& path) const;
         bool reloadTexture(core::TextureReloadSource& source);
-        // The loaded paths that name the same asset as path.
-        std::vector<std::string> keysOf(const std::string& path) const;
+        // The loaded keys of the file, in both colour spaces.
+        std::vector<core::TextureKey> keysOf(const core::TextureFileMatch& file) const;
 
-        vk::ImageView getViewForPath(const std::string& path) const;
-        vk::Sampler getSamplerForPath(const std::string& path) const;
+        // The default texture when the key is not loaded.
+        vk::ImageView getView(const core::TextureKey& key) const;
+        vk::Sampler getSampler(const core::TextureKey& key) const;
 
     private:
+        // Albedo and emission are colours (sRGB), all other material slots hold data.
+        static bool isColourSlot(int slotIndex) { return slotIndex == 0 || slotIndex == 6; }
         void createDefaultTexture();
         void createDescriptorPool();
         vk::DescriptorSet allocateDescriptorSet();
