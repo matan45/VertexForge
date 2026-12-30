@@ -139,6 +139,18 @@ namespace resource
             }
         }
 
+        // The rename would give the replaced file the spelling of `target`: rock.vfImage would become ROCK.vfImage. The
+        // keys of a .vfpak are case-sensitive, so the scenes that name the old spelling would miss it in a game.
+        fs::path withSpellingOnDisk(const fs::path& target)
+        {
+            WIN32_FIND_DATAW found{};
+            const HANDLE search = FindFirstFileW(target.c_str(), &found);
+            if (search == INVALID_HANDLE_VALUE)
+                return target; // a new file
+            FindClose(search);
+            return target.parent_path() / found.cFileName;
+        }
+
         std::string describeReplaceError(const fs::path& target, uint32_t error, bool mayBeOpen)
         {
             const std::string name = "'" + target.string() + "'";
@@ -241,7 +253,8 @@ namespace resource
         if (!prepareCommit())
             return false;
 
-        const uint32_t error = retryWhileInUse(targetPath, [this] { return tryReplaceFileByHandle(file, targetPath); });
+        const fs::path finalPath = withSpellingOnDisk(targetPath);
+        const uint32_t error = retryWhileInUse(targetPath, [&] { return tryReplaceFileByHandle(file, finalPath); });
         if (error != ERROR_SUCCESS)
             return fail(describeReplaceError(targetPath, error, canReplaceOpenFiles(file)));
 
@@ -274,5 +287,28 @@ namespace resource
         }
         finished = false;
         flushed = false;
+    }
+
+    bool writeFileAtomically(const fs::path& target, std::string_view bytes, std::string& error)
+    {
+        AtomicFileWriter writer(target);
+        writer.stream().write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (writer.commit())
+            return true;
+        error = writer.error();
+        return false;
+    }
+
+    bool writeTextFileAtomically(const fs::path& target, std::string_view text, std::string& error)
+    {
+        std::string bytes;
+        bytes.reserve(text.size() + text.size() / 16);
+        for (const char c : text)
+        {
+            if (c == '\n')
+                bytes += '\r';
+            bytes += c;
+        }
+        return writeFileAtomically(target, bytes, error);
     }
 }
