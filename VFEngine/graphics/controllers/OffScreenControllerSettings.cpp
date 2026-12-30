@@ -169,6 +169,15 @@ namespace controllers
         stats.tileCopiesThisFrame = cacheStats.tileCopiesThisFrame;
         stats.dynamicTilesAllocated = cacheStats.dynamicTilesAllocated;
 
+        // beginFrame returns before it resets these counters while shadows are off, so they would be stale.
+        if (shadowSystem->isShadowsEnabled())
+        {
+            const auto streaming = shadowSystem->getPageStreamingStats();
+            stats.pagesAllocatedThisFrame = streaming.allocated;
+            stats.pagesEvictedThisFrame = streaming.evicted;
+            stats.pendingPages = streaming.pending;
+        }
+
         auto perLight = shadowSystem->getPerLightStats();
         stats.perLightInfo.reserve(perLight.size());
         for (const auto& pl : perLight)

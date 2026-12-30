@@ -8,13 +8,11 @@
 
 #include "events/EventDispatcher.hpp"
 #include "events/render/BillboardEvents.hpp"
-#include "events/render/LightStreamingEvents.hpp"
 #include "events/render/PipelineWarmupEvents.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "events/scene/ComponentPhysicsLightEvents.hpp"
-#include "impl/render/LightStreamingServiceImpl.hpp"
-#include "providers/render/ILightStreamingProvider.hpp"
 #include "stats/FrameDrawStats.hpp"
+#include "test_repo_scan_helpers.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -25,13 +23,10 @@
 #include <vector>
 
 // VK-1816: the MCP render stats tools against a fake engine that answers their queries with chosen values and
-// records which queries and commands were sent. The last test runs the real light streaming service, whose
-// shadow-streaming query used to have no handler.
+// records which queries were sent.
 namespace
 {
-    namespace env = mcp::tools::env;
     namespace renderstats = mcp::tools::renderstats;
-    namespace lightstreaming = events::render::lightstreaming;
     using nlohmann::json;
 
     struct DispatcherScope
@@ -106,7 +101,6 @@ namespace
     using Pipeline = services::GPUPipelineStatus;
     using Shadow = services::ShadowStats;
     using RayTraced = types::RTShadowStats;
-    using Config = render::lighting::LightStreamingConfig;
 
     const Members<Culling, std::size_t> bvhCounts{
         {"staticBvhEntityCount", &Culling::staticBvhEntityCount},
@@ -275,16 +269,11 @@ namespace
         Pipeline pipeline;
         types::RenderSettings scene = types::RenderSettings::createDefault();
         Shadow shadow;
-        lightstreaming::ShadowStreamingStats streaming;
         RayTraced rayTraced;
-        bool lightsRunning = true;
-        render::lighting::LightStreamingStats lights;
-        Config config;
         services::BillboardRenderStats billboards;
         services::PipelineWarmupStats warmup;
 
-        std::vector<std::string> queries;       // the culling queries, in order
-        std::vector<Config> configCommands;
+        std::vector<std::string> queries; // the culling queries, in order
 
         void registerHandlers()
         {
@@ -313,24 +302,6 @@ namespace
                 [this](const events::render::GetShadowStatsQuery&) { return shadow; });
             d.registerQueryHandler<events::render::GetRTShadowStatsQuery>(
                 [this](const events::render::GetRTShadowStatsQuery&) { return rayTraced; });
-            d.registerQueryHandler<lightstreaming::GetShadowStreamingStatsQuery>(
-                [this](const lightstreaming::GetShadowStreamingStatsQuery&) { return streaming; });
-            d.registerQueryHandler<lightstreaming::IsLightStreamingRunningQuery>(
-                [this](const lightstreaming::IsLightStreamingRunningQuery&) { return lightsRunning; });
-            d.registerQueryHandler<lightstreaming::GetLightStreamingStatsQuery>(
-                [this](const lightstreaming::GetLightStreamingStatsQuery&) { return lights; });
-            d.registerQueryHandler<lightstreaming::GetLightStreamingConfigQuery>(
-                [this](const lightstreaming::GetLightStreamingConfigQuery&) { return config; });
-            d.registerCommandHandler<lightstreaming::SetLightStreamingConfigCommand>(
-                [this](const lightstreaming::SetLightStreamingConfigCommand& command)
-                {
-                    configCommands.push_back(command.config);
-                    // OffScreenController drops the command while there is no light stream manager.
-                    if (lightsRunning)
-                    {
-                        config = command.config;
-                    }
-                });
             d.registerQueryHandler<events::render::GetBillboardStatsQuery>(
                 [this](const events::render::GetBillboardStatsQuery&) { return billboards; });
             d.registerQueryHandler<events::render::GetPipelineWarmupStatsQuery>(
@@ -614,8 +585,9 @@ TEST_SUITE("McpRenderStats")
         f.engine.shadow.atlasUtilization = 0.375f;
         number(f.engine.shadow, shadowCasters, 100.0);
         number(f.engine.shadow, shadowCache, 200.0);
-        f.engine.streaming = {.pagesAllocatedThisFrame = 7, .pagesEvictedThisFrame = 3, .pendingPages = 2,
-                              .poolUtilization = 0.25f};
+        f.engine.shadow.pagesAllocatedThisFrame = 7;
+        f.engine.shadow.pagesEvictedThisFrame = 3;
+        f.engine.shadow.pendingPages = 2;
         number(f.engine.rayTraced, rayTracedFloats, 1.5);
         number(f.engine.rayTraced, rayTracedSizes, 5000000000.0);
         number(f.engine.rayTraced, rayTracedCounts, 300.0);
@@ -635,8 +607,7 @@ TEST_SUITE("McpRenderStats")
 
         CHECK(out.at("streaming") == json{{"pagesAllocatedThisFrame", 7},
                                           {"pagesEvictedThisFrame", 3},
-                                          {"pendingPages", 2},
-                                          {"poolUtilization", 0.25}});
+                                          {"pendingPages", 2}});
 
         const json& rayTraced = out.at("rayTraced");
         CHECK(rayTraced.at("enabled") == true);
@@ -649,7 +620,7 @@ TEST_SUITE("McpRenderStats")
 
         checkFlags<RayTraced>(rayTracedFlags, [](const RayTraced& value)
         {
-            return renderstats::shadowsJson({}, {}, value, true, true, 0).at("rayTraced");
+            return renderstats::shadowsJson({}, value, true, true, 0).at("rayTraced");
         });
     }
 
@@ -687,6 +658,21 @@ TEST_SUITE("McpRenderStats")
         CHECK(contains(f.argError("stats_shadows", {{"lights", 3}}), "unknown argument 'lights'"));
     }
 
+    TEST_CASE("the page counters are read only while shadows are on")
+    {
+        // ShadowSystem::beginFrame returns before it resets them while shadows are off.
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE(root.has_value());
+        const std::string source = repo_scan::stripComments(repo_scan::readFile(
+            *root / "VFEngine" / "graphics" / "controllers" / "OffScreenControllerSettings.cpp"));
+        const std::size_t read = source.find("getPageStreamingStats()");
+        REQUIRE(read != std::string::npos);
+        CHECK(source.find("getPageStreamingStats()", read + 1) == std::string::npos);
+        const std::size_t guard = source.rfind("if (shadowSystem->isShadowsEnabled())", read);
+        REQUIRE(guard != std::string::npos);
+        CHECK(source.substr(guard, read - guard).find('}') == std::string::npos);
+    }
+
     TEST_CASE("stats_shadows says when shadows are off")
     {
         RenderStatsFixture f;
@@ -706,179 +692,7 @@ TEST_SUITE("McpRenderStats")
         CHECK(f.callOk("stats_shadows", json::object()).at("enabled") == false);
     }
 
-    TEST_CASE("stats_lights reports the fragmentation as a percent")
-    {
-        RenderStatsFixture f;
-        f.engine.lights = {.registeredPointLights = 40,
-                           .registeredSpotLights = 30,
-                           .activePointLights = 20,
-                           .activeSpotLights = 10,
-                           .excludedByBudget = 5,
-                           .pointPoolUtilization = 0.5f,
-                           .spotPoolUtilization = 0.75f,
-                           .pointFragmentation = 37.5f,
-                           .spotFragmentation = 12.5f};
-
-        const json out = f.callOk("stats_lights", json::object());
-        CHECK(out.at("running") == true);
-        CHECK(out.at("warnings").empty());
-        CHECK(out.at("stats") == json{{"registeredPointLights", 40},
-                                      {"registeredSpotLights", 30},
-                                      {"activePointLights", 20},
-                                      {"activeSpotLights", 10},
-                                      {"excludedByBudget", 5},
-                                      {"pointPoolUtilization", 0.5},
-                                      {"spotPoolUtilization", 0.75},
-                                      {"pointFragmentationPercent", 37.5},
-                                      {"spotFragmentationPercent", 12.5}});
-        CHECK(f.call("stats_lights", json::object()).text == "30 of 70 streamed lights active, 5 excluded by the budget.");
-        CHECK(contains(f.argError("stats_lights", {{"x", 1}}), "unknown argument 'x'"));
-    }
-
-    TEST_CASE("stats_lights says when light streaming does not run")
-    {
-        RenderStatsFixture f;
-        f.engine.lightsRunning = false;
-        const json out = f.callOk("stats_lights", json::object());
-        CHECK(out.at("running") == false);
-        REQUIRE(out.at("warnings").size() == 1);
-        CHECK(out.at("config") == json{{"maxPointLights", 1024},
-                                       {"maxSpotLights", 512},
-                                       {"distanceWeight", 1.0},
-                                       {"intensityWeight", 0.5},
-                                       {"radiusWeight", 0.3},
-                                       {"shadowWeight", 2.0},
-                                       {"staticBonus", 0.3},
-                                       {"staticHysteresisMultiplier", 2.0},
-                                       {"hysteresisMargin", 0.05}});
-    }
-
-    TEST_CASE("lights_streaming_set changes only the given keys, once")
-    {
-        RenderStatsFixture f;
-        const json args{{"maxPointLights", 2048}, {"distanceWeight", 0.1}};
-
-        json out = f.callOk("lights_streaming_set", args);
-        CHECK(out.at("changed") == true);
-        CHECK(out.at("diff") == args);
-        REQUIRE(f.engine.configCommands.size() == 1);
-        const Config& sent = f.engine.configCommands.front();
-        CHECK(sent.maxPointLights == 2048);
-        CHECK(sent.distanceWeight == 0.1f);
-        const Config defaults;
-        CHECK(sent.maxSpotLights == defaults.maxSpotLights);
-        CHECK(sent.intensityWeight == defaults.intensityWeight);
-        CHECK(sent.radiusWeight == defaults.radiusWeight);
-        CHECK(sent.shadowWeight == defaults.shadowWeight);
-        CHECK(sent.staticBonus == defaults.staticBonus);
-        CHECK(sent.staticHysteresisMultiplier == defaults.staticHysteresisMultiplier);
-        CHECK(sent.hysteresisMargin == defaults.hysteresisMargin);
-        CHECK(out.at("config").at("distanceWeight") == 0.1);
-        CHECK(out.at("config").size() == 9);
-
-        out = f.callOk("lights_streaming_set", args);
-        CHECK(out.at("changed") == false);
-        CHECK(out.at("diff").empty());
-        CHECK(f.engine.configCommands.size() == 1);
-    }
-
-    TEST_CASE("lights_streaming_set starts from the defaults with reset")
-    {
-        RenderStatsFixture f;
-        f.engine.config.maxSpotLights = 100;
-
-        const json out = f.callOk("lights_streaming_set", {{"reset", true}, {"staticBonus", 1}});
-        CHECK(out.at("diff") == json{{"maxSpotLights", 512}, {"staticBonus", 1.0}});
-        REQUIRE(f.engine.configCommands.size() == 1);
-        CHECK(f.engine.configCommands.front().maxSpotLights == 512);
-        CHECK(f.engine.configCommands.front().staticBonus == 1.0f);
-
-        f.engine.config = Config{};
-        CHECK(f.callOk("lights_streaming_set", {{"reset", true}}).at("changed") == false);
-        CHECK(f.engine.configCommands.size() == 1);
-    }
-
-    TEST_CASE("lights_streaming_set keeps a live value outside its range until that key is set")
-    {
-        // A slider of the Light Streaming window accepts any typed number.
-        RenderStatsFixture f;
-        f.engine.config.distanceWeight = 7.5f;
-
-        CHECK(f.callOk("lights_streaming_set", {{"distanceWeight", 7.5}}).at("changed") == false);
-        CHECK(f.engine.configCommands.empty());
-
-        f.callOk("lights_streaming_set", {{"maxPointLights", 64}});
-        REQUIRE(f.engine.configCommands.size() == 1);
-        CHECK(f.engine.configCommands.front().distanceWeight == 7.5f);
-    }
-
-    TEST_CASE("lights_streaming_set refuses while light streaming does not run")
-    {
-        RenderStatsFixture f;
-        f.engine.lightsRunning = false;
-        const mcp::ToolResult result = f.call("lights_streaming_set", {{"maxPointLights", 2048}});
-        CHECK(result.isError);
-        CHECK(contains(result.text, "not running"));
-        CHECK(contains(result.text, "nothing was changed"));
-        CHECK(f.engine.configCommands.empty());
-    }
-
-    TEST_CASE("lights_streaming_set refuses bad arguments whether or not light streaming runs")
-    {
-        RenderStatsFixture f;
-        for (const bool running : {true, false})
-        {
-            INFO("running " << running);
-            f.engine.lightsRunning = running;
-            CHECK(contains(f.argError("lights_streaming_set", {{"maxPointLights", 63}}), "maxPointLights"));
-            CHECK(contains(f.argError("lights_streaming_set", {{"maxPointLights", 4097}}), "maxPointLights"));
-            CHECK(contains(f.argError("lights_streaming_set", {{"hysteresisMargin", 0.6}}), "hysteresisMargin"));
-            CHECK(contains(f.argError("lights_streaming_set", {{"maxSpotLights", 100.5}}), "maxSpotLights"));
-            CHECK(contains(f.argError("lights_streaming_set", {{"maxLights", 100}}), "unknown argument 'maxLights'"));
-            CHECK(contains(f.argError("lights_streaming_set", {{"reset", 1}}), "reset"));
-            CHECK(contains(f.argError("lights_streaming_set", json::object()), "nothing to change"));
-            CHECK(contains(f.argError("lights_streaming_set", {{"reset", false}}), "nothing to change"));
-            // One bad key refuses the good one too.
-            CHECK(contains(f.argError("lights_streaming_set", {{"maxSpotLights", 64}, {"staticBonus", 3}}), "staticBonus"));
-        }
-        CHECK(f.engine.configCommands.empty());
-    }
-
-    TEST_CASE("the light streaming table has the window's ranges and accepts its own defaults")
-    {
-        struct Range
-        {
-            std::string key;
-            double min;
-            double max;
-        };
-        const std::vector<Range> expected{
-            {"maxPointLights", 64.0, 4096.0}, {"maxSpotLights", 32.0, 2048.0},   {"distanceWeight", 0.0, 5.0},
-            {"intensityWeight", 0.0, 5.0},    {"radiusWeight", 0.0, 5.0},        {"shadowWeight", 0.0, 10.0},
-            {"staticBonus", 0.0, 2.0},        {"staticHysteresisMultiplier", 1.0, 5.0},
-            {"hysteresisMargin", 0.0, 0.5}};
-
-        const env::SectionTable<Config>& table = renderstats::lightStreamingTable();
-        REQUIRE(table.fields.size() == expected.size());
-        for (std::size_t i = 0; i < expected.size(); ++i)
-        {
-            INFO(expected[i].key);
-            CHECK(std::string(table.fields[i].key) == expected[i].key);
-            CHECK(table.fields[i].min == expected[i].min);
-            CHECK(table.fields[i].max == expected[i].max);
-            for (const double bound : {expected[i].min, expected[i].max})
-            {
-                const Config patched = env::strictPatch(table, Config{}, json{{expected[i].key, bound}}, "");
-                CHECK(env::toJson(table, patched).at(expected[i].key).get<double>() == bound);
-            }
-        }
-
-        const json defaults = env::toJson(table, Config{});
-        CHECK(defaults.size() == 9);
-        CHECK(env::toJson(table, env::strictPatch(table, Config{}, defaults, "")) == defaults);
-    }
-
-    TEST_CASE("stats_render_misc leaves out the billboard counters nothing writes")
+    TEST_CASE("stats_render_misc reports the switch and the counts")
     {
         RenderStatsFixture f;
         f.engine.billboards.totalInstances = 9;
@@ -897,8 +711,6 @@ TEST_SUITE("McpRenderStats")
         RenderStatsFixture f;
         const std::vector<std::pair<const char*, bool>> expected{{"stats_culling", true},
                                                                  {"stats_shadows", true},
-                                                                 {"stats_lights", true},
-                                                                 {"lights_streaming_set", false},
                                                                  {"stats_render_misc", true}};
         CHECK(f.registry.size() == expected.size());
         for (const auto& [name, readOnly] : expected)
@@ -921,43 +733,5 @@ TEST_SUITE("McpRenderStats")
         const json maxLights = f.registry.find("stats_shadows")->inputSchema.at("properties").at("maxLights");
         CHECK(maxLights.at("minimum") == 0);
         CHECK(maxLights.at("maximum") == 1024);
-        // The nine config keys and reset.
-        const json config = f.registry.find("lights_streaming_set")->inputSchema.at("properties");
-        CHECK(config.size() == 10);
-        CHECK(config.at("reset").at("type") == "boolean");
-        CHECK(config.at("maxPointLights").at("type") == "integer");
-    }
-
-    TEST_CASE("the light streaming service answers the shadow streaming and running queries")
-    {
-        class FakeProvider : public services::ILightStreamingProvider
-        {
-        public:
-            void setLightStreamingConfig(const Config&) override {}
-            Config getLightStreamingConfig() const override { return {}; }
-            render::lighting::LightStreamingStats getLightStreamingStats() const override { return {}; }
-            void registerSectorLights(uint64_t, const std::vector<uint32_t>&) override {}
-            void unregisterSectorLights(uint64_t) override {}
-            lightstreaming::ShadowStreamingStats getShadowStreamingStats() const override
-            {
-                return {.pagesAllocatedThisFrame = 7, .pagesEvictedThisFrame = 3, .pendingPages = 2,
-                        .poolUtilization = 0.25f};
-            }
-            bool isLightStreamingRunning() const override { return true; }
-        };
-
-        DispatcherScope scope;
-        FakeProvider provider;
-        services::LightStreamingServiceImpl service(&provider);
-        service.registerEventHandlers();
-
-        auto& dispatcher = events::EventDispatcher::instance();
-        const lightstreaming::ShadowStreamingStats stats =
-            dispatcher.query(lightstreaming::GetShadowStreamingStatsQuery{});
-        CHECK(stats.pagesAllocatedThisFrame == 7);
-        CHECK(stats.pagesEvictedThisFrame == 3);
-        CHECK(stats.pendingPages == 2);
-        CHECK(stats.poolUtilization == 0.25f);
-        CHECK(dispatcher.query(lightstreaming::IsLightStreamingRunningQuery{}));
     }
 }

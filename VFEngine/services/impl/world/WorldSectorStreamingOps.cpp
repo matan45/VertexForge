@@ -14,7 +14,6 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/render/DebugDrawEvents.hpp"
-#include "../../events/render/LightStreamingEvents.hpp"
 #include "../../events/render/HLODMeshEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
@@ -334,8 +333,7 @@ namespace services
                     break;
 
                 case world::SectorTargetState::Unloaded:
-                    // VK-1591: a prefetched sector never spawned entities, never registered GPU
-                    // objects or lights, and never published SectorActivated - so it must NOT go
+                    // VK-1591: a prefetched sector never spawned entities and never published SectorActivated - so it must NOT go
                     // through handleSectorUnload, whose SectorDeactivated notification would tear
                     // down terrain tiles this sector never activated.
                     if (currentState == world::SectorState::Prefetching ||
@@ -522,59 +520,9 @@ namespace services
             ++quietStreamingPasses;
     }
 
-    template<typename TCommand>
-    void WorldSectorServiceImpl::sendLightCommand(const TCommand& command)
-    {
-        auto& dispatcher = ::events::EventDispatcher::instance();
-        if (!dispatcher.hasCommandHandler<TCommand>())
-            return;
-
-        try
-        {
-            dispatcher.execute(command);
-        }
-        catch (const std::exception& e)
-        {
-            if (failedLightCommands.insert(command.getName()).second)
-                vfLogError("[WorldSector] {} failed: {}", command.getName(), e.what());
-        }
-    }
-
-    void WorldSectorServiceImpl::registerSectorLights(uint8_t gridIndex, const world::WorldSector& sector)
-    {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        events::render::lightstreaming::RegisterSectorLightsCommand cmd;
-        for (uint64_t uuid : sector.entityUUIDs)
-        {
-            const auto ent = scene::EntityRegistry::findByUUID(uuid);
-            if (ent != entt::null &&
-                registry.any_of<components::PointLightComponent, components::SpotLightComponent>(ent))
-            {
-                cmd.lightEntityIds.push_back(static_cast<uint32_t>(ent));
-            }
-        }
-        if (cmd.lightEntityIds.empty())
-            return;
-
-        cmd.sectorId = world::sectorRegistrationId(gridIndex, sector.coord);
-        lightSectors.insert(cmd.sectorId);
-        sendLightCommand(cmd);
-    }
-
-    void WorldSectorServiceImpl::unregisterAllSectorLights()
-    {
-        for (const uint64_t sectorId : std::exchange(lightSectors, {}))
-        {
-            events::render::lightstreaming::UnregisterSectorLightsCommand cmd;
-            cmd.sectorId = sectorId;
-            sendLightCommand(cmd);
-        }
-    }
-
     void WorldSectorServiceImpl::finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector)
     {
         sector.state = world::SectorState::Loaded;
-        registerSectorLights(gridIndex, sector);
 
         // What is actually in the registry, expanded through each payload's nested children - not the
         // parse-time root list.
@@ -1990,12 +1938,6 @@ namespace services
             notif.sectorConfig = runtime.manager.getConfig();
             ::events::EventDispatcher::instance().publish(notif);
         }
-
-        // Unregister the sector's lights before its entities are destroyed
-        events::render::lightstreaming::UnregisterSectorLightsCommand lightsCmd;
-        lightsCmd.sectorId = world::sectorRegistrationId(gridIndex, coord);
-        lightSectors.erase(lightsCmd.sectorId);
-        sendLightCommand(lightsCmd);
 
         // Cancel any pending entity loads for this sector (prevents recreating entities after unload)
         entityLoader.cancelPendingLoads(gridIndex, coord);

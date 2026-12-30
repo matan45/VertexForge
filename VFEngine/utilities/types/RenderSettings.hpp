@@ -287,17 +287,6 @@ namespace types
         uint32_t lod2Interval = 6;
     };
 
-    struct LightStreamingSettings
-    {
-        uint32_t maxPointLights = 1024;
-        uint32_t maxSpotLights = 512;
-        float distanceWeight = 1.0f;
-        float intensityWeight = 0.5f;
-        float radiusWeight = 0.3f;
-        float shadowWeight = 2.0f;
-        float hysteresisMargin = 0.05f;
-    };
-
     // VK-1531: adaptive dynamic-resolution governor. Off by default. When enabled, a GPU-frame-time
     // feedback controller (DynamicResolutionBudget) steps the pre-upscale render scale within
     // [minScale, 1.0] to hold gpuFrameTimeTargetMs. 16.6 ms == a 60 FPS budget.
@@ -321,7 +310,6 @@ namespace types
         DynamicResolutionSettings dynamicResolution;
         ShadowSettings shadows;
         RTShadowSettings rtShadows;
-        LightStreamingSettings lightStreaming;
         CullingSettings culling;
         DistanceCullingSettings distanceCulling;
         TransparencySettings transparency;

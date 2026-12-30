@@ -340,8 +340,8 @@ namespace mcp::tools::renderstats
         return text + ".";
     }
 
-    nlohmann::json shadowsJson(const services::ShadowStats& shadow, const ShadowStreamingStats& streaming,
-                               const types::RTShadowStats& rayTraced, bool shadowsOn, bool rtOn, std::size_t maxLights)
+    nlohmann::json shadowsJson(const services::ShadowStats& shadow, const types::RTShadowStats& rayTraced,
+                               bool shadowsOn, bool rtOn, std::size_t maxLights)
     {
         std::vector<services::PerLightShadowInfo> lights = shadow.perLightInfo;
         std::sort(lights.begin(), lights.end(),
@@ -399,41 +399,14 @@ namespace mcp::tools::renderstats
                 {"dynamicTilesAllocated", shadow.dynamicTilesAllocated}
             }},
             {"streaming", {
-                {"pagesAllocatedThisFrame", streaming.pagesAllocatedThisFrame},
-                {"pagesEvictedThisFrame", streaming.pagesEvictedThisFrame},
-                {"pendingPages", streaming.pendingPages},
-                {"poolUtilization", floatJson(streaming.poolUtilization)}
+                {"pagesAllocatedThisFrame", shadow.pagesAllocatedThisFrame},
+                {"pagesEvictedThisFrame", shadow.pagesEvictedThisFrame},
+                {"pendingPages", shadow.pendingPages}
             }},
             {"perLight", std::move(perLight)},
             {"perLightTotal", total},
             {"perLightTruncated", total > maxLights},
             {"rayTraced", rayTracedJson(rayTraced, rtOn)},
-            {"warnings", std::move(warnings)}
-        };
-    }
-
-    nlohmann::json lightsJson(bool running, const LightStreamingStats& stats, const LightStreamingConfig& config)
-    {
-        nlohmann::json warnings = nlohmann::json::array();
-        if (!running)
-        {
-            warnings.push_back("Light streaming is not running in this editor: the counts are 0 and the config shown "
-                               "is the default one. lights_streaming_set refuses until it runs.");
-        }
-        return {
-            {"running", running},
-            {"stats", {
-                {"registeredPointLights", stats.registeredPointLights},
-                {"registeredSpotLights", stats.registeredSpotLights},
-                {"activePointLights", stats.activePointLights},
-                {"activeSpotLights", stats.activeSpotLights},
-                {"excludedByBudget", stats.excludedByBudget},
-                {"pointPoolUtilization", floatJson(stats.pointPoolUtilization)},
-                {"spotPoolUtilization", floatJson(stats.spotPoolUtilization)},
-                {"pointFragmentationPercent", floatJson(stats.pointFragmentation)},
-                {"spotFragmentationPercent", floatJson(stats.spotFragmentation)}
-            }},
-            {"config", env::toJson(lightStreamingTable(), config)},
             {"warnings", std::move(warnings)}
         };
     }
@@ -454,32 +427,5 @@ namespace mcp::tools::renderstats
                 {"active", warmup.active}
             }}
         };
-    }
-
-    const env::SectionTable<LightStreamingConfig>& lightStreamingTable()
-    {
-        using C = LightStreamingConfig;
-        static const env::SectionTable<C> table{
-            .name = "light streaming",
-            .fields = {
-                env::uintField<C, &C::maxPointLights>("maxPointLights", 64, 4096,
-                                                      "Point lights that may be active at once."),
-                env::uintField<C, &C::maxSpotLights>("maxSpotLights", 32, 2048, "Spot lights that may be active at once."),
-                env::floatField<C, &C::distanceWeight>("distanceWeight", 0.0, 5.0,
-                                                       "Priority weight of being close to the camera."),
-                env::floatField<C, &C::intensityWeight>("intensityWeight", 0.0, 5.0,
-                                                        "Priority weight of the light's intensity."),
-                env::floatField<C, &C::radiusWeight>("radiusWeight", 0.0, 5.0, "Priority weight of the light's radius."),
-                env::floatField<C, &C::shadowWeight>("shadowWeight", 0.0, 10.0,
-                                                     "Priority bonus of a light that casts shadows."),
-                env::floatField<C, &C::staticBonus>("staticBonus", 0.0, 2.0, "Priority bonus of a static light."),
-                env::floatField<C, &C::staticHysteresisMultiplier>("staticHysteresisMultiplier", 1.0, 5.0,
-                                                                   "Factor on hysteresisMargin for static lights."),
-                env::floatField<C, &C::hysteresisMargin>(
-                    "hysteresisMargin", 0.0, 0.5,
-                    "An active light stays active while its priority is within this margin below the cutoff.")
-            }
-        };
-        return table;
     }
 }

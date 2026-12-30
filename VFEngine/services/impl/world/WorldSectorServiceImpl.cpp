@@ -589,10 +589,8 @@ namespace services
         // cached blob - would attribute the previous world's state to the new one. That is the same
         // argument drainSectorLoads and clearStreamingResidency already make coord by coord.
         //
-        // VK-1845: the same for a running bake, whose results would be recorded in the next world, and for the lights
-        // that no sector unload will unregister any more.
+        // VK-1845: the same for a running bake, whose results would be recorded in the next world.
         hlodBaker.cancel();
-        unregisterAllSectorLights();
 
         grids.clear();
         grids.reserve(worldDefinition.grids.size());
@@ -1630,8 +1628,6 @@ namespace services
                         });
                     }
 
-                    // VK-1845: no sector reports its unload here. Those that stay register again below.
-                    unregisterAllSectorLights();
                     entityLoader.flush(*sceneGraph);
 
                     for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)

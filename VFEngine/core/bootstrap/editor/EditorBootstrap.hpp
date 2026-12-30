@@ -34,7 +34,6 @@ namespace services
     class IGrassRenderProvider;
     class IBillboardRenderProvider;
     class IDecalRenderProvider;
-    class ILightStreamingProvider;
     class IHLODMeshProvider;
     class IGIProvider;
     class IBehaviorTreeProvider;
@@ -104,7 +103,6 @@ namespace core
         class GrassRenderAdapter;
         class BillboardRenderAdapter;
         class DecalRenderAdapter;
-        class LightStreamingAdapter;
         class HLODMeshAdapter;
         class GIAdapter;
     }
@@ -153,7 +151,6 @@ namespace core
         std::unique_ptr<adapters::GrassRenderAdapter> grassRenderAdapter;
         std::unique_ptr<adapters::BillboardRenderAdapter> billboardRenderAdapter;
         std::unique_ptr<adapters::DecalRenderAdapter> decalRenderAdapter;
-        std::unique_ptr<adapters::LightStreamingAdapter> lightStreamingAdapter;
         std::unique_ptr<adapters::HLODMeshAdapter> hlodMeshAdapter;
         std::unique_ptr<adapters::GIAdapter> giAdapter;
         std::unique_ptr<BehaviorTreeAdapter> behaviorTreeAdapter;
@@ -238,7 +235,6 @@ namespace core
 
         services::IDecalRenderProvider* getDecalRenderProvider();
 
-        services::ILightStreamingProvider* getLightStreamingProvider();
         services::IHLODMeshProvider* getHLODMeshProvider();
 
         services::IGIProvider* getGIProvider();

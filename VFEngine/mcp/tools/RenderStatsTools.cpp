@@ -5,7 +5,6 @@
 
 #include "events/EventDispatcher.hpp"
 #include "events/render/BillboardEvents.hpp"
-#include "events/render/LightStreamingEvents.hpp"
 #include "events/render/PipelineWarmupEvents.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "events/scene/ComponentPhysicsLightEvents.hpp"
@@ -18,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-// VK-1816: the numbers of the editor's Culling Stats, Render settings (shadows) and Light Streaming windows.
+// VK-1816: the numbers of the editor's Culling Stats and Render settings (shadows) windows.
 // Every handler runs in the MCP drain, where the render thread is idle, so what that thread counted during the
 // last frame is safe to read. Nothing here waits for the GPU or for a frame.
 namespace mcp::tools
@@ -100,114 +99,18 @@ namespace mcp::tools
                 auto& dispatcher = events::EventDispatcher::instance();
                 const types::RenderSettings settings = dispatcher.query(events::scene::GetRenderSettingsQuery{});
                 const services::ShadowStats shadow = dispatcher.query(events::render::GetShadowStatsQuery{});
-                const renderstats::ShadowStreamingStats streaming =
-                    dispatcher.query(events::render::lightstreaming::GetShadowStreamingStatsQuery{});
                 const types::RTShadowStats rayTraced = dispatcher.query(events::render::GetRTShadowStatsQuery{});
 
                 const bool enabled = types::shadowsRendered(settings.shadows);
-                nlohmann::json out = renderstats::shadowsJson(shadow, streaming, rayTraced, enabled,
-                                                              settings.rtShadows.enabled, maxLights);
+                nlohmann::json out = renderstats::shadowsJson(shadow, rayTraced, enabled, settings.rtShadows.enabled,
+                                                              maxLights);
                 const std::string summary = std::string(enabled ? "" : "Shadows are off. ") +
                                             std::to_string(shadow.activeShadowCasters) + " shadow casters, " +
                                             std::to_string(shadow.renderedPages) + " of " +
                                             std::to_string(shadow.totalPages) + " pages rendered, " +
-                                            std::to_string(streaming.pendingPages) + " pending; ray-traced shadows " +
+                                            std::to_string(shadow.pendingPages) + " pending; ray-traced shadows " +
                                             (settings.rtShadows.enabled ? "on." : "off.");
                 return reply(std::move(out), summary);
-            };
-            registry.add(std::move(tool));
-        }
-
-        void registerStatsLights(ToolRegistry& registry)
-        {
-            ToolDef tool;
-            tool.name = "stats_lights";
-            tool.title = "Read light streaming stats";
-            tool.description =
-                "Read light streaming (the Light Streaming window): how many point and spot lights the World-mode sectors "
-                "registered, how many are active, how many the budget excluded, and the budget and priority config. "
-                "running = false means the engine has not started light streaming: the counts are then 0 and the config "
-                "shown is only the default. Light CULLING counts are in stats_culling, section gpuDriven (totalLights, "
-                "lightsCulledBy...). Change the config with lights_streaming_set. Works in Edit and Play mode.";
-            tool.inputSchema = closedObject(nlohmann::json::object());
-            tool.readOnly = true;
-            tool.handler = [](const nlohmann::json& args) -> ToolResult
-            {
-                env::rejectUnknownArgs(args, {}, "stats_lights");
-                auto& dispatcher = events::EventDispatcher::instance();
-                const bool running = dispatcher.query(events::render::lightstreaming::IsLightStreamingRunningQuery{});
-                const renderstats::LightStreamingStats stats =
-                    dispatcher.query(events::render::lightstreaming::GetLightStreamingStatsQuery{});
-                const renderstats::LightStreamingConfig config =
-                    dispatcher.query(events::render::lightstreaming::GetLightStreamingConfigQuery{});
-
-                const uint32_t registered = stats.registeredPointLights + stats.registeredSpotLights;
-                const uint32_t active = stats.activePointLights + stats.activeSpotLights;
-                const std::string summary = running
-                    ? std::to_string(active) + " of " + std::to_string(registered) + " streamed lights active, " +
-                          std::to_string(stats.excludedByBudget) + " excluded by the budget."
-                    : std::string("Light streaming is not running.");
-                return reply(renderstats::lightsJson(running, stats, config), summary);
-            };
-            registry.add(std::move(tool));
-        }
-
-        void registerLightsStreamingSet(ToolRegistry& registry)
-        {
-            ToolDef tool;
-            tool.name = "lights_streaming_set";
-            tool.title = "Set light streaming config";
-            tool.description =
-                "Change the light streaming budget and priority weights, like the Light Streaming window. A partial "
-                "update over the current config; reset:true starts from the defaults. Session state: never saved with "
-                "the scene, not undoable. Fails when light streaming is not running (stats_lights: running). Works in "
-                "Edit and Play mode. Returns {changed, diff, config}.";
-            tool.inputSchema = env::schemaJson(renderstats::lightStreamingTable(),
-                                               "The keys to change; every other key keeps its value.");
-            tool.inputSchema["properties"]["reset"] =
-                schema::boolean("true = start from the default config, then apply the other keys.");
-            tool.handler = [](const nlohmann::json& args) -> ToolResult
-            {
-                const env::SectionTable<renderstats::LightStreamingConfig>& table = renderstats::lightStreamingTable();
-                const bool reset = ArgReader(args).optBool("reset", false);
-                nlohmann::json patch = args.is_null() ? nlohmann::json::object() : args;
-                if (patch.is_object())
-                {
-                    patch.erase("reset");
-                    if (patch.empty() && !reset)
-                    {
-                        throw ArgError("nothing to change: pass a config key or reset:true");
-                    }
-                }
-
-                // A bad argument is reported whether or not light streaming runs.
-                auto& dispatcher = events::EventDispatcher::instance();
-                const renderstats::LightStreamingConfig before =
-                    dispatcher.query(events::render::lightstreaming::GetLightStreamingConfigQuery{});
-                const renderstats::LightStreamingConfig base = reset ? renderstats::LightStreamingConfig{} : before;
-                const renderstats::LightStreamingConfig staged =
-                    env::strictPatch(table, base, env::dropUnchanged(table, base, patch, ""), "");
-                if (!dispatcher.query(events::render::lightstreaming::IsLightStreamingRunningQuery{}))
-                {
-                    return ToolResult::error("light streaming is not running in this editor, so the config would have no "
-                                             "effect; nothing was changed");
-                }
-
-                const bool changed = !env::diffJson(table, before, staged).empty();
-                if (changed)
-                {
-                    events::render::lightstreaming::SetLightStreamingConfigCommand command;
-                    command.config = staged;
-                    dispatcher.execute(command);
-                }
-                const renderstats::LightStreamingConfig after =
-                    dispatcher.query(events::render::lightstreaming::GetLightStreamingConfigQuery{});
-                nlohmann::json diff = env::diffJson(table, before, after);
-                const std::string summary = changed
-                    ? "Changed " + std::to_string(diff.size()) + " light streaming value(s)."
-                    : std::string("Light streaming already had this config.");
-                return reply({{"changed", changed}, {"diff", std::move(diff)}, {"config", env::toJson(table, after)}},
-                             summary);
             };
             registry.add(std::move(tool));
         }
@@ -245,8 +148,6 @@ namespace mcp::tools
     {
         registerStatsCulling(registry);
         registerStatsShadows(registry);
-        registerStatsLights(registry);
-        registerLightsStreamingSet(registry);
         registerStatsRenderMisc(registry);
     }
 }

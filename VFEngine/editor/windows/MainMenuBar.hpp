@@ -29,7 +29,6 @@ namespace windows
     class CloudConfigWindow;
     class WeatherEditorWindow;
     class EnvironmentWindow;
-    class LightStreamingDebugWindow;
     class PluginManagerWindow;
     class InputActionMappingWindow;
     class TaskGraphWindow;
@@ -77,7 +76,6 @@ namespace windows
         CloudConfigWindow* cloudConfigWindow = nullptr;
         WeatherEditorWindow* weatherEditorWindow = nullptr;
         EnvironmentWindow* environmentWindow = nullptr;
-        LightStreamingDebugWindow* lightStreamingDebugWindow = nullptr;
         PluginManagerWindow* pluginManagerWindow = nullptr;
         InputActionMappingWindow* inputActionMappingWindow = nullptr;
         TaskGraphWindow* taskGraphWindow = nullptr;
@@ -189,11 +187,6 @@ namespace windows
         void setEnvironmentWindow(EnvironmentWindow* window)
         {
             environmentWindow = window;
-        }
-
-        void setLightStreamingDebugWindow(LightStreamingDebugWindow* window)
-        {
-            lightStreamingDebugWindow = window;
         }
 
         void setAudioMixerWindow(AudioMixerWindow* window)

@@ -4,7 +4,6 @@
 #include "../protocol/ArgReader.hpp"
 
 #include "data/PipelineWarmupTypes.hpp"
-#include "events/render/LightStreamingEvents.hpp"
 #include "providers/render/IBillboardRenderProvider.hpp"
 #include "providers/render/IOffScreenProvider.hpp"
 #include "types/RenderSettings.hpp"
@@ -16,14 +15,9 @@
 #include <vector>
 
 // VK-1816: the JSON of the render stats tools (RenderStatsTools.cpp). Pure functions of the engine's stats
-// structs: nothing here dispatches, so every function runs on any thread. A value keeps its member name,
-// except where that name hides the unit (the fragmentation of the light pools is a percent).
+// structs: nothing here dispatches, so every function runs on any thread. A value keeps its member name.
 namespace mcp::tools::renderstats
 {
-    using LightStreamingConfig = ::render::lighting::LightStreamingConfig;
-    using LightStreamingStats = ::render::lighting::LightStreamingStats;
-    using ShadowStreamingStats = ::events::render::lightstreaming::ShadowStreamingStats;
-
     // The sections of stats_culling, in the order the tool documents them.
     const std::vector<std::string>& cullingSectionNames();
 
@@ -43,13 +37,8 @@ namespace mcp::tools::renderstats
 
     // `shadowsOn` and `rtOn` are the scene's switches: the stats structs do not say that shadows are off. The
     // light list starts with the most pages and is cut after `maxLights`.
-    nlohmann::json shadowsJson(const services::ShadowStats& shadow, const ShadowStreamingStats& streaming,
-                               const types::RTShadowStats& rayTraced, bool shadowsOn, bool rtOn, std::size_t maxLights);
-
-    nlohmann::json lightsJson(bool running, const LightStreamingStats& stats, const LightStreamingConfig& config);
+    nlohmann::json shadowsJson(const services::ShadowStats& shadow, const types::RTShadowStats& rayTraced,
+                               bool shadowsOn, bool rtOn, std::size_t maxLights);
 
     nlohmann::json miscJson(const services::BillboardRenderStats& billboards, const services::PipelineWarmupStats& warmup);
-
-    // Every member of LightStreamingConfig; the ranges are the sliders of the Light Streaming window.
-    const env::SectionTable<LightStreamingConfig>& lightStreamingTable();
 }

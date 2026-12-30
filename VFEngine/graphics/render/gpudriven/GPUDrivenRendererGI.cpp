@@ -571,12 +571,6 @@ namespace render::gpudriven
         recordShadowPasses(cmd, hasMeshObjects, hasTerrainTiles);
         if (fogPlan.mode == volumetric::FogComputeMode::WithGeometry)
             dispatchVolumetricFog(cmd, fogPlan.sunShadowsValid);
-
-        if (lightStreamManager)
-        {
-            lightStreamManager->updatePriorities(cachedCamera.position);
-            lightStreamManager->applyBudget();
-        }
     }
 
     void GPUDrivenRenderer::dispatchAsyncCompute(vk::CommandBuffer asyncCmd)

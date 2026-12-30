@@ -414,12 +414,6 @@ namespace render::gpudriven
         dispatchVolumetricFog(cmd, false);
     }
 
-    void GPUDrivenRenderer::initLightStreaming(const lighting::LightStreamingConfig& config)
-    {
-        lightStreamManager = std::make_unique<lighting::LightStreamManager>();
-        lightStreamManager->init(config);
-    }
-
     void GPUDrivenRenderer::dispatchCompute(vk::CommandBuffer cmd, uint32_t imageIndex)
     {
         // VK-1398: record the image index of this submission for per-image RT-mask ring binding.
@@ -544,14 +538,5 @@ namespace render::gpudriven
         if (fogPlan.mode == volumetric::FogComputeMode::WithGeometry)
             dispatchVolumetricFog(cmd, fogPlan.sunShadowsValid);
         dispatchGIProbeUpdate(cmd);
-
-        if (lightStreamManager)
-        {
-            lightStreamManager->updatePriorities(cachedCamera.position);
-            lightStreamManager->applyBudget();
-
-            if (lightStreamManager->shouldDefragment() || lightStreamManager->isDefragInProgress())
-                lightStreamManager->defragStep(4);
-        }
     }
 }

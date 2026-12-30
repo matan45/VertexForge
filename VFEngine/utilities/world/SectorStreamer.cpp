@@ -357,8 +357,8 @@ namespace world
             // the prefetch band is left alone and leaves only via the unload pass at unloadRadius.
             // There is no hysteresis between the activate and prefetch rings, so demoting would
             // thrash spawn/despawn at the loadRadius boundary, and it would need a "despawn but
-            // keep the blob" path through physics/animation/VFX/audio snapshot capture, GPU slots,
-            // light streaming and the reference resolver. Pinned by a test.
+            // keep the blob" path through physics/animation/VFX/audio snapshot capture and
+            // the reference resolver. Pinned by a test.
         }
 
         // Pass 3: unload candidates - only unload if outside ALL sources' unload radii

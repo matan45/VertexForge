@@ -13,7 +13,6 @@
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "cloud/CloudSettings.hpp"
 #include "types/RenderSettings.hpp"
-#include "../render/lighting/LightStreamManager.hpp"
 #include "../render/tools/ImmediateDebugTypes.hpp"
 #include "../../services/providers/render/IDecalRenderProvider.hpp"
 #include <functional>
@@ -65,12 +64,6 @@ namespace services
     class IGrassRenderProvider;
     class IVegetationRenderProvider;
     struct BillboardRenderStats;
-}
-
-// VK-1816: returned by value, so the definition stays in the .cpp
-namespace events::render::lightstreaming
-{
-    struct ShadowStreamingStats;
 }
 
 namespace controllers::offscreen
@@ -373,15 +366,6 @@ namespace controllers
         // Weather surface effects
         void setSnowAccumulation(float value);
         void setWetness(float value);
-
-        // Light streaming settings
-        void setLightStreamingConfig(const render::lighting::LightStreamingConfig& config);
-        render::lighting::LightStreamingConfig getLightStreamingConfig() const;
-        render::lighting::LightStreamingStats getLightStreamingStats() const;
-        events::render::lightstreaming::ShadowStreamingStats getShadowStreamingStats() const;
-        bool isLightStreamingRunning() const;
-        void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
-        void unregisterSectorLights(uint64_t sectorId);
 
         // VK-1594: baked HLOD proxy geometry pushed into MergedMeshBuffer from memory
         bool registerHLODMesh(const render::mesh::InMemoryMeshData& meshData);

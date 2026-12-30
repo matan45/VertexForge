@@ -14,7 +14,7 @@
 
 // ============================================================
 // utilities/streaming: the shared primitives the streaming
-// systems (sector, terrain, lights, GPU objects) build on
+// systems (sector, terrain, HLOD) build on
 // ============================================================
 
 namespace
@@ -69,34 +69,6 @@ TEST_SUITE("StreamingPrimitives")
         streaming::FrameBudget budget(0);
         CHECK_FALSE(budget.tryConsume());
         CHECK(budget.exhausted());
-    }
-
-    // ---- WeightedPriority ----
-
-    TEST_CASE("WeightedPriority reproduces the light-manager formula")
-    {
-        // distanceFactor*1.0 + intensity*0.5 + radius*0.3 + shadow*2.0 + staticBonus
-        float distance = 100.0f;
-        float priority = streaming::WeightedPriority()
-                             .addInverseDistance(distance, 1.0f, 0.01f)
-                             .add(2.0f, 0.5f)  // intensity
-                             .add(10.0f, 0.3f) // radius
-                             .addIf(true, 2.0f)  // casts shadow (weight as bonus)
-                             .addIf(true, 0.3f)  // static bonus
-                             .value();
-
-        float expected = 1.0f / (1.0f + 100.0f * 0.01f) + 2.0f * 0.5f + 10.0f * 0.3f + 2.0f + 0.3f;
-        CHECK(priority == doctest::Approx(expected));
-    }
-
-    TEST_CASE("WeightedPriority: closer entries score higher")
-    {
-        auto score = [](float dist)
-        {
-            return streaming::WeightedPriority().addInverseDistance(dist, 1.0f).value();
-        };
-        CHECK(score(10.0f) > score(100.0f));
-        CHECK(score(100.0f) > score(1000.0f));
     }
 
     // ---- HysteresisBand ----

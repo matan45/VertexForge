@@ -363,7 +363,6 @@ namespace render::gpudriven
         if (rtSpotShadowPipeline) { rtSpotShadowPipeline->cleanup(); rtSpotShadowPipeline.reset(); }
         if (accelStructManager) { accelStructManager->cleanup(); accelStructManager.reset(); }
         if (textureStreamManager) textureStreamManager->cleanup();
-        if (lightStreamManager) lightStreamManager->cleanup();
         if (volumetricPipeline) volumetricPipeline->cleanup();
         if (fogVolumeBufferManager) fogVolumeBufferManager->cleanup();
         for (auto& band : water.oceanBands) { if (band) band->cleanup(); }

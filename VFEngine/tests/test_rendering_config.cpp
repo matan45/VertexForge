@@ -123,10 +123,6 @@ TEST_CASE("RenderSettings: createDefault produces valid sub-settings") {
 
     // Distance culling distances positive
     CHECK(rs.distanceCulling.staticMeshDistance > 0.0f);
-
-    // Light streaming
-    CHECK(rs.lightStreaming.maxPointLights > 0);
-    CHECK(rs.lightStreaming.maxSpotLights > 0);
 }
 
 // ---- VFXLODSettings ----

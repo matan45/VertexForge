@@ -22,7 +22,6 @@
 #include "../lighting/LightCullingPipeline.hpp"
 #include "../shadow/ShadowSystem.hpp"
 #include "../volumetric/VolumetricPipeline.hpp"
-#include "../lighting/LightStreamManager.hpp"
 #include "../gi/GITypes.hpp"
 #include "../gi/RadianceCascadeManager.hpp"
 #include "../gi/GIDebugRenderer.hpp"
@@ -190,9 +189,6 @@ namespace render::gpudriven
         std::unique_ptr<volumetric::VolumetricPipeline> volumetricPipeline;
         std::unique_ptr<volumetric::FogVolumeBufferManager> fogVolumeBufferManager;
         ::postprocess::VolumetricFogSettings cachedVolumetricSettings;
-
-        // Light streaming
-        std::unique_ptr<lighting::LightStreamManager> lightStreamManager;
 
         // Global Illumination
         std::unique_ptr<gi::RadianceCascadeManager> giCascadeManager;
@@ -639,10 +635,6 @@ namespace render::gpudriven
         void setDeletionQueue(core::DeferredDeletionQueue* queue);
 
         void setWireframeMode(bool enabled);
-
-        // Light streaming
-        lighting::LightStreamManager* getLightStreamManager() const { return lightStreamManager.get(); }
-        void initLightStreaming(const lighting::LightStreamingConfig& config = {});
 
         // Global Illumination
         void initGI(const gi::GISettings& settings);

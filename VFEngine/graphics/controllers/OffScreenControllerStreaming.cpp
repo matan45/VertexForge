@@ -6,8 +6,6 @@
 #include "../render/gi/RadianceCascadeManager.hpp"
 #include "../render/gi/SSGIPipeline.hpp"
 #include "../render/gi/GIDebugRenderer.hpp"
-#include "../render/shadow/ShadowSystem.hpp"
-#include "../../services/events/render/LightStreamingEvents.hpp"
 
 namespace controllers
 {
@@ -117,92 +115,6 @@ namespace controllers
         if (gpu && gpu->getGICascadeManager())
             return gpu->getGICascadeManager()->getDebugStats();
         return {};
-    }
-
-    void OffScreenController::setLightStreamingConfig(const render::lighting::LightStreamingConfig& config)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            gpu->getLightStreamManager()->setConfig(config);
-    }
-
-    render::lighting::LightStreamingConfig OffScreenController::getLightStreamingConfig() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return {};
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            return gpu->getLightStreamManager()->getConfig();
-        return {};
-    }
-
-    render::lighting::LightStreamingStats OffScreenController::getLightStreamingStats() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return {};
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            return gpu->getLightStreamManager()->getStats();
-        return {};
-    }
-
-    events::render::lightstreaming::ShadowStreamingStats OffScreenController::getShadowStreamingStats() const
-    {
-        events::render::lightstreaming::ShadowStreamingStats stats;
-
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        auto* gpu = renderHandler ? renderHandler->getGPUDrivenRenderer() : nullptr;
-        const auto* shadowSystem = gpu ? gpu->getShadowSystem() : nullptr;
-        if (!shadowSystem) return stats;
-
-        stats.poolUtilization = shadowSystem->getPoolUtilization();
-        // beginFrame returns before it resets the counters while shadows are off, so they would be stale.
-        if (shadowSystem->isShadowsEnabled())
-        {
-            const auto pages = shadowSystem->getPageStreamingStats();
-            stats.pagesAllocatedThisFrame = pages.allocated;
-            stats.pagesEvictedThisFrame = pages.evicted;
-            stats.pendingPages = pages.pending;
-        }
-        return stats;
-    }
-
-    bool OffScreenController::isLightStreamingRunning() const
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        auto* gpu = renderHandler ? renderHandler->getGPUDrivenRenderer() : nullptr;
-        return gpu && gpu->getLightStreamManager();
-    }
-
-    void OffScreenController::registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-        {
-            gpu->getLightStreamManager()->registerSectorLights(sectorId, lightEntityIds);
-
-            // Pre-warm shadow maps for shadow-casting lights in the loaded sector
-            if (gpu->getLightBufferManager())
-                gpu->getLightBufferManager()->preWarmShadowsForLights(lightEntityIds);
-        }
-    }
-
-    void OffScreenController::unregisterSectorLights(uint64_t sectorId)
-    {
-        auto* renderHandler = offScreen->getRenderPassHandler();
-        if (!renderHandler) return;
-
-        auto* gpu = renderHandler->getGPUDrivenRenderer();
-        if (gpu && gpu->getLightStreamManager())
-            gpu->getLightStreamManager()->unregisterSectorLights(sectorId);
     }
 
     bool OffScreenController::registerHLODMesh(const render::mesh::InMemoryMeshData& meshData)

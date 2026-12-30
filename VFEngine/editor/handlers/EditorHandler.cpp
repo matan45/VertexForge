@@ -327,7 +327,6 @@ namespace handlers
         vegetationBrushModeService.reset();
         meshBrushService.reset();
         meshBrushModeService.reset();
-        lightStreamingService.reset();
         giService.reset();
         behaviorTreeAuthoringService.reset(); // stateless; its saves dispatch to the BT service below
         eqsAuthoringService.reset(); // stateless; its saves notify the EQS service below

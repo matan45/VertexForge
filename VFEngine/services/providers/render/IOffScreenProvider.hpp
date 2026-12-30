@@ -207,6 +207,12 @@ namespace services {
         uint32_t tileCopiesThisFrame = 0;
         uint32_t dynamicTilesAllocated = 0;
 
+        // Pages the shadow system handed out, took back and still waits for since the last beginFrame, which runs
+        // per view. 0 while shadows are off.
+        uint32_t pagesAllocatedThisFrame = 0;
+        uint32_t pagesEvictedThisFrame = 0;
+        uint32_t pendingPages = 0;
+
         // Per-light details
         std::vector<PerLightShadowInfo> perLightInfo;
     };

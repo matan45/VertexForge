@@ -174,7 +174,6 @@ namespace services
             gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
             {
                 sector.state = world::SectorState::Loaded;
-                registerSectorLights(gridIndex, sector);
             });
         }
 
