@@ -37,9 +37,9 @@ namespace render::mesh
     {
         descriptorSetLayout = layout;
 
-        if (!descriptorPoolCreated)
+        if (descriptorPools.empty())
         {
-            createDescriptorPool();
+            addDescriptorPool();
         }
 
         if (!defaultTextureCreated)
@@ -55,37 +55,50 @@ namespace render::mesh
         }
     }
 
-    void MaterialTextureCache::createDescriptorPool()
+    void MaterialTextureCache::addDescriptorPool()
     {
         vk::DescriptorPoolSize poolSize{};
         poolSize.type = vk::DescriptorType::eCombinedImageSampler;
-        poolSize.descriptorCount = MAX_MATERIAL_DESCRIPTOR_SETS * material::MAX_MATERIAL_TEXTURES;
+        poolSize.descriptorCount = MaterialSetPool::CAPACITY * material::MAX_MATERIAL_TEXTURES;
 
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
         poolInfo.poolSizeCount = 1;
         poolInfo.pPoolSizes = &poolSize;
-        poolInfo.maxSets = MAX_MATERIAL_DESCRIPTOR_SETS;
+        poolInfo.maxSets = MaterialSetPool::CAPACITY;
 
-        descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
-        descriptorPoolCreated = true;
+        descriptorPools.push_back({device.getLogicalDevice().createDescriptorPool(poolInfo)});
     }
 
-    vk::DescriptorSet MaterialTextureCache::allocateDescriptorSet()
+    void MaterialTextureCache::destroyDescriptorPools()
     {
-        if (!descriptorPoolCreated || !descriptorSetLayout)
+        for (const MaterialSetPool& entry : descriptorPools)
+        {
+            device.getLogicalDevice().destroyDescriptorPool(entry.pool);
+        }
+        descriptorPools.clear();
+        materialDescriptorSets.clear();
+    }
+
+    MaterialTextureCache::MaterialDescriptorSet MaterialTextureCache::allocateDescriptorSet()
+    {
+        if (descriptorPools.empty() || !descriptorSetLayout)
         {
             vfLogError("Cannot allocate descriptor set: pool or layout not initialized");
-            return nullptr;
+            return {};
         }
 
+        const size_t pool = poolWithRoom(descriptorPools);
+        if (pool == descriptorPools.size()) addDescriptorPool();
+
         vk::DescriptorSetAllocateInfo allocInfo{};
-        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorPool = descriptorPools[pool].pool;
         allocInfo.descriptorSetCount = 1;
         allocInfo.pSetLayouts = &descriptorSetLayout;
 
-        auto sets = device.getLogicalDevice().allocateDescriptorSets(allocInfo);
-        return sets[0];
+        const vk::DescriptorSet set = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+        ++descriptorPools[pool].setsInUse;
+        return {set, pool};
     }
 
     void MaterialTextureCache::updateMaterialDescriptorSet(vk::DescriptorSet set, const MaterialTexturePaths& textures)
@@ -126,7 +139,7 @@ namespace render::mesh
         const std::string& materialPath,
         const MaterialTexturePaths& textures)
     {
-        if (!descriptorPoolCreated)
+        if (descriptorPools.empty())
         {
             vfLogWarning("Descriptor pool not initialized, cannot create material descriptor set");
             return nullptr;
@@ -136,7 +149,7 @@ namespace render::mesh
         auto it = materialDescriptorSets.find(materialPath);
         if (it != materialDescriptorSets.end())
         {
-            return it->second;
+            return it->second.set;
         }
         
         for (int i = 0; i < material::MAX_MATERIAL_TEXTURES; ++i)
@@ -160,17 +173,17 @@ namespace render::mesh
             }
         }
 
-        vk::DescriptorSet set = allocateDescriptorSet();
-        if (!set)
+        const MaterialDescriptorSet allocated = allocateDescriptorSet();
+        if (!allocated.set)
         {
             vfLogError("Failed to allocate descriptor set for material: {}", materialPath);
             return nullptr;
         }
 
-        updateMaterialDescriptorSet(set, textures);
-        materialDescriptorSets[materialPath] = set;
+        updateMaterialDescriptorSet(allocated.set, textures);
+        materialDescriptorSets[materialPath] = allocated;
 
-        return set;
+        return allocated.set;
     }
 
     void MaterialTextureCache::invalidateMaterialDescriptorSet(const std::string& materialPath)
@@ -178,10 +191,10 @@ namespace render::mesh
         auto it = materialDescriptorSets.find(materialPath);
         if (it != materialDescriptorSets.end())
         {
-            if (descriptorPool && it->second)
-            {
-                device.getLogicalDevice().freeDescriptorSets(descriptorPool, it->second);
-            }
+            MaterialSetPool& owner = descriptorPools[it->second.pool];
+            device.getLogicalDevice().waitIdle(); // the frames in flight may still draw with the set
+            device.getLogicalDevice().freeDescriptorSets(owner.pool, it->second.set);
+            --owner.setsInUse;
             materialDescriptorSets.erase(it);
             vfLogInfo("Invalidated descriptor set for material: {}", materialPath);
         }
@@ -189,28 +202,17 @@ namespace render::mesh
 
     void MaterialTextureCache::freeMaterialDescriptorSets()
     {
-        for (auto& [path, set] : materialDescriptorSets)
+        for (MaterialSetPool& entry : descriptorPools)
         {
-            if (descriptorPool && set)
-            {
-                device.getLogicalDevice().freeDescriptorSets(descriptorPool, set);
-            }
+            device.getLogicalDevice().resetDescriptorPool(entry.pool);
+            entry.setsInUse = 0;
         }
         materialDescriptorSets.clear();
     }
 
     void MaterialTextureCache::resetDescriptorResources()
     {
-        if (descriptorPoolCreated && descriptorPool)
-        {
-            freeMaterialDescriptorSets();
-
-            device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
-        }
-
-        // Reset state so initDescriptorResources will recreate
-        descriptorPoolCreated = false;
+        destroyDescriptorPools(); // initDescriptorResources creates the first one again
         descriptorSetLayout = nullptr;
         vfLogInfo("Reset MaterialTextureCache descriptor resources");
     }
@@ -229,13 +231,7 @@ namespace render::mesh
 
     void MaterialTextureCache::cleanUp()
     {
-        if (descriptorPoolCreated && descriptorPool)
-        {
-            freeMaterialDescriptorSets();
-            device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
-            descriptorPoolCreated = false;
-        }
+        destroyDescriptorPools();
 
         // Texture objects clean themselves up via destructor
         textureCache.clear();

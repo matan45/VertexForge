@@ -100,11 +100,14 @@ namespace render::mesh
         bool defaultTextureCreated = false;
         
         vk::DescriptorSetLayout descriptorSetLayout;
-        vk::DescriptorPool descriptorPool;
-        bool descriptorPoolCreated = false;
-        static constexpr int MAX_MATERIAL_DESCRIPTOR_SETS = 256;
-        
-        std::unordered_map<std::string, vk::DescriptorSet> materialDescriptorSets;
+        std::vector<MaterialSetPool> descriptorPools; // empty until initDescriptorResources
+
+        struct MaterialDescriptorSet
+        {
+            vk::DescriptorSet set;
+            size_t pool = 0; // index in descriptorPools
+        };
+        std::unordered_map<std::string, MaterialDescriptorSet> materialDescriptorSets;
 
     public:
         explicit MaterialTextureCache(core::Device& device);
@@ -140,7 +143,7 @@ namespace render::mesh
         vk::Sampler getDefaultSampler() const { return defaultTexture.sampler; }
 
         bool hasDefaultTexture() const { return defaultTextureCreated; }
-        bool hasDescriptorResources() const { return descriptorPoolCreated; }
+        bool hasDescriptorResources() const { return !descriptorPools.empty(); }
         
         void unloadTexture(const core::TextureKey& key);
 
@@ -160,8 +163,9 @@ namespace render::mesh
         // Albedo and emission are colours (sRGB), all other material slots hold data.
         static bool isColourSlot(int slotIndex) { return slotIndex == 0 || slotIndex == 6; }
         void createDefaultTexture();
-        void createDescriptorPool();
-        vk::DescriptorSet allocateDescriptorSet();
+        void addDescriptorPool();
+        void destroyDescriptorPools();
+        MaterialDescriptorSet allocateDescriptorSet();
         // A set holds the views of its textures, so none may outlive a texture it names.
         void freeMaterialDescriptorSets();
         void updateMaterialDescriptorSet(vk::DescriptorSet set, const MaterialTexturePaths& textures);
