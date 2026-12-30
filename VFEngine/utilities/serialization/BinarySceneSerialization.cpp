@@ -3,9 +3,9 @@
 #include "../scene/SceneGraphSystem.hpp"
 #include "../print/Log.hpp"
 #include "SerializationFileAccess.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/EndianUtils.hpp"
 
-#include <fstream>
 #include <cstring>
 
 namespace serialization
@@ -194,16 +194,15 @@ namespace serialization
 			header.totalFileSize = HEADER_SIZE + msgpack.size();
 			header.sourceHash = sourceHash;
 
-			std::ofstream file(std::string(binaryPath), std::ios::binary);
-			if (!file.is_open())
+			resource::AtomicFileWriter writer{std::string(binaryPath)};
+			writer.stream().write(reinterpret_cast<const char*>(&header), HEADER_SIZE);
+			writer.stream().write(reinterpret_cast<const char*>(msgpack.data()),
+			                      static_cast<std::streamsize>(msgpack.size()));
+			if (!writer.commit())
 			{
-				vfLogError("BinaryScene: Failed to create binary file: {}", binaryPath);
+				vfLogError("BinaryScene: {}", writer.error());
 				return false;
 			}
-
-			file.write(reinterpret_cast<const char*>(&header), HEADER_SIZE);
-			file.write(reinterpret_cast<const char*>(msgpack.data()),
-			           static_cast<std::streamsize>(msgpack.size()));
 
 			vfLogInfo("BinaryScene: Converted {} -> {} ({} entities, {} bytes)",
 			          jsonPath, binaryPath, entityCount, header.totalFileSize);

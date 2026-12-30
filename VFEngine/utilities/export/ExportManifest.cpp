@@ -1,6 +1,7 @@
 #include "ExportManifest.hpp"
 #include "../archive/VFPakFormat.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <chrono>
@@ -131,15 +132,13 @@ namespace gameExport
 			jEntries.push_back(std::move(je));
 		}
 
-		std::ofstream file(manifestPath);
-		if (!file.is_open())
+		std::string error;
+		if (!resource::writeTextFileAtomically(manifestPath, j.dump(2), error))
 		{
-			vfLogError("Failed to write export manifest: {}", manifestPath.string());
+			vfLogError("Failed to write export manifest: {}", error);
 			return false;
 		}
-
-		file << j.dump(2);
-		return file.good();
+		return true;
 	}
 
 	void ExportManifest::addEntry(ManifestEntry entry)

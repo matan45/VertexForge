@@ -4,9 +4,9 @@
 #include "JsonConverters.hpp"
 #include "../scene/SceneGraphSystem.hpp"
 #include "../components/Components.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../threading/JobSystem.hpp"
 #include "SerializationFileAccess.hpp"
-#include <fstream>
 #include <algorithm>
 
 namespace serialization
@@ -587,16 +587,12 @@ namespace serialization
             }
             sceneJson["root"] = serializeRootEntity(sceneGraph.GetRoot(), filename);
 
-            std::string filePath{filename};
-            std::ofstream file{filePath};
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(std::string{filename}, sceneJson.dump(2), error))
             {
-                vfLogError("Failed to open file for writing: {}", filename);
+                vfLogError("Failed to save scene: {}", error);
                 return false;
             }
-
-            file << sceneJson.dump(2);
-            file.close();
 
             vfLogInfo("Scene saved successfully to: {}", filename);
             return true;

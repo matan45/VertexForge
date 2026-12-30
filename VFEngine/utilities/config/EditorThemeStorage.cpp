@@ -1,5 +1,7 @@
 #include "EditorThemeStorage.hpp"
 #include "EditorThemeSerializer.hpp"
+#include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -68,10 +70,12 @@ namespace config
             std::filesystem::create_directories(dir);
 
             nlohmann::json j = theme;
-            std::ofstream file(themeFilePath(dir, fileName));
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(themeFilePath(dir, fileName), j.dump(2), error))
+            {
+                vfLogError("Editor theme not saved: {}", error);
                 return false;
-            file << j.dump(2);
+            }
             return true;
         }
         catch (const std::exception&)

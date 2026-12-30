@@ -3,6 +3,7 @@
 
 #include "../config/Config.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/BC7Decoder.hpp"
 #include "../resource/EndianUtils.hpp"
 
@@ -247,12 +248,8 @@ namespace terrain
             if (path.has_parent_path())
                 fs::create_directories(path.parent_path());
 
-            std::ofstream outFile(path, std::ios::binary);
-            if (!outFile)
-            {
-                vfLogError("TerrainSurfaceMaskAsset: Failed to open {} for writing", filePath);
-                return false;
-            }
+            resource::AtomicFileWriter writer(path);
+            std::ofstream& outFile = writer.stream();
 
             const uint32_t dataSize = data.width * data.height * SURFACE_MASK_CHANNELS;
 
@@ -283,10 +280,9 @@ namespace terrain
                 outFile.write(reinterpret_cast<const char*>(bgra), SURFACE_MASK_CHANNELS);
             }
 
-            outFile.close();
-            if (!outFile.good())
+            if (!writer.commit())
             {
-                vfLogError("TerrainSurfaceMaskAsset: Write failed for {}", filePath);
+                vfLogError("TerrainSurfaceMaskAsset: {}", writer.error());
                 return false;
             }
 

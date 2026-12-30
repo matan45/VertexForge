@@ -3,6 +3,7 @@
 #include "MeshFileLayout.hpp"
 #include "MeshLODGenerator.hpp"
 #include "MeshSerializer.hpp"
+#include "resource/AtomicFileWriter.hpp"
 
 #include <array>
 #include <filesystem>
@@ -87,65 +88,42 @@ namespace types
             }
         }
 
-        // Write beside the target and rename, so a failure part-way through cannot leave a
-        // truncated file where a valid asset used to be.
-        const std::filesystem::path tempPath = finalPath.string() + ".tmp";
+        resource::AtomicFileWriter writer(finalPath);
+        std::ofstream& outFile = writer.stream();
+        meshlayout::writeFileHeader(outFile, static_cast<uint32_t>(submeshes.size()));
+
+        MeshLODGenerator lodGen;
+        MeshSerializer serializer;
+
+        for (const ProceduralSubmesh& submesh : submeshes)
         {
-            std::ofstream outFile(tempPath, std::ios::binary);
-            if (!outFile)
-            {
-                result.message = "failed to open for writing";
-                vfLogError("ProceduralMeshWriter: {} ({})", result.message, tempPath.string());
-                return result;
-            }
+            meshlayout::writeSubmeshHeader(outFile, submesh.name,
+                                           submesh.lods[0].vertices.size(),
+                                           submesh.lods[0].indices.size() / 3);
 
-            meshlayout::writeFileHeader(outFile, static_cast<uint32_t>(submeshes.size()));
+            for (uint32_t lod = 0; lod < resource::LOD_LEVEL_COUNT; ++lod)
+                serializer.writeLODLevelCompressed(outFile, submesh.lods[lod]);
 
-            MeshLODGenerator lodGen;
-            MeshSerializer serializer;
+            std::array<MeshletBuildResult, resource::LOD_LEVEL_COUNT> meshletResults;
+            for (uint32_t lod = 0; lod < resource::LOD_LEVEL_COUNT; ++lod)
+                meshletResults[lod] = lodGen.buildMeshletsForLOD(submesh.lods[lod]);
+            serializer.writeMeshletData(outFile, meshletResults);
 
-            for (const ProceduralSubmesh& submesh : submeshes)
-            {
-                meshlayout::writeSubmeshHeader(outFile, submesh.name,
-                                               submesh.lods[0].vertices.size(),
-                                               submesh.lods[0].indices.size() / 3);
-
-                for (uint32_t lod = 0; lod < resource::LOD_LEVEL_COUNT; ++lod)
-                    serializer.writeLODLevelCompressed(outFile, submesh.lods[lod]);
-
-                std::array<MeshletBuildResult, resource::LOD_LEVEL_COUNT> meshletResults;
-                for (uint32_t lod = 0; lod < resource::LOD_LEVEL_COUNT; ++lod)
-                    meshletResults[lod] = lodGen.buildMeshletsForLOD(submesh.lods[lod]);
-                serializer.writeMeshletData(outFile, meshletResults);
-
-                // Empty block (a single 0 byte the reader accepts) — V-HACD never runs. Generated
-                // surfaces that need collision use ColliderShape::TriangleMesh, which reads the
-                // LOD chain instead of hulls.
-                serializer.writeConvexDecompositionData(outFile, resource::ConvexDecompositionData{});
-            }
-
-            // Static-mesh trailer: hasSkinning = 0, which also emits the socket block
-            // (MeshSerializer.cpp:201-240). Every static .vfMesh ends this way.
-            ExtractedSkeleton emptySkeleton;
-            serializer.writeSkeletonData(outFile, emptySkeleton);
-
-            outFile.close();
-            if (!outFile)
-            {
-                result.message = "failed while writing";
-                vfLogError("ProceduralMeshWriter: {} ({})", result.message, tempPath.string());
-                std::filesystem::remove(tempPath, ec);
-                return result;
-            }
+            // Empty block (a single 0 byte the reader accepts) — V-HACD never runs. Generated
+            // surfaces that need collision use ColliderShape::TriangleMesh, which reads the
+            // LOD chain instead of hulls.
+            serializer.writeConvexDecompositionData(outFile, resource::ConvexDecompositionData{});
         }
 
-        std::filesystem::rename(tempPath, finalPath, ec);
-        if (ec)
+        // Static-mesh trailer: hasSkinning = 0, which also emits the socket block
+        // (MeshSerializer.cpp:201-240). Every static .vfMesh ends this way.
+        ExtractedSkeleton emptySkeleton;
+        serializer.writeSkeletonData(outFile, emptySkeleton);
+
+        if (!writer.commit())
         {
-            result.message = "failed to replace the existing mesh: " + ec.message();
-            vfLogError("ProceduralMeshWriter: {} ({})", result.message, outputPath);
-            std::error_code cleanupEc;
-            std::filesystem::remove(tempPath, cleanupEc);
+            result.message = writer.error();
+            vfLogError("ProceduralMeshWriter: {}", result.message);
             return result;
         }
 

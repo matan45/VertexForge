@@ -41,7 +41,7 @@ Rules that reach beyond one folder:
 - Every `FrameTaskGraph::addTask` states its `RegistryAccess`, and a frame task must never throw (it would end the process).
 - Never keep a component reference across `publish()` or `execute()`.
 - Two frames are in flight: never rewrite a mapped buffer or a descriptor set that the GPU or the render thread may still read.
-- A `std::string` path is UTF-8. Write assets and `.vfmeta` files with `resource::AtomicFileWriter`.
+- A `std::string` path is UTF-8. Write assets, `.vfmeta` and other authored files with `resource::AtomicFileWriter` or `resource::writeFileAtomically` (JSON text: `writeTextFileAtomically`, which keeps the CRLF line ends), never with a `std::ofstream` on the target (a plugin: `ctx->writeFileAtomically`). Pinned by `test_authored_file_writers`.
 - Never link the Vulkan loader library: every Vulkan entry point starts from `core::vulkanInstanceProcAddr()`.
 - An SDK-exported struct that crosses the plugin boundary by value cannot gain a field without a plugin API bump.
 

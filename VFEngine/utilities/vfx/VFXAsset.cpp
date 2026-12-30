@@ -2,10 +2,10 @@
 #include "../uuid/UUID.hpp"
 #include "VFXAsset.hpp"
 #include "VFXEmitterSections.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <fstream>
 #include <filesystem>
 #include <format>
 
@@ -558,14 +558,12 @@ namespace vfx
             fs::path filePath(path);
             fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create VFX file: {}", path);
+                vfLogError("Failed to save VFX: {}", error);
                 return false;
             }
-
-            file << j.dump(4);
             vfLogInfo("Saved VFX: {} to {}", vfxData.name, path);
             return true;
         }

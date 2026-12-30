@@ -5,11 +5,11 @@
 #include "../asset/AssetDatabase.hpp"
 #include "../asset/AssetRef.hpp"
 #include "../asset/AssetMetadataSerializer.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../print/Log.hpp"
 #include "SerializationFileAccess.hpp"
 #include <chrono>
 #include <iomanip>
-#include <fstream>
 #include <sstream>
 
 namespace serialization
@@ -330,15 +330,12 @@ namespace serialization
                 std::filesystem::create_directories(parentPath);
             }
 
-            std::ofstream file{settingsPath};
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(settingsPath, serializeSceneSettings(sceneGraph).dump(2), error))
             {
-                vfLogError("Failed to open scene settings file for writing: {}", settingsPath.string());
+                vfLogError("Failed to save scene settings: {}", error);
                 return false;
             }
-
-            file << serializeSceneSettings(sceneGraph).dump(2);
-            file.close();
 
             return saveSceneSettingsMetadata(settingsPath).has_value();
         }

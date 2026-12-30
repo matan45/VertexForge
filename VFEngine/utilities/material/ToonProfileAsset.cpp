@@ -1,5 +1,6 @@
 #include "ToonProfileAsset.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <filesystem>
@@ -52,17 +53,10 @@ namespace material
             if (filePath.has_parent_path())
                 fs::create_directories(filePath.parent_path());
 
-            std::ofstream file(filePath);
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, j.dump(4), error))
             {
-                vfLogError("Failed to create toon profile file: {}", path);
-                return false;
-            }
-            file << j.dump(4);
-            file.flush();
-            if (!file.good())
-            {
-                vfLogError("Failed to write toon profile file: {}", path);
+                vfLogError("Failed to save toon profile: {}", error);
                 return false;
             }
             vfLogInfo("Saved toon profile: {}", path);

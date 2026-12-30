@@ -3,6 +3,7 @@
 #include "../config/Config.hpp"
 #include "SerializationFileAccess.hpp"
 #include "../resource/AtomicFileReplace.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../launch/GameStateLocation.hpp"
 #include <fstream>
 #include <algorithm>
@@ -378,16 +379,12 @@ namespace serialization
                 }
             }
 
-            std::string filePath{filename};
-            std::ofstream file{filePath};
-            if (!file.is_open())
+            std::string error;
+            if (!resource::writeTextFileAtomically(std::string{filename}, projectJson.dump(2), error))
             {
-                vfLogError("Failed to open project file for writing: {}", filename);
+                vfLogError("Failed to save project file: {}", error);
                 return false;
             }
-
-            file << projectJson.dump(2);
-            file.close();
 
             vfLogInfo("Project saved successfully: {}", filename);
             return true;

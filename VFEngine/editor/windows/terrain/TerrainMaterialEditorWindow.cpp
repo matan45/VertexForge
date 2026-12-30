@@ -3,6 +3,7 @@
 #include "../../graph/TerrainCompositeSnippet.hpp"
 #include "launch/UserStateLocation.hpp"
 #include <terrain/TerrainMaterialAsset.hpp>
+#include <resource/AtomicFileWriter.hpp>
 #include <resource/ResourceManager.hpp>
 #include "events/EventDispatcher.hpp"
 #include "events/terrain/TerrainEvents.hpp"
@@ -98,16 +99,15 @@ namespace windows
                 }
                 if (!editor::graph::terrainMaterialFileIsCurrent(onDisk))
                 {
-                    std::ofstream file(snippetPath);
-                    if (file.is_open())
+                    std::string error;
+                    if (::resource::writeTextFileAtomically(snippetPath,
+                                                            editor::graph::buildTerrainMaterialGeneratedFile(), error))
                     {
-                        file << editor::graph::buildTerrainMaterialGeneratedFile();
-                        file.close();
                         vfLogInfo("Terrain material shader written to: {}", snippetPath.string());
                     }
                     else
                     {
-                        vfLogError("Failed to write terrain material shader file");
+                        vfLogError("Failed to write terrain material shader file: {}", error);
                     }
                 }
             }

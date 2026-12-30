@@ -12,13 +12,13 @@
 #include <asset/AssetMetadataSerializer.hpp>
 #include <asset/AssetGUID.hpp>
 #include <resource/AssetTypes.hpp>
+#include <resource/AtomicFileWriter.hpp>
 #include <animator/AnimatorAsset.hpp>
 #include <vfx/VFXAsset.hpp>
 #include <vfx/VFXSequenceAsset.hpp>
 #include <terrain/TerrainMaterialAsset.hpp>
 #include <behaviortree/BehaviorTreeAsset.hpp>
 #include <ui/UIThemeSerialization.hpp>
-#include <fstream>
 
 namespace windows
 {
@@ -501,21 +501,17 @@ namespace windows
                 std::string pathStr = StringUtil::wstringToUtf8(newPath.wstring());
                 std::string content = pendingPluginAssetTemplate.empty() ? std::string("{}")
                                                                          : pendingPluginAssetTemplate;
-                bool ok = false;
-                {
-                    std::ofstream f(newPath);
-                    if (f.is_open())
-                    {
-                        f << content;
-                        ok = f.good();
-                    }
-                }
-                if (ok)
+                std::string error;
+                if (::resource::writeTextFileAtomically(newPath, content, error))
                 {
                     events::resource::AssetSavedNotification assetNotif;
                     assetNotif.filePath = pathStr;
                     events::EventDispatcher::instance().publish(assetNotif);
                     if (refreshCallback) refreshCallback();
+                }
+                else
+                {
+                    vfLogError("Asset not created: {}", error);
                 }
                 ImGui::CloseCurrentPopup();
                 showCreatePluginAssetModal = false;

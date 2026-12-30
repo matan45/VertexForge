@@ -1,4 +1,5 @@
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VirtualFileSystem.hpp"
 #include "NavmeshSerializer.hpp"
 #include <fstream>
@@ -10,13 +11,8 @@ namespace navigation
                                   const NavmeshFileHeader& header,
                                   const std::vector<NavmeshTileData>& tiles)
     {
-        std::ofstream file(filePath, std::ios::binary);
-        if (!file.is_open())
-        {
-            vfLogError("NavmeshSerializer: Failed to open file for writing: {}", filePath);
-            return false;
-        }
-
+        resource::AtomicFileWriter writer(filePath);
+        std::ofstream& file = writer.stream();
         file.write(reinterpret_cast<const char*>(&header), sizeof(NavmeshFileHeader));
 
         for (const auto& tile : tiles)
@@ -30,7 +26,12 @@ namespace navigation
             }
         }
 
-        return file.good();
+        if (!writer.commit())
+        {
+            vfLogError("NavmeshSerializer: {}", writer.error());
+            return false;
+        }
+        return true;
     }
 
     bool NavmeshSerializer::load(const std::string& filePath,
