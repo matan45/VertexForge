@@ -473,8 +473,6 @@ namespace render::gpudriven
             updateSurfaceMaskResources(surfaceMask.getImageView(), surfaceMask.getSampler(),
                                        surfaceMask.getParamsBuffer(), surfaceMask.getParamsSize());
         }
-        // MUST be recorded outside any render pass — see TerrainSurfaceMaskTexture::flushUploads.
-        void flushSurfaceMaskUploads(const vk::CommandBuffer& cmd) { surfaceMask.flushUploads(cmd); }
 
         void dispatch(vk::CommandBuffer cmd,
                       uint32_t imageIndex,

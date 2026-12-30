@@ -799,13 +799,13 @@ namespace render::gpudriven
             terrain.pipeline->setCausticEnabled(false);
         }
 
+        device.getLogicalDevice().waitIdle();
+
         if (water.causticsResources)
         {
             water.causticsResources->cleanup();
             water.causticsResources.reset();
         }
-
-        device.getLogicalDevice().waitIdle();
 
         // Cleanup all bands
         for (auto& band : water.oceanBands)

@@ -540,14 +540,6 @@ namespace render::gpudriven
         syncTerrainCompositePermutation();
     }
 
-    void GPUDrivenRenderer::flushTerrainSurfaceMaskUploads(const vk::CommandBuffer& cmd)
-    {
-        if (!initialized || !terrain.pipeline)
-            return;
-
-        terrain.pipeline->flushSurfaceMaskUploads(cmd);
-    }
-
     void GPUDrivenRenderer::syncTerrainRVTWorldHeight()
     {
         const bool requested = vtCache.rvtWorldHeight;

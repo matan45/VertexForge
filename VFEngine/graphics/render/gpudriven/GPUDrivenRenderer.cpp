@@ -375,7 +375,6 @@ namespace render::gpudriven
         if (water.meshBuffer) water.meshBuffer->cleanup();
         if (billboard.meshShaderPipeline) billboard.meshShaderPipeline->cleanup();
         if (billboard.bufferManager) billboard.bufferManager->cleanup();
-        if (billboard.streamManager) billboard.streamManager->cleanup();
         cleanupVegetation();
         if (terrain.pipeline) terrain.pipeline->cleanup();
         if (terrain.meshBuffer) terrain.meshBuffer->cleanup();
@@ -403,7 +402,6 @@ namespace render::gpudriven
 
         billboard.meshShaderPipeline.reset();
         billboard.bufferManager.reset();
-        billboard.streamManager.reset();
         billboard.initialized = false;
         volumetricPipeline.reset();
         fogVolumeBufferManager.reset();

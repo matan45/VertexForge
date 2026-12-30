@@ -728,8 +728,6 @@ namespace render::gpudriven
         // path, so it must stay cheap.
         void updateTerrainSurfaceMaskPixels(const std::vector<uint8_t>& rgba);
         void clearTerrainSurfaceMask();
-        // Records the pending mask copy. MUST be called outside any render pass.
-        void flushTerrainSurfaceMaskUploads(const vk::CommandBuffer& cmd);
 
         // VK-1209 — apply virtual-texturing settings (RVT/SVT enable, pool budgets,
         // page-per-frame + eviction age). Pool byte budgets are restart-scoped; the live
@@ -826,12 +824,7 @@ namespace render::gpudriven
         void setGrassRenderConfig(const ::vegetation::GrassRenderConfig& config) { vegetation.grassConfig = config; }
         void setActiveBillboardEntry(int32_t index) { vegetation.activeBillboardEntry = index; }
         uint32_t getBillboardPaletteSize() const { return static_cast<uint32_t>(vegetation.billboardPalette.size()); }
-        void setBillboardPaletteLoader(std::function<std::vector<::vegetation::BillboardPaletteEntry>()> loader)
-        {
-            vegetation.billboardPaletteLoader = std::move(loader);
-        }
-        // VK-1443: body in GPUDrivenRendererVegetation.cpp (resolves billboard texture
-        // paths through the bindless texture stream manager).
+        // Only copies: refreshBillboardPalette asks for the textures.
         void setBillboardPaletteFromEntries(const std::vector<::vegetation::BillboardPaletteEntry>& entries);
         void addVegetationTile(int32_t coordX, int32_t coordZ);
         void removeVegetationTile(int32_t coordX, int32_t coordZ);

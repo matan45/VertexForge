@@ -17,9 +17,6 @@ namespace render::gpudriven
         billboard.bufferManager = std::make_unique<BillboardBufferManager>();
         billboard.bufferManager->init(device);
 
-        billboard.streamManager = std::make_unique<BillboardStreamManager>();
-        billboard.streamManager->init(device);
-
         billboard.meshShaderPipeline = std::make_unique<BillboardMeshShaderPipeline>();
         billboard.meshShaderPipeline->init(
             device,

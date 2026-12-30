@@ -26,7 +26,6 @@
 #include "billboard/BillboardBufferManager.hpp"
 #include "billboard/BillboardMeshShaderPipeline.hpp"
 #include "billboard/BillboardGPUTypes.hpp"
-#include "billboard/BillboardStreamManager.hpp"
 #include "vegetation/GrassConfig.hpp"
 #include "vegetation/VegetationTypes.hpp"
 #include "../material/MaterialPBRExtractor.hpp"
@@ -41,7 +40,6 @@
 #include <array>
 #include <vector>
 #include <string>
-#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <atomic>
@@ -264,9 +262,6 @@ namespace render::gpudriven::detail
         std::vector<BillboardGPUEntry> billboardPalette;
         int32_t activeBillboardEntry = -1; // -1 = All (Random), >= 0 = specific entry
 
-        // Palette loader callback (for auto-load on scene load)
-        std::function<std::vector<::vegetation::BillboardPaletteEntry>()> billboardPaletteLoader;
-
         // Instance staging for direct upload, one copy per frame in flight (VK-1905): the copy that the previous frame
         // recorded may not have run yet.
         struct InstanceStaging
@@ -293,8 +288,6 @@ namespace render::gpudriven::detail
     {
         std::unique_ptr<BillboardBufferManager> bufferManager;
         std::unique_ptr<BillboardMeshShaderPipeline> meshShaderPipeline;
-        std::unique_ptr<BillboardStreamManager> streamManager;
-        std::vector<BillboardInstanceGPU> instanceList;
         BillboardRenderStats stats;
         bool initialized = false;
     };
