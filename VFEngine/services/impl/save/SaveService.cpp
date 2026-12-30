@@ -13,12 +13,12 @@
 #include "../../events/scripting/ScriptingEvents.hpp"
 #include "../../providers/scripting/IScriptingProvider.hpp"
 #include "print/Log.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include "resource/VFSHelpers.hpp"
 #include "time/Timer.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -710,13 +710,10 @@ namespace services
             scriptStates["instances"] = instancesArray;
             scriptStates["billboards"] = writeBillboardAges();
 
-            std::string scriptsPath = slotDir + "/scripts.json";
-            std::ofstream file(scriptsPath);
-            file << scriptStates.dump(2);
-            file.close();
-            if (!file)
+            std::string error;
+            if (!::resource::writeTextFileAtomically(slotDir + "/scripts.json", scriptStates.dump(2), error))
             {
-                vfLogError("[SaveService] Failed to write {}", scriptsPath);
+                vfLogError("[SaveService] Script states not saved: {}", error);
                 return false;
             }
 
@@ -796,13 +793,10 @@ namespace services
             metadata["timestamp"] = oss.str();
             metadata["playtimeSeconds"] = 0.0f;
 
-            std::string metaPath = slotDir + "/metadata.json";
-            std::ofstream file(metaPath);
-            file << metadata.dump(2);
-            file.close();
-            if (!file)
+            std::string error;
+            if (!::resource::writeTextFileAtomically(slotDir + "/metadata.json", metadata.dump(2), error))
             {
-                vfLogWarning("[SaveService] Failed to write {}", metaPath);
+                vfLogWarning("[SaveService] Metadata not saved: {}", error);
             }
         }
         catch (const std::exception& e)

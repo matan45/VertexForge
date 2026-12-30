@@ -148,4 +148,30 @@ TEST_SUITE("PluginEventChannel")
             CHECK(compactSource(entry.path()).find("managedSubscribe(ctx->subscribeEvent(") == std::string::npos);
         }
     }
+
+    // std::ofstream empties the old file before the first byte of the new one is written.
+    TEST_CASE("VK-1938: no plugin writes a file in place, and neither does the engine for it")
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE_MESSAGE(root.has_value(), "could not locate the repo root from Tests.exe");
+
+        int scanned = 0;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(*root / "plugins"))
+        {
+            const std::string extension = entry.path().extension().string();
+            if (!entry.is_regular_file() || (extension != ".cpp" && extension != ".hpp"))
+                continue;
+            const std::string file = entry.path().generic_string();
+            CAPTURE(file);
+            CHECK(compactSource(entry.path()).find("ofstream") == std::string::npos);
+            ++scanned;
+        }
+        CHECK(scanned > 10);
+
+        const std::string context = compactSource(*root / "VFEngine/plugin/core/PluginContextImpl.cpp");
+        CHECK(context.find("ofstream") == std::string::npos);
+        CHECK(context.find("::resource::writeFileAtomically(") != std::string::npos);
+        CHECK(context.find("configFile.save(configPath,") != std::string::npos); // test_json_settings_file
+        CHECK(context.find("configFile.load(") != std::string::npos);
+    }
 }

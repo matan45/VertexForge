@@ -1,5 +1,6 @@
 #pragma once
 #include "../api/PluginContext.hpp"
+#include "resource/JsonSettingsFile.hpp"
 #include "events/EventTypes.hpp"
 #include <atomic>
 #include <unordered_set>
@@ -69,6 +70,7 @@ namespace plugin {
         std::vector<events::SubscriptionToken> pluginEventSubscriptions;
         std::vector<services::AudioHandle> managedAudioHandles;
         std::vector<services::VFXInstanceId> managedVFXInstances;
+        ::resource::JsonSettingsFile configFile;
         static std::vector<MetaComponentBridge> allBridges;
         // API v14: per-field inspector metadata side-map, sibling to allBridges.
         // Keyed by "component::field"; the value carries the owning pluginName so

@@ -296,7 +296,8 @@ namespace plugin {
         virtual void saveConfig(const nlohmann::json& config) = 0;
 
         // Load plugin settings from the data directory.
-        // Returns an empty JSON object if no config file exists or if it's corrupt.
+        // Returns an empty JSON object if no config file exists or if it cannot be read. In the second case the next
+        // saveConfig() first copies it to config.unreadable.json.
         virtual nlohmann::json loadConfig() = 0;
 
         // === Logging ===

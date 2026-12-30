@@ -3,10 +3,7 @@
 #include "../../events/save/ConfigEvents.hpp"
 #include "../../events/project/ProjectEvents.hpp"
 #include "print/Log.hpp"
-#include "resource/VFSHelpers.hpp"
-#include <fstream>
 #include <filesystem>
-#include <system_error>
 #include <utility>
 
 namespace services
@@ -178,17 +175,14 @@ namespace services
         loaded = true;
 
         std::string path = getConfigPath();
-        if (path.empty() || !std::filesystem::exists(path)) return;
+        if (path.empty()) return;
 
-        try
+        std::string error;
+        configData = configFile.load(path, error);
+        if (configData.is_null()) configData = json::object();
+        if (!error.empty())
         {
-            configData = resource::readJsonFile(path);
-            if (configData.is_null()) configData = json::object();
-        }
-        catch (const std::exception& e)
-        {
-            vfLogWarning("[ConfigService] Failed to load config: {}", e.what());
-            configData = json::object();
+            vfLogError("[ConfigService] {}", error);
         }
     }
 
@@ -199,17 +193,11 @@ namespace services
 
         try
         {
-            // The editor's state folder may not exist yet; a failure shows in the write below.
-            std::error_code ec;
-            fs::create_directories(fs::path(path).parent_path(), ec);
-
-            std::ofstream file(path);
-            file << configData.dump(2);
-            file.close();
-            if (!file)
+            std::string error;
+            if (!configFile.save(path, configData.dump(2), error))
             {
                 // Before VK-1726 a game installed under Program Files lost every setting here, silently.
-                vfLogError("[ConfigService] Failed to write {}", path);
+                vfLogError("[ConfigService] Config not saved: {}", error);
             }
         }
         catch (const std::exception& e)
