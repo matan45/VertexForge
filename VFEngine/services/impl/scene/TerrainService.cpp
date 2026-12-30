@@ -309,6 +309,7 @@ namespace services
 
             terrainGrids.erase(it);
             fileCaches.erase(entity.id);
+            plantFiles.erase(entity.id);
 
             events::terrain::TerrainDeletedNotification notification;
             notification.terrainEntity = entity;
@@ -357,8 +358,10 @@ namespace services
         terrainGrids.clear();
         fileCaches.clear();
         worldStreamers.clear();
+        plantFiles.clear();
         pendingPhysicsTiles.clear();
         pendingSectorTileActions.clear();
+        unloadsAfterSave.clear();
 
         vfLogInfo("TerrainService: Cleared all terrains on scene clear");
     }
@@ -466,19 +469,19 @@ namespace services
                 if (!tile) { continue; }
 
                 // If height data was evicted by streaming, try to reload it
-                if (!tile->hasHeightData())
+                if (!tile->hasHeightData() && !(cache && cache->ensureHeightsLoaded(*tile)))
                 {
-                    if (cache)
-                    {
-                        cache->ensureHeightsLoaded(*tile);
-                    }
-
-                    // If still no height data (no cache or flat terrain never saved),
-                    // populate as flat at height 0
-                    if (!tile->hasHeightData())
+                    if (!cache) // flat terrain that was never saved
                     {
                         uint32_t vc = tile->config.getVertexCount();
                         tile->heightData.resize(static_cast<size_t>(vc) * vc, 0.0f);
+                    }
+                    else if (!tile->hasLODData(0))
+                    {
+                        // Flat ground in its place would also go into the file with the next save.
+                        vfLogError("TerrainService: Tile ({}, {}) cannot be read, so the navmesh is baked without it",
+                                   tile->coord.x, tile->coord.z);
+                        continue;
                     }
                 }
 

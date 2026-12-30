@@ -53,26 +53,6 @@
 
 namespace
 {
-    // Assign a tile's billboard set and set BOTH dirty flags (CPU-save + GPU-rebuild).
-    // Single choke point so no mutation can forget a flag (VK-1581 dirty-flag contract).
-    void writeTileBillboards(terrain::TerrainTile& tile,
-                             std::vector<vegetation::BillboardInstance> instances)
-    {
-        tile.billboardInstances = std::move(instances);
-        tile.billboardInstancesDirty = true;
-        tile.billboardInstancesGPUDirty = true;
-    }
-
-    // VK-1585: assign a tile's foliage set and set BOTH dirty flags (save + GPU rebuild),
-    // mirroring the foliage brush handlers' dual-dirty contract.
-    void writeTileFoliage(terrain::TerrainTile& tile,
-                          std::vector<foliage::FoliageInstance> instances)
-    {
-        tile.foliageInstances = std::move(instances);
-        tile.foliageInstancesDirty = true;
-        tile.foliageInstancesGPUDirty = true;
-    }
-
     // VK-1648. Holds a flag true for one scope. Used to make a height-layer stack mutation refuse
     // to reenter itself: every such handler ends by publishing HeightLayerStackChangedNotification,
     // which dispatches to its subscribers SYNCHRONOUSLY and still inside the handler, so a
@@ -142,6 +122,7 @@ namespace services
             {
                 worldModeActive = false;
                 pendingSectorTileActions.clear();
+                unloadsAfterSave.clear();
                 leftWorldMode = true;
             });
         worldClosedSub = std::make_unique<events::SubscriptionToken>(worldClosedToken);
@@ -444,6 +425,7 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::RestoreStrokeStateCommand>(
             [this](const events::terrain::RestoreStrokeStateCommand& cmd)
             {
+                throwWhileSaving();
                 restoreStrokeState(cmd.entityId, cmd.tiles);
             });
 
@@ -675,6 +657,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::ApplySplineDeformCommand>(
             [this](const events::splineTerrain::ApplySplineDeformCommand& cmd) -> bool
             {
+                throwWhileSaving();
                 if (terrainGrids.empty() || cmd.splineSamples.size() < 2)
                     return false;
 
@@ -854,6 +837,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::SetSplineHeightLayerVisibleCommand>(
             [this](const events::splineTerrain::SetSplineHeightLayerVisibleCommand& cmd) -> bool
             {
+                throwWhileSaving();
                 if (terrainGrids.empty() || heightLayerOpInFlight)
                     return false;
                 ScopedFlag opGuard(heightLayerOpInFlight);
@@ -880,6 +864,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::MoveHeightLayerCommand>(
             [this](const events::splineTerrain::MoveHeightLayerCommand& cmd) -> bool
             {
+                throwWhileSaving();
                 if (terrainGrids.empty() || heightLayerOpInFlight)
                     return false;
                 ScopedFlag opGuard(heightLayerOpInFlight);
@@ -951,6 +936,7 @@ namespace services
         dispatcher.registerCommandHandler<events::splineTerrain::RemoveSplineHeightLayerCommand>(
             [this](const events::splineTerrain::RemoveSplineHeightLayerCommand& cmd)
             {
+                throwWhileSaving();
                 if (terrainGrids.empty() || heightLayerOpInFlight)
                     return;
                 ScopedFlag opGuard(heightLayerOpInFlight);
@@ -1002,6 +988,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::RestoreHeightLayerCommand>(
             [this](const events::splineTerrain::RestoreHeightLayerCommand& cmd) -> bool
             {
+                throwWhileSaving();
                 // id 0 is the "no spline" sentinel and addLayer refuses it, so catching it here --
                 // before the remove below -- is what stops a malformed snapshot destroying the live
                 // record and then failing to put anything back in its place.
@@ -1099,6 +1086,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::SetHeightLayerNameCommand>(
             [this](const events::splineTerrain::SetHeightLayerNameCommand& cmd) -> bool
             {
+                throwWhileSaving();
                 if (terrainGrids.empty())
                     return false;
 
@@ -1154,6 +1142,7 @@ namespace services
         dispatcher.registerCommandHandler<events::splineTerrain::RestoreSplineWeightsCommand>(
             [this](const events::splineTerrain::RestoreSplineWeightsCommand& cmd)
             {
+                throwWhileSaving();
                 if (terrainGrids.empty())
                     return;
 
@@ -1173,6 +1162,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::ApplySplinePaintCommand>(
             [this](const events::splineTerrain::ApplySplinePaintCommand& cmd) -> bool
             {
+                throwWhileSaving();
                 if (terrainGrids.empty() || cmd.splineSamples.size() < 2)
                     return false;
 
@@ -1313,57 +1303,60 @@ namespace services
         dispatcher.registerCommandHandler<events::vegetation::ClearAllBillboardInstancesCommand>(
             [this](const events::vegetation::ClearAllBillboardInstancesCommand&)
             {
+                if (saveInProgress.load(std::memory_order_acquire))
+                {
+                    vfLogWarning("TerrainService: The vegetation was not cleared, because a terrain save is running");
+                    return;
+                }
                 for (auto& [entityId, grid] : terrainGrids)
                 {
                     for (auto* tile : grid->getAllTiles())
                     {
-                        if (!tile) continue;
+                        if (!tile || !canEditPlants(PlantKind::Vegetation, entityId, *tile) ||
+                            tile->billboardInstances.empty())
+                            continue;
                         tile->billboardInstances.clear();
-                        tile->billboardInstancesDirty = true;
-                        tile->billboardInstancesGPUDirty = true;
+                        onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
                     }
                 }
+            });
+
+        dispatcher.registerQueryHandler<events::vegetation::CanEditTileBillboardInstancesQuery>(
+            [this](const events::vegetation::CanEditTileBillboardInstancesQuery& query)
+            {
+                uint64_t entityId = 0;
+                return findTileForPlantEdit(PlantKind::Vegetation, {query.tileX, query.tileZ}, entityId) != nullptr;
             });
 
         // Add billboard instances to a tile
         dispatcher.registerCommandHandler<events::vegetation::AddBillboardInstancesToTileCommand>(
             [this](const events::vegetation::AddBillboardInstancesToTileCommand& cmd)
             {
-                terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
-                for (auto& [entityId, grid] : terrainGrids)
-                {
-                    auto* tile = grid->getTile(coord);
-                    if (!tile) continue;
-                    tile->billboardInstances.insert(tile->billboardInstances.end(),
-                                                     cmd.instances.begin(), cmd.instances.end());
-                    tile->billboardInstancesDirty = true;
-                    tile->billboardInstancesGPUDirty = true;
-                    return;
-                }
+                uint64_t entityId = 0;
+                auto* tile = findTileForPlantEdit(PlantKind::Vegetation, {cmd.tileX, cmd.tileZ}, entityId);
+                if (!tile) return;
+                tile->billboardInstances.insert(tile->billboardInstances.end(),
+                                                cmd.instances.begin(), cmd.instances.end());
+                onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
             });
 
         // Remove billboard instances from a tile (indices sorted descending)
         dispatcher.registerCommandHandler<events::vegetation::RemoveBillboardInstancesFromTileCommand>(
             [this](const events::vegetation::RemoveBillboardInstancesFromTileCommand& cmd)
             {
-                terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
-                for (auto& [entityId, grid] : terrainGrids)
+                uint64_t entityId = 0;
+                auto* tile = findTileForPlantEdit(PlantKind::Vegetation, {cmd.tileX, cmd.tileZ}, entityId);
+                if (!tile) return;
+                // Swap-and-pop (indices must be sorted descending)
+                for (uint32_t idx : cmd.indicesToRemove)
                 {
-                    auto* tile = grid->getTile(coord);
-                    if (!tile) continue;
-                    // Swap-and-pop (indices must be sorted descending)
-                    for (uint32_t idx : cmd.indicesToRemove)
+                    if (idx < tile->billboardInstances.size())
                     {
-                        if (idx < tile->billboardInstances.size())
-                        {
-                            tile->billboardInstances[idx] = tile->billboardInstances.back();
-                            tile->billboardInstances.pop_back();
-                        }
+                        tile->billboardInstances[idx] = tile->billboardInstances.back();
+                        tile->billboardInstances.pop_back();
                     }
-                    tile->billboardInstancesDirty = true;
-                    tile->billboardInstancesGPUDirty = true;
-                    return;
                 }
+                onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
             });
 
         // Get billboard instances for a tile
@@ -1384,12 +1377,15 @@ namespace services
         dispatcher.registerCommandHandler<events::vegetation::SetTileBillboardInstancesCommand>(
             [this](const events::vegetation::SetTileBillboardInstancesCommand& cmd)
             {
+                throwWhileSaving();
                 terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
                 for (auto& [entityId, grid] : terrainGrids)
                 {
                     auto* tile = grid->getTile(coord);
                     if (!tile) continue;
-                    writeTileBillboards(*tile, cmd.instances);
+                    tile->billboardInstances = cmd.instances;
+                    plantFiles[entityId].replaced(PlantKind::Vegetation, coord);
+                    onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
                     return;
                 }
             });
@@ -1404,6 +1400,12 @@ namespace services
                 // GPU instance budget: mirror of initialGrassCapacity in
                 // GPUDrivenRendererVegetation.cpp (billboards upload as GrassInstanceGPU).
                 constexpr size_t MAX_BILLBOARD_INSTANCES = 512 * 1024;
+
+                if (saveInProgress.load(std::memory_order_acquire))
+                {
+                    vfLogWarning("TerrainService: No vegetation was scattered, because a terrain save is running");
+                    return;
+                }
 
                 auto& bus = events::EventDispatcher::instance();
 
@@ -1434,7 +1436,8 @@ namespace services
                         // may drop their Procedural instances; every other tile is left untouched and
                         // must be counted as fully surviving, or budget headroom is under-reserved and
                         // total billboards can exceed MAX_BILLBOARD_INSTANCES.
-                        if (tileInRegion(originX, originZ, tile->config.worldTileSize) && tile->hasHeightData())
+                        if (tileInRegion(originX, originZ, tile->config.worldTileSize) && tile->hasHeightData() &&
+                            canEditPlants(PlantKind::Vegetation, entityId, *tile))
                         {
                             for (const auto& inst : tile->billboardInstances)
                                 if (!(cmd.replaceProcedural && inst.source == vegetation::InstanceSource::Procedural))
@@ -1464,6 +1467,7 @@ namespace services
                         const float originX = static_cast<float>(tile->coord.x) * tileSize;
                         const float originZ = static_cast<float>(tile->coord.z) * tileSize;
                         if (!tileInRegion(originX, originZ, tileSize)) continue;
+                        if (!canEditPlants(PlantKind::Vegetation, entityId, *tile)) continue;
 
                         std::vector<vegetation::BillboardInstance> before = tile->billboardInstances;
 
@@ -1512,7 +1516,9 @@ namespace services
                         if (result.budgetExceeded) budgetExceeded = true;
 
                         merged.insert(merged.end(), result.instances.begin(), result.instances.end());
-                        writeTileBillboards(*tile, std::move(merged));
+                        if (before.empty() && merged.empty()) continue;
+                        tile->billboardInstances = std::move(merged);
+                        onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
 
                         undoCmd->addTile(tile->coord.x, tile->coord.z,
                                          std::move(before), tile->billboardInstances);
@@ -1560,57 +1566,60 @@ namespace services
         dispatcher.registerCommandHandler<events::foliage::ClearAllFoliageInstancesCommand>(
             [this](const events::foliage::ClearAllFoliageInstancesCommand&)
             {
+                if (saveInProgress.load(std::memory_order_acquire))
+                {
+                    vfLogWarning("TerrainService: The foliage was not cleared, because a terrain save is running");
+                    return;
+                }
                 for (auto& [entityId, grid] : terrainGrids)
                 {
                     for (auto* tile : grid->getAllTiles())
                     {
-                        if (!tile) continue;
+                        if (!tile || !canEditPlants(PlantKind::Foliage, entityId, *tile) ||
+                            tile->foliageInstances.empty())
+                            continue;
                         tile->foliageInstances.clear();
-                        tile->foliageInstancesDirty = true;
-                        tile->foliageInstancesGPUDirty = true;
+                        onPlantsEdited(PlantKind::Foliage, entityId, *tile);
                     }
                 }
+            });
+
+        dispatcher.registerQueryHandler<events::foliage::CanEditTileFoliageInstancesQuery>(
+            [this](const events::foliage::CanEditTileFoliageInstancesQuery& query)
+            {
+                uint64_t entityId = 0;
+                return findTileForPlantEdit(PlantKind::Foliage, {query.tileX, query.tileZ}, entityId) != nullptr;
             });
 
         // Add foliage instances to a tile.
         dispatcher.registerCommandHandler<events::foliage::AddFoliageInstancesToTileCommand>(
             [this](const events::foliage::AddFoliageInstancesToTileCommand& cmd)
             {
-                terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
-                for (auto& [entityId, grid] : terrainGrids)
-                {
-                    auto* tile = grid->getTile(coord);
-                    if (!tile) continue;
-                    tile->foliageInstances.insert(tile->foliageInstances.end(),
-                                                  cmd.instances.begin(), cmd.instances.end());
-                    tile->foliageInstancesDirty = true;
-                    tile->foliageInstancesGPUDirty = true;
-                    return;
-                }
+                uint64_t entityId = 0;
+                auto* tile = findTileForPlantEdit(PlantKind::Foliage, {cmd.tileX, cmd.tileZ}, entityId);
+                if (!tile) return;
+                tile->foliageInstances.insert(tile->foliageInstances.end(),
+                                              cmd.instances.begin(), cmd.instances.end());
+                onPlantsEdited(PlantKind::Foliage, entityId, *tile);
             });
 
         // Remove foliage instances from a tile (indices must be sorted descending).
         dispatcher.registerCommandHandler<events::foliage::RemoveFoliageInstancesFromTileCommand>(
             [this](const events::foliage::RemoveFoliageInstancesFromTileCommand& cmd)
             {
-                terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
-                for (auto& [entityId, grid] : terrainGrids)
+                uint64_t entityId = 0;
+                auto* tile = findTileForPlantEdit(PlantKind::Foliage, {cmd.tileX, cmd.tileZ}, entityId);
+                if (!tile) return;
+                // Swap-and-pop (indices must be sorted descending).
+                for (uint32_t idx : cmd.indicesToRemove)
                 {
-                    auto* tile = grid->getTile(coord);
-                    if (!tile) continue;
-                    // Swap-and-pop (indices must be sorted descending).
-                    for (uint32_t idx : cmd.indicesToRemove)
+                    if (idx < tile->foliageInstances.size())
                     {
-                        if (idx < tile->foliageInstances.size())
-                        {
-                            tile->foliageInstances[idx] = tile->foliageInstances.back();
-                            tile->foliageInstances.pop_back();
-                        }
+                        tile->foliageInstances[idx] = tile->foliageInstances.back();
+                        tile->foliageInstances.pop_back();
                     }
-                    tile->foliageInstancesDirty = true;
-                    tile->foliageInstancesGPUDirty = true;
-                    return;
                 }
+                onPlantsEdited(PlantKind::Foliage, entityId, *tile);
             });
 
         // Get foliage instances for a tile (spatial-grid rebuild + undo snapshots).
@@ -1631,14 +1640,15 @@ namespace services
         dispatcher.registerCommandHandler<events::foliage::SetTileFoliageInstancesCommand>(
             [this](const events::foliage::SetTileFoliageInstancesCommand& cmd)
             {
+                throwWhileSaving();
                 terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
                 for (auto& [entityId, grid] : terrainGrids)
                 {
                     auto* tile = grid->getTile(coord);
                     if (!tile) continue;
                     tile->foliageInstances = cmd.instances;
-                    tile->foliageInstancesDirty = true;
-                    tile->foliageInstancesGPUDirty = true;
+                    plantFiles[entityId].replaced(PlantKind::Foliage, coord);
+                    onPlantsEdited(PlantKind::Foliage, entityId, *tile);
                     return;
                 }
             });
@@ -1667,6 +1677,12 @@ namespace services
                 // instance-transform SSBO ceiling shared by foliage/vegetation/mesh.
                 constexpr size_t MAX_FOLIAGE_INSTANCES = 262144;
 
+                if (saveInProgress.load(std::memory_order_acquire))
+                {
+                    vfLogWarning("TerrainService: No foliage was scattered, because a terrain save is running");
+                    return;
+                }
+
                 auto& bus = events::EventDispatcher::instance();
 
                 auto tileInRegion = [&cmd](float originX, float originZ, float size) -> bool
@@ -1690,7 +1706,8 @@ namespace services
                         // may drop their Procedural instances; every other tile is left untouched and
                         // must be counted as fully surviving, or budget headroom is under-reserved and
                         // total foliage can exceed MAX_FOLIAGE_INSTANCES.
-                        if (tileInRegion(originX, originZ, tile->config.worldTileSize) && tile->hasHeightData())
+                        if (tileInRegion(originX, originZ, tile->config.worldTileSize) && tile->hasHeightData() &&
+                            canEditPlants(PlantKind::Foliage, entityId, *tile))
                         {
                             for (const auto& inst : tile->foliageInstances)
                                 if (!(cmd.replaceProcedural && (inst.flags & foliage::FoliageInstanceFlags::Procedural)))
@@ -1720,6 +1737,7 @@ namespace services
                         const float originX = static_cast<float>(tile->coord.x) * tileSize;
                         const float originZ = static_cast<float>(tile->coord.z) * tileSize;
                         if (!tileInRegion(originX, originZ, tileSize)) continue;
+                        if (!canEditPlants(PlantKind::Foliage, entityId, *tile)) continue;
 
                         std::vector<foliage::FoliageInstance> before = tile->foliageInstances;
 
@@ -1765,7 +1783,9 @@ namespace services
                         if (result.budgetExceeded) budgetExceeded = true;
 
                         merged.insert(merged.end(), result.instances.begin(), result.instances.end());
-                        writeTileFoliage(*tile, std::move(merged));
+                        if (before.empty() && merged.empty()) continue;
+                        tile->foliageInstances = std::move(merged);
+                        onPlantsEdited(PlantKind::Foliage, entityId, *tile);
 
                         undoCmd->addTile(tile->coord.x, tile->coord.z,
                                          std::move(before), tile->foliageInstances);
@@ -1810,6 +1830,7 @@ namespace services
         dispatcher.registerCommandHandler<::events::caveBrush::RestoreCaveStateCommand>(
             [this](const ::events::caveBrush::RestoreCaveStateCommand& cmd)
             {
+                throwWhileSaving();
                 restoreCaveState(cmd.entityId, cmd.tiles);
             });
     }
@@ -1819,6 +1840,12 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::SetTerrainMaterialPathCommand>(
             [this](const events::terrain::SetTerrainMaterialPathCommand& cmd)
             {
+                if (isSaveLocked())
+                {
+                    vfLogWarning("TerrainService: The terrain material cannot be changed while a terrain save or load runs");
+                    return;
+                }
+
                 auto& registry = scene::EntityRegistry::getRegistry();
                 entt::entity ent = internal::fromHandle(cmd.terrainEntity);
                 if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
@@ -1859,6 +1886,11 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::LoadWeightMapsCommand>(
             [this](const events::terrain::LoadWeightMapsCommand& cmd)
             {
+                if (isSaveLocked())
+                {
+                    vfLogWarning("TerrainService: No weight maps can be loaded while a terrain save or load runs");
+                    return false;
+                }
                 return loadWeightMaps(cmd.terrainEntity.id, cmd.path);
             });
 
@@ -2045,7 +2077,11 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::BeginTerrainLoadCommand>(
             [this](const events::terrain::BeginTerrainLoadCommand& cmd) -> bool
             {
-                saveInProgress.store(true, std::memory_order_release);
+                if (saveInProgress.exchange(true, std::memory_order_acq_rel))
+                {
+                    vfLogWarning("TerrainService: No terrain can be loaded while a terrain save or load runs");
+                    return false;
+                }
 
                 std::vector<uint64_t> toDelete;
                 for (auto& [id, grid] : terrainGrids)
@@ -2073,7 +2109,16 @@ namespace services
                     return false;
                 }
 
-                EntityHandle result = finishLoadTerrain(header, index, cmd.path, indexTableOffset);
+                EntityHandle result;
+                try
+                {
+                    result = finishLoadTerrain(header, index, cmd.path, indexTableOffset);
+                }
+                catch (...)
+                {
+                    saveInProgress.store(false, std::memory_order_release);
+                    throw;
+                }
                 saveInProgress.store(false, std::memory_order_release);
 
                 if (result.id != 0)

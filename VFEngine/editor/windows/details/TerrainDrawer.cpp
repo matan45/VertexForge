@@ -8,8 +8,8 @@
 #include "types/PhysicsTypes.hpp"
 #include <imgui.h>
 #include <filesystem>
-#include <chrono>
 #include <iterator>
+#include <optional>
 
 namespace windows::details {
 
@@ -32,8 +32,6 @@ namespace windows::details {
             return true;
 
         const auto& terrain = *terrainOpt;
-
-        pollSaveResult(handle);
 
         ImGui::PushID("TerrainComponent");
 
@@ -137,7 +135,7 @@ namespace windows::details {
             ImGui::TextDisabled("Not saved");
         }
 
-        ImGui::BeginDisabled(isSaving);
+        ImGui::BeginDisabled(saveJob.isRunning());
 
         if (!terrain.savePath.empty())
         {
@@ -161,7 +159,7 @@ namespace windows::details {
 
         ImGui::EndDisabled();
 
-        if (isSaving)
+        if (saveJob.isRunning())
         {
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.3f, 1.0f), "Saving...");
@@ -483,31 +481,9 @@ namespace windows::details {
 
     void TerrainDrawer::startSave(services::EntityHandle handle, const std::string& path)
     {
-        isSaving = true;
         saveStatusMessage.clear();
-
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        events::terrain::SetTerrainSaveLockCommand lockCmd;
-        lockCmd.locked = true;
-        dispatcher.execute(lockCmd);
-
-        // Use incremental save when the file already exists on disk
-        bool useIncremental = std::filesystem::exists(path);
-
-        events::terrain::PrepareTerrainSaveCommand prepCmd;
-        prepCmd.terrainEntity = handle;
-        prepCmd.incremental = useIncremental;
-        dispatcher.execute(prepCmd);
-
-        pendingSave = threading::JobSystem::instance().submit([handle, path, useIncremental]()
-        {
-            events::terrain::SaveTerrainCommand cmd;
-            cmd.terrainEntity = handle;
-            cmd.path = path;
-            cmd.incremental = useIncremental;
-            return events::EventDispatcher::instance().execute(cmd);
-        }, threading::JobPriority::LOW);
+        if (!saveJob.start(handle, path))
+            showSaveResult(false);
     }
 
     // VK-1614 world-anchored wetness/snow mask (R = wetness, G = snow).
@@ -626,41 +602,16 @@ namespace windows::details {
         }
     }
 
-    void TerrainDrawer::pollSaveResult(services::EntityHandle handle)
+    void TerrainDrawer::pollSave()
     {
-        if (isSaving && pendingSave.valid())
-        {
-            if (pendingSave.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
-            {
-                bool success = pendingSave.get();
-                isSaving = false;
+        if (const std::optional<bool> saved = saveJob.poll())
+            showSaveResult(*saved);
+    }
 
-                auto& dispatcher = events::EventDispatcher::instance();
-
-                // VK-1648. The save ran on a JobSystem worker and parked its component writes and
-                // its TerrainSavedNotification rather than applying them there — TerrainComponent
-                // is main-thread state. This is the main thread, and the worker is provably done
-                // (its future was just consumed), so apply them now, before the save lock drops
-                // and anything else can start writing to the same component.
-                dispatcher.execute(events::terrain::FlushTerrainSaveResultsCommand{});
-
-                events::terrain::SetTerrainSaveLockCommand lockCmd;
-                lockCmd.locked = false;
-                dispatcher.execute(lockCmd);
-
-                if (success)
-                {
-                    saveStatusMessage = "Saved successfully";
-                    statusFrameCounter = 180; // ~3 seconds at 60fps
-                }
-                else
-                {
-                    saveStatusMessage = "Failed to save terrain";
-                    statusFrameCounter = 300; // ~5 seconds
-                }
-            }
-        }
-
+    void TerrainDrawer::showSaveResult(bool saved)
+    {
+        saveStatusMessage = saved ? "Saved successfully" : "Failed to save terrain";
+        statusFrameCounter = saved ? 180 : 300; // 3 or 5 seconds at 60 fps
     }
 
 }

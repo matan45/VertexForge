@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <ranges>
 
 namespace render::gpudriven
 {
@@ -473,6 +474,7 @@ namespace render::gpudriven
                 load.tileHasGPUDirtyLOD = tile->hasAnyGPUDirtyLOD();
                 load.tileOwesRegeneration = terrainTileOwesRegeneration(
                     tile->isDirty, tile->edgeSyncDirty, tile->dirtyLODMask);
+                load.tileHasEveryLOD = std::ranges::none_of(tile->lodLevels, &terrain::TileLODData::isEmpty);
             }
 
             // VK-1743: a load that an edit overtook would put the file's old LODs and hole mask

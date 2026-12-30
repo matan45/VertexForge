@@ -333,10 +333,10 @@ namespace terrain
     bool TerrainSerializer::compact(std::string_view path)
     {
         std::unique_lock lock(terrainFileMutex());
-        return compactLocked(path);
+        return compactLocked(path, nullptr);
     }
 
-    bool TerrainSerializer::compactIfNeeded(std::string_view path, bool* outCompacted)
+    bool TerrainSerializer::compactIfNeeded(std::string_view path, bool* outCompacted, TerrainFileIndex* outWritten)
     {
         if (outCompacted)
             *outCompacted = false;
@@ -380,7 +380,7 @@ namespace terrain
             return false;
         }
 
-        if (!compactLocked(path))
+        if (!compactLocked(path, outWritten))
             return false;
 
         if (outCompacted)
@@ -390,7 +390,7 @@ namespace terrain
         return true;
     }
 
-    bool TerrainSerializer::compactLocked(std::string_view path)
+    bool TerrainSerializer::compactLocked(std::string_view path, TerrainFileIndex* outWritten)
     {
         if (terrainArchiveMode())
         {
@@ -547,6 +547,9 @@ namespace terrain
             // every record moved, so every snapshotted absolute offset is now wrong. This is the
             // bump terrainFileRelocationEpoch() exists for.
             bumpTerrainFileRelocationEpoch();
+
+            if (outWritten)
+                *outWritten = {std::move(header), std::move(index), indexTableOffset, terrainFileRelocationEpoch()};
             return true;
         }
         catch (const std::exception& e)

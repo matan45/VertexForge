@@ -83,6 +83,13 @@ TEST_SUITE("TerrainStreamPolicy")
         }
     }
 
+    TEST_CASE("a load is dropped when the tile got its LODs in another way")
+    {
+        CompletedTerrainTileLoad load = cleanLoad();
+        load.tileHasEveryLOD = true; // a terrain save read them, and its thread reads them now
+        CHECK(decideCompletedTerrainTileLoad(load) == CompletedTerrainTileLoadAction::DropNotNeeded);
+    }
+
     TEST_CASE("VK-1743: failed, non-resident and over-budget loads are dropped as before")
     {
         CompletedTerrainTileLoad failed = cleanLoad();

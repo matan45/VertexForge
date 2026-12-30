@@ -6,6 +6,8 @@
 #include "../../events/editor/UndoRedoEvents.hpp"
 #include "../../data/SplineApplyUndoCommands.hpp"
 #include "../../data/TerrainLayerUndoCommands.hpp"
+#include "../common/BrushTerrainSampling.hpp"
+#include "print/Log.hpp"
 #include "terrain/SplineSampling.hpp"
 
 #include <glm/glm.hpp>
@@ -14,6 +16,18 @@
 
 namespace services
 {
+    namespace
+    {
+        // The commands of TerrainService throw then, which is made for undo and redo. An edit of the user stops here.
+        bool isRefusedForSave()
+        {
+            if (!brushsampling::isTerrainSaveRunning())
+                return false;
+            vfLogWarning("Height layers and splines cannot be changed while a terrain save or load runs");
+            return true;
+        }
+    }
+
     void SplineTerrainServiceImpl::registerEventHandlers()
     {
         auto& dispatcher = events::EventDispatcher::instance();
@@ -76,6 +90,9 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::SetHeightLayerVisibleWithUndoCommand>(
             [](const events::splineTerrain::SetHeightLayerVisibleWithUndoCommand& cmd) -> bool
             {
+                if (isRefusedForSave())
+                    return false;
+
                 auto& d = events::EventDispatcher::instance();
 
                 events::splineTerrain::GetHeightLayerSnapshotQuery snapshotQuery;
@@ -106,6 +123,9 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::MoveHeightLayerWithUndoCommand>(
             [](const events::splineTerrain::MoveHeightLayerWithUndoCommand& cmd) -> bool
             {
+                if (isRefusedForSave())
+                    return false;
+
                 auto& d = events::EventDispatcher::instance();
 
                 // The prior INDEX is the whole undo payload, and MoveHeightLayerCommand returns
@@ -135,6 +155,9 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::RenameHeightLayerWithUndoCommand>(
             [](const events::splineTerrain::RenameHeightLayerWithUndoCommand& cmd) -> bool
             {
+                if (isRefusedForSave())
+                    return false;
+
                 auto& d = events::EventDispatcher::instance();
 
                 events::splineTerrain::GetHeightLayerSnapshotQuery snapshotQuery;
@@ -295,7 +318,7 @@ namespace services
 
     void SplineTerrainServiceImpl::finalizeSpline()
     {
-        if (activePoints.size() < 2)
+        if (activePoints.size() < 2 || isRefusedForSave())
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();
@@ -462,6 +485,9 @@ namespace services
 
     void SplineTerrainServiceImpl::deleteSpline(uint64_t id)
     {
+        if (isRefusedForSave())
+            return;
+
         // VK-1647: dispatched UNCONDITIONALLY, and deliberately not gated on `appliedSplines`.
         // That vector is session-only — it is appended to by finalizeSpline and nothing repopulates
         // it on load, while the layer stack itself comes back off the sidecar. Returning early when

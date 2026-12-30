@@ -39,6 +39,16 @@ namespace events::foliage
         std::string_view getName() const override { return "AddFoliageInstancesToTile"; }
     };
 
+    // Ask before an edit of a tile's foliage. False: no such tile is loaded, a terrain save is running, or the tile's
+    // file cannot be read (logged). True also means that its foliage is in memory now.
+    struct CanEditTileFoliageInstancesQuery : IQuery<bool>
+    {
+        int32_t tileX = 0;
+        int32_t tileZ = 0;
+
+        std::string_view getName() const override { return "CanEditTileFoliageInstances"; }
+    };
+
     // Get a tile's foliage instances (spatial-grid rebuild + undo "after" snapshot).
     struct GetTileFoliageInstancesQuery : IQuery<std::vector<::foliage::FoliageInstance>>
     {

@@ -122,6 +122,22 @@ namespace terrain
         return true;
     }
 
+    // An incremental save puts the whole index back. If the caller's copy belongs to an older state of the file, no tile
+    // could be read afterwards.
+    bool TerrainSerializer::indexDescribesFile(const TerrainIncrementalSaveParams& params)
+    {
+        TerrainFileIndex onDisk;
+        if (!readHeaderLocked(params.path, onDisk.header, onDisk.entries, &onDisk.tableOffset))
+            return false;
+        if (onDisk.tableOffset != params.indexTableOffset || onDisk.entries.size() != params.currentIndexMap->size())
+            return false;
+        return std::ranges::all_of(onDisk.entries, [&params](const TileIndexEntry& entry)
+        {
+            const auto known = params.currentIndexMap->find(TileCoord{entry.coordX, entry.coordZ});
+            return known != params.currentIndexMap->end() && known->second == entry;
+        });
+    }
+
     std::vector<TileIndexEntry> TerrainSerializer::buildSortedIndex(
         const std::unordered_map<TileCoord, TileIndexEntry, TileCoordHash>& indexMap)
     {
@@ -267,7 +283,7 @@ namespace terrain
     }
 
     TerrainIncrementalSaveResult TerrainSerializer::saveIncremental(
-        const TerrainIncrementalSaveParams& params)
+        const TerrainIncrementalSaveParams& params, TerrainFileIndex* outWritten)
     {
         if (terrainArchiveMode())
         {
@@ -345,9 +361,6 @@ namespace terrain
                 return TerrainIncrementalSaveResult::NeedsFullSave;
             }
 
-            if (!validateIncrementalHeaderLayout(updatedHeader, params.indexTableOffset))
-                return TerrainIncrementalSaveResult::NeedsFullSave;
-
             for (const auto& coord : *params.dirtyCoords)
             {
                 if (params.currentIndexMap->find(coord) == params.currentIndexMap->end())
@@ -357,6 +370,17 @@ namespace terrain
                     return TerrainIncrementalSaveResult::NeedsFullSave;
                 }
             }
+
+            // Failed and not NeedsFullSave, for the same reason as after a recovery above.
+            if (!indexDescribesFile(params))
+            {
+                vfLogError("TerrainSerializer: {} was changed or cannot be read, so nothing was saved to it. "
+                           "Save again.", params.path);
+                return TerrainIncrementalSaveResult::Failed;
+            }
+
+            if (!validateIncrementalHeaderLayout(updatedHeader, params.indexTableOffset))
+                return TerrainIncrementalSaveResult::NeedsFullSave;
 
             std::fstream file(filePath, std::ios::binary | std::ios::in | std::ios::out);
             if (!file.is_open())
@@ -475,6 +499,10 @@ namespace terrain
                              journalPath.string());
             }
 
+            if (outWritten)
+                *outWritten = {std::move(updatedHeader), std::move(indexEntries), params.indexTableOffset,
+                               terrainFileRelocationEpoch()};
+
             // The terrain is committed and carries its new generation id. Swapping the sidecar in
             // last means a crash here leaves the previous sidecar beside a terrain that no longer
             // claims its id — the stale case, which loads flattened with layer editing disabled.
@@ -549,7 +577,8 @@ namespace terrain
     bool TerrainSerializer::writeFullSaveToStream(std::ostream& file,
                                                     const TerrainFileHeader& header,
                                                     const std::vector<const TerrainTile*>& tiles,
-                                                    TerrainFormatFlags flags)
+                                                    TerrainFormatFlags flags,
+                                                    std::vector<TileIndexEntry>& outIndex)
     {
         if (!writeHeader(file, header))
         {
@@ -572,12 +601,12 @@ namespace terrain
             return false;
         }
 
-        std::vector<TileIndexEntry> indexEntries(header.tileCount);
-        if (!writeAllTileData(file, tiles, flags, indexEntries))
+        outIndex.assign(header.tileCount, TileIndexEntry{});
+        if (!writeAllTileData(file, tiles, flags, outIndex))
             return false;
 
         file.seekp(indexTablePos);
-        if (!writeIndexTable(file, indexEntries))
+        if (!writeIndexTable(file, outIndex))
         {
             vfLogError("TerrainSerializer: Failed to write index table");
             return false;
@@ -587,7 +616,7 @@ namespace terrain
         return file.good();
     }
 
-    bool TerrainSerializer::save(const TerrainSaveParams& params)
+    bool TerrainSerializer::save(const TerrainSaveParams& params, TerrainFileIndex* outWritten)
     {
         if (terrainArchiveMode())
         {
@@ -646,6 +675,7 @@ namespace terrain
             sidecarTmpPath += ".tmp";
 
             std::error_code ec;
+            std::vector<TileIndexEntry> indexEntries;
             {
                 std::ofstream file(tmpPath, std::ios::binary);
                 if (!file.is_open())
@@ -654,7 +684,7 @@ namespace terrain
                     return false;
                 }
 
-                if (!writeFullSaveToStream(file, header, allTiles, flags))
+                if (!writeFullSaveToStream(file, header, allTiles, flags, indexEntries))
                 {
                     vfLogError("TerrainSerializer: Failed to flush file: {}", params.path);
                     file.close();
@@ -720,6 +750,9 @@ namespace terrain
             // under the exclusive lock and after the replacement, so a reader that saw the new
             // bytes also sees the new epoch — see terrainFileRelocationEpoch().
             bumpTerrainFileRelocationEpoch();
+
+            if (outWritten)
+                *outWritten = {header, std::move(indexEntries), serializedHeaderSize(header), terrainFileRelocationEpoch()};
 
             // Past this point the save HAS happened: the terrain everything else consumes is the
             // new generation, and the caller must go on to refresh its cached index against it. So

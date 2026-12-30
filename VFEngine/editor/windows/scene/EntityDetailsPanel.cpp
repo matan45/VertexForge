@@ -38,6 +38,8 @@ namespace windows
 
     void EntityDetailsPanel::draw()
     {
+        terrainDrawer.pollSave();
+
         auto& dispatcher = events::EventDispatcher::instance();
 
         events::scene::GetSelectedEntityQuery selectedQuery;

@@ -26,16 +26,21 @@ namespace services
         // collider rebuild.
         drainRuntimeTerrainEdits(cameraPosition);
 
+        const bool saving = saveInProgress.load(std::memory_order_acquire);
+        if (!saving)
+        {
+            if (!worldModeActive && leftWorldMode)
+                restoreFlatTerrainStreaming();
+            unloadTilesBroughtInForSave();
+        }
+
         // Process sector-driven terrain streaming (world mode) or standalone streaming
         if (worldModeActive)
         {
             processPendingSectorTileActions();
         }
-        else if (!saveInProgress.load(std::memory_order_acquire))
+        else if (!saving)
         {
-            if (leftWorldMode)
-                restoreFlatTerrainStreaming();
-
             for (auto& [entityId, grid] : terrainGrids)
             {
                 auto streamerIt = worldStreamers.find(entityId);
@@ -68,8 +73,9 @@ namespace services
 
         for (auto& [entityId, grid] : terrainGrids)
         {
-
-            grid->regenerateDirtyTiles(cameraPosition);
+            // The thread of a save reads the meshes. prepareSave() has rebuilt what was owed.
+            if (!saving)
+                grid->regenerateDirtyTiles(cameraPosition);
 
             // Submit async physics colliders for tiles that streamed in and now have height data
             if (!pendingPhysicsTiles.empty() && physicsProvider)

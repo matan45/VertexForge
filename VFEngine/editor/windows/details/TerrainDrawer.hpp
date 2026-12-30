@@ -1,9 +1,8 @@
 #pragma once
 #include "data/EntityHandle.hpp"
 #include "data/TerrainData.hpp"
+#include "data/TerrainSaveJob.hpp"
 #include "nfd/FileDialog.hpp"
-#include "threading/JobSystem.hpp"
-#include <future>
 #include <string>
 
 namespace windows::details {
@@ -11,6 +10,9 @@ namespace windows::details {
     class TerrainDrawer {
     public:
         bool draw(services::EntityHandle handle);
+
+        // In every frame, whatever is selected: the end of a save unlocks the terrain.
+        void pollSave();
 
     private:
         void drawInfo(const services::TerrainData& terrain);
@@ -22,10 +24,9 @@ namespace windows::details {
         void startSave(services::EntityHandle handle, const std::string& path);
         void startSaveAs(services::EntityHandle handle);
         void startLoad();
-        void pollSaveResult(services::EntityHandle handle);
+        void showSaveResult(bool saved);
 
-        std::future<bool> pendingSave;
-        bool isSaving = false;
+        services::TerrainSaveJob saveJob;
         std::string saveStatusMessage;
         int statusFrameCounter = 0;
         nfd::FileDialog fileDialog;

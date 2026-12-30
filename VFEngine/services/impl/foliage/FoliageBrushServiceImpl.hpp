@@ -114,6 +114,7 @@ namespace services
         // Undo support: capture a tile's instances before the stroke mutates it,
         // then build+push one undo command when the stroke finalizes.
         void snapshotTileBefore(const terrain::TileCoord& coord);
+        bool canEditTile(const terrain::TileCoord& coord) const;
         void finalizeStroke();
 
         // Estimate the terrain surface normal at (worldX, worldZ) via finite differences

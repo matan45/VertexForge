@@ -156,6 +156,8 @@ namespace events::terrain
         std::string_view getName() const override { return "HasSurfaceMask"; }
     };
 
+    // False also when the terrain is written but one of its vegetation or foliage files is not. It then stays marked as
+    // unsaved.
     struct SaveTerrainCommand : ICommand<bool>
     {
         services::EntityHandle terrainEntity;
@@ -182,7 +184,7 @@ namespace events::terrain
 
     // VK-1648. Applies whatever a finished save worker parked for the main thread — the component's
     // savePath/terrainRef/bounds, and the TerrainSavedNotification. SaveTerrainCommand is dispatched
-    // on a JobSystem worker (TerrainDrawer::startSave), and TerrainComponent is main-thread state:
+    // on a JobSystem worker (TerrainSaveJob), and TerrainComponent is main-thread state:
     // terrainRef owns a std::string that ScenePersistenceService and SceneSerializeLights resolve
     // while a save is in flight. Dispatch this from the main thread once the save future is ready.
     struct FlushTerrainSaveResultsCommand : ICommand<>

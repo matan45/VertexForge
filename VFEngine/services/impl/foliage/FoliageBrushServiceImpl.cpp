@@ -108,6 +108,8 @@ namespace services
             flowAccumulator = 0.0f;
             strokeBeforeSnapshots.clear();
             eraseSpatialGrids.clear(); // fresh erase grids per stroke (picks up current spacing)
+            // Erasing, undo, Clear All or streaming may have changed the tiles since the last stroke.
+            spatialGrids.clear();
 
             // Cache per-stroke inputs that are constant during a drag (code-review #11/#15): the
             // terrain tile size (drives worldToTileCoord + erase tiling) and the foliage palette +
@@ -133,6 +135,7 @@ namespace services
                 strokeCacheValid = true;
             } catch (...) { strokeCacheValid = false; }
         }
+        if (brushsampling::isTerrainSaveRunning()) return;
 
         if (currentMode == foliage::FoliageBrushMode::Erase)
         {
@@ -280,6 +283,11 @@ namespace services
         uint32_t placedCount = 0;
         for (auto& [coord, instances] : tileInstances)
         {
+            if (!canEditTile(coord))
+            {
+                spatialGrids.erase(coord);
+                continue;
+            }
             placedCount += static_cast<uint32_t>(instances.size());
             snapshotTileBefore(coord);
             events::foliage::AddFoliageInstancesToTileCommand cmd;
@@ -376,7 +384,7 @@ namespace services
 
         for (const auto& coord : affectedTiles)
         {
-            if (!ensureSpatialGridForTile(coord))
+            if (!canEditTile(coord) || !ensureSpatialGridForTile(coord))
                 continue;
 
             auto gridIt = eraseSpatialGrids.find(coord);
@@ -419,6 +427,14 @@ namespace services
             notif.erasedCount = erasedCount;
             dispatcher.publish(notif);
         }
+    }
+
+    bool FoliageBrushServiceImpl::canEditTile(const terrain::TileCoord& coord) const
+    {
+        events::foliage::CanEditTileFoliageInstancesQuery query;
+        query.tileX = coord.x;
+        query.tileZ = coord.z;
+        return events::EventDispatcher::instance().query(query);
     }
 
     void FoliageBrushServiceImpl::snapshotTileBefore(const terrain::TileCoord& coord)
@@ -477,12 +493,22 @@ namespace services
     foliage::FoliageSpatialGrid& FoliageBrushServiceImpl::ensureSpatialGrid(
         const terrain::TileCoord& coord)
     {
-        auto it = spatialGrids.find(coord);
-        if (it != spatialGrids.end())
+        const auto [it, isNew] = spatialGrids.try_emplace(coord);
+        if (!isNew)
             return it->second;
 
-        auto& grid = spatialGrids[coord];
+        auto& grid = it->second;
         grid.setCellSize(currentParams.spacing);
+        events::foliage::GetTileFoliageInstancesQuery query;
+        query.tileX = coord.x;
+        query.tileZ = coord.z;
+        try {
+            if (canEditTile(coord)) // reads the plants of a tile that are not in memory yet
+            {
+                for (const foliage::FoliageInstance& instance : events::EventDispatcher::instance().query(query))
+                    grid.insert(0, instance.position, instance.typeIndex);
+            }
+        } catch (...) {}
         return grid;
     }
 

@@ -12,6 +12,7 @@
 #include "events/foliage/FoliageEvents.hpp"
 #include "impl/foliage/FoliageBrushServiceImpl.hpp"
 #include "events/foliage/FoliageBrushEvents.hpp"
+#include "events/terrain/TerrainAuthoringEvents.hpp"
 #include "events/terrain/TerrainEvents.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
 
@@ -503,6 +504,9 @@ TEST_CASE("FoliageBrushServiceImpl paints into tile store, never creating entiti
 
     uint32_t createEntityCount = 0;
     uint32_t addedInstances = 0;
+    uint32_t reportedInstances = 0;
+    bool saveRunning = false;
+    bool plantsReadable = true;
 
     // A one-type paint-enabled palette (wide-open masks so candidates survive).
     dispatcher.registerQueryHandler<events::foliage::GetFoliagePaletteQuery>(
@@ -527,6 +531,15 @@ TEST_CASE("FoliageBrushServiceImpl paints into tile store, never creating entiti
         [](const events::foliage::GetTileFoliageInstancesQuery&) -> std::vector<foliage::FoliageInstance>
         {
             return {};
+        });
+    dispatcher.registerQueryHandler<events::terrainAuthoring::IsTerrainSaveLockedQuery>(
+        [&saveRunning](const events::terrainAuthoring::IsTerrainSaveLockedQuery&) { return saveRunning; });
+    dispatcher.registerQueryHandler<events::foliage::CanEditTileFoliageInstancesQuery>(
+        [&plantsReadable](const events::foliage::CanEditTileFoliageInstancesQuery&) { return plantsReadable; });
+    const auto appliedToken = dispatcher.subscribe<events::foliageBrush::FoliageBrushAppliedNotification>(
+        [&reportedInstances](const events::foliageBrush::FoliageBrushAppliedNotification& applied)
+        {
+            reportedInstances += applied.placedCount;
         });
     // The instanced write path — count what the brush pushes.
     dispatcher.registerCommandHandler<events::foliage::AddFoliageInstancesToTileCommand>(
@@ -561,10 +574,80 @@ TEST_CASE("FoliageBrushServiceImpl paints into tile store, never creating entiti
     apply.worldPosition = glm::vec3(0.0f);
     apply.deltaTime = 1.0f;          // flowRate*dt >> 1 => a spray fires immediately
     apply.isFirstApplication = true;
+
+    saveRunning = true; // TerrainService would refuse the dab
+    dispatcher.execute(apply);
+    CHECK(addedInstances == 0);
+    saveRunning = false;
+    plantsReadable = false;
+    dispatcher.execute(apply);
+    CHECK(addedInstances == 0);
+    CHECK(reportedInstances == 0);
+    plantsReadable = true;
     dispatcher.execute(apply);
 
     CHECK(createEntityCount == 0);   // instanced backend creates NO ECS entities
     CHECK(addedInstances > 0);        // ...but it does write to the tile store
+    CHECK(reportedInstances == addedInstances);
+
+    dispatcher.clear();
+}
+
+TEST_CASE("FoliageBrushServiceImpl keeps its spacing to what the tile holds when the stroke begins") {
+    auto& dispatcher = events::EventDispatcher::instance();
+    dispatcher.clear();
+    const glm::vec3 center(16.0f, 0.0f, 16.0f); // the circle lies in one tile
+    std::vector<foliage::FoliageInstance> tile(1);
+    tile[0].position = center;
+    size_t added = 0;
+
+    dispatcher.registerQueryHandler<events::foliage::GetFoliagePaletteQuery>(
+        [](const events::foliage::GetFoliagePaletteQuery&)
+        {
+            std::vector<foliage::FoliageType> palette(1);
+            palette[0].meshPath = "grass.vfMesh";
+            palette[0].paintEnabled = true;
+            return palette;
+        });
+    dispatcher.registerQueryHandler<events::terrain::GetTerrainHeightAtQuery>(
+        [](const events::terrain::GetTerrainHeightAtQuery&)
+        {
+            terrain::TerrainHeightAtResult flat;
+            flat.valid = true;
+            return flat;
+        });
+    dispatcher.registerQueryHandler<events::terrainAuthoring::IsTerrainSaveLockedQuery>(
+        [](const events::terrainAuthoring::IsTerrainSaveLockedQuery&) { return false; });
+    dispatcher.registerQueryHandler<events::foliage::CanEditTileFoliageInstancesQuery>(
+        [](const events::foliage::CanEditTileFoliageInstancesQuery&) { return true; });
+    dispatcher.registerQueryHandler<events::foliage::GetTileFoliageInstancesQuery>(
+        [&](const events::foliage::GetTileFoliageInstancesQuery&) { return tile; });
+    dispatcher.registerCommandHandler<events::foliage::AddFoliageInstancesToTileCommand>(
+        [&](const events::foliage::AddFoliageInstancesToTileCommand& cmd) { added += cmd.instances.size(); });
+
+    services::FoliageBrushServiceImpl service;
+    service.registerEventHandlers();
+    events::foliageBrush::FoliageBrushModeChangedNotification active;
+    active.isActive = true;
+    dispatcher.publish(active);
+    events::foliageBrush::SetFoliageBrushParamsCommand params;
+    params.params.radius = 1.0f;
+    params.params.spacing = 10.0f; // the plant in the middle fills the whole circle
+    params.params.positionJitter = 0.0f;
+    params.params.falloff = terrain::BrushFalloff::Constant;
+    params.params.placementMode = foliage::FoliagePlacementMode::Spray;
+    dispatcher.execute(params);
+
+    events::foliageBrush::ApplyFoliageBrushCommand dab;
+    dab.worldPosition = center;
+    dab.deltaTime = 1.0f;
+    dab.isFirstApplication = true;
+    dispatcher.execute(dab);
+    CHECK(added == 0);
+
+    tile.clear(); // erased, undone or cleared
+    dispatcher.execute(dab);
+    CHECK(added > 0);
 
     dispatcher.clear();
 }
@@ -578,11 +661,10 @@ TEST_CASE("FoliageBrushServiceImpl paints into tile store, never creating entiti
 // per-tile load/flag/free logic the VK-1579 block runs, at the tile-data level.
 
 namespace {
-    // Mirrors the foliage block added to TerrainService::streamInTile (VK-1579), which in
-    // turn mirrors the vegetation restore block. The on-disk layout matches
-    // TerrainService::getFoliageDirectory (TerrainDataIOOps.cpp:226-230): a "<stem>_foliage"
+    // Mirrors TerrainPlantFiles::read, which TerrainService::streamInTile calls (VK-1579). The on-disk layout
+    // matches TerrainPlantFiles::directory: a "<stem>_foliage"
     // directory beside the terrain save file, holding "tile_<x>_<z>.vfFoliage" sidecars.
-    // Keep this in sync with TerrainStreamingOps.cpp if that block changes.
+    // Keep this in sync with it.
     bool streamInFoliageForTile(const std::string& savePath, int tileX, int tileZ,
                                 terrain::TerrainTile& tile)
     {

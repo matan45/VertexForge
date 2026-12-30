@@ -24,8 +24,8 @@ namespace foliage
 
         namespace fs = std::filesystem;
         fs::path dir = fs::path(filePath).parent_path();
-        if (!dir.empty() && !fs::exists(dir))
-            fs::create_directories(dir);
+        std::error_code ec; // the write says what is wrong
+        fs::create_directories(dir, ec);
 
         resource::AtomicFileWriter writer(filePath);
         std::ofstream& file = writer.stream();
@@ -106,8 +106,8 @@ namespace foliage
 
         namespace fs = std::filesystem;
         fs::path dir = fs::path(filePath).parent_path();
-        if (!dir.empty() && !fs::exists(dir))
-            fs::create_directories(dir);
+        std::error_code ec; // the write says what is wrong
+        fs::create_directories(dir, ec);
 
         nlohmann::json j = nlohmann::json::array();
         for (const auto& t : palette)
