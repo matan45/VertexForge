@@ -6,6 +6,8 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -29,12 +31,33 @@ namespace types
         using std::runtime_error::runtime_error;
     };
 
+    // Orders paths as Windows tells them apart: without case. Every path of one import is built from the same folder,
+    // so nothing else differs in the spelling.
+    struct FileNameLess
+    {
+        bool operator()(const std::filesystem::path& a, const std::filesystem::path& b) const;
+    };
+
+    // VK-1937: which source file of one import wrote which asset. Its scopes share it, under lockImportOutputs().
+    class ImportOutputClaims
+    {
+    public:
+        // The source that wrote `target`, or nullptr.
+        const std::string* ownerOf(const std::filesystem::path& target) const;
+        void claim(const std::filesystem::path& target, const std::string& source);
+
+    private:
+        std::map<std::filesystem::path, std::string, FileNameLess> owners;
+    };
+
     // One source file being imported on this thread. Its outputs wait beside their targets until the whole file
     // succeeded; a scope that ends without commit() deletes them, and every old asset is still there.
     class ImportFileScope
     {
     public:
-        explicit ImportFileScope(threading::CancellationToken::Ptr cancelToken);
+        // With `claims`, commit() refuses to replace what another `source` of the same import wrote.
+        explicit ImportFileScope(threading::CancellationToken::Ptr cancelToken,
+                                 std::shared_ptr<ImportOutputClaims> claims = nullptr, std::string source = {});
         ~ImportFileScope();
         ImportFileScope(const ImportFileScope&) = delete;
         ImportFileScope& operator=(const ImportFileScope&) = delete;
@@ -50,14 +73,20 @@ namespace types
         void addProblem(std::string text) { problems.push_back(std::move(text)); }
 
         // Swaps every output in, then runs the actions whose target was swapped. Returns what went wrong, the
-        // problems included. A target in use is found before the first swap, and then nothing is replaced.
+        // problems included. A target that is in use or claimed is found before the first swap, and then nothing is
+        // replaced.
         // Holds lockImportOutputs() meanwhile.
         std::vector<std::string> commit();
         // Whether commit() could not replace this target.
         bool failed(const std::filesystem::path& target) const;
 
     private:
+        // Why the outputs cannot be swapped in, or empty.
+        std::string findObstacle(std::vector<resource::AtomicFileWriter>& outputs) const;
+
         threading::CancellationToken::Ptr token;
+        std::shared_ptr<ImportOutputClaims> outputClaims;
+        std::string sourcePath;
         ImportFileScope* previous = nullptr;
         std::vector<resource::AtomicFileWriter> staged;
         std::vector<std::pair<std::filesystem::path, std::function<void()>>> actions;

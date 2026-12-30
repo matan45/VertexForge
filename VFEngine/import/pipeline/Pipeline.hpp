@@ -21,6 +21,11 @@ namespace controllers {
     )>;
 }
 
+namespace types
+{
+    class ImportOutputClaims;
+}
+
 namespace pipeline
 {
     struct ImportContext
@@ -114,6 +119,7 @@ namespace pipeline
                                       uint32_t fileIndex,
                                       uint32_t totalFiles,
                                       const controllers::ImportProgressCallback& progressCallback,
-                                      const threading::CancellationToken::Ptr& cancelToken) const;
+                                      const threading::CancellationToken::Ptr& cancelToken,
+                                      const std::shared_ptr<types::ImportOutputClaims>& claims) const;
     };
 }

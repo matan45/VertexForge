@@ -185,7 +185,9 @@ namespace mcp::tools
                 "animation take next to its meshes, each listed as its own result with assetType Animation. "
                 "Returns {results:[{source, output, assetType, success, error}], successCount, failureCount, "
                 "cancelledCount} with project-relative output paths. A file that fails leaves the assets of its last "
-                "import unchanged. The user can cancel in the editor: a file stopped by that has cancelled:true.";
+                "import unchanged. Two files that would become the same asset (rock.png and rock.tga) are not both "
+                "imported: the second one fails. The user can cancel in the editor: a file stopped by that has "
+                "cancelled:true.";
             tool.inputSchema = schema::object({
                 {"files", schema::array(schema::string("Absolute source file path"), "Source files to import (max 64)")},
                 {"targetDir", schema::string("Destination folder relative to the MCP root, e.g. 'models/props' "

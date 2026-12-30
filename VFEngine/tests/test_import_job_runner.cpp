@@ -504,8 +504,11 @@ TEST_SUITE("ImportJobRunner")
         const size_t commit = scope.find("ImportFileScope::commit()");
         REQUIRE(commit != std::string::npos);
         const size_t commitLock = scope.find("constautolock=lockImportOutputs();", commit);
-        REQUIRE(commitLock != std::string::npos);
-        CHECK(commitLock < scope.find(".prepareCommit()", commit));
+        const size_t firstCheck = scope.find("findObstacle(outputs)", commit);
+        const size_t firstSwap = scope.find("output.commit()", commit);
+        REQUIRE(firstSwap != std::string::npos);
+        CHECK(commitLock < firstCheck);
+        CHECK(firstCheck < firstSwap);
 
         const std::string import = repoCode("VFEngine/import/controllers/Import.cpp");
         const size_t sidecar = import.find("boolcreateVfMeta(");
@@ -513,6 +516,16 @@ TEST_SUITE("ImportJobRunner")
         const size_t sidecarLock = import.find("constautolock=types::lockImportOutputs();", sidecar);
         REQUIRE(sidecarLock != std::string::npos);
         CHECK(sidecarLock < import.find("AssetMetadataSerializer::load(", sidecar));
+
+        // The editor's tools that rewrite a part of an asset: they read the old file first.
+        for (const char* writer : {"MeshSocketWriter", "MeshIKChainWriter", "AnimationEventWriter"})
+        {
+            CAPTURE(writer);
+            const std::string code = repoCode((std::string("VFEngine/import/types/") + writer + ".cpp").c_str());
+            const size_t save = code.find(std::string("bool") + writer + "::save");
+            REQUIRE(save != std::string::npos);
+            CHECK(code.find("constautolock=lockImportOutputs();", save) < code.find("std::filesystem::exists(", save));
+        }
     }
 
     TEST_CASE("VK-1901: the editor and the MCP server cancel by token, and VK-1903: no importer truncates an asset")
