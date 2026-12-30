@@ -2,6 +2,7 @@
 
 #include "PathSandbox.hpp"
 
+#include "cpumem/CpuMemoryBudget.hpp"
 #include "cpumem/CpuMemoryManager.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
@@ -329,12 +330,11 @@ namespace mcp::tools::memtool
 
     std::optional<std::string> budgetProblem(int64_t budgetMB, uint64_t usedBytes)
     {
-        const uint64_t neededMB = (usedBytes + bytesPerMB - 1) / bytesPerMB;
-        if (budgetMB == 0 || static_cast<uint64_t>(budgetMB) >= neededMB)
+        if (::memory::budgetHolds(static_cast<uint64_t>(budgetMB) * bytesPerMB, usedBytes))
         {
             return std::nullopt;
         }
-        const std::string needed = std::to_string(neededMB);
+        const std::string needed = std::to_string(::memory::smallestBudgetMB(usedBytes));
         return "budgetMB " + std::to_string(budgetMB) + " is below the " + needed +
                " MB in use: loads would wait for memory that is never freed and run only one at a time. Use at least " +
                needed + ", or 0 for no budget";

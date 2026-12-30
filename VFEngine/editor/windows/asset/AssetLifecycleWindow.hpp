@@ -1,6 +1,8 @@
 #pragma once
 #include "imguiHandler/ImguiWindow.hpp"
 #include "resource/AssetTypes.hpp"
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace windows
@@ -9,7 +11,7 @@ namespace windows
     {
     private:
         bool visible = false;
-        int filterType = 0;
+        std::optional<resource::AssetType> typeFilter; // empty = all types
 
         std::vector<resource::AssetEntry> cachedAssets;
         std::vector<resource::AssetEntry> cachedPending;
@@ -22,6 +24,7 @@ namespace windows
         bool overBudget = false;
         int budgetEditMb = 0;
         bool budgetEditInitialized = false;
+        std::string budgetRefusal;
 
     public:
         explicit AssetLifecycleWindow() = default;

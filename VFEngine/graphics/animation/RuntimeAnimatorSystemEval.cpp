@@ -340,14 +340,13 @@ namespace animation
         if (profiler.isEnabled())
         {
             using Clock = std::chrono::high_resolution_clock;
-            static const uint32_t gatherThreadId = profiler.getMaxThreadId() + 1;
             auto t0 = Clock::now();
             gatherEvalCandidates(evalCandidates, lodInterpolateEntities, advanceOnly);
             auto t1 = Clock::now();
 
             threading::TaskProfileEntry entry;
             entry.name = "AnimGather";
-            entry.threadId = gatherThreadId;
+            entry.threadId = threading::profilerLaneId(threading::ProfilerLane::AnimGather);
             entry.startTimeNs = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(t0.time_since_epoch()).count());
             entry.endTimeNs = static_cast<uint64_t>(

@@ -1,5 +1,8 @@
 #include <doctest.h>
+#include <threading/JobSystem.hpp>
 #include <threading/TaskProfiler.hpp>
+
+#include "test_repo_scan_helpers.hpp"
 
 #include <cstdint>
 #include <string>
@@ -137,6 +140,43 @@ TEST_CASE("VK-1817: the switch and a capture do not end each other")
         }
         CHECK(fix.profiler.isSwitchedOn());
         CHECK(fix.profiler.getHistory().size() == 1);
+    }
+}
+
+TEST_CASE("VK-1945: work timed outside the task graph has a row of its own")
+{
+    using threading::ProfilerLane;
+    ProfilerOff fix;
+    const uint32_t gather = threading::profilerLaneId(ProfilerLane::AnimGather);
+    const uint32_t render = threading::profilerLaneId(ProfilerLane::RenderThread);
+    CHECK(gather != render);
+    const uint32_t threads = threading::JobSystem::instance().getThreadCount();
+    const uint32_t firstFree = threads > 0 ? threads : 1; // row 0 is the main thread's
+    CHECK(gather >= firstFree);
+    CHECK(render >= firstFree);
+
+    // The rows stay where they are: before the first frame, and after these entries were recorded themselves.
+    fix.profiler.setEnabled(true);
+    TaskProfileEntry present = entry("SwapchainPresent", 1000, 2000);
+    present.threadId = render;
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        fix.profiler.beginFrame();
+        fix.profiler.recordFrame({entry("Scene", 1000, 2000)});
+        fix.profiler.appendToLatestFrame({present});
+        CHECK(threading::profilerLaneId(ProfilerLane::AnimGather) == gather);
+        CHECK(threading::profilerLaneId(ProfilerLane::RenderThread) == render);
+    }
+
+    const auto root = repo_scan::findRepoRoot();
+    REQUIRE(root.has_value());
+    for (const char* file : {"VFEngine/graphics/animation/RuntimeAnimatorSystemEval.cpp",
+                             "VFEngine/graphics/controllers/RenderController.cpp"})
+    {
+        CAPTURE(file);
+        const std::string code = repo_scan::stripComments(repo_scan::readFile(*root / file));
+        CHECK(code.find("profilerLaneId(") != std::string::npos);
+        CHECK(code.find("getMaxThreadId") == std::string::npos);
     }
 }
 

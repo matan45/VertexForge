@@ -1,4 +1,5 @@
 #include "TaskProfiler.hpp"
+#include "JobSystem.hpp"
 
 #include <algorithm>
 #include <unordered_map>
@@ -229,6 +230,12 @@ namespace threading {
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		return maxThreadId;
+	}
+
+	uint32_t profilerLaneId(ProfilerLane lane)
+	{
+		// 0 threads before the JobSystem starts, and row 0 is the main thread's.
+		return std::max(JobSystem::instance().getThreadCount(), 1u) + static_cast<uint32_t>(lane);
 	}
 
 	uint64_t taskDurationNs(const FrameProfileSnapshot& snapshot, const char* taskName)

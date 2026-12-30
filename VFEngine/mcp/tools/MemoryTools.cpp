@@ -8,6 +8,7 @@
 #include "../protocol/ArgReader.hpp"
 
 #include "asset/AssetGUID.hpp"
+#include "cpumem/CpuMemoryBudget.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/asset/AssetDatabaseEvents.hpp"
 #include "events/editor/EditorSettingsEvents.hpp"
@@ -37,7 +38,7 @@ namespace mcp::tools
         using ::resource::AssetState;
         using ::resource::AssetType;
 
-        constexpr int64_t maxBudgetMB = 65536;  // the Memory Diagnostics slider
+        constexpr int64_t maxBudgetMB = ::memory::maxBudgetMB;
         constexpr int64_t maxListed = 2000;
         constexpr int64_t defaultListed = 100;
         constexpr std::size_t maxReleases = 64;

@@ -30,6 +30,12 @@ namespace threading {
 	// frameDurationNs minus the summed durations of all editor-only tasks.
 	VF_THREADING_API uint64_t viewportFrameDurationNs(const FrameProfileSnapshot& snapshot);
 
+	// VK-1945: the timeline rows of work that is timed outside the task graph. They follow all threads of the
+	// JobSystem, so they never share a row with one. getMaxThreadId() + 1 is no substitute: it is 1 before the first
+	// recorded frame, and these entries raise it.
+	enum class ProfilerLane : uint32_t { AnimGather, RenderThread };
+	VF_THREADING_API uint32_t profilerLaneId(ProfilerLane lane);
+
 #pragma warning(push)
 #pragma warning(disable: 4251) // std::mutex/std::vector members crossing the DLL boundary
 	class VF_THREADING_API TaskProfiler {

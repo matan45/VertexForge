@@ -1,8 +1,9 @@
 #include "AssetLifecycleWindow.hpp"
+#include "MemoryBudgetApply.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/lifecycle/AssetLifecycleEvents.hpp"
-#include "events/memory/CpuMemoryEvents.hpp"
 #include "asset/AssetRef.hpp"
+#include "cpumem/CpuMemoryBudget.hpp"
 #include "imgui.h"
 #include <algorithm>
 #include <cstdio>
@@ -105,20 +106,21 @@ namespace windows
         ImGui::SetNextItemWidth(100);
         if (ImGui::InputInt("Budget (MB)", &budgetEditMb, 0, 0))
         {
-            budgetEditMb = std::max(budgetEditMb, 0);
+            budgetEditMb = std::clamp(budgetEditMb, 0, memory::maxBudgetMB);
+            budgetRefusal.clear();
         }
         ImGui::SameLine();
         if (ImGui::Button("Apply"))
         {
-            // Sets the load gate's budget too and saves both: with the asset budget alone, the gate could wait for
-            // an eviction that never comes (VK-1434).
-            events::memory::SetCpuMemoryBudgetCommand cmd;
-            cmd.budgetBytes = static_cast<uint64_t>(budgetEditMb) * 1024 * 1024;
-            events::EventDispatcher::instance().execute(cmd);
+            budgetRefusal = applyMemoryBudget(budgetEditMb);
             refreshTimer = REFRESH_INTERVAL;
         }
         ImGui::SameLine();
         ImGui::TextDisabled("(0 disables)");
+        if (!budgetRefusal.empty())
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s", budgetRefusal.c_str());
+        }
 
         if (budgetBytes > 0)
         {
@@ -145,15 +147,25 @@ namespace windows
         ImGui::AlignTextToFramePadding();
         ImGui::Text("Filter:");
         ImGui::SameLine();
-        const char* filterNames[] = {"All", "Texture", "Mesh", "Audio", "Animation",
-                                     "Animator", "Material", "MaterialInstance",
-                                     "PhysicsShape", "VFX", "Script", "HDR", "Font", "Skeleton",
-                                     "Navmesh", "InputMapping", "Terrain", "TerrainMaterial",
-                                     "BehaviorTree", "World"};
         ImGui::SetNextItemWidth(150);
-        ImGui::Combo("##TypeFilter", &filterType, filterNames, IM_ARRAYSIZE(filterNames));
-
-        int effectiveFilter = filterType - 1;
+        if (ImGui::BeginCombo("##TypeFilter", typeFilter ? resource::assetTypeName(*typeFilter) : "All"))
+        {
+            if (ImGui::Selectable("All", !typeFilter))
+            {
+                typeFilter.reset();
+            }
+            for (int i = 0; i < static_cast<int>(resource::AssetType::COUNT); ++i)
+            {
+                const auto type = static_cast<resource::AssetType>(i);
+                // Only a tag of scheduler requests: a sector is never a tracked asset.
+                if (type == resource::AssetType::WorldSector) continue;
+                if (ImGui::Selectable(resource::assetTypeName(type), typeFilter == type))
+                {
+                    typeFilter = type;
+                }
+            }
+            ImGui::EndCombo();
+        }
 
         if (ImGui::BeginTable("AssetsTable", 5,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -198,7 +210,7 @@ namespace windows
 
             for (const auto& asset : cachedAssets)
             {
-                if (effectiveFilter >= 0 && static_cast<int>(asset.type) != effectiveFilter)
+                if (typeFilter && asset.type != *typeFilter)
                 {
                     continue;
                 }
