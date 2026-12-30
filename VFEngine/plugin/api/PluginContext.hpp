@@ -512,6 +512,14 @@ namespace plugin {
         // after cache invalidation.
         virtual std::vector<std::string> findAssetPathsByExtension(const std::string& extension) const = 0;
 
+        // === Writing Files (API v30 — VK-1938) ===
+        // Replaces the file at `path` with `bytes`, or leaves it as it was: a full disk, a crash or a program that
+        // holds the file never leaves half of it. Do not write files with std::ofstream, which empties the old file
+        // first. `path` is absolute (see resolveProjectPath) and its folder must exist. False: `error` is a text for
+        // the user. Any thread; waits up to a second for a program that has the file open. An AssetImporter uses
+        // pipeline::ImportContext::writeOutput instead.
+        [[nodiscard]] virtual bool writeFileAtomically(const std::string& path, std::string_view bytes,
+                                                       std::string& error) const = 0;
     };
 
 }

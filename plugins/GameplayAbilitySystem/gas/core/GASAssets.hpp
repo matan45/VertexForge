@@ -3,7 +3,7 @@
 // Gameplay Ability System (VK-816) — asset (de)serialization.
 // ENGINE-FREE: depends only on the C++ standard library and nlohmann/json.
 //
-// Four asset types, each with fromJson / toJson / createDefault / load / save:
+// Four asset types, each with fromJson / toJson / createDefault / load:
 //   .vfAbility       -> AbilitySpec      (AbilityAsset)
 //   .vfGameplayEffect-> GameplayEffectSpec (EffectAsset)
 //   .vfGameplayCue   -> GameplayCueSpec   (CueAsset)
@@ -11,8 +11,8 @@
 //
 // Parsing is TOLERANT: missing/null fields fall back to defaults; enums are
 // strings (unknown values fall back to the type's default). Floats round-trip
-// exactly (float -> JSON double -> float is lossless). load/save use plain
-// std::ifstream/ofstream + nlohmann/json (no engine I/O helpers).
+// exactly (float -> JSON double -> float is lossless). load uses a plain
+// std::ifstream; the editor windows write the files (gas/editor/AssetFile.hpp).
 
 #include "AbilitySpec.hpp"
 #include "Effects.hpp"
@@ -381,22 +381,6 @@ namespace gas
                 return std::nullopt;
             return fromJson(j);
         }
-
-        static bool save(std::string_view path, const GameplayEffectSpec& s)
-        {
-            std::ofstream f{std::string(path)};
-            if (!f.is_open())
-                return false;
-            try
-            {
-                f << toJson(s).dump(4);
-            }
-            catch (...)
-            {
-                return false;
-            }
-            return true;
-        }
     };
 
     // ----------------------------------------------------------------------------
@@ -531,22 +515,6 @@ namespace gas
                 return std::nullopt;
             return fromJson(j);
         }
-
-        static bool save(std::string_view path, const AbilitySpec& s)
-        {
-            std::ofstream f{std::string(path)};
-            if (!f.is_open())
-                return false;
-            try
-            {
-                f << toJson(s).dump(4);
-            }
-            catch (...)
-            {
-                return false;
-            }
-            return true;
-        }
     };
 
     // ----------------------------------------------------------------------------
@@ -618,22 +586,6 @@ namespace gas
                 return std::nullopt;
             return fromJson(j);
         }
-
-        static bool save(std::string_view path, const GameplayCueSpec& s)
-        {
-            std::ofstream f{std::string(path)};
-            if (!f.is_open())
-                return false;
-            try
-            {
-                f << toJson(s).dump(4);
-            }
-            catch (...)
-            {
-                return false;
-            }
-            return true;
-        }
     };
 
     // ----------------------------------------------------------------------------
@@ -700,22 +652,6 @@ namespace gas
             if (!j.is_object())
                 return std::nullopt;
             return fromJson(j);
-        }
-
-        static bool save(std::string_view path, const TagTable& t)
-        {
-            std::ofstream f{std::string(path)};
-            if (!f.is_open())
-                return false;
-            try
-            {
-                f << toJson(t).dump(4);
-            }
-            catch (...)
-            {
-                return false;
-            }
-            return true;
         }
     };
 }

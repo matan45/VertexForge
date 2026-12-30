@@ -89,6 +89,12 @@ namespace pipeline
             context.fileIndex = fileIndex;
             context.totalFiles = totalFiles;
             context.progressCallback = progressCallback;
+            context.writeOutput = [](const std::string& path, std::string_view bytes)
+            {
+                resource::AtomicFileWriter writer = types::openOutput(path);
+                writer.stream().write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                types::finishOutput(std::move(writer));
+            };
 
             // Report initial progress for this file
             if (progressCallback)
@@ -110,7 +116,7 @@ namespace pipeline
                     return failedOutcome(file.path, context.errorMessage);
             }
 
-            // No check here: the importer is done, and a plugin's has already written its files.
+            // No check here: the importer is done, and one that writes its files itself has already replaced them.
             ImportFileOutcome outcome;
             outcome.errors = scope.commit();
             for (const std::string& error : outcome.errors)

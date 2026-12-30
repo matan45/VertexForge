@@ -30,6 +30,7 @@
 #include "asset/AssetTypeRegistry.hpp"   // VK-1449: plugin asset-type registration
 #include "asset/AssetDatabase.hpp"       // VK-1449: resolveAssetPath
 #include "asset/AssetGUID.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include <imgui.h>
 #include <filesystem>
 #include <fstream>
@@ -238,6 +239,20 @@ namespace plugin {
                 paths.push_back(db.resolveAssetPath(entry.path));
         }
         return paths;
+    }
+
+    bool PluginContextImpl::writeFileAtomically(const std::string& path, std::string_view bytes,
+                                                std::string& error) const
+    {
+        try
+        {
+            return ::resource::writeFileAtomically(std::filesystem::path(path), bytes, error);
+        }
+        catch (const std::exception& e) // a path that is not valid UTF-8, or no memory
+        {
+            error = "cannot write '" + path + "': " + e.what();
+            return false;
+        }
     }
 
     void PluginContextImpl::publishEvent(const std::string& eventName, const nlohmann::json& data)

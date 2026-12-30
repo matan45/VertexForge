@@ -6,6 +6,7 @@
 
 #include "imguiHandler/ImguiWindow.hpp"
 #include "../core/GASAssets.hpp"
+#include "AssetFile.hpp"
 #include "GASEditorWidgets.hpp"
 
 #include <imgui.h>
@@ -16,12 +17,14 @@ namespace gas
     class CueEditorWindow : public controllers::imguiHandler::ImguiWindow
     {
     public:
+        explicit CueEditorWindow(plugin::PluginContext& pluginContext) : context(pluginContext) {}
+
         void open(const std::string& assetPath)
         {
             path = assetPath;
             auto loadedSpec = CueAsset::load(assetPath);
             spec = loadedSpec ? *loadedSpec : CueAsset::createDefault("New Cue");
-            status = loadedSpec ? std::string() : std::string("(new — using default)");
+            status = editorui::statusAfterOpen(assetPath, loadedSpec.has_value());
             loaded = true;
         }
 
@@ -42,12 +45,8 @@ namespace gas
             ImGui::TextDisabled("%s", path.c_str());
             ImGui::SameLine();
             if (ImGui::Button("Save"))
-                status = CueAsset::save(path, spec) ? "Saved" : "Save FAILED";
-            if (!status.empty())
-            {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", status.c_str());
-            }
+                status = editorui::saveAsset<CueAsset>(context, path, spec);
+            editorui::drawFileStatus(status);
             ImGui::Separator();
 
             using namespace editorui;
@@ -86,8 +85,9 @@ namespace gas
         }
 
     private:
+        plugin::PluginContext& context;
         std::string path;
-        std::string status;
+        editorui::FileStatus status;
         std::string newParamKey;
         GameplayCueSpec spec;
         bool loaded = false;

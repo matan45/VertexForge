@@ -5,6 +5,7 @@
 #include <optional>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include "config/Config.hpp"
 #include "resource/AssetTypes.hpp"
@@ -46,6 +47,12 @@ namespace pipeline
             resource::AssetType type = resource::AssetType::COUNT;
         };
         std::vector<OutputAsset> outputFiles;
+
+        // How process() writes an asset (VK-1938). The bytes wait beside `path` and are swapped in together with the
+        // other outputs of this source file, once all of it succeeded: a failed or cancelled import leaves the old
+        // assets alone. Throws when they cannot be written; let that pass, its text is the import's error. Call it on
+        // the thread that runs process(). Set by the pipeline.
+        std::function<void(const std::string& path, std::string_view bytes)> writeOutput;
 
         // Constructor with file and location (required since ImportFiles has explicit constructor)
         ImportContext(const importConfig::ImportFiles& f, std::string_view loc)

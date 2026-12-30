@@ -2,9 +2,11 @@
 
 // VK-816 (Gameplay Ability System) — asset (de)serialization: full struct-equality
 // roundtrips for all four asset types (incl. nested modifiers/tasks/stacking/params),
-// valid createDefault output, tolerant parsing of minimal JSON, and file save/load.
+// valid createDefault output, tolerant parsing of minimal JSON, and loading from a file.
 
 #include "../../plugins/GameplayAbilitySystem/gas/core/GASAssets.hpp"
+
+#include <resource/AtomicFileWriter.hpp>
 
 #include <filesystem>
 #include <string>
@@ -84,6 +86,13 @@ namespace
     std::filesystem::path tempFile(const char* name)
     {
         return std::filesystem::temp_directory_path() / name;
+    }
+
+    // As the editor windows save it (gas/editor/AssetFile.hpp).
+    void writeAsset(const std::filesystem::path& path, const nlohmann::json& asset)
+    {
+        std::string error;
+        REQUIRE_MESSAGE(resource::writeTextFileAtomically(path, asset.dump(4), error), error);
     }
 }
 
@@ -170,12 +179,12 @@ TEST_SUITE("GAS.Assets")
         CHECK(t.contains("Ability.Fire"));
     }
 
-    TEST_CASE("save then load reproduces each spec from disk")
+    TEST_CASE("load reproduces each spec from disk")
     {
         {
             const auto src = fullEffect();
             const auto path = tempFile("gas_effect_test.vfGameplayEffect");
-            REQUIRE(EffectAsset::save(path.string(), src));
+            writeAsset(path, EffectAsset::toJson(src));
             auto loaded = EffectAsset::load(path.string());
             REQUIRE(loaded.has_value());
             CHECK(*loaded == src);
@@ -184,7 +193,7 @@ TEST_SUITE("GAS.Assets")
         {
             const auto src = fullAbility();
             const auto path = tempFile("gas_ability_test.vfAbility");
-            REQUIRE(AbilityAsset::save(path.string(), src));
+            writeAsset(path, AbilityAsset::toJson(src));
             auto loaded = AbilityAsset::load(path.string());
             REQUIRE(loaded.has_value());
             CHECK(*loaded == src);
@@ -193,7 +202,7 @@ TEST_SUITE("GAS.Assets")
         {
             const auto src = fullCue();
             const auto path = tempFile("gas_cue_test.vfGameplayCue");
-            REQUIRE(CueAsset::save(path.string(), src));
+            writeAsset(path, CueAsset::toJson(src));
             auto loaded = CueAsset::load(path.string());
             REQUIRE(loaded.has_value());
             CHECK(*loaded == src);
@@ -202,7 +211,7 @@ TEST_SUITE("GAS.Assets")
         {
             TagTable src = TagsAsset::createDefault();
             const auto path = tempFile("gas_tags_test.vfGameplayTags");
-            REQUIRE(TagsAsset::save(path.string(), src));
+            writeAsset(path, TagsAsset::toJson(src));
             auto loaded = TagsAsset::load(path.string());
             REQUIRE(loaded.has_value());
             CHECK(*loaded == src);

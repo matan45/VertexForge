@@ -14,8 +14,10 @@
 
 #include <cstring>
 #include <filesystem>
-#include <fstream>
+#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <variant>
 
 namespace
@@ -66,7 +68,8 @@ namespace
 
             const std::string outputPath = (std::filesystem::path(context.location) /
                                             (context.fileName + "." + FileExtension::textrue)).string();
-            writeVfImage(outputPath, static_cast<uint32_t>(width), static_cast<uint32_t>(height), rgba);
+            context.writeOutput(outputPath,
+                                vfImageBytes(static_cast<uint32_t>(width), static_cast<uint32_t>(height), rgba));
 
             reportProgress(context, 1.0f);
         }
@@ -106,40 +109,37 @@ namespace
         // Uncompressed single-mip .vfImage, same layout as the engine's
         // procedural::VFImageWriter (which is not part of the SDK — plugins
         // are self-contained): version header, then BGRA pixel data.
-        static void writeVfImage(const std::string& outputPath, uint32_t width, uint32_t height,
-                                 const std::vector<unsigned char>& rgba)
+        static std::string vfImageBytes(uint32_t width, uint32_t height, const std::vector<unsigned char>& rgba)
         {
-            std::ofstream outFile(outputPath, std::ios::binary);
-            if (!outFile)
-                throw std::runtime_error("Failed to open output: " + outputPath);
+            std::ostringstream header;
 
             constexpr uint8_t fileType = 0;          // TEXTURE
             constexpr uint8_t compressionFormat = 0; // Uncompressed
             constexpr uint32_t channels = 4;
             constexpr uint32_t mipLevels = 1;
 
-            resource::endian::writeLE<uint8_t>(outFile, fileType);
-            resource::endian::writeLE<uint32_t>(outFile, AssetFormatVersion::major);
-            resource::endian::writeLE<uint32_t>(outFile, AssetFormatVersion::minor);
-            resource::endian::writeLE<uint32_t>(outFile, AssetFormatVersion::patch);
-            resource::endian::writeLE<uint32_t>(outFile, width);
-            resource::endian::writeLE<uint32_t>(outFile, height);
-            resource::endian::writeLE<uint32_t>(outFile, channels);
-            resource::endian::writeLE<uint32_t>(outFile, mipLevels);
-            resource::endian::writeLE<uint8_t>(outFile, compressionFormat);
+            resource::endian::writeLE<uint8_t>(header, fileType);
+            resource::endian::writeLE<uint32_t>(header, AssetFormatVersion::major);
+            resource::endian::writeLE<uint32_t>(header, AssetFormatVersion::minor);
+            resource::endian::writeLE<uint32_t>(header, AssetFormatVersion::patch);
+            resource::endian::writeLE<uint32_t>(header, width);
+            resource::endian::writeLE<uint32_t>(header, height);
+            resource::endian::writeLE<uint32_t>(header, channels);
+            resource::endian::writeLE<uint32_t>(header, mipLevels);
+            resource::endian::writeLE<uint8_t>(header, compressionFormat);
 
-            resource::endian::writeLE<uint32_t>(outFile, width);
-            resource::endian::writeLE<uint32_t>(outFile, height);
-            resource::endian::writeLE<uint32_t>(outFile, width * height * channels);
+            resource::endian::writeLE<uint32_t>(header, width);
+            resource::endian::writeLE<uint32_t>(header, height);
+            resource::endian::writeLE<uint32_t>(header, width * height * channels);
 
+            std::string bytes = std::move(header).str();
+            bytes.reserve(bytes.size() + rgba.size());
             for (size_t i = 0; i < rgba.size(); i += 4)
             {
-                unsigned char bgra[4] = {rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]};
-                outFile.write(reinterpret_cast<const char*>(bgra), 4);
+                for (const size_t channel : {2, 1, 0, 3})
+                    bytes += static_cast<char>(rgba[i + channel]);
             }
-
-            if (!outFile.good())
-                throw std::runtime_error("Failed to write output: " + outputPath);
+            return bytes;
         }
     };
 
