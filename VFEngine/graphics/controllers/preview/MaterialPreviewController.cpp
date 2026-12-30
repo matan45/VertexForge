@@ -239,7 +239,8 @@ namespace controllers
 
         try
         {
-            auto textureData = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(path));
+            auto textureData = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(path),
+                resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
             auto texturePtr = textureData.get();
             if (!texturePtr || texturePtr->mipData.empty())
             {

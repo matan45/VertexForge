@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <atomic>
 #include <variant>
+#include <vector>
 
 namespace core
 {
@@ -56,7 +57,10 @@ namespace loaders
         mutable std::mutex mutex;
         std::unordered_map<void*, std::unique_ptr<PendingTextureLoad>> pendingLoads;
         void* gpuUploadReadyInstance = nullptr; // Protected by mutex
-        
+        // Cancelled while they ran. The destructor of a std::async future waits for its thread, so update() drops each
+        // of them once it is done. Protected by mutex.
+        std::vector<std::future<TextureDataVariant>> abandonedLoads;
+
     public:
         explicit AsyncTextureLoader() = default;
         ~AsyncTextureLoader() = default;
@@ -78,7 +82,7 @@ namespace loaders
 
         std::unique_ptr<dto::EditorTexture> takeTexture(void* instanceId);
 
-        // Remove entries in terminal states (Error, Cancelled) to prevent memory leaks
+        // Remove failed entries to prevent memory leaks
         void clearFinishedLoads();
     };
 }

@@ -252,6 +252,41 @@ TEST_CASE("VK-1817: pump starts a load that waited for a slot")
     scheduler.init({});
 }
 
+TEST_CASE("VK-1939: raiseImportance lifts a waiting load, never lowers one")
+{
+    auto& scheduler = resource::ResourceLoadScheduler::instance();
+    scheduler.init({});
+    finishLoads(scheduler);
+    resource::ResourceSchedulerConfig config;
+    config.maxConcurrentLoads = 0;
+    scheduler.init(config);
+
+    std::atomic<int> runs{0};
+    resource::LoadRequest request;
+    request.guid = asset::AssetGUID::generate();
+    request.hint.importance = resource::LoadImportance::Normal;
+    request.computedPriority = resource::ResourceLoadScheduler::computePriority(request.hint, {0.0f, 0.0f, 0.0f});
+    request.executeLoad = [&runs] { ++runs; };
+    const uint64_t id = scheduler.submit(request);
+    REQUIRE(scheduler.getStats().pendingCount == 1);
+
+    CHECK_FALSE(scheduler.raiseImportance(id + 1000, resource::LoadImportance::Critical)); // unknown
+    CHECK_FALSE(scheduler.raiseImportance(id, resource::LoadImportance::Normal));
+    CHECK_FALSE(scheduler.raiseImportance(id, resource::LoadImportance::Low));
+    CHECK(scheduler.getStats().pendingCount == 1);
+
+    CHECK(scheduler.raiseImportance(id, resource::LoadImportance::High)); // the cap still holds it
+    CHECK(scheduler.getStats().pendingCount == 1);
+    CHECK_FALSE(scheduler.raiseImportance(id, resource::LoadImportance::Normal));
+
+    CHECK(scheduler.raiseImportance(id, resource::LoadImportance::Critical));
+    CHECK(scheduler.getStats().pendingCount == 0);
+    scheduler.init({});
+    finishLoads(scheduler);
+    CHECK(runs == 1);
+    CHECK_FALSE(scheduler.raiseImportance(id, resource::LoadImportance::Critical)); // it has run
+}
+
 TEST_CASE("VK-1817: every way a load is dropped counts as cancelled")
 {
     auto& scheduler = resource::ResourceLoadScheduler::instance();

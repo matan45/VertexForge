@@ -156,7 +156,8 @@ namespace render::mesh
             return pathStr;
         }
 
-        auto meshFuture = resource::ResourceManager::loadMeshAsync(asset::AssetRef::fromPath(std::string(meshPath)));
+        auto meshFuture = resource::ResourceManager::loadMeshAsync(asset::AssetRef::fromPath(std::string(meshPath)),
+            resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
         auto meshesDataPtr = meshFuture.get();
 
         if (!meshesDataPtr || meshesDataPtr->meshes.empty())

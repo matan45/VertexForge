@@ -39,10 +39,6 @@ namespace windows
         if (assetReloadToken.isValid())
             events::EventDispatcher::instance().unsubscribe(assetReloadToken);
 
-        if (loadFuture.valid())
-        {
-            loadFuture.wait();
-        }
         cleanUpPreviewRenderer();
     }
 

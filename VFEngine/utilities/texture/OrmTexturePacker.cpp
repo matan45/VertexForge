@@ -303,10 +303,11 @@ namespace texture
         std::future<std::shared_ptr<resource::TextureData>> metallicFuture;
         std::future<std::shared_ptr<resource::TextureData>> heightFuture;
 
-        if (hasAo) aoFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.aoPath));
-        if (hasRoughness) roughnessFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.roughnessPath));
-        if (hasMetallic) metallicFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.metallicPath));
-        if (hasHeight) heightFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.heightPath));
+        const resource::LoadHint critical{.importance = resource::LoadImportance::Critical}; // this thread waits below
+        if (hasAo) aoFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.aoPath), critical);
+        if (hasRoughness) roughnessFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.roughnessPath), critical);
+        if (hasMetallic) metallicFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.metallicPath), critical);
+        if (hasHeight) heightFuture = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(input.heightPath), critical);
 
         if (progressCallback) progressCallback(0.1f);
 

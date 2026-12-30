@@ -193,7 +193,8 @@ namespace window {
 
 	void Window::setWindowIcon(std::string_view iconPath) {
 		try {
-			auto iconData = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(std::string(iconPath)));
+			auto iconData = resource::ResourceManager::loadTextureAsync(asset::AssetRef::fromPath(std::string(iconPath)),
+				resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
 			auto dataPtr = iconData.get();
 			if (!dataPtr || dataPtr->mipData.empty()) {
 				vfLogError("Failed to load window icon: {}", iconPath);

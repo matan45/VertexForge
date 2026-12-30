@@ -4,7 +4,8 @@
 #include "../../core/controllers/EditorTextureController.hpp"
 #include "../../core/controllers/texture/EditorTexture.hpp"
 #include "print/Log.hpp"
-#include <vector>
+#include <chrono>
+#include <utility>
 
 namespace loaders
 {
@@ -60,9 +61,13 @@ namespace loaders
             return;
         }
 
+        // The entry goes at once, so the instance can load again right away.
         it->second->cancellation->cancel();
-        it->second->state = services::LoadingState::Cancelled;
-        it->second->statusMessage = "Cancelled";
+        if (it->second->cpuDataFuture.valid())
+        {
+            abandonedLoads.push_back(std::move(it->second->cpuDataFuture));
+        }
+        pendingLoads.erase(it);
 
         if (gpuUploadReadyInstance == instanceId)
         {
@@ -76,23 +81,12 @@ namespace loaders
 
         bool hasGPUWork = false;
 
-        // Collect cancelled entries to erase (can't erase during range-for)
-        std::vector<void*> toErase;
+        std::erase_if(abandonedLoads, [](const auto& load) {
+            return load.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+        });
 
         for (auto& [id, pending] : pendingLoads)
         {
-            if (pending->cancellation->isCancelled())
-            {
-                // Check if future is ready so we can safely erase
-                // (erasing with running future would block in destructor)
-                if (!pending->cpuDataFuture.valid() ||
-                    pending->cpuDataFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
-                {
-                    toErase.push_back(id);
-                }
-                continue;
-            }
-
             if (pending->state == services::LoadingState::Loading)
             {
                 // Check if future is ready (non-blocking)
@@ -132,16 +126,6 @@ namespace loaders
             }
         }
 
-        // Erase cancelled entries whose futures are complete
-        for (void* id : toErase)
-        {
-            if (gpuUploadReadyInstance == id)
-            {
-                gpuUploadReadyInstance = nullptr;
-            }
-            pendingLoads.erase(id);
-        }
-
         // Report whether GPU work EXISTS, not merely whether this call newly nominated
         // it. gpuUploadReadyInstance may have been set on a previous frame's final pump
         // turn (when the per-frame upload budget was hit before it was processed). If we
@@ -177,16 +161,6 @@ namespace loaders
 
         if (pending->state != services::LoadingState::GPUUploadPending || !pending->cpuData)
         {
-            return false;
-        }
-
-        if (pending->cancellation->isCancelled())
-        {
-            if (gpuUploadReadyInstance == instanceId)
-            {
-                gpuUploadReadyInstance = nullptr;
-            }
-            pendingLoads.erase(it);
             return false;
         }
 
@@ -232,18 +206,6 @@ namespace loaders
         }
 
         pending = it->second.get();
-
-        // Check if cancelled during GPU upload
-        if (pending->cancellation->isCancelled())
-        {
-            if (gpuUploadReadyInstance == instanceId)
-            {
-                gpuUploadReadyInstance = nullptr;
-            }
-            pendingLoads.erase(it);
-            vfLogDebug("AsyncTextureLoader: Load was cancelled during GPU upload for {}", texturePath);
-            return false;
-        }
 
         if (!errorMessage.empty())
         {
@@ -361,8 +323,7 @@ namespace loaders
 
         std::erase_if(pendingLoads, [this](const auto& pair) {
             const auto& pending = pair.second;
-            bool shouldRemove = pending->state == services::LoadingState::Error ||
-                                pending->state == services::LoadingState::Cancelled;
+            bool shouldRemove = pending->state == services::LoadingState::Error;
 
             if (shouldRemove && gpuUploadReadyInstance == pair.first)
             {

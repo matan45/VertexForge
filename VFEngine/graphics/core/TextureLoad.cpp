@@ -143,7 +143,8 @@ namespace core
 
     void Texture::loadHDRFromFile(std::string_view filePath, bool isEditor)
     {
-        auto textureData = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(std::string(filePath)));
+        auto textureData = resource::ResourceManager::loadHDRAsync(asset::AssetRef::fromPath(std::string(filePath)),
+            resource::LoadHint{.importance = resource::LoadImportance::Critical}); // this thread waits for it
         auto texturePtr = textureData.get();
 
         if (!texturePtr || texturePtr->mipData.empty())

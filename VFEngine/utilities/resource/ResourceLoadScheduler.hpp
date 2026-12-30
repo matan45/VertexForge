@@ -117,6 +117,11 @@ namespace resource {
 		// Returns true if a pending request with this GUID was found.
 		bool reprioritize(const asset::AssetGUID& guid, const LoadHint& hint);
 
+		// VK-1939: a caller with a stronger importance joined this waiting load. Starts it at once when that is enough:
+		// Critical passes the cap and the memory gate. Never lowers. By request, not by GUID: after a rewrite the old
+		// and the new load of one asset may both be waiting. False when it is not waiting any more, or needs no raise.
+		bool raiseImportance(uint64_t requestId, LoadImportance importance);
+
 		// Cancel all pending loads
 		void cancelAll();
 

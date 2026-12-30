@@ -12,7 +12,9 @@ namespace loaders
     {
         std::lock_guard lock(mutex);
 
-        if (pendingLoads.find(meshPath) != pendingLoads.end())
+        // A cancelled or failed entry stays until clearFinishedLoads(): a new load of the same mesh replaces it.
+        if (const auto it = pendingLoads.find(meshPath); it != pendingLoads.end() &&
+            it->second->state != services::LoadingState::Cancelled && it->second->state != services::LoadingState::Error)
         {
             vfLogDebug("Mesh already being loaded: {}", meshPath);
             return;

@@ -77,8 +77,7 @@ namespace resource {
 
 		std::unique_lock lock(mutex);
 
-		// Cancel all pending — must run their lambdas so captured promises are set
-		// and pendingAsyncOps is decremented (the decrement lives inside the lambda)
+		// Cancel all pending. Their lambdas still run: each sees that it is cancelled and answers its callers
 		for (auto& [id, req] : pendingRequests)
 		{
 			if (req.cancellation)
@@ -298,6 +297,20 @@ namespace resource {
 
 		// Already in flight (or already finished) - nothing to reorder.
 		return false;
+	}
+
+	bool ResourceLoadScheduler::raiseImportance(uint64_t requestId, LoadImportance importance)
+	{
+		std::scoped_lock lock(mutex);
+
+		const auto it = pendingRequests.find(requestId);
+		if (it == pendingRequests.end() || it->second.hint.importance <= importance) // Critical is 0
+			return false;
+
+		it->second.hint.importance = importance;
+		it->second.computedPriority = computePriority(it->second.hint, lastCameraPosition);
+		dispatchPending();
+		return true;
 	}
 
 	void ResourceLoadScheduler::cancelAll()
@@ -539,7 +552,7 @@ namespace resource {
 
 			auto done = std::make_shared<std::promise<void>>();
 			std::future<void> future = done->get_future();
-			auto job = [exec = std::move(executeLoad), cancel = cancellation, reqId, done, link = finishLink]() {
+			auto job = [exec = std::move(executeLoad), cancel = cancellation, reqId, done, link = finishLink]() mutable {
 				std::exception_ptr error;
 				try
 				{
@@ -550,6 +563,9 @@ namespace resource {
 				{
 					error = std::current_exception(); // pollCompletions reports it
 				}
+				// VK-1942: a load that was skipped answers its callers when its lambda goes. Now, not after the
+				// dispatch below, which may wait.
+				exec = nullptr;
 
 				// VK-1434 fix: release this load's CPU-memory reservation the moment
 				// exec() returns. By then loader() has decoded and acquire() has
