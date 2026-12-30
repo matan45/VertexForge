@@ -503,7 +503,7 @@ namespace services
 
         // Rebuild the runtime list to match worldDefinition.grids, preserving nothing. Every path
         // that opens or closes a world goes through it, so a GridRuntime never outlives the grid
-        // definition it was built for. Neither does an HLOD bake or a sector's lights (VK-1845).
+        // definition it was built for. Neither does an HLOD bake (VK-1845).
         void rebuildGridRuntimes();
 
         // The grid whose manager currently buckets this entity, if any. Used by every path that
@@ -682,17 +682,7 @@ namespace services
                                 std::vector<nlohmann::json>& entityData,
                                 world::SectorDataLayers& dataLayers);
         void publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector);
-        // Tells the light streaming which lights the sector brought in.
-        void registerSectorLights(uint8_t gridIndex, const world::WorldSector& sector);
-        // VK-1845: for the paths that drop every sector without unloading it.
-        void unregisterAllSectorLights();
-        std::unordered_set<uint64_t> lightSectors; // the registration ids with lights registered
-        // Only the Editor handles the light commands. An error there is logged once per command and never stops the
-        // sector: its lights are drawn, only not registered.
-        template<typename TCommand>
-        void sendLightCommand(const TCommand& command);
-        std::unordered_set<std::string_view> failedLightCommands;
-        // The end of every sector load: state Loaded, light registration, SectorLoadedNotification.
+        // The end of every sector load: state Loaded, SectorLoadedNotification.
         void finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector);
         // Makes a sector resident without reading its file: its entities are alive already, and it lists them.
         void activateResidentSector(uint8_t gridIndex, const world::SectorCoord& coord);

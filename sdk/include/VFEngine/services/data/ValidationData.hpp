@@ -8,8 +8,8 @@ namespace services
     // VK-1819: one rule of the engine's validation filter and what it dropped.
     struct SuppressedValidationRule
     {
-        std::string rule;   // the VUID or the message text it matches
-        std::string kind;   // "vuid", "dlssGSemaphore" or "messageText"
+        std::string rule;   // the VUID it matches
+        std::string kind;   // "vuid", "streamlineObject" or "dlssGSemaphore"
         std::string reason; // why the engine drops it
         uint64_t count = 0;
         bool limitReached = false; // the layer stopped sending it: count is a minimum

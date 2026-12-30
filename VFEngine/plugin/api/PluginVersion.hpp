@@ -139,6 +139,30 @@ namespace plugin {
     //      changed. SectorStreamer::update got two defaulted parameters, SectorEntityLoader's
     //      EntityAlreadyAliveCallback a 4th one and the loader a new EntityLoadFailedCallback: engine internals of
     //      World.dll, which no plugin links.
-    constexpr uint32_t VF_PLUGIN_API_VERSION = 29;
+    // v30: one bump for the VK-1922..1945 batch. Every plugin rebuilds.
+    //      New for plugins: PluginContext::writeFileAtomically (VK-1938, a new last virtual) replaces a file whole or
+    //      leaves the old one and says why; use it instead of std::ofstream. saveConfig does the same now, and keeps a config
+    //      that loadConfig could not read as config.unreadable.json.
+    //      pipeline::ImportContext gains writeOutput: an AssetImporter writes its assets with it, and they are swapped
+    //      in together at the end of the source file.
+    //      Behaviour: a render texture lives only while a RenderTextureComponent names its id (VK-1924), so a plugin
+    //      that calls CreateRenderTextureCommand must store the id in a component. A duplicated entity keeps its
+    //      RenderTextureComponent and ShadowOverrideComponent (they moved to OptionalComponents), and so do
+    //      prefabs, copies and pastes, which also keep decals, fog volumes, reflection probes, reverb and weather zones,
+    //      off-mesh links, navmesh volumes and invokers. A play-once billboard starts in the first frame in which it is
+    //      visible and its entity active, wherever the camera looks, and isAnimationFinished is false until then (VK-1932).
+    //      Changed layouts: components::BillboardComponent (animStartTime is a std::optional and runtime state, VK-1932),
+    //      services::BillboardData (without it), types::RenderSettings (no lightStreaming, VK-1925; no lod3Distance,
+    //      VK-1944), services::ShadowStats and services::BillboardRenderStats (VK-1925, VK-1943), the animation budget
+    //      events and IAnimatorProvider::LODConfig (VK-1944), postprocess::UpscaleSupport (rayReconstruction, VK-1941),
+    //      services::BatchUndoCommand, MoveFileUndoCommand and DeleteFileUndoCommand, and
+    //      events::assetdb::RegenerateMetadataResult (VK-1930, VK-1933).
+    //      Changed vtables: INavmeshService::update(bool playMode, float gameDelta) and
+    //      IVolumetricNavService::update(float realDelta, float gameDelta) (VK-1931; an old call still compiles, because
+    //      bool and float convert silently), IRenderTextureProvider and IRenderTextureService (setPriority, last).
+    //      Removed: LightStreamingEvents.hpp, ILightStreamingService, ILightStreamingProvider,
+    //      streaming::WeightedPriority, SetResourcePriorityCommand and CancelResourceLoadCommand (nothing handled them).
+    //      New types: FileAddedNotification, SetRenderTextureUpdateModeCommand, SetRenderTexturePriorityCommand.
+    constexpr uint32_t VF_PLUGIN_API_VERSION = 30;
 
 }

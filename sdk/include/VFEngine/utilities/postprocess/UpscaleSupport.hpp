@@ -4,10 +4,10 @@
 #include <string>
 #include <string_view>
 
-// VK-1821: why DLSS Super Resolution, DLSS Frame Generation or Reflex cannot run on this machine. Filled once at
-// startup by render::upscaling::UpscaleManager, carried by events::postprocess::GetUpscaleSupportQuery, read by the
-// MCP render-settings tools and the editor's Post Process window. Free of Streamline and Vulkan. The flags themselves stay in services::UpscaleStatus, which
-// is exported to plugins and must not grow for this.
+// VK-1821: why DLSS Super Resolution, DLSS Frame Generation, Reflex or Ray Reconstruction cannot run on this machine.
+// Filled once at startup by render::upscaling::UpscaleManager, carried by events::postprocess::GetUpscaleSupportQuery,
+// read by the MCP render-settings tools and the editor's Post Process window. Free of Streamline and Vulkan. The flags
+// themselves stay in services::UpscaleStatus, which is exported to plugins and must not grow for this.
 namespace postprocess
 {
     enum class UpscaleUnsupportedReason : uint8_t
@@ -34,6 +34,7 @@ namespace postprocess
         UpscaleFeatureSupport superResolution;
         UpscaleFeatureSupport frameGeneration;
         UpscaleFeatureSupport reflex;
+        UpscaleFeatureSupport rayReconstruction;
     };
 
     // usable: the engine's final flag. queryFailure: Streamline's answer (None = it said yes). When Streamline said

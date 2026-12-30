@@ -187,6 +187,18 @@ namespace terrain
         // could not be derived and compaction could not relocate a record without decoding it.
         // Appended last on purpose: every earlier field keeps its byte position inside the entry.
         uint32_t payloadSize = 0;
+
+        bool operator==(const TileIndexEntry&) const = default;
+    };
+
+    // Where the tiles of a terrain file lie. A write hands it out, so that nobody has to read it back from a file that
+    // another program may hold by then.
+    struct TerrainFileIndex
+    {
+        TerrainFileHeader header;
+        std::vector<TileIndexEntry> entries;
+        uint64_t tableOffset = 0;
+        uint64_t relocationEpoch = 0; // terrainFileRelocationEpoch() at that time
     };
 
     // Byte position of each field inside a serialized TileIndexEntry. AssetReferenceScanner patches
@@ -362,7 +374,8 @@ namespace terrain
     class VF_TERRAIN_API TerrainSerializer
     {
     public:
-        static bool save(const TerrainSaveParams& params);
+        // outWritten stays as it is when nothing was written: a failure, or a grid without tiles.
+        static bool save(const TerrainSaveParams& params, TerrainFileIndex* outWritten = nullptr);
 
         static bool readHeader(
             std::string_view path,
@@ -370,13 +383,15 @@ namespace terrain
             std::vector<TileIndexEntry>& outIndex,
             uint64_t* outIndexTableOffset = nullptr);
 
-        static TerrainIncrementalSaveResult saveIncremental(const TerrainIncrementalSaveParams& params);
+        static TerrainIncrementalSaveResult saveIncremental(const TerrainIncrementalSaveParams& params,
+                                                            TerrainFileIndex* outWritten = nullptr);
 
         // Reclaims the bytes saveIncremental() orphaned, by copying each live tile record verbatim
         // into a fresh file and shifting its index offsets. It decodes nothing and needs no
         // TerrainGrid, so — unlike a full save — it cannot drop a streamed-out tile.
         static bool compact(std::string_view path);
-        static bool compactIfNeeded(std::string_view path, bool* outCompacted = nullptr);
+        static bool compactIfNeeded(std::string_view path, bool* outCompacted = nullptr,
+                                    TerrainFileIndex* outWritten = nullptr);
 
         // Applies or discards an interrupted incremental commit and sweeps a stale .tmp.
         // Idempotent, and a no-op in archive mode or for a terrain packed inside a .vfpak.
@@ -455,7 +470,10 @@ namespace terrain
         static bool writeFullSaveToStream(std::ostream& file,
                                            const TerrainFileHeader& header,
                                            const std::vector<const TerrainTile*>& tiles,
-                                           TerrainFormatFlags flags);
+                                           TerrainFormatFlags flags,
+                                           std::vector<TileIndexEntry>& outIndex);
+
+        static bool indexDescribesFile(const TerrainIncrementalSaveParams& params);
 
         static bool validateIncrementalHeaderLayout(const TerrainFileHeader& updatedHeader,
                                                      uint64_t indexTableOffset);
@@ -489,7 +507,7 @@ namespace terrain
                                       std::vector<TileIndexEntry>& outIndex,
                                       uint64_t* outIndexTableOffset);
         static TerrainRecoveryResult recoverPendingLocked(std::string_view path);
-        static bool compactLocked(std::string_view path);
+        static bool compactLocked(std::string_view path, TerrainFileIndex* outWritten);
 
         static std::vector<TileIndexEntry> buildSortedIndex(
             const std::unordered_map<TileCoord, TileIndexEntry, TileCoordHash>& indexMap);

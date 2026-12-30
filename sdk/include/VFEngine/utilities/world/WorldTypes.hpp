@@ -93,8 +93,8 @@ namespace world
     // converted.
     inline constexpr uint8_t kPrimaryGridIndex = 0;
 
-    // VK-1599: the key every runtime registration is made under - GPU object slots, streamed light
-    // slots, ResourceLoadScheduler hints. sectorCoordToId already consumes all 32 bits over the
+    // VK-1599: the key every runtime registration is made under - resident sectors and ResourceLoadScheduler
+    // hints. sectorCoordToId already consumes all 32 bits over the
     // validated coord range, so a second grid at the same coord would silently share the first
     // grid's slot; the grid index has to live above it.
     //

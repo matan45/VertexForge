@@ -33,6 +33,8 @@ namespace events::assetdb {
     struct RegenerateMetadataResult {
         uint32_t assetsScanned = 0;
         uint32_t metaFilesCreated = 0;
+        uint32_t metaFilesRepaired = 0;
+        uint32_t assetsRegistered = 0; // that the database did not know before
         std::vector<std::string> failures;
     };
 

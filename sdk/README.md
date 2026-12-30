@@ -30,6 +30,10 @@ loads it from (VK-1732). Build the configuration the dialog names (Release).
   must stamp `AssetFormatVersion` (`include/VFEngine/utilities/config/Config.hpp`),
   never `Version`: `Version` is the engine (product) version, and files stamped
   with it are rejected after the next engine version bump.
+- Never write a file with `std::ofstream`, which empties the old one first. Use
+  `ctx->writeFileAtomically(path, bytes, error)`, and inside an `AssetImporter`
+  `context.writeOutput(path, bytes)`. `resource::AtomicFileWriter` does not link
+  in a plugin.
 - Plugins must NOT call Vulkan directly (no dispatcher in plugin DLLs) — use
   the custom render pipeline API (`createCustomPipeline`/`uploadCustomMesh`/
   `drawCustomMesh`) instead.

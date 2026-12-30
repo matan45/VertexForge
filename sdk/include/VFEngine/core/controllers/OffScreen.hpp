@@ -20,7 +20,6 @@
 #include "../../graphics/core/BlitSource.hpp"
 #include "../../graphics/render/gi/GITypes.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
-#include "../../graphics/render/lighting/LightStreamManager.hpp"
 #include "data/RenderHookTypes.hpp"
 #include "../../graphics/render/tools/ImmediateDebugTypes.hpp"
 #include "providers/render/IDecalRenderProvider.hpp"
@@ -44,12 +43,6 @@ namespace services
     class IGrassRenderProvider;
     class IVegetationRenderProvider;
     struct BillboardRenderStats;
-}
-
-// VK-1816: returned by value, so the definition stays in the .cpp
-namespace events::render::lightstreaming
-{
-    struct ShadowStreamingStats;
 }
 
 namespace controllers
@@ -227,15 +220,6 @@ namespace controllers
         void applyGISettings(const render::gi::GISettings& settings);
         render::gi::GISettings getGISettings() const;
         render::gi::GIDebugStats getGIDebugStats() const;
-
-        // Light streaming settings
-        void setLightStreamingConfig(const render::lighting::LightStreamingConfig& config);
-        render::lighting::LightStreamingConfig getLightStreamingConfig() const;
-        render::lighting::LightStreamingStats getLightStreamingStats() const;
-        events::render::lightstreaming::ShadowStreamingStats getShadowStreamingStats() const;
-        bool isLightStreamingRunning() const;
-        void registerSectorLights(uint64_t sectorId, const std::vector<uint32_t>& lightEntityIds);
-        void unregisterSectorLights(uint64_t sectorId);
 
         // VK-1594: baked HLOD proxy geometry, uploaded from memory under a synthetic mesh key
         bool registerHLODMesh(const render::mesh::InMemoryMeshData& mesh);

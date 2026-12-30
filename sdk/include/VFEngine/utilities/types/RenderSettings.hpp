@@ -281,21 +281,9 @@ namespace types
         float lod0Distance = 25.0f;
         float lod1Distance = 75.0f;
         float lod2Distance = 150.0f;
-        float lod3Distance = 300.0f;
         uint32_t lod0Interval = 1;
         uint32_t lod1Interval = 2;
         uint32_t lod2Interval = 6;
-    };
-
-    struct LightStreamingSettings
-    {
-        uint32_t maxPointLights = 1024;
-        uint32_t maxSpotLights = 512;
-        float distanceWeight = 1.0f;
-        float intensityWeight = 0.5f;
-        float radiusWeight = 0.3f;
-        float shadowWeight = 2.0f;
-        float hysteresisMargin = 0.05f;
     };
 
     // VK-1531: adaptive dynamic-resolution governor. Off by default. When enabled, a GPU-frame-time
@@ -321,7 +309,6 @@ namespace types
         DynamicResolutionSettings dynamicResolution;
         ShadowSettings shadows;
         RTShadowSettings rtShadows;
-        LightStreamingSettings lightStreaming;
         CullingSettings culling;
         DistanceCullingSettings distanceCulling;
         TransparencySettings transparency;

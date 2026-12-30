@@ -30,6 +30,26 @@ namespace launch
 #endif
     }
 
+    // The key for a map of paths: paths that differ only in case (on Windows) or in the kind of separator share it.
+    inline std::filesystem::path::string_type comparisonKey(std::filesystem::path path)
+    {
+        std::filesystem::path::string_type key = path.make_preferred().native();
+#ifdef _WIN32
+        std::transform(key.begin(), key.end(), key.begin(),
+                       [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+#endif
+        return key;
+    }
+
+    // True when `to` is the name of `from` in other letter case, as in a rename of "Rock" to "rock". Windows finds the
+    // file or folder under both names, so `to` only seems to be taken.
+    inline bool renamesCaseOnly(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        std::error_code ec;
+        return from.filename() != to.filename() && comparisonKey(from) == comparisonKey(to) &&
+               std::filesystem::equivalent(from, to, ec);
+    }
+
     namespace detail
     {
         // A trailing separator yields an empty final element; it is not a component.

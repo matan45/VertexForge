@@ -39,7 +39,6 @@ namespace services::render
         animCmd.lod0Distance = s.animationLOD.lod0Distance;
         animCmd.lod1Distance = s.animationLOD.lod1Distance;
         animCmd.lod2Distance = s.animationLOD.lod2Distance;
-        animCmd.lod3Distance = s.animationLOD.lod3Distance;
         animCmd.lod0Interval = s.animationLOD.lod0Interval;
         animCmd.lod1Interval = s.animationLOD.lod1Interval;
         animCmd.lod2Interval = s.animationLOD.lod2Interval;

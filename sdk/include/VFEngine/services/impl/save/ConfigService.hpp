@@ -1,5 +1,6 @@
 #pragma once
 #include "../../events/EventDispatcher.hpp"
+#include "resource/JsonSettingsFile.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <string>
@@ -13,6 +14,7 @@ namespace services
         mutable nlohmann::json configData;
         mutable std::mutex configMutex;
         mutable bool loaded = false;
+        mutable ::resource::JsonSettingsFile configFile;
         std::filesystem::path stateFolder;
         bool handlersRegistered = false;
 

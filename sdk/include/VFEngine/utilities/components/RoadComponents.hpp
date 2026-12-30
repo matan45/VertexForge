@@ -30,7 +30,7 @@ namespace components
         // Each regeneration writes a NEW .vfMesh (…_r2, _r3, …) instead of overwriting, because
         // there is no mesh cache invalidation (ResourceManager.hpp:89-92 has material and
         // terrain-material invalidators but no mesh one) and MeshStreamHandle keeps the file open
-        // (MeshStreamHandle.hpp:70). Persisting the revision keeps the numbering monotonic across
+        // while the mesh streams in. Persisting the revision keeps the numbering monotonic across
         // sessions so a reloaded road never writes over the file it is currently rendering.
         uint32_t revision = 0;
         uint32_t chunkCount = 0;
