@@ -44,13 +44,14 @@ namespace
         status.dlssSupported = true;
         status.dlssGSupported = true;
         status.reflexSupported = true;
+        status.dlssRRSupported = true;
         status.renderWidth = 2560;
         status.renderHeight = 1440;
         status.displayWidth = 2560;
         status.displayHeight = 1440;
         c.state.status = status;
         const UpscaleFeatureSupport supported{UpscaleUnsupportedReason::None, "Ok"};
-        c.state.support = UpscaleSupport{supported, supported, supported};
+        c.state.support = UpscaleSupport{supported, supported, supported, supported};
         return c;
     }
 
@@ -111,7 +112,8 @@ TEST_CASE("mcp upscaler report: everything runs - every key, exactly")
         {"active", true},
         {"dlssSupported", true},
         {"dlssUnsupportedReason", nullptr},
-        {"rayReconstructionActive", false},
+        {"rayReconstruction", {{"supported", true}, {"unsupportedReason", nullptr}, {"requested", false},
+                               {"active", false}, {"fallback", false}}},
         {"renderResolution", nlohmann::json::array({1706, 960})},
         {"displayResolution", nlohmann::json::array({2560, 1440})},
         {"frameGen", {{"supported", true}, {"unsupportedReason", nullptr}, {"requested", true}, {"active", true},
@@ -219,6 +221,7 @@ TEST_CASE("mcp upscaler report: an unsupported feature names its cause when it i
     // Each feature reports its own cause; a supported one reports none.
     CHECK(c.json()["dlssUnsupportedReason"].is_null());
     CHECK(c.json()["reflex"]["unsupportedReason"].is_null());
+    CHECK(c.json()["rayReconstruction"]["unsupportedReason"].is_null());
 
     // Without the support query the cause is unknown, unless Streamline itself is missing.
     c.state.support.reset();
@@ -312,6 +315,61 @@ TEST_CASE("mcp upscaler report: one warning per state that needs explaining")
     }
 }
 
+TEST_CASE("mcp upscaler report: VK-1941 Ray Reconstruction names its cause")
+{
+    Case c = frameGenRunning();
+    c.live.reflex.enabled = true; // so that Frame Generation does not force it, which has its own warning
+    c.live.reflex.mode = ReflexMode::On;
+    REQUIRE(c.warnings().empty());
+
+    SUBCASE("requested but unsupported, with DLSS running")
+    {
+        c.live.upscale.rayReconstruction = true;
+        c.status().dlssRRSupported = false;
+        c.support().rayReconstruction = {UpscaleUnsupportedReason::DriverOutOfDate, "ErrorDriverOutOfDate"};
+        checkOnlyWarning(c, "Ray Reconstruction is not available, so DLSS runs without it: the NVIDIA driver is too old");
+        const nlohmann::json report = c.json()["rayReconstruction"];
+        CHECK(report["supported"] == false);
+        CHECK(report["requested"] == true);
+        CHECK(contains(report["unsupportedReason"].get<std::string>(), "ErrorDriverOutOfDate"));
+        CHECK(c.json()["dlssUnsupportedReason"].is_null());
+
+        c.state.support.reset();
+        checkOnlyWarning(c, "Ray Reconstruction is not available, so DLSS runs without it: it is not supported on this "
+                            "GPU or driver");
+    }
+
+    SUBCASE("supported, but it fell back to DLSS")
+    {
+        c.live.upscale.rayReconstruction = true;
+        c.status().dlssRRFallback = true;
+        checkOnlyWarning(c, "Ray Reconstruction could not run");
+        CHECK(c.json()["rayReconstruction"]["fallback"] == true);
+    }
+
+    SUBCASE("requested while DLSS is off: only the reasons for DLSS matter")
+    {
+        c = supportedMachine();
+        c.live.upscale.rayReconstruction = true;
+        c.status().dlssRRSupported = false;
+        CHECK(c.warnings().empty());
+    }
+
+    SUBCASE("not requested")
+    {
+        c.status().dlssRRSupported = false;
+        CHECK(c.warnings().empty());
+    }
+
+    SUBCASE("it runs")
+    {
+        c.live.upscale.rayReconstruction = true;
+        c.status().dlssRRActive = true;
+        CHECK(c.warnings().empty());
+        CHECK(c.json()["rayReconstruction"]["active"] == true);
+    }
+}
+
 TEST_CASE("mcp upscaler report: without an upscaler service only the request is known")
 {
     events::EventDispatcher::instance().clear();
@@ -355,6 +413,22 @@ TEST_CASE("upscale support: a feature Streamline accepts but the engine switched
 
     // Before the engine filled it, nothing claims to be supported.
     CHECK(UpscaleSupport{}.frameGeneration.reason == UpscaleUnsupportedReason::StreamlineUnavailable);
+}
+
+TEST_CASE("upscale support: the engine fills every reason, and the Post Process window words none by hand")
+{
+    const std::string manager = compactSource(fs::path("VFEngine") / "graphics" / "render" / "upscaling" / "UpscaleManager.cpp");
+    const std::string window = compactSource(fs::path("VFEngine") / "editor" / "windows" / "config" / "PostProcessConfigWindow.cpp");
+    for (const std::string feature : {"superResolution", "frameGeneration", "reflex", "rayReconstruction"})
+    {
+        CAPTURE(feature);
+        CHECK(manager.find("featureSupport." + feature + "=::postprocess::upscaleFeatureSupport(") != std::string::npos);
+        if (feature != "superResolution") // the window shows DLSS itself only as supported or not
+        {
+            CHECK(window.find("getUpscaleSupport()." + feature) != std::string::npos);
+        }
+    }
+    CHECK(window.find("notsupportedonthisGPU") == std::string::npos);
 }
 
 TEST_CASE("upscale status: the adapter reports the swapchain's sizes on every GPU")

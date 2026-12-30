@@ -123,7 +123,14 @@ namespace mcp::tools::env
         out["dlssSupported"] = status.dlssSupported;
         out["dlssUnsupportedReason"] =
             textOrNull(unsupportedReason(status.dlssSupported, state, &UpscaleSupport::superResolution));
-        out["rayReconstructionActive"] = status.dlssRRActive;
+        out["rayReconstruction"] = {
+            {"supported", status.dlssRRSupported},
+            {"unsupportedReason",
+             textOrNull(unsupportedReason(status.dlssRRSupported, state, &UpscaleSupport::rayReconstruction))},
+            {"requested", live.upscale.rayReconstruction},
+            {"active", status.dlssRRActive},
+            {"fallback", status.dlssRRFallback}
+        };
         out["renderResolution"] = resolutionJson(status.renderWidth, status.renderHeight);
         out["displayResolution"] = resolutionJson(status.displayWidth, status.displayHeight);
         out["frameGen"] = {
@@ -167,6 +174,22 @@ namespace mcp::tools::env
             warnings.push_back("The upscaler is on but DLSS is not available, so it stays off: " +
                                unsupportedReason(false, state, &UpscaleSupport::superResolution)
                                    .value_or("DLSS is not supported on this GPU or driver"));
+        }
+
+        // Without DLSS the reason above covers it.
+        if (live.upscale.rayReconstruction && upscalerActive(live, state))
+        {
+            if (!status.dlssRRSupported)
+            {
+                warnings.push_back("Ray Reconstruction is not available, so DLSS runs without it: " +
+                                   unsupportedReason(false, state, &UpscaleSupport::rayReconstruction)
+                                       .value_or(unsupportedText));
+            }
+            else if (status.dlssRRFallback)
+            {
+                warnings.emplace_back("Ray Reconstruction could not run (an input is missing or Streamline refused it), "
+                                      "so standard DLSS runs; see logs_read");
+            }
         }
 
         if (live.frameGen.enabled && !status.dlssGSupported)

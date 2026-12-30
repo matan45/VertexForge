@@ -221,8 +221,8 @@ namespace render::upscaling
         static std::vector<const char*> getRequiredInstanceExtensions();
         static std::vector<const char*> getRequiredDeviceExtensions();
 
-        /// VK-1821: why DLSS SR, Frame Generation or Reflex is unsupported. Fixed in setVulkanDevice, before the
-        /// render thread starts.
+        /// VK-1821: why DLSS SR, Frame Generation, Reflex or Ray Reconstruction is unsupported. Fixed in
+        /// setVulkanDevice, before the render thread starts.
         const ::postprocess::UpscaleSupport& getFeatureSupport() const { return featureSupport; }
 
         static bool isStreamlineAvailable() { return streamlineAvailable; }

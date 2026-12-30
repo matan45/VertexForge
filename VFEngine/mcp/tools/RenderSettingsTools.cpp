@@ -531,8 +531,8 @@ namespace mcp::tools
                 "filtering) and display {msaa}, as saved with the scene - the same shape render_settings_set takes, so "
                 "any part can be passed back. Also: live (post-process keys whose live value differs from the saved "
                 "one), effective (what renders now: each effect, the exposure source, the active anti-aliasing and "
-                "effective.upscaler = DLSS, Frame Generation and Reflex: requested, active = accepted by NVIDIA "
-                "Streamline, why one is unsupported, and the last measured latency), warnings, notes (effect order, "
+                "effective.upscaler = DLSS, Ray Reconstruction, Frame Generation and Reflex: requested, active = accepted "
+                "by NVIDIA Streamline, why one is unsupported, and the last measured latency), warnings, notes (effect order, "
                 "anti-aliasing options) and ranges = every key with its type and range (includeRanges:false omits "
                 "them). Volumetric fog: fog_get. Plugin effects: postprocess_effect_list.";
             tool.inputSchema = closedObject({

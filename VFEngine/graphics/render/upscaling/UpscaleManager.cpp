@@ -490,6 +490,8 @@ namespace render::upscaling
             dlssGSupported, unsupportedReasonOf(dlssGResult), slResultToString(dlssGResult));
         featureSupport.reflex = ::postprocess::upscaleFeatureSupport(
             reflexSupported, unsupportedReasonOf(reflexResult), slResultToString(reflexResult));
+        featureSupport.rayReconstruction = ::postprocess::upscaleFeatureSupport(
+            dlssRRSupported, unsupportedReasonOf(dlssRRResult), slResultToString(dlssRRResult));
 #endif
     }
 

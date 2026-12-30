@@ -289,7 +289,7 @@ namespace windows
                 if (settings.upscale.enabled && !status.streamlineAvailable)
                 {
                     ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.1f, 1.0f),
-                        "Streamline SDK not available. Build Streamline first.");
+                        "NVIDIA Streamline did not start; see the log.");
                 }
 
                 // Frame Generation (DLSS 3) — inside upscale section
@@ -340,8 +340,7 @@ namespace windows
                     if (!canEnableRR)
                     {
                         ImGui::EndDisabled();
-                        ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f),
-                            "Ray Reconstruction not supported on this GPU/driver.");
+                        drawUnavailable("Ray Reconstruction", getUpscaleSupport().rayReconstruction, "an RTX GPU");
                     }
 
                     if (settings.upscale.rayReconstruction && canEnableRR)
