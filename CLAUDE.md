@@ -40,6 +40,7 @@ Rules that reach beyond one folder:
 - `EventDispatcher`, the `ResourceManager` caches and `engineTime::Timer` exist once per BINARY. Code in a SharedLib never sees the EXE's: forward from the EXE side instead.
 - Every `FrameTaskGraph::addTask` states its `RegistryAccess`, and a frame task must never throw (it would end the process).
 - Never keep a component reference across `publish()` or `execute()`.
+- A prefab or UI layer that is open in an editor window lives in the scene's registry, and only its root has the tag. Code that walks a component view for the scene skips it: `scene::isInEditorSandbox` or `Entity::isEffectivelyActive`.
 - Two frames are in flight: never rewrite a mapped buffer or a descriptor set that the GPU or the render thread may still read.
 - A `std::string` path is UTF-8. Write assets, `.vfmeta` and other authored files with `resource::AtomicFileWriter` or `resource::writeFileAtomically` (JSON text: `writeTextFileAtomically`, which keeps the CRLF line ends), never with a `std::ofstream` on the target (a plugin: `ctx->writeFileAtomically`). Pinned by `test_authored_file_writers`.
 - Never link the Vulkan loader library: every Vulkan entry point starts from `core::vulkanInstanceProcAddr()`.
@@ -312,7 +313,8 @@ The shared header of `.vfImage`/`.vfHdr`/`.vfMesh`/`.vfAnim`/`.vfAudio` carries 
 ### New ECS Component
 1. Add struct to `utilities/components/Components.hpp`
 2. Add it to `components::AllEngineComponents` there, so its pool exists at startup (`test_component_pool_warmup` fails otherwise)
-3. Use via `Entity::addComponent<T>()` / `Entity::getComponent<T>()`
+3. Serialize authored data twice: `SceneSerializeDispatch*.cpp` (scene, exported scene, sector, Play and Stop) and `PrefabSerialization.cpp` (prefab, paste, undo of a delete). `test_prefab_components` fails when a key is in only one of them; its list `sceneOnly` holds the exceptions
+4. Use via `Entity::addComponent<T>()` / `Entity::getComponent<T>()`
 
 ### New Asset Type
 1. Create loader in `import/types/`

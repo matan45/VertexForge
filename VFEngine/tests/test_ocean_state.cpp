@@ -377,6 +377,25 @@ TEST_SUITE("OceanState")
         CHECK_FALSE(data->oceanConfig.enabled);
     }
 
+    TEST_CASE("a water body of an open prefab window is no water of the scene")
+    {
+        OceanFixture fixture;
+        auto& registry = scene::EntityRegistry::getRegistry();
+
+        const services::EntityHandle inWindow = fixture.createBody(glm::vec3(10.0f, 1.0f, 0.0f), glm::vec2(5.0f), 3.0f);
+        REQUIRE(inWindow.isValid());
+        registry.emplace<components::PreviewSandboxTagComponent>(services::internal::fromHandle(inWindow));
+        CHECK_FALSE(fixture.service.hasWaterToRender());
+        CHECK(fixture.service.collectWaterBodies().empty());
+        CHECK_FALSE(fixture.service.getWaterSurfaceAt(glm::vec3(10.0f, 0.5f, 0.0f)).has_value());
+
+        REQUIRE(fixture.createBody(glm::vec3(30.0f, 2.0f, 0.0f), glm::vec2(5.0f), 3.0f).isValid());
+        CHECK(fixture.service.hasWaterToRender());
+        const auto bodies = fixture.service.collectWaterBodies();
+        REQUIRE(bodies.size() == 1);
+        CHECK(bodies[0].surfaceHeight == doctest::Approx(2.0f));
+    }
+
     TEST_CASE("water bodies keep answering while the ocean is hidden")
     {
         OceanFixture fixture;

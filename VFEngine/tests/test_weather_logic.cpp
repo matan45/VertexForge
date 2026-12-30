@@ -5,8 +5,7 @@
 #include <weather/LightningGenerator.hpp>
 #include <weather/WeatherPresets.hpp>
 #include <scene/EntityRegistry.hpp>
-#include <components/WeatherComponents.hpp>
-#include <components/CoreComponents.hpp>
+#include <components/Components.hpp>
 #include <entt/entt.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -624,6 +623,24 @@ TEST_SUITE("WeatherZones")
         checkState(evaluator.evaluate(glm::vec3(0.0f), stateWithCoverage(0.0f)),
                    stateWithCoverage(0.0f));
         CHECK(evaluator.getTransitions().empty());
+    }
+
+    TEST_CASE("the zones of an open prefab window do not affect the scene")
+    {
+        WeatherZones scope;
+        REQUIRE(scope.matchingViewEmpty());
+        const auto zone = scope.addSphere(glm::vec3(0.0f), 20.0f, 5.0f, 10, stateWithCoverage(1.0f));
+        const auto window = scope.entities.emplace_back(scope.registry.create());
+        scope.registry.emplace<components::PreviewSandboxTagComponent>(window);
+        scope.registry.emplace<components::ParentComponent>(zone).parent = window;
+
+        WeatherZoneEvaluator evaluator;
+        const auto global = stateWithCoverage(0.0f);
+        checkState(evaluator.evaluate(glm::vec3(0.0f), global), global);
+        CHECK(evaluator.getTransitions().empty());
+
+        scope.registry.remove<components::PreviewSandboxTagComponent>(window); // now an entity of the scene
+        checkState(evaluator.evaluate(glm::vec3(0.0f), global), stateWithCoverage(1.0f));
     }
 
     TEST_CASE("sphere falloff blends inside the shell and excludes its outer boundary")

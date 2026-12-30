@@ -1,5 +1,6 @@
 #include "OceanService.hpp"
 #include "scene/SceneGraphSystem.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/OceanComponents.hpp"
@@ -1042,7 +1043,7 @@ namespace services
         auto view = registry.view<components::WaterBodyComponent>();
         for (auto entity : view)
         {
-            if (view.get<components::WaterBodyComponent>(entity).isActive)
+            if (view.get<components::WaterBodyComponent>(entity).isActive && !scene::isInEditorSandbox(registry, entity))
                 return true;
         }
         return false;
@@ -1058,7 +1059,7 @@ namespace services
         for (auto entity : view)
         {
             const auto& body = view.get<components::WaterBodyComponent>(entity);
-            if (!body.isActive)
+            if (!body.isActive || scene::isInEditorSandbox(registry, entity))
                 continue;
 
             // transform.position rather than a resolved world matrix, matching how VK-1606's

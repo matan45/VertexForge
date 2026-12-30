@@ -1,4 +1,5 @@
 #include "WeatherZoneEvaluator.hpp"
+#include "../scene/EditorSandbox.hpp"
 #include "../scene/EntityRegistry.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
 #include <algorithm>
@@ -36,7 +37,7 @@ namespace weather
         {
             auto& zone = view.get<components::WeatherZoneComponent>(entity);
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entity);
-            if (!zone.active) continue;
+            if (!zone.active || scene::isInEditorSandbox(registry, entity)) continue;
 
             float signedDist = computeSignedDistance(cameraPos, zone, worldTransform);
             uint32_t entityIdRaw = static_cast<uint32_t>(entity);

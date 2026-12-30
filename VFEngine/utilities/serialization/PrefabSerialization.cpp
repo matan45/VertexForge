@@ -68,6 +68,30 @@ namespace serialization
                 entity.getComponent<components::AudioSource3DComponent>());
         }
 
+        if (entity.hasComponent<components::ReverbZoneComponent>())
+        {
+            out["reverbZone"] = SceneSerialization::serializeReverbZone(
+                entity.getComponent<components::ReverbZoneComponent>());
+        }
+
+        if (entity.hasComponent<components::FogVolumeComponent>())
+        {
+            out["fogVolume"] = SceneSerialization::serializeFogVolume(
+                entity.getComponent<components::FogVolumeComponent>());
+        }
+
+        if (entity.hasComponent<components::ReflectionProbeComponent>())
+        {
+            out["reflectionProbe"] = SceneSerialization::serializeReflectionProbe(
+                entity.getComponent<components::ReflectionProbeComponent>());
+        }
+
+        if (entity.hasComponent<components::WeatherZoneComponent>())
+        {
+            out["weatherZone"] = SceneSerialization::serializeWeatherZone(
+                entity.getComponent<components::WeatherZoneComponent>());
+        }
+
         if (entity.hasComponent<components::ColliderComponent>())
         {
             out["collider"] = SceneSerialization::serializeCollider(
@@ -122,10 +146,28 @@ namespace serialization
                 entity.getComponent<components::NavmeshAgentComponent>());
         }
 
+        if (entity.hasComponent<components::OffMeshLinkComponent>())
+        {
+            out["offMeshLink"] = SceneSerialization::serializeOffMeshLink(
+                entity.getComponent<components::OffMeshLinkComponent>());
+        }
+
         if (entity.hasComponent<components::NavmeshObstacleComponent>())
         {
             out["navmeshObstacle"] = SceneSerialization::serializeNavmeshObstacle(
                 entity.getComponent<components::NavmeshObstacleComponent>());
+        }
+
+        if (entity.hasComponent<components::NavmeshModifierVolumeComponent>())
+        {
+            out["navmeshModifierVolume"] = SceneSerialization::serializeNavmeshModifierVolume(
+                entity.getComponent<components::NavmeshModifierVolumeComponent>());
+        }
+
+        if (entity.hasComponent<components::NavInvokerComponent>())
+        {
+            out["navInvoker"] = SceneSerialization::serializeNavInvoker(
+                entity.getComponent<components::NavInvokerComponent>());
         }
 
         if (entity.hasComponent<components::NavRouteComponent>())
@@ -174,6 +216,12 @@ namespace serialization
         {
             out["spotLight"] = SceneSerialization::serializeSpotLight(
                 entity.getComponent<components::SpotLightComponent>());
+        }
+
+        if (entity.hasComponent<components::ShadowOverrideComponent>())
+        {
+            out["shadowOverride"] = SceneSerialization::serializeShadowOverride(
+                entity.getComponent<components::ShadowOverrideComponent>());
         }
 
         if (entity.hasComponent<components::SocketAttachmentComponent>())
@@ -225,6 +273,12 @@ namespace serialization
         {
             out["behaviorTree"] = SceneSerialization::serializeBehaviorTree(
                 entity.getComponent<components::BehaviorTreeComponent>());
+        }
+
+        if (entity.hasComponent<components::DecalComponent>())
+        {
+            out["decal"] = SceneSerialization::serializeDecal(
+                entity.getComponent<components::DecalComponent>());
         }
 
         // Script components must be baked into prefabs so instantiated entities
@@ -541,10 +595,28 @@ namespace serialization
             SceneSerialization::deserializeNavmeshAgent(componentsJson["navmeshAgent"], navAgentComp);
         }
 
+        if (componentsJson.contains("offMeshLink"))
+        {
+            auto& linkComp = entity.addOrReplaceComponent<components::OffMeshLinkComponent>();
+            SceneSerialization::deserializeOffMeshLink(componentsJson["offMeshLink"], linkComp);
+        }
+
         if (componentsJson.contains("navmeshObstacle"))
         {
             auto& navObstacleComp = entity.addOrReplaceComponent<components::NavmeshObstacleComponent>();
             SceneSerialization::deserializeNavmeshObstacle(componentsJson["navmeshObstacle"], navObstacleComp);
+        }
+
+        if (componentsJson.contains("navmeshModifierVolume"))
+        {
+            auto& modifierComp = entity.addOrReplaceComponent<components::NavmeshModifierVolumeComponent>();
+            SceneSerialization::deserializeNavmeshModifierVolume(componentsJson["navmeshModifierVolume"], modifierComp);
+        }
+
+        if (componentsJson.contains("navInvoker"))
+        {
+            auto& invokerComp = entity.addOrReplaceComponent<components::NavInvokerComponent>();
+            SceneSerialization::deserializeNavInvoker(componentsJson["navInvoker"], invokerComp);
         }
 
         if (componentsJson.contains("navRoute"))
@@ -604,6 +676,12 @@ namespace serialization
             SceneSerialization::deserializeBehaviorTree(componentsJson["behaviorTree"], btComp);
         }
 
+        if (componentsJson.contains("decal"))
+        {
+            auto& decalComp = entity.addOrReplaceComponent<components::DecalComponent>();
+            SceneSerialization::deserializeDecal(componentsJson["decal"], decalComp);
+        }
+
         if (componentsJson.contains("script"))
         {
             auto& scriptComp = entity.addOrReplaceComponent<components::ScriptComponent>();
@@ -633,6 +711,30 @@ namespace serialization
                 auto& billboard = entity.addOrReplaceComponent<components::BillboardComponent>();
                 billboard.iconType = components::BillboardIconType::Audio3D;
             }
+        }
+
+        if (componentsJson.contains("reverbZone"))
+        {
+            auto& reverbComp = entity.addOrReplaceComponent<components::ReverbZoneComponent>();
+            SceneSerialization::deserializeReverbZone(componentsJson["reverbZone"], reverbComp);
+        }
+
+        if (componentsJson.contains("fogVolume"))
+        {
+            auto& fogComp = entity.addOrReplaceComponent<components::FogVolumeComponent>();
+            SceneSerialization::deserializeFogVolume(componentsJson["fogVolume"], fogComp);
+        }
+
+        if (componentsJson.contains("reflectionProbe"))
+        {
+            auto& probeComp = entity.addOrReplaceComponent<components::ReflectionProbeComponent>();
+            SceneSerialization::deserializeReflectionProbe(componentsJson["reflectionProbe"], probeComp);
+        }
+
+        if (componentsJson.contains("weatherZone"))
+        {
+            auto& weatherZoneComp = entity.addOrReplaceComponent<components::WeatherZoneComponent>();
+            SceneSerialization::deserializeWeatherZone(componentsJson["weatherZone"], weatherZoneComp);
         }
 
         if (componentsJson.contains("vfx"))
@@ -688,6 +790,11 @@ namespace serialization
             }
         }
 
+        if (componentsJson.contains("shadowOverride"))
+        {
+            auto& shadowComp = entity.addOrReplaceComponent<components::ShadowOverrideComponent>();
+            SceneSerialization::deserializeShadowOverride(componentsJson["shadowOverride"], shadowComp);
+        }
     }
 
     void PrefabSerialization::deserializeUIComponents(const json& componentsJson, scene::Entity& entity)

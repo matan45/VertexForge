@@ -24,6 +24,7 @@
 #include "types/NavmeshTypes.hpp"
 #include "navigation/NavmeshTileCache.hpp"
 #include <entt/entt.hpp>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
@@ -96,16 +97,37 @@ namespace
             return geometry;
         }
 
+        bool lastBuildHasLinkFrom(const glm::vec3& start) const
+        {
+            std::lock_guard lock(mutex);
+            for (const auto& [tile, tileLinks] : links)
+                for (const auto& link : tileLinks.connections)
+                    if (vecApprox(link.start, start)) return true;
+            return false;
+        }
+
+        bool lastBuildHasVolumeAt(const glm::vec3& center) const
+        {
+            std::lock_guard lock(mutex);
+            for (const auto& [tile, tileVolumes] : volumes)
+                for (const auto& volume : tileVolumes)
+                    if (vecApprox(volume.position, center)) return true;
+            return false;
+        }
+
         bool init() override { return true; }
         void cleanUp() override {}
         bool isInitialized() const override { return true; }
 
         bool buildNavmesh(const navigation::NavmeshInputGeometry& input, const types::NavmeshBakeSettings&,
-                          const navigation::OffMeshConnectionsMap&, const navigation::AreaModifiersMap&) override
+                          const navigation::OffMeshConnectionsMap& offMeshLinks,
+                          const navigation::AreaModifiersMap& areaModifiers) override
         {
             std::lock_guard lock(mutex);
             ++builds;
             geometry = input;
+            links = offMeshLinks;
+            volumes = areaModifiers;
             progress.status = buildResult ? types::NavmeshBakeStatus::Complete : types::NavmeshBakeStatus::Failed;
             progress.progress = buildResult ? 1.0f : 0.0f;
             progress.currentStage = buildResult ? "Complete" : "Rasterization failed";
@@ -208,6 +230,8 @@ namespace
         mutable std::mutex mutex;
         int builds = 0;
         navigation::NavmeshInputGeometry geometry;
+        navigation::OffMeshConnectionsMap links;
+        navigation::AreaModifiersMap volumes;
         types::NavmeshBakeProgress progress;
     };
 
@@ -299,6 +323,25 @@ namespace
             const entt::entity agent = make(position);
             scene::EntityRegistry::getRegistry().emplace<components::NavmeshAgentComponent>(agent);
             return agent;
+        }
+
+        // An obstacle that the crowd walks around, by an agent that never moves.
+        entt::entity makePost(const glm::vec3& position)
+        {
+            const entt::entity post = make(position);
+            scene::EntityRegistry::getRegistry().emplace<components::NavmeshObstacleComponent>(post).mode =
+                components::NavmeshObstacleMode::AvoidanceOnly;
+            return post;
+        }
+
+        components::NavmeshObstacleComponent& obstacleOf(entt::entity entity)
+        {
+            return scene::EntityRegistry::getRegistry().get<components::NavmeshObstacleComponent>(entity);
+        }
+
+        auto timesRemoved(int agent) const
+        {
+            return std::count(provider.removedAgents.begin(), provider.removedAgents.end(), agent);
         }
 
         components::NavmeshAgentComponent& agentOf(entt::entity entity)
@@ -413,6 +456,152 @@ TEST_SUITE("NavmeshAuthoringEvents")
         CHECK(status.unsavedChanges);
         CHECK(status.stats.polyCount == 37);
         CHECK(status.indexPath.empty()); // the bake saved nothing
+    }
+
+    TEST_CASE("the links and volumes of an open prefab window are not baked into the scene")
+    {
+        NavmeshFixture f;
+        f.makeGround();
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity window = f.make(kSite);
+        registry.emplace<components::PreviewSandboxTagComponent>(window);
+
+        const glm::vec3 inWindow(2.0f, 0.0f, 2.0f);
+        const glm::vec3 inScene(-3.0f, 0.0f, -3.0f);
+        const entt::entity windowPart = f.make(inWindow);
+        registry.emplace<components::ParentComponent>(windowPart).parent = window;
+        for (const entt::entity entity : {windowPart, f.make(kSite + inScene)})
+        {
+            registry.emplace<components::OffMeshLinkComponent>(entity);
+            registry.emplace<components::NavmeshModifierVolumeComponent>(entity);
+        }
+
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        CHECK(f.provider.lastBuildHasLinkFrom(kSite + inScene));
+        CHECK(f.provider.lastBuildHasVolumeAt(kSite + inScene));
+        CHECK_FALSE(f.provider.lastBuildHasLinkFrom(kSite + inWindow));
+        CHECK_FALSE(f.provider.lastBuildHasVolumeAt(kSite + inWindow));
+    }
+
+    TEST_CASE("a NavInvoker in an open prefab window generates no tiles")
+    {
+        NavmeshFixture f;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity window = f.make(kSite);
+        registry.emplace<components::PreviewSandboxTagComponent>(window);
+        const entt::entity invoker = f.make(glm::vec3(0.0f));
+        registry.emplace<components::ParentComponent>(invoker).parent = window;
+        registry.emplace<components::NavInvokerComponent>(invoker).generationRadius = 1.0f;
+
+        f.service.update(false, 0.0f);
+        CHECK(f.provider.tiledInits == 0);
+
+        registry.remove<components::PreviewSandboxTagComponent>(window); // now an entity of the scene
+        f.service.update(false, 0.0f);
+        CHECK(f.provider.tiledInits == 1);
+    }
+
+    TEST_CASE("an AvoidanceOnly obstacle that goes takes its crowd agent with it")
+    {
+        NavmeshFixture f;
+        f.provider.mesh = true;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity post = f.makePost(kSite);
+        const entt::entity other = f.makePost(kSite + glm::vec3(5.0f, 0.0f, 0.0f));
+        f.service.update(true, 0.0f);
+        const int agent = f.obstacleOf(post).phantomAgentIndex;
+        const int otherAgent = f.obstacleOf(other).phantomAgentIndex;
+        REQUIRE(agent >= 0);
+        REQUIRE(otherAgent >= 0);
+        REQUIRE(f.provider.agentPositions.contains(agent));
+
+        SUBCASE("its entity is deleted") { registry.destroy(post); }
+        SUBCASE("its component is removed") { registry.remove<components::NavmeshObstacleComponent>(post); }
+        SUBCASE("it is switched off")
+        {
+            events::navmesh::SetNavmeshObstacleActiveCommand off;
+            off.entity = NavmeshFixture::handle(post);
+            off.active = false;
+            events::EventDispatcher::instance().execute(off);
+        }
+        f.service.update(true, 0.0f);
+        f.service.update(true, 0.0f);
+        CHECK_FALSE(f.provider.agentPositions.contains(agent));
+        CHECK(f.timesRemoved(agent) == 1);
+        CHECK(f.timesRemoved(otherAgent) == 0);
+    }
+
+    TEST_CASE("an obstacle that is deleted during a bake does not remove an agent of the new crowd")
+    {
+        NavmeshFixture f;
+        f.provider.mesh = true;
+        f.makeGround();
+        const entt::entity post = f.makePost(kSite);
+        f.service.update(false, 0.0f);
+        const int agent = f.obstacleOf(post).phantomAgentIndex;
+        REQUIRE(agent >= 0);
+
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+        CHECK(f.timesRemoved(agent) == 1); // out of the old crowd
+        scene::EntityRegistry::getRegistry().destroy(post);
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        f.service.update(false, 0.0f);
+        CHECK(f.timesRemoved(agent) == 1); // in the new crowd this index is somebody else
+    }
+
+    TEST_CASE("a copy of an AvoidanceOnly obstacle has a crowd agent of its own")
+    {
+        NavmeshFixture f;
+        f.provider.mesh = true;
+        const entt::entity post = f.makePost(kSite);
+        f.service.update(true, 0.0f);
+        const int agent = f.obstacleOf(post).phantomAgentIndex;
+        REQUIRE(agent >= 0);
+
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity copy = f.make(kSite + glm::vec3(3.0f, 0.0f, 0.0f));
+        const components::NavmeshObstacleComponent copied = f.obstacleOf(post);
+        registry.emplace<components::NavmeshObstacleComponent>(copy, copied);
+        f.service.update(true, 0.0f);
+        const int copyAgent = f.obstacleOf(copy).phantomAgentIndex;
+        CHECK(copyAgent >= 0);
+        CHECK(copyAgent != agent);
+
+        registry.get<components::TransformComponent>(copy).position += glm::vec3(4.0f, 0.0f, 0.0f);
+        f.service.update(true, 0.0f);
+        CHECK(f.timesRemoved(copyAgent) == 1); // placed again
+        CHECK(f.timesRemoved(agent) == 0);
+        const int movedAgent = f.obstacleOf(copy).phantomAgentIndex;
+        REQUIRE(f.provider.agentPositions.contains(movedAgent));
+        CHECK(vecApprox(f.provider.agentPositions[movedAgent], kSite + glm::vec3(7.0f, 0.0f, 0.0f)));
+    }
+
+    TEST_CASE("an obstacle in an open prefab window is not in the crowd")
+    {
+        NavmeshFixture f;
+        f.provider.mesh = true;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity window = f.make(kSite);
+        registry.emplace<components::PreviewSandboxTagComponent>(window);
+        const entt::entity post = f.makePost(glm::vec3(1.0f, 0.0f, 0.0f));
+        registry.emplace<components::ParentComponent>(post).parent = window;
+
+        f.service.update(false, 0.0f);
+        CHECK(f.obstacleOf(post).phantomAgentIndex == -1);
+        CHECK_FALSE(f.obstacleOf(post).isRegistered);
+
+        registry.remove<components::PreviewSandboxTagComponent>(window); // now an entity of the scene
+        f.service.update(false, 0.0f);
+        const int agent = f.obstacleOf(post).phantomAgentIndex;
+        REQUIRE(agent >= 0);
+
+        registry.emplace<components::PreviewSandboxTagComponent>(window);
+        f.service.update(false, 0.0f);
+        CHECK(f.timesRemoved(agent) == 1);
+        CHECK(f.obstacleOf(post).phantomAgentIndex == -1);
     }
 
     TEST_CASE("a second bake is refused while one runs; unknown tickets report Unknown")

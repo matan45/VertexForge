@@ -3,6 +3,7 @@
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/foliage/FoliageEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
@@ -214,6 +215,8 @@ namespace services
             auto view = registry.view<components::MeshComponent, components::TransformComponent>();
             for (auto entity : view)
             {
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
                 if (isMover(registry, entity))
                     continue;
 
@@ -244,6 +247,8 @@ namespace services
             auto view = registry.view<components::ColliderComponent, components::TransformComponent>();
             for (auto entity : view)
             {
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
                 // An entity with a mesh contributes the mesh itself.
                 if (registry.all_of<components::MeshComponent>(entity))
                     continue;
@@ -438,6 +443,8 @@ namespace services
             auto view = registry.view<components::ColliderComponent, components::TransformComponent>();
             for (auto entity : view)
             {
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
                 // An entity with a mesh contributes the mesh itself.
                 if (registry.all_of<components::MeshComponent>(entity))
                     continue;
@@ -483,6 +490,8 @@ namespace services
 
             for (auto entity : view)
             {
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
                 const auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
                 if (obstacle.mode != components::NavmeshObstacleMode::Carve)
                     continue;

@@ -1,4 +1,5 @@
 #include "NavmeshServiceImpl.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
@@ -39,6 +40,8 @@ namespace services
         uint32_t nextUserID = 1;
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& link = view.get<components::OffMeshLinkComponent>(entity);
             const glm::vec3 origin = scene::composeWorldPosition(registry, entity);
 
@@ -75,6 +78,8 @@ namespace services
         uint32_t nextUserID = 1;
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& link = view.get<components::OffMeshLinkComponent>(entity);
             const glm::vec3 origin = scene::composeWorldPosition(registry, entity);
 
@@ -228,6 +233,8 @@ namespace services
         auto view = registry.view<components::NavmeshModifierVolumeComponent, components::TransformComponent>();
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& volume = view.get<components::NavmeshModifierVolumeComponent>(entity);
 
             glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + volume.offset;
@@ -268,6 +275,8 @@ namespace services
         auto view = registry.view<components::NavmeshModifierVolumeComponent, components::TransformComponent>();
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
             const auto& volume = view.get<components::NavmeshModifierVolumeComponent>(entity);
 
             glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + volume.offset;

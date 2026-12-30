@@ -214,6 +214,42 @@ TEST_SUITE("SceneGeometryCollector")
         CHECK(vecApprox(centroid(geometry), kSite + glm::vec3(0.0f, 5.0f, 3.0f)));
     }
 
+    TEST_CASE("the entities of an open prefab window are not collected")
+    {
+        ScopedEntities scope;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity window = scope.make(kSite);
+        registry.emplace<components::PreviewSandboxTagComponent>(window);
+
+        const entt::entity wall = scope.make(glm::vec3(2.0f, 0.0f, 0.0f));
+        addBoxCollider(wall, glm::vec3(1.0f));
+        const entt::entity barrier = scope.make(glm::vec3(0.0f, 0.0f, 2.0f));
+        registry.emplace<components::NavmeshObstacleComponent>(barrier).mode = components::NavmeshObstacleMode::Carve;
+        const entt::entity ball = scope.make(glm::vec3(0.0f));
+        registry.emplace<components::ColliderComponent>(ball).shape = components::ColliderShape::Sphere;
+        for (const entt::entity part : {wall, barrier, ball})
+            setParent(part, window);
+
+        const entt::entity block = scope.make(kSite + glm::vec3(20.0f, 0.0f, 0.0f));
+        addBoxCollider(block, glm::vec3(1.0f));
+
+        const services::SceneGeometryCollector collector(only(true, true));
+        navigation::NavmeshInputGeometry geometry;
+        collector.collect(boundsAround(kSite, 100.0f), geometry);
+        REQUIRE(geometry.getVertexCount() == 8); // the block of the scene only
+        CHECK(vecApprox(centroid(geometry), kSite + glm::vec3(20.0f, 0.0f, 0.0f)));
+
+        volumetric::VolumetricBakeInput input;
+        collector.collectVolumetric(kSite - glm::vec3(100.0f), kSite + glm::vec3(100.0f), input);
+        CHECK(input.vertices.size() == 24); // 8 corners of the block
+        CHECK(input.spheres.empty());
+
+        registry.remove<components::PreviewSandboxTagComponent>(window); // now an entity of the scene
+        navigation::NavmeshInputGeometry all;
+        collector.collect(boundsAround(kSite, 100.0f), all);
+        CHECK(all.getVertexCount() == 24); // block, wall and barrier; a sphere only counts for a volumetric bake
+    }
+
     TEST_CASE("a disabled source contributes nothing")
     {
         ScopedEntities scope;

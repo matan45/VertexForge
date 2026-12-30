@@ -90,6 +90,8 @@ namespace serialization
             out["pointLight"] = serializePointLight(entity.getComponent<components::PointLightComponent>());
         if (entity.hasComponent<components::SpotLightComponent>())
             out["spotLight"] = serializeSpotLight(entity.getComponent<components::SpotLightComponent>());
+        if (entity.hasComponent<components::ShadowOverrideComponent>())
+            out["shadowOverride"] = serializeShadowOverride(entity.getComponent<components::ShadowOverrideComponent>());
         if (entity.hasComponent<components::TerrainComponent>())
             out["terrain"] = serializeTerrain(entity.getComponent<components::TerrainComponent>(),
                                               sourceFilename);
