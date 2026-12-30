@@ -126,7 +126,9 @@ namespace editor
             "back). validation_get lists the Vulkan validation messages, also those the engine hides as known "
             "Streamline artifacts: read it before calling a run clean. editor_window_set {width, height} resizes the "
             "editor (pixels, also in Play mode) to check a HUD or the image at another resolution; "
-            "editor_window_set {maximized:true} puts the usual window back.\n"
+            "editor_window_set {maximized:true} puts the usual window back. debug_view_set {wireframe:true} (also "
+            "physicsColliders, navmesh, overdraw, grid and the other views of debug_view_get) switches a debug view "
+            "of the editor for this session: look with viewport_screenshot, then switch it back.\n"
             "Prompts: create_platformer_template and create_top_down_template walk through building a "
             "playable game; create_hud builds a HUD wired to a script; create_enemy_ai builds an enemy that "
             "patrols, chases and attacks the player.";

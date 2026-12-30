@@ -36,6 +36,7 @@ namespace mcp::tools
         registerMemoryTools(registry, context);
         registerSubsystemDebugTools(registry, context);
         registerDiagnosticsTools(registry, context);
+        registerDebugViewTools(registry, context);
         registerDestructionTools(registry, context);
         registerWorldTools(registry, context);
     }

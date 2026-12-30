@@ -338,6 +338,8 @@ namespace windows
                 dispatcher.execute(cmd);
             }
 
+            // MCP's debug_view_set {navmesh} repeats this sequence (mcp/tools/DebugViewSupport.cpp, writeNavmesh):
+            // change both together.
             bool showNavmeshDebug = dispatcher.query(events::render::GetShowNavmeshDebugQuery{});
             if (ImGui::MenuItem("Show Navmesh", nullptr, showNavmeshDebug))
             {

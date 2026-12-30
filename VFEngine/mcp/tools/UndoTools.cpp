@@ -39,7 +39,7 @@ namespace mcp::tools
             "(bt_create, bt_set, bt_edit, bt_set_blackboard {path}), live blackboard values (bt_set_blackboard "
             "{entity, live:true}), navmesh_bake, navmesh_clear, eqs_set_query, eqs_run, volumetric_bake, "
             "volumetric_clear, destruction_fracture_mesh, destruction_damage, destruction_trigger, destruction_explode, "
-            "logs_set_level, editor_window_set, validation_set, vfx_debug_set_budget, "
+            "logs_set_level, editor_window_set, validation_set, debug_view_set, vfx_debug_set_budget, "
             "audio_debug_set, profiler_set, memory_set_budget and assets_force_release are not. "
             "Undo of a delete re-creates entities with NEW ids: follow remappedEntities [{from, to}].";
 

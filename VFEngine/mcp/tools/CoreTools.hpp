@@ -55,6 +55,7 @@ namespace mcp::tools
     void registerMemoryTools(ToolRegistry& registry, const ToolContext& context);     // memory_*, assets_lifecycle_get, assets_force_release (VK-1817)
     void registerSubsystemDebugTools(ToolRegistry& registry, const ToolContext& context); // *_debug_get, *_debug_set (VK-1818)
     void registerDiagnosticsTools(ToolRegistry& registry, const ToolContext& context); // editor_window_*, validation_* (VK-1819)
+    void registerDebugViewTools(ToolRegistry& registry, const ToolContext& context);  // debug_view_* (VK-1815)
     void registerDestructionTools(ToolRegistry& registry, const ToolContext& context); // destruction_* (VK-1844)
     void registerWorldTools(ToolRegistry& registry, const ToolContext& context);      // world_*, entity_set_streaming (VK-1845)
 
