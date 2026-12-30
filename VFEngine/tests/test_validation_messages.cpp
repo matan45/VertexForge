@@ -27,16 +27,23 @@ namespace
     namespace vm = core::validationmessages;
     using core::streamlinevalidation::ObjectName;
 
-    constexpr int semaphoreType = 5; // VK_OBJECT_TYPE_SEMAPHORE
+    // VkObjectType values.
+    constexpr int semaphoreType = 5;
+    constexpr int commandBufferType = 6;
+    constexpr int imageType = 10;
     constexpr std::string_view submit2Vuid = "VUID-vkQueueSubmit2-semaphore-03868";
-    constexpr std::string_view layoutVuid = "VUID-vkCmdDraw-None-09600"; // rule 6
+    constexpr std::string_view layoutVuid = "VUID-vkCmdDraw-None-09600"; // rule 4
     constexpr std::string_view unknownVuid = "VUID-vkCmdDispatch-None-08114";
 
+    // What such a message carries when Streamline copies one of its own images.
+    constexpr std::array<ObjectName, 2> streamlineCopy{
+        {{commandBufferType, ""}, {imageType, "nv.sl.dlss.tex2d.mvec"}}};
+
     // The index of the matching rule, or -1.
-    int matched(std::string_view vuid, std::string_view message = {}, std::initializer_list<ObjectName> objects = {})
+    int matched(std::string_view vuid, std::initializer_list<ObjectName> objects = {})
     {
         const std::optional<std::size_t> rule =
-            vm::matchRule(vuid, std::span<const ObjectName>(objects.begin(), objects.size()), message);
+            vm::matchRule(vuid, std::span<const ObjectName>(objects.begin(), objects.size()));
         return rule.has_value() ? static_cast<int>(*rule) : -1;
     }
 
@@ -69,21 +76,16 @@ TEST_SUITE("ValidationMessages")
             vm::RuleKind kind;
             std::string_view pattern;
         };
-        constexpr std::array<Expected, 14> expected{{
+        constexpr std::array<Expected, 9> expected{{
             {vm::RuleKind::Vuid, "VUID-VkImageViewCreateInfo-usage-02275"},
-            {vm::RuleKind::Vuid, "VUID-VkImageViewCreateInfo-image-01762"},
             {vm::RuleKind::Vuid, "VUID-VkDeviceCreateInfo-pNext-04748"},
-            {vm::RuleKind::Vuid, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-parameter"},
-            {vm::RuleKind::Vuid, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563"},
-            {vm::RuleKind::Vuid, "VUID-vkCmdDrawIndexed-None-08600"},
-            {vm::RuleKind::Vuid, "VUID-vkCmdDraw-None-09600"},
-            {vm::RuleKind::Vuid, "VUID-VkImageMemoryBarrier-oldLayout-01197"},
-            {vm::RuleKind::Vuid, "VUID-VkImageMemoryBarrier-image-03320"},
-            {vm::RuleKind::Vuid, "VUID-vkDestroyDevice-device-05137"},
+            {vm::RuleKind::StreamlineObject, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563"},
+            {vm::RuleKind::StreamlineObject, "VUID-vkCmdDrawIndexed-None-08600"},
+            {vm::RuleKind::StreamlineObject, "VUID-vkCmdDraw-None-09600"},
+            {vm::RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-oldLayout-01197"},
+            {vm::RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-image-03320"},
             {vm::RuleKind::DlssGSemaphore, "VUID-vkQueueSubmit2-semaphore-03868"},
             {vm::RuleKind::DlssGSemaphore, "VUID-vkQueueSubmit-pSignalSemaphores-00067"},
-            {vm::RuleKind::MessageText, "Couldn't find VkDescriptorSet Object"},
-            {vm::RuleKind::MessageText, "Object Tracking"},
         }};
 
         REQUIRE(vm::rules.size() == expected.size());
@@ -98,7 +100,7 @@ TEST_SUITE("ValidationMessages")
 
     TEST_CASE("a VUID rule matches its whole VUID only")
     {
-        for (std::size_t i = 0; i < 10; ++i)
+        for (std::size_t i = 0; i < 2; ++i)
         {
             const std::string vuid(vm::rules[i].pattern);
             CAPTURE(vuid);
@@ -112,48 +114,66 @@ TEST_SUITE("ValidationMessages")
     TEST_CASE("the semaphore rules need a DLSS-G semaphore among the objects")
     {
         const ObjectName pacer{semaphoreType, "nv.sl.dlss_g.cmdCtx.pacer.present-semaphore"};
-        CHECK(matched(submit2Vuid, "", {pacer}) == 10);
-        CHECK(matched("VUID-vkQueueSubmit-pSignalSemaphores-00067", "", {pacer}) == 11);
-        CHECK(matched(submit2Vuid, "", {{semaphoreType, ""}}) == -1); // the engine names no Vulkan object
+        CHECK(matched(submit2Vuid, {pacer}) == 7);
+        CHECK(matched("VUID-vkQueueSubmit-pSignalSemaphores-00067", {pacer}) == 8);
+        CHECK(matched(submit2Vuid, {{semaphoreType, ""}}) == -1); // the engine names no Vulkan object
+        CHECK(matched(submit2Vuid, {{semaphoreType, "nv.sl.dlss.present-semaphore"}}) == -1); // another plugin's
         CHECK(matched(submit2Vuid) == -1);
         // The name counts only for the semaphore VUIDs.
-        CHECK(matched(unknownVuid, "", {pacer}) == -1);
+        CHECK(matched(unknownVuid, {pacer}) == -1);
     }
 
-    TEST_CASE("the text rules match anywhere in the message, after the VUID rules")
+    TEST_CASE("VK-1940: a Streamline rule needs an object that Streamline created")
     {
-        CHECK(matched(unknownVuid, "x Couldn't find VkDescriptorSet Object 0x1 in Object Tracking") == 12);
-        CHECK(matched(unknownVuid, "x not known to Object Tracking y") == 13);
-        CHECK(matched("", "Object Tracking") == 13);
-        CHECK(matched("VUID-vkCmdDrawIndexed-None-08600", "x not known to Object Tracking y") == 5);
-        CHECK(matched(unknownVuid, "object tracking") == -1);
+        for (std::size_t i = 2; i < 7; ++i)
+        {
+            const std::string vuid(vm::rules[i].pattern);
+            CAPTURE(vuid);
+            CHECK(matched(vuid) == -1);
+            CHECK(matched(vuid, {{commandBufferType, ""}, {imageType, ""}}) == -1); // the engine's own mistake
+            CHECK(matched(vuid, {{commandBufferType, ""}, {imageType, "nv.sl.dlss.tex2d.mvec"}}) == static_cast<int>(i));
+            CHECK(matched(vuid, {{imageType, "nv.slx"}}) == -1);
+            CHECK(matched(vuid, {{imageType, "sl.tag"}}) == -1);
+            CHECK(matched(vuid + " ", {{imageType, "nv.sl.dlss.tex2d.mvec"}}) == -1);
+        }
+        CHECK(matched(unknownVuid, {{imageType, "nv.sl.dlss.tex2d.mvec"}}) == -1);
+    }
+
+    TEST_CASE("VK-1940: a leaked object and an unknown descriptor set are logged")
+    {
+        vm::MessageLog messages;
+        CHECK(messages.record(vm::Severity::Error, "VUID-vkDestroyDevice-device-05137", {},
+                              "VkImage 0x1[] has not been destroyed") == vm::Action::Log);
+        CHECK(messages.record(vm::Severity::Error, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-parameter", {},
+                              "Couldn't find VkDescriptorSet Object 0x1 in Object Tracking") == vm::Action::Log);
+        CHECK(messages.snapshot().loggedErrors == 2);
     }
 
     TEST_CASE("a dropped message is counted with the first text of its rule")
     {
         vm::MessageLog messages;
-        CHECK(messages.record(vm::Severity::Error, layoutVuid, {}, "first") == vm::Action::Drop);
-        CHECK(messages.record(vm::Severity::Error, layoutVuid, {}, "second") == vm::Action::Drop);
-        CHECK(messages.record(vm::Severity::Error, layoutVuid, {}, "third") == vm::Action::Drop);
+        CHECK(messages.record(vm::Severity::Error, layoutVuid, streamlineCopy, "first") == vm::Action::Drop);
+        CHECK(messages.record(vm::Severity::Error, layoutVuid, streamlineCopy, "second") == vm::Action::Drop);
+        CHECK(messages.record(vm::Severity::Error, layoutVuid, streamlineCopy, "third") == vm::Action::Drop);
 
         vm::Snapshot state = messages.snapshot();
-        CHECK(state.suppressed[6].count == 3);
-        CHECK(state.suppressed[6].sample == "first");
-        CHECK_FALSE(state.suppressed[6].limitReached);
+        CHECK(state.suppressed[4].count == 3);
+        CHECK(state.suppressed[4].sample == "first");
+        CHECK_FALSE(state.suppressed[4].limitReached);
         CHECK(state.loggedErrors == 0);
 
-        CHECK(messages.record(vm::Severity::Error, layoutVuid, {},
+        CHECK(messages.record(vm::Severity::Error, layoutVuid, streamlineCopy,
                               "fourth (Warning - This VUID has now been reported 10 times, which is the "
                               "duplicate_message_limit value, this will be the last time reporting it).") ==
               vm::Action::Drop);
         state = messages.snapshot();
-        CHECK(state.suppressed[6].count == 4);
-        CHECK(state.suppressed[6].sample == "first");
-        CHECK(state.suppressed[6].limitReached);
+        CHECK(state.suppressed[4].count == 4);
+        CHECK(state.suppressed[4].sample == "first");
+        CHECK(state.suppressed[4].limitReached);
         // Only its own rule.
+        CHECK(state.suppressed[3].count == 0);
         CHECK(state.suppressed[5].count == 0);
-        CHECK(state.suppressed[7].count == 0);
-        CHECK_FALSE(state.suppressed[7].limitReached);
+        CHECK_FALSE(state.suppressed[5].limitReached);
     }
 
     TEST_CASE("a message no rule matches is logged and counted by severity")
@@ -185,14 +205,14 @@ TEST_SUITE("ValidationMessages")
         CHECK_FALSE(messages.setLogSuppressed(true)); // returns the previous value
         CHECK(messages.snapshot().logSuppressed);
 
-        CHECK(messages.record(vm::Severity::Error, layoutVuid, {}, "a") == vm::Action::LogSuppressed);
+        CHECK(messages.record(vm::Severity::Error, layoutVuid, streamlineCopy, "a") == vm::Action::LogSuppressed);
         CHECK(messages.record(vm::Severity::Error, unknownVuid, {}, "b") == vm::Action::Log);
-        CHECK(messages.snapshot().suppressed[6].count == 1);
+        CHECK(messages.snapshot().suppressed[4].count == 1);
         CHECK(messages.snapshot().loggedErrors == 1);
 
         CHECK(messages.setLogSuppressed(false));
-        CHECK(messages.record(vm::Severity::Error, layoutVuid, {}, "c") == vm::Action::Drop);
-        CHECK(messages.snapshot().suppressed[6].count == 2);
+        CHECK(messages.record(vm::Severity::Error, layoutVuid, streamlineCopy, "c") == vm::Action::Drop);
+        CHECK(messages.snapshot().suppressed[4].count == 2);
     }
 
     TEST_CASE("messages from several threads are all counted")
@@ -206,14 +226,14 @@ TEST_SUITE("ValidationMessages")
                 {
                     for (int i = 0; i < 1000; ++i)
                     {
-                        messages.record(vm::Severity::Error, i % 2 == 0 ? layoutVuid : unknownVuid, {}, "x");
+                        messages.record(vm::Severity::Error, i % 2 == 0 ? layoutVuid : unknownVuid, streamlineCopy, "x");
                     }
                 });
         }
         threads.clear(); // joins
 
         const vm::Snapshot state = messages.snapshot();
-        CHECK(state.suppressed[6].count == 2000);
+        CHECK(state.suppressed[4].count == 2000);
         CHECK(state.loggedErrors == 2000);
     }
 

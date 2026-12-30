@@ -134,6 +134,8 @@ namespace core
         // turned off. NVIDIA Reflex then must not run: it reaches the driver below the layer and crashes on the
         // wrapped handles.
         bool validationHandleWrapping = false;
+        // VK-1940: the validation layer is installed and part of the instance.
+        bool validationLayerEnabled = false;
 
         // Private functions for setup and initialization
         void createInstance();

@@ -125,6 +125,26 @@ TEST_SUITE("StreamlineValidationFilter")
         CHECK(slv::isSemaphoreSignalVuid(kSubmitVuid));
     }
 
+    TEST_CASE("VK-1940: an object is Streamline's when its name starts with the prefix of every Streamline name")
+    {
+        const auto streamlines = [](std::initializer_list<slv::ObjectName> objects)
+        { return slv::hasStreamlineObject(std::span<const slv::ObjectName>(objects.begin(), objects.size())); };
+
+        CHECK(streamlines({{kImageType, "nv.sl.dlss.tex2d.mvec"}}));
+        CHECK(streamlines({{kImageType, "nv.sl.common.clone.tagVolatile.0.1"}}));
+        CHECK(streamlines({kPacerQueue})); // any type
+        CHECK(streamlines({{kQueueType, ""}, {kImageType, "nv.sl.chi.buffer"}}));
+
+        CHECK_FALSE(streamlines({}));
+        CHECK_FALSE(streamlines({{kImageType, ""}, {kQueueType, ""}})); // the engine names no Vulkan object
+        for (const std::string name : {"nv.slx.image", "nv.sl", "NV.SL.dlss", "sl.dlss.image", "x.nv.sl.dlss"})
+        {
+            CAPTURE(name);
+            CHECK_FALSE(streamlines({{kImageType, name}}));
+        }
+        CHECK(slv::kDlssGObjectPrefix.starts_with(slv::kStreamlineObjectPrefix));
+    }
+
     TEST_CASE("VK-1843: the filter's constants, and its header needs no Vulkan")
     {
         REQUIRE(slv::kSemaphoreSignalVuids.size() == 2);
@@ -157,6 +177,7 @@ TEST_SUITE("StreamlineValidationFilter")
         CHECK(objectsRead < asked);
         CHECK(countOccurrences(code, "isDlssGSemaphoreSignalError(") == 0);
         CHECK(countOccurrences(table, "isDlssGSemaphoreSignalError(") == 1);
+        CHECK(countOccurrences(table, "hasStreamlineObject(") == 1);
 
         // The filter decides by the semaphore's name, never by the message text.
         CHECK(callback.find("nv.sl.") == std::string::npos);

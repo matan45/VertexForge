@@ -485,7 +485,8 @@ TEST_SUITE("MCP diagnostics tools")
         CHECK(f.refused("validation_set", {{"logSuppressed", true}}) == release);
 
         f.validation.compiledIn = true;
-        const std::string noMessenger = "The debug messenger could not be created; see logs_read.";
+        const std::string noMessenger =
+            "The validation layer is not installed or the debug messenger could not be created; see logs_read.";
         CHECK(f.ok("validation_get", json::object())["note"] == noMessenger);
         CHECK(f.refused("validation_set", {{"logSuppressed", true}}) == noMessenger);
         CHECK(f.suppressedSwitches == 0);

@@ -11,6 +11,8 @@
 // text: the text also names Streamline's queue, so an engine semaphore signaled on that queue must still report (the
 // engine names no Vulkan object). Pure and Vulkan-free so Tests includes it; the rule table in ValidationMessages.hpp
 // uses it (VK-1819). Remove it once Streamline fixes issue #112.
+//
+// VK-1940: hasStreamlineObject answers the wider question, whether Streamline created one of the objects at all.
 
 #include <array>
 #include <span>
@@ -36,6 +38,24 @@ namespace core::streamlinevalidation
         int type = 0;          // VkObjectType
         std::string_view name; // pObjectName; empty when the object has no name
     };
+
+    // The prefix of every object Streamline names itself: its plugins and its compute layer are all called "sl.<name>".
+    inline constexpr std::string_view kStreamlineObjectPrefix = "nv.sl.";
+
+    // Whether Streamline created one of the objects. The engine names no Vulkan object, so its own never match. But with
+    // Frame Generation on, the swapchain images the engine gets can be DLSS-G's, and then an engine mistake on one of them
+    // is dropped too: read the counts of validation_get after a change to the swapchain code.
+    inline bool hasStreamlineObject(std::span<const ObjectName> objects)
+    {
+        for (const ObjectName& object : objects)
+        {
+            if (object.name.starts_with(kStreamlineObjectPrefix))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     inline bool isSemaphoreSignalVuid(std::string_view vuid)
     {

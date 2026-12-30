@@ -7,15 +7,32 @@
 // the check (Tests includes it); readUniqueHandlesSettings, which reads the environment, the registry and the files,
 // lives in ValidationLayerSettings.cpp.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace core::validationsettings
 {
+    // The first wanted layer the machine does not have, or nullopt (VK-1940). Names are compared exactly, as the
+    // Vulkan loader does.
+    inline std::optional<std::string_view> firstMissingLayer(std::span<const char* const> wanted,
+                                                             std::span<const std::string> available)
+    {
+        for (const std::string_view name : wanted)
+        {
+            if (std::ranges::find(available, name) == available.end())
+            {
+                return name;
+            }
+        }
+        return std::nullopt;
+    }
+
     // The environment variables the settings library reads for unique_handles, in the order it tries them
     // (full layer key, vendor trimmed, namespace trimmed); the first non-empty one wins.
     inline constexpr std::array<std::string_view, 3> kUniqueHandlesEnvironmentNames{

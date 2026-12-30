@@ -118,7 +118,7 @@ namespace mcp::tools::diagnostics
         }
         if (!status.active)
         {
-            return "The debug messenger could not be created; see logs_read.";
+            return "The validation layer is not installed or the debug messenger could not be created; see logs_read.";
         }
         return {};
     }

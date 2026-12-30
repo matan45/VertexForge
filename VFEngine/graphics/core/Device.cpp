@@ -49,9 +49,9 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
     void* pUserData)
 {
-    // Known Streamline artifacts are dropped: its interposer wraps Vulkan handles and copies resources internally
-    // (nv.sl.common.clone.tagVolatile.* since Streamline 2.12) in ways the layer does not understand. Which ones, and
-    // why, is the rule table in ValidationMessages.hpp, which also counts them (VK-1819).
+    // Known Streamline artifacts are dropped: it copies resources internally (nv.sl.common.clone.tagVolatile.* since
+    // Streamline 2.12) and creates objects of its own. Which ones, and why, is the rule table in ValidationMessages.hpp,
+    // which also counts them (VK-1819).
     const auto textOf = [](const char* text)
     { return text != nullptr ? std::string_view(text) : std::string_view{}; };
 
@@ -231,7 +231,9 @@ namespace core
         validationFeatures.pDisabledValidationFeatures = &uniqueHandlesFeature;
 
         validationHandleWrapping = false;
-        if (debug)
+        // VK-1940: checked first, because vkCreateInstance fails when it is asked for a layer that is not installed.
+        validationLayerEnabled = debug && checkValidationLayerSupport();
+        if (validationLayerEnabled)
         {
             createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
             createInfo.ppEnabledLayerNames = validationLayers.data();
@@ -307,11 +309,6 @@ namespace core
             vfLogError("Failed to enumerate Vulkan instance version. Error code: {}", vk::to_string(result));
         }
 
-        if (!checkValidationLayerSupport())
-        {
-            vfLogError("Validation layers requested, but not available!");
-        }
-        
         if (window)
         {
             surface = window->createWindowSurface(instance);
@@ -370,7 +367,7 @@ namespace core
     {
         ValidationReport report;
         report.compiledIn = debug;
-        report.active = static_cast<bool>(debugMessenger);
+        report.active = validationLayerEnabled && static_cast<bool>(debugMessenger);
         report.messages = validationMessages.snapshot();
         return report;
     }
@@ -825,6 +822,7 @@ namespace core
 
     bool Device::checkValidationLayerSupport() const
     {
+        std::vector<std::string> available;
         if (uint32_t layerCount = 0; vk::enumerateInstanceLayerProperties(&layerCount, nullptr) == vk::Result::eSuccess)
         {
             std::vector<vk::LayerProperties> availableLayers(layerCount);
@@ -833,6 +831,10 @@ namespace core
                 vfLogError("Failed to retrieve Vulkan instance layers.");
                 return false;
             }
+            for (const vk::LayerProperties& layer : availableLayers)
+            {
+                available.emplace_back(layer.layerName.data());
+            }
         }
         else
         {
@@ -840,6 +842,13 @@ namespace core
             return false;
         }
 
+        if (const std::optional<std::string_view> missing =
+                validationsettings::firstMissingLayer(validationLayers, available))
+        {
+            vfLogError("Validation layer {} is not installed, so Vulkan validation is off. It comes with the Vulkan SDK.",
+                       *missing);
+            return false;
+        }
         return true;
     }
 

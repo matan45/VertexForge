@@ -2,9 +2,9 @@
 
 // VK-1819: the validation messages the engine drops, and how many of each. Device.cpp's debugCallback asks
 // MessageLog::record about every message, and record() counts with the index of the rule that matched, so a message
-// cannot be dropped without being counted. The rules hide known Streamline artifacts, but several of these VUIDs can
-// also come from an engine mistake: MCP validation_get shows the counts and the first text of each. Pure and
-// Vulkan-free so Tests includes it.
+// cannot be dropped without being counted. The rules hide known Streamline artifacts. A rule by id alone also hides the
+// same mistake of the engine, so use it only when the message carries no Streamline object (VK-1940). MCP validation_get
+// shows the counts and the first text of each. Pure and Vulkan-free so Tests includes it.
 
 #include "StreamlineValidationFilter.hpp"
 
@@ -22,18 +22,18 @@ namespace core::validationmessages
 {
     enum class RuleKind : uint8_t
     {
-        Vuid,           // the message id equals the pattern
-        DlssGSemaphore, // the message id equals the pattern and a DLSS-G semaphore is among the objects (VK-1843)
-        MessageText     // the text contains the pattern
+        Vuid,             // the message id equals the pattern
+        StreamlineObject, // the message id equals the pattern and Streamline created one of the objects (VK-1940)
+        DlssGSemaphore    // the message id equals the pattern and a DLSS-G semaphore is among the objects (VK-1843)
     };
 
     constexpr std::string_view ruleKindName(RuleKind kind)
     {
         switch (kind)
         {
-        case RuleKind::Vuid:           return "vuid";
-        case RuleKind::DlssGSemaphore: return "dlssGSemaphore";
-        case RuleKind::MessageText:    return "messageText";
+        case RuleKind::Vuid:             return "vuid";
+        case RuleKind::StreamlineObject: return "streamlineObject";
+        case RuleKind::DlssGSemaphore:   return "dlssGSemaphore";
         }
         return "";
     }
@@ -47,42 +47,29 @@ namespace core::validationmessages
 
     // In match order; the first match counts.
     inline constexpr auto rules = std::to_array<Rule>({
-        // DLSS-G's nv.sl.dlss_g.tex2d.fake-swapchain-buffer images.
+        // Streamline names the image only after it created the view, so the name cannot decide.
         {RuleKind::Vuid, "VUID-VkImageViewCreateInfo-usage-02275",
-         "DLSS-G's fake swapchain buffer: an SRGB view with storage usage"},
-        {RuleKind::Vuid, "VUID-VkImageViewCreateInfo-image-01762",
-         "DLSS-G's fake swapchain buffer: a UNORM image with an SRGB view"},
+         "DLSS-G's fake swapchain buffer: an SRGB view with storage usage; an engine view with this mistake reports the "
+         "same"},
         {RuleKind::Vuid, "VUID-VkDeviceCreateInfo-pNext-04748",
          "Streamline adds VK_EXT_buffer_device_address, which conflicts with Vulkan 1.2 core"},
-        {RuleKind::Vuid, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-parameter",
-         "Streamline's proxy handles for descriptor sets"},
-        {RuleKind::Vuid, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563",
-         "Streamline's proxy handles for descriptor sets"},
-        {RuleKind::Vuid, "VUID-vkCmdDrawIndexed-None-08600",
-         "Streamline's proxy handles for descriptor sets; a descriptor set the engine forgot to bind reports the same"},
-        {RuleKind::Vuid, "VUID-vkCmdDraw-None-09600",
-         "Streamline's internal resource copies; a wrong image layout in the engine reports the same"},
-        {RuleKind::Vuid, "VUID-VkImageMemoryBarrier-oldLayout-01197",
-         "Streamline's internal resource copies; a wrong image layout in the engine reports the same"},
-        {RuleKind::Vuid, "VUID-VkImageMemoryBarrier-image-03320",
-         "Streamline's internal resource copies; a wrong barrier in the engine reports the same"},
-        {RuleKind::Vuid, "VUID-vkDestroyDevice-device-05137",
-         "objects Streamline still owns at shutdown; an object the engine leaked reports the same"},
+        {RuleKind::StreamlineObject, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563",
+         "a descriptor set of Streamline"},
+        {RuleKind::StreamlineObject, "VUID-vkCmdDrawIndexed-None-08600", "a draw with an object of Streamline"},
+        {RuleKind::StreamlineObject, "VUID-vkCmdDraw-None-09600", "the layout of an image of Streamline"},
+        {RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-oldLayout-01197",
+         "Streamline's own copies of its images"},
+        {RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-image-03320", "Streamline's own copies of its images"},
         // VK-1843: decided by the semaphore's name, never by the text, so an engine semaphore still reports.
         {RuleKind::DlssGSemaphore, streamlinevalidation::kSemaphoreSignalVuids[0],
          "DLSS-G's frame pacer signals one present semaphore for every present (NVIDIA-RTX/Streamline issue 112)"},
         {RuleKind::DlssGSemaphore, streamlinevalidation::kSemaphoreSignalVuids[1],
          "DLSS-G's frame pacer signals one present semaphore for every present (NVIDIA-RTX/Streamline issue 112)"},
-        {RuleKind::MessageText, "Couldn't find VkDescriptorSet Object",
-         "the layer does not know Streamline's proxy handles"},
-        {RuleKind::MessageText, "Object Tracking",
-         "the layer does not know Streamline's proxy handles"},
     });
 
-    // The index of the first rule that matches, or nullopt. An empty id, object list or text matches nothing.
+    // The index of the first rule that matches, or nullopt.
     inline std::optional<std::size_t> matchRule(std::string_view vuid,
-                                                std::span<const streamlinevalidation::ObjectName> objects,
-                                                std::string_view message)
+                                                std::span<const streamlinevalidation::ObjectName> objects)
     {
         for (std::size_t i = 0; i < rules.size(); ++i)
         {
@@ -93,11 +80,11 @@ namespace core::validationmessages
             case RuleKind::Vuid:
                 matches = vuid == rule.pattern;
                 break;
+            case RuleKind::StreamlineObject:
+                matches = vuid == rule.pattern && streamlinevalidation::hasStreamlineObject(objects);
+                break;
             case RuleKind::DlssGSemaphore:
                 matches = vuid == rule.pattern && streamlinevalidation::isDlssGSemaphoreSignalError(vuid, objects);
-                break;
-            case RuleKind::MessageText:
-                matches = message.find(rule.pattern) != std::string_view::npos;
                 break;
             }
             if (matches)
@@ -145,7 +132,7 @@ namespace core::validationmessages
         Action record(Severity severity, std::string_view vuid,
                       std::span<const streamlinevalidation::ObjectName> objects, std::string_view message)
         {
-            const std::optional<std::size_t> rule = matchRule(vuid, objects, message);
+            const std::optional<std::size_t> rule = matchRule(vuid, objects);
 
             std::lock_guard lock(mutex);
             if (!rule.has_value())
