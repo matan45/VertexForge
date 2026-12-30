@@ -752,9 +752,14 @@ namespace render
         bool hasFogToCompute = gpuDrivenRendererInitialized && gpuDrivenRenderer
             && gpuDrivenRenderer->isEnabled() && gpuDrivenRenderer->isVolumetricFogEnabled();
 
+        // VK-1929: with the last mesh and terrain tile gone, nothing asks for the GPU-driven branch, but the async
+        // compute work would go on tracing the old TLAS. The branch empties it, so this holds for one frame.
+        const bool hasTlasToEmpty = gpuDrivenRendererInitialized && gpuDrivenRenderer
+            && gpuDrivenRenderer->isEnabled() && gpuDrivenRenderer->hasTracedInstances();
+
         bool needsMeshPass = meshPipelineInitialized && (!currentMeshDrawList.empty() || hasCustomShaderMeshes
             || hasDebugItems || hasVFX || hasTerrainToRender || hasWaterToRender || hasPluginDraws
-            || hasBillboardsToRender || hasFogToCompute);
+            || hasBillboardsToRender || hasFogToCompute || hasTlasToEmpty);
 
         updateGPUDrivenSceneData();
         // Before the early return: a render texture of the next frame reads this data too.
@@ -790,7 +795,7 @@ namespace render
         bool hasMeshesToRender = !currentMeshDrawList.empty();
 
         if ((hasMeshesToRender || hasTerrainToRender || hasWaterToRender || hasPluginDraws || hasBillboardsToRender
-                || hasFogToCompute)
+                || hasFogToCompute || hasTlasToEmpty)
             && gpuDrivenRendererInitialized && gpuDrivenRenderer->isEnabled())
         {
             drawGPUDrivenMeshPassGraphManaged(commandBuffer, imageIndex, debugRendererPtr, hasCustomShaderMeshes, hasVFX);

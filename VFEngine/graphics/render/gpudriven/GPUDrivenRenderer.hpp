@@ -451,6 +451,9 @@ namespace render::gpudriven
         // the async path did, so RT shadows were silently dead whenever async compute was off.
         // Pure code motion; must be called after the transfer->compute barrier.
         void buildAccelerationStructures(vk::CommandBuffer cmd, uint32_t imageIndex);
+        // VK-1929: the TLAS still names mesh or terrain instances. When nothing is left to draw, this view still
+        // needs a compute dispatch, which empties it.
+        [[nodiscard]] bool hasTracedInstances() const;
         // Records light culling, grass compute, GI probe update on async compute queue
         void dispatchAsyncCompute(vk::CommandBuffer asyncCmd);
 
@@ -961,6 +964,8 @@ namespace render::gpudriven
         // dispatchAsyncCompute already culls the lights on its own queue.
         void dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling);
         void dispatchGIProbeUpdate(vk::CommandBuffer cmd);
+        [[nodiscard]] bool needsAccelerationStructure() const;
+        void emptyAccelerationStructure(vk::CommandBuffer cmd, uint32_t imageIndex);
 
         static uint64_t makeTileKey(int32_t x, int32_t z);
     };

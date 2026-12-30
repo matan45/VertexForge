@@ -75,11 +75,6 @@ namespace render::raytracing
                               vk::Buffer vertexBuffer, uint32_t vertexStride,
                               vk::Buffer indexBuffer);
 
-        void buildTLAS(vk::CommandBuffer cmd,
-                       const std::vector<gpudriven::GPUObjectData>& objects,
-                       uint32_t objectCount,
-                       const gpudriven::MergedMeshBuffer& mergedBuffer);
-
         // Terrain BLAS support. geometryRevision = TerrainLODAllocation::uploadRevision of the LOD
         // named by the offsets (VK-1742): a new revision rebuilds even at unchanged offsets.
         void notifyTerrainTileReady(const std::string& tileKey,
@@ -92,8 +87,9 @@ namespace render::raytracing
                                      vk::Buffer terrainIndexBuffer);
         bool hasPendingTerrainBLASBuilds() const { std::lock_guard<std::mutex> lock(pendingMutex); return !pendingTerrainBLASBuilds.empty(); }
 
-        // Extended TLAS build with terrain
-        void buildTLASWithTerrain(vk::CommandBuffer cmd,
+        // Call it also when nothing is left: it then replaces a TLAS that names instances by an empty one (VK-1929).
+        // frameSlot: the frame in flight whose fence the caller has waited for. Its staging buffer is rewritten.
+        void buildTLASWithTerrain(vk::CommandBuffer cmd, uint32_t frameSlot,
                                   const std::vector<gpudriven::GPUObjectData>& objects,
                                   uint32_t objectCount,
                                   const gpudriven::MergedMeshBuffer& mergedBuffer,
@@ -108,6 +104,7 @@ namespace render::raytracing
 
         bool isInitialized() const { return initialized; }
         bool isTLASReady() const { return tlasBuilt; }
+        bool tracesInstances() const { return tlasBuilt && currentInstanceCount > 0; }
         bool hasPendingBLASBuilds() const { std::lock_guard<std::mutex> lock(pendingMutex); return !pendingBLASBuilds.empty(); }
 
         vk::DescriptorSetLayout getTLASDescriptorLayout() const { return tlasDescriptorLayout; }
@@ -166,7 +163,6 @@ namespace render::raytracing
             vk::DeviceSize capacity = 0;
         };
         std::array<StagingBuffer, core::MAX_FRAMES_IN_FLIGHT> instanceStagingBuffers{};
-        uint32_t currentStagingFrame = 0;
 
         // Scratch buffers
         ScratchBufferPool blasScratchPool;

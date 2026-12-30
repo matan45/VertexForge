@@ -113,9 +113,6 @@ namespace render::gpudriven
             !giTracePipeline || !giTracePipeline->isInitialized())
             return;
 
-        giCascadeManager->updateCameraPosition(cachedCamera.position);
-        giCascadeManager->beginFrame();
-
         // BLAS/TLAS are now built in dispatchGraphicsCompute() before shadow passes.
         // GI just reads the shared TLAS descriptor set.
 
@@ -137,6 +134,13 @@ namespace render::gpudriven
             depInfo.pMemoryBarriers = &initBarrier;
             cmd.pipelineBarrier2KHR(depInfo);
         }
+
+        // The probes follow the main camera and are updated once per frame. A render texture only reads them.
+        if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
+
+        giCascadeManager->updateCameraPosition(cachedCamera.position);
+        giCascadeManager->recordCascadeInfo(cmd);
+        giCascadeManager->beginFrame();
 
         auto batches = giCascadeManager->getProbeUpdateBatches();
         if (!storage || batches.empty()) return;
@@ -401,16 +405,36 @@ namespace render::gpudriven
         }
     }
 
+    bool GPUDrivenRenderer::needsAccelerationStructure() const
+    {
+        return rtShadowEnabled || rtSpotShadowEnabled || rtPointShadowEnabled || giCascadeManager != nullptr;
+    }
+
+    bool GPUDrivenRenderer::hasTracedInstances() const
+    {
+        return needsAccelerationStructure() && mergedBuffer && accelStructManager && accelStructManager->tracesInstances();
+    }
+
+    void GPUDrivenRenderer::emptyAccelerationStructure(vk::CommandBuffer cmd, uint32_t imageIndex)
+    {
+        if (GPUDrivenRenderer::isThreadLocalRTTContext() || !hasTracedInstances()) return;
+        accelStructManager->buildTLASWithTerrain(cmd, imageIndex % core::MAX_FRAMES_IN_FLIGHT,
+                                                 mergedBuffer->getCPUObjectData(), 0, *mergedBuffer, {}, 0);
+    }
+
     void GPUDrivenRenderer::buildAccelerationStructures(vk::CommandBuffer cmd, uint32_t imageIndex)
     {
+        // The TLAS is shared by all views and built once per frame, by the main view: its staging slot belongs to that
+        // view's frame in flight. A render texture neither builds nor traces it.
+        if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
+
         // A7: build/update acceleration structures for RT shadows and GI. Only do the (expensive)
         // BLAS/per-frame-TLAS work when something actually consumes the structure: RT shadows
         // enabled, or GI (radiance cascades) active. Otherwise skip it entirely even if a
         // manager object lingers (e.g. created during the pre-settings window where
         // rtShadowEnabled defaults true, or left over after RT was toggled off).
         // Must run AFTER the transfer->compute barrier (both dispatch paths satisfy this).
-        bool accelStructNeeded = rtShadowEnabled || rtSpotShadowEnabled || rtPointShadowEnabled || (giCascadeManager != nullptr);
-        if (accelStructNeeded && accelStructManager && accelStructManager->isInitialized() && mergedBuffer)
+        if (needsAccelerationStructure() && accelStructManager && accelStructManager->isInitialized() && mergedBuffer)
         {
             bool hasPendingBLAS = accelStructManager->hasPendingBLASBuilds();
             bool hasPendingTerrainBLAS = accelStructManager->hasPendingTerrainBLASBuilds() && terrain.meshBuffer;
@@ -449,25 +473,18 @@ namespace render::gpudriven
             accelStructManager->processPendingCompactions(cmd);
 
             {
-                bool hasTerrainAS = terrain.adapter && terrain.pipeline &&
-                                    terrain.pipeline->getCurrentTileCount() > 0;
+                static const std::vector<TerrainTileGPUData> noTiles;
+                const bool terrainShown = terrain.renderingEnabled && terrain.adapter && terrain.pipeline;
+                const std::vector<TerrainTileGPUData>& tiles =
+                    terrainShown ? terrain.adapter->getCachedGPUTileData() : noTiles;
+                // The pipeline keeps its last count when no visible tile is uploaded, while this list is empty then.
+                const uint32_t tileCount = terrainShown
+                    ? std::min(terrain.pipeline->getCurrentTileCount(), static_cast<uint32_t>(tiles.size())) : 0u;
 
-                if (hasTerrainAS)
-                {
-                    accelStructManager->buildTLASWithTerrain(cmd,
-                        mergedBuffer->getCPUObjectData(),
-                        mergedBuffer->getObjectCount(),
-                        *mergedBuffer,
-                        terrain.adapter->getCachedGPUTileData(),
-                        terrain.pipeline->getCurrentTileCount());
-                }
-                else if (mergedBuffer->getObjectCount() > 0)
-                {
-                    accelStructManager->buildTLAS(cmd,
-                        mergedBuffer->getCPUObjectData(),
-                        mergedBuffer->getObjectCount(),
-                        *mergedBuffer);
-                }
+                accelStructManager->buildTLASWithTerrain(cmd, profilerFI,
+                    mergedBuffer->getCPUObjectData(),
+                    mergedBuffer->getObjectCount(),
+                    *mergedBuffer, tiles, tileCount);
 
                 if (rtShadowProfiler && rtShadowProfiler->isValid())
                 {
@@ -530,6 +547,7 @@ namespace render::gpudriven
 
         if (!hasMeshObjects && !hasTerrainTiles)
         {
+            emptyAccelerationStructure(cmd, imageIndex);
             if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
                 dispatchFogWithoutGeometry(cmd, false);
             return;

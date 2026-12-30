@@ -338,6 +338,58 @@ TEST_SUITE("AsyncComputeSync")
                               "vkDevice.destroyDescriptorPool(oldDescriptorPool);"});
     }
 
+    TEST_CASE("VK-1929: the TLAS build empties a TLAS that lost its last instance")
+    {
+        const std::string code = compactSource("graphics/render/raytracing/AccelerationStructureManager.cpp");
+        const std::string build = bodyOf(code, "voidAccelerationStructureManager::buildTLASWithTerrain(",
+                                         "voidAccelerationStructureManager::createDescriptorLayout()");
+        checkInOrder(build, {"if(!initialized)return;", "instanceCount=static_cast<uint32_t>(instances.size());",
+                             "plan=planTlasBuild(tlasBuilt,currentInstanceCount,instanceCount,forceNextTlasRebuild);",
+                             "if(plan==TlasBuild::None)return;", "sizedInstances=std::max(instanceCount,1u);",
+                             "if(instanceCount>0){", "instanceStagingBuffers[frameSlot];",
+                             "canUpdate=plan==TlasBuild::Update;", "&buildInfo,&sizedInstances,&sizeInfo);",
+                             "rangeInfo.primitiveCount=instanceCount;"});
+        CHECK(occurrences(build, "return;") == 2); // no early way out when nothing is left
+        CHECK(code.find("currentStagingFrame") == std::string::npos);
+        CHECK(compactSource("graphics/render/raytracing/AccelerationStructureManager.hpp").find("currentStagingFrame")
+              == std::string::npos);
+    }
+
+    TEST_CASE("VK-1929: a frame without geometry still empties the TLAS")
+    {
+        const std::string empty = "if(!hasMeshObjects&&!hasTerrainTiles){emptyAccelerationStructure(cmd,imageIndex);";
+        const std::string gi = compactSource("graphics/render/gpudriven/GPUDrivenRendererGI.cpp");
+        CHECK(occurrences(gi, empty) == 1);
+        const std::string compute = compactSource("graphics/render/gpudriven/GPUDrivenRendererCompute.cpp");
+        CHECK(occurrences(compute, empty) == 1);
+        // Without an async queue this command buffer also updates the probes, which the fog goes on sampling.
+        CHECK(compute.find(empty + "if(fogPlan.mode==volumetric::FogComputeMode::FogOnly){"
+                                   "dispatchFogWithoutGeometry(cmd,true);dispatchGIProbeUpdate(cmd);}return;}")
+              != std::string::npos);
+
+        // Nothing else asks for the GPU-driven branch once the last mesh is gone.
+        const std::string draw = bodyOf(compactSource("graphics/render/RenderPassHandlerDraw.cpp"),
+                                        "voidRenderPassHandler::drawSceneMeshesGraphManaged(",
+                                        "voidRenderPassHandler::drawGPUDrivenMeshPassGraphManaged(");
+        checkInOrder(draw, {"hasTlasToEmpty=", "gpuDrivenRenderer->hasTracedInstances();", "needsMeshPass=",
+                            "||hasTlasToEmpty);", "updateGPUDrivenSceneData();", "||hasTlasToEmpty)&&gpuDrivenRendererInitialized",
+                            "drawGPUDrivenMeshPassGraphManaged("});
+    }
+
+    TEST_CASE("VK-1929: render textures neither build the TLAS nor update the GI probes")
+    {
+        const std::string gi = compactSource("graphics/render/gpudriven/GPUDrivenRendererGI.cpp");
+        const std::string rttReturn = "if(GPUDrivenRenderer::isThreadLocalRTTContext())return;";
+        CHECK(gi.find("voidGPUDrivenRenderer::buildAccelerationStructures(vk::CommandBuffercmd,uint32_timageIndex){" + rttReturn)
+              != std::string::npos);
+        const std::string probes = bodyOf(gi, "voidGPUDrivenRenderer::dispatchGIProbeUpdate(", "voidGPUDrivenRenderer::initGI(");
+        // A render texture may be the first to upload the probes, and its fragment shader reads them.
+        checkInOrder(probes, {"storage->uploadToGPU(cmd);",
+                              "initBarrier.dstStageMask=core::sharedStages(device.getQueueFamilyIndices(),"
+                              "vk::PipelineStageFlagBits2::eFragmentShader|vk::PipelineStageFlagBits2::eComputeShader);",
+                              rttReturn.c_str(), "giCascadeManager->beginFrame();", "getProbeUpdateBatches();"});
+    }
+
     TEST_CASE("VK-1905: the sky and cloud parameters are replaced on the GPU, between the frames that read them")
     {
         checkInOrder(compactSource("graphics/render/common/UniformBufferUpdate.hpp"),

@@ -473,8 +473,12 @@ namespace render::gpudriven
 
         if (!hasMeshObjects && !hasTerrainTiles)
         {
+            emptyAccelerationStructure(cmd, imageIndex);
             if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
+            {
                 dispatchFogWithoutGeometry(cmd, true);
+                dispatchGIProbeUpdate(cmd); // the fog samples the probes, so the light of a deleted mesh must fade
+            }
             return;
         }
 
