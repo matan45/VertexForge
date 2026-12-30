@@ -81,8 +81,6 @@ namespace render::gpudriven
         // Advance staging frame indices for double-buffered CPU→GPU uploads
         if (mergedBuffer)
             mergedBuffer->advanceStagingFrame();
-        if (boneMatrixManager)
-            boneMatrixManager->advanceStagingFrame();
 
         updateMeshStreaming(opaqueObjects, cameraPosition);
         registerSceneMaterialTextures(opaqueObjects);
@@ -156,6 +154,16 @@ namespace render::gpudriven
 
         ObjectResolvers resolvers{textureResolver, shaderGroupResolver, boneOffsetResolver, renderTextureResolver, time};
         mergedBuffer->updateObjects(opaqueObjects, resolvers);
+
+        // After updateObjects: an entity destroyed since this list was made is drawn once more, with its last pose.
+        if (boneMatrixManager)
+        {
+            const auto& registry = scene::EntityRegistry::getRegistry();
+            boneMatrixManager->onSceneUpdate([&registry](entt::entity entity)
+            {
+                return registry.valid(entity) && registry.all_of<components::MeshComponent>(entity);
+            });
+        }
 
         // VK-1490: the selection bitmask must snapshot the SAME slot rebuild the
         // GPU consumes this frame — slots reshuffle every frame with the
@@ -931,6 +939,14 @@ namespace render::gpudriven
         auto& animatorSystem = animation::RuntimeAnimatorSystem::instance();
         auto& registry = scene::EntityRegistry::getRegistry();
 
+        const auto uploadPose = [this](entt::entity entity, const std::vector<glm::mat4>& pose)
+        {
+            if (boneMatrixManager->allocate(entity, static_cast<uint32_t>(pose.size())) != INVALID_BONE_OFFSET)
+            {
+                boneMatrixManager->updateBoneMatrices(entity, pose);
+            }
+        };
+
         auto entityView = registry.view<components::MeshComponent>();
         for (auto entity : entityView)
         {
@@ -941,9 +957,7 @@ namespace render::gpudriven
                 const auto& physAnimComp = registry.get<components::PhysicsAnimationComponent>(entity);
                 if (!physAnimComp.overrideBoneMatrices.empty())
                 {
-                    uint32_t boneCount = static_cast<uint32_t>(physAnimComp.overrideBoneMatrices.size());
-                    boneMatrixManager->allocate(entity, boneCount);
-                    boneMatrixManager->updateBoneMatrices(entity, physAnimComp.overrideBoneMatrices);
+                    uploadPose(entity, physAnimComp.overrideBoneMatrices);
                     continue;
                 }
             }
@@ -977,20 +991,8 @@ namespace render::gpudriven
                 boneMatrixManager->resetToBindPose(entity);
                 continue;
             }
-            const std::vector<glm::mat4>& boneMatrices = *drawnPalette;
-
-            uint32_t boneCount = static_cast<uint32_t>(boneMatrices.size());
-            uint32_t boneOffset = boneMatrixManager->allocate(entity, boneCount);
-
-            if (boneOffset != INVALID_BONE_OFFSET)
-            {
-                boneMatrixManager->updateBoneMatrices(entity, boneMatrices);
-            }
+            uploadPose(entity, *drawnPalette);
         }
-
-        // Runs before updateObjects reads the offsets of this frame.
-        if (boneMatrixManager->shouldDefragment() || boneMatrixManager->isDefragInProgress())
-            boneMatrixManager->defragStep(4);
 
         return [this](entt::entity entity) -> uint32_t
         {

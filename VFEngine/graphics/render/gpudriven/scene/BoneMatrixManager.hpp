@@ -1,13 +1,13 @@
 #pragma once
 
-#include "../FreeListAllocator.hpp"
+#include "BoneRangeTable.hpp"
 #include "../../../core/RenderManager.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <entt/entt.hpp>
 #include <array>
-#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace core {
@@ -15,19 +15,6 @@ namespace core {
 }
 
 namespace render::gpudriven {
-
-    struct AnimatedObjectBoneData {
-        uint32_t boneMatrixOffset;
-        uint32_t boneCount;
-        bool dirty = false;
-        bool atBindPose = false; // identity palette written by resetToBindPose(); cleared by updateBoneMatrices()
-    };
-
-    struct BoneDefragResult {
-        entt::entity entity;
-        uint32_t oldOffset;
-        uint32_t newOffset;
-    };
 
     class BoneMatrixManager {
     private:
@@ -50,23 +37,13 @@ namespace render::gpudriven {
         vk::DescriptorPool descriptorPool;
         vk::DescriptorSet descriptorSet;
 
-        FreeListAllocator boneAllocator;
-        std::unordered_map<entt::entity, AnimatedObjectBoneData> allocations;
+        BoneRangeTable ranges;
         std::vector<glm::mat4> cpuBoneMatrices;
         std::vector<entt::entity> dirtyEntities;
+        std::unordered_set<entt::entity> reportedEntities; // allocate failed for them, which is logged once
 
         uint32_t maxBoneMatrices = 0;
         bool initialized = false;
-
-        // Defragmentation state
-        bool defragActive = false;
-        std::vector<std::pair<uint32_t, entt::entity>> sortedAllocations;
-        size_t defragCursor = 0;
-        uint32_t defragWriteHead = 0;
-        uint32_t defragCooldown = 0;
-
-        static constexpr float DEFRAG_THRESHOLD = 30.0f;
-        static constexpr uint32_t DEFRAG_COOLDOWN_FRAMES = 300;
 
     public:
         explicit BoneMatrixManager(core::Device& device);
@@ -78,9 +55,19 @@ namespace render::gpudriven {
         void init();
         void cleanup();
 
+        // Once per scene update, after its offsets were read. An entity for which keep(entity) is false gives its bones
+        // back.
+        template <typename Keep>
+        void onSceneUpdate(const Keep& keep)
+        {
+            currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT;
+            ranges.onSceneUpdate(keep);
+            std::erase_if(dirtyEntities, [this](entt::entity entity) { return !ranges.find(entity); });
+            std::erase_if(reportedEntities, [&keep](entt::entity entity) { return !keep(entity); });
+        }
+
+        // INVALID_BONE_OFFSET when the entity cannot have that many bones; it is then drawn in its bind pose.
         uint32_t allocate(entt::entity entity, uint32_t boneCount);
-        void free(entt::entity entity);
-        bool hasAllocation(entt::entity entity) const;
         uint32_t getBoneOffset(entt::entity entity) const;
         void updateBoneMatrices(entt::entity entity, const std::vector<glm::mat4>& matrices);
         // Writes identity matrices over the entity's allocation once (identity skinning ==
@@ -91,17 +78,6 @@ namespace render::gpudriven {
 
         vk::DescriptorSetLayout getDescriptorSetLayout() const { return descriptorSetLayout; }
         vk::DescriptorSet getDescriptorSet() const { return descriptorSet; }
-
-        void advanceStagingFrame() { currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT; }
-
-        uint32_t getAllocatedCount() const { return static_cast<uint32_t>(allocations.size()); }
-        uint32_t getCapacity() const { return maxBoneMatrices; }
-        float getFragmentationPercent() const { return boneAllocator.getFragmentationPercent(); }
-        uint32_t getUsedBoneCount() const { return boneAllocator.getUsedCount() + boneAllocator.getReservedCount(); }
-
-        bool shouldDefragment() const;
-        std::vector<BoneDefragResult> defragStep(uint32_t maxMoves = 4);
-        bool isDefragInProgress() const { return defragActive; }
 
     private:
         void markDirty(entt::entity entity, AnimatedObjectBoneData& data);
