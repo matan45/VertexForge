@@ -1497,6 +1497,7 @@ namespace controllers
         if (bindlessTextures)
             bindlessTextures->tick(frameNumber);
 
+        noiseTime += deltaTime;
         if (gpuDrivenEnabled)
         {
             updateGPU(deltaTime);

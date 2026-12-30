@@ -279,6 +279,7 @@ namespace render
         float currentNearPlane = 0.1f;
         float currentFarPlane = 1000.0f;
         float currentTime = 0.0f;
+        double shaderTime = 0.0; // the same clock in double, for phases that are integrated (VK-1935)
 
         services::IVFXRuntimeProvider* vfxRuntimeProvider = nullptr;
         // VK-1502: frames elapsed since prevFrameDepth was (re)created; the sim binds the real depth (vs the
@@ -553,6 +554,7 @@ namespace render
         void setDeletionQueue(core::DeferredDeletionQueue* queue);
         void setGPUDrivenCameraData(const glm::vec3& cameraPos, float nearPlane, float farPlane, float time = 0.0f);
         float getCurrentTime() const { return currentTime; }
+        void setShaderTime(double time);
 
         void updateSharedCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                                    const glm::vec3& cameraPos, float time);

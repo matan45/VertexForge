@@ -119,8 +119,9 @@ namespace render::vfx
 
         glm::vec4 gravityDir;
         glm::vec4 windDir;
-        glm::vec4 windNoise;
-        glm::vec4 turbulence;
+        // The scroll offsets are in noise units and wrapped (VK-1935, render::simplexScrollPeriod).
+        glm::vec4 windNoise;    // x = strength, y = frequency, z = scroll offset
+        glm::vec4 turbulence;   // x = strength, y = frequency, z = scroll offset, w = octaves
         glm::vec4 vortexAxis;
         glm::vec4 vortexCenter;
 
@@ -180,7 +181,7 @@ namespace render::vfx
         glm::vec4 dragAttractorExtra{0.0f};  // x = drag linear, y = drag quadratic, z = attractor radius, w = attractor falloff
 
         // Force added in VK-1466 (flag ForceFlags::CurlNoise).
-        glm::vec4 curlNoiseParams{0.0f};     // x = strength, y = frequency, z = scroll speed, w = octaves
+        glm::vec4 curlNoiseParams{0.0f};     // x = strength, y = frequency, z = scroll offset, w = octaves
 
         // Force added in VK-1467 (flag ForceFlags::KillVolume).
         glm::vec4 killVolumeParams0{0.0f};   // xyz = center, w = sphere radius

@@ -16,7 +16,7 @@ layout(set = 0, binding = 5) uniform CloudParams {
     vec4 cloudLayer;        // x=minAlt, y=maxAlt, z=thickness, w=planetRadius
     vec4 cloudDensity;      // x=globalDensity, y=globalCoverage, z=0, w=cloudType
     vec4 cloudShaping;      // x=shapeScale, y=detailScale, z=erosionStrength, w=curlStrength
-    vec4 windParams;        // xyz=windDir*speed, w=timeOffset
+    vec4 windParams;        // xyz=wind offset (m), w=0
     vec4 lightParams;       // x=lightAbsorption, y=phaseG1, z=phaseG2, w=phaseBlend
     vec4 lightColor;        // xyz=sunIrradiance, w=ambientIntensity
     vec4 sunDirection;      // xyz=sunDir, w=0
@@ -76,8 +76,7 @@ float sampleCloudDensity(vec3 worldPos, float heightFrac, bool detailPass)
     float maxAlt = params.cloudLayer.y;
 
     // Wind displacement
-    vec3 windOffset = params.windParams.xyz * params.windParams.w;
-    vec3 samplePos = worldPos + windOffset;
+    vec3 samplePos = worldPos + params.windParams.xyz;
 
     // Weather map (tiled across XZ plane)
     vec2 weatherUV = samplePos.xz * 0.00002 + 0.5;

@@ -12,7 +12,7 @@ namespace render::cloud
         glm::vec4 cloudLayer;        // x=minAlt, y=maxAlt, z=thickness, w=planetRadius
         glm::vec4 cloudDensity;      // x=globalDensity, y=globalCoverage, z=0, w=cloudType
         glm::vec4 cloudShaping;      // x=shapeScale, y=detailScale, z=erosionStrength, w=curlStrength
-        glm::vec4 windParams;        // xyz=windDir*speed, w=timeOffset
+        glm::vec4 windParams;        // xyz=wind offset (m), w=0
         glm::vec4 lightParams;       // x=lightAbsorption, y=phaseG1, z=phaseG2, w=phaseBlend
         glm::vec4 lightColor;        // xyz=sunIrradiance, w=ambientIntensity
         glm::vec4 sunDirection;      // xyz=sunDir, w=0

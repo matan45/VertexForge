@@ -125,11 +125,11 @@ namespace render
                 windConfig.speed = grassConfig.windSpeed * grassConfig.windStrength;
                 windConfig.gustStrength = grassConfig.gustStrength;
                 windConfig.gustFrequency = grassConfig.gustFrequency;
-                gpuDrivenRenderer->updateWind(currentTime, windConfig);
+                gpuDrivenRenderer->updateWind(windConfig);
             }
             else
             {
-                gpuDrivenRenderer->updateWind(currentTime, ::vegetation::WindConfig{});
+                gpuDrivenRenderer->updateWind(::vegetation::WindConfig{});
             }
         }
 
@@ -830,7 +830,7 @@ namespace render
             cloudPipeline->setCameraData(currentView, currentProjection,
                                           currentCameraPosition,
                                           currentNearPlane, currentFarPlane,
-                                          currentTime);
+                                          shaderTime);
             if (gpuDrivenRendererInitialized)
             {
                 auto* lbm = gpuDrivenRenderer->getLightBufferManager();

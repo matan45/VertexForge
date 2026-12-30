@@ -188,8 +188,9 @@ namespace render::atmosphere
         float moonPhase = 0.5f * (1.0f - glm::dot(sunDir, moonDir));
         gpu.moonParams = glm::vec4(settings.moonBrightness, moonPhase, settings.nightSkyBrightness, 0.0f);
 
-        // Stars (wrap time to avoid float precision loss after long sessions)
-        gpu.starParams = glm::vec4(settings.starDensity, settings.starBrightness, settings.starTwinkleSpeed, std::fmod(cachedTime, 10000.0f));
+        // The sky turns by starTime * 0.0001 rad, so the time wraps after a whole turn. The twinkle skips there once.
+        constexpr float starTurnSeconds = 62831.853f; // 2 pi / 0.0001
+        gpu.starParams = glm::vec4(settings.starDensity, settings.starBrightness, settings.starTwinkleSpeed, std::fmod(cachedTime, starTurnSeconds));
 
         return gpu;
     }

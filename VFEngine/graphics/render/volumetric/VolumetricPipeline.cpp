@@ -1,7 +1,6 @@
 #include "VolumetricPipeline.hpp"
 #include "../../core/Device.hpp"
 #include "print/Log.hpp"
-#include <cmath>
 
 // Windows defines MemoryBarrier as a macro - undefine it to use vk::MemoryBarrier
 #ifdef MemoryBarrier
@@ -119,7 +118,7 @@ namespace render::volumetric
         const glm::mat4& viewProj, const glm::mat4& invViewProj,
         const glm::vec3& cameraPos, float nearPlane, float farPlane,
         const ::postprocess::VolumetricFogSettings& settings,
-        bool sunShadowsValid, float time)
+        bool sunShadowsValid, double shaderTime)
     {
         if (!initialized || !gridManager)
             return;
@@ -155,10 +154,12 @@ namespace render::volumetric
             settings.giInjectionIntensity);
         params.cameraPosition = glm::vec4(cameraPos, settings.earlyTerminationThreshold);
 
+        noiseOffset = render::advancePhase(noiseOffset, noiseClock.advance(shaderTime) * settings.noiseSpeed,
+                                           render::fogNoisePeriod);
         params.noiseParams = glm::vec4(
             settings.noiseScale,
             settings.noiseEnabled ? settings.noiseIntensity : 0.0f,
-            std::fmod(time, 1000.0f) * settings.noiseSpeed,
+            static_cast<float>(noiseOffset),
             static_cast<float>(settings.noiseOctaves));
 
         gridManager->updateParams(params);

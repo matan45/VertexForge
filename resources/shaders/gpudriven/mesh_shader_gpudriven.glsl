@@ -40,7 +40,8 @@ layout(std430, set = 1, binding = 2) readonly buffer ObjectBuffer {
 
 layout(std430, set = 1, binding = 7) readonly buffer WindBuffer {
     vec4 windDirectionAndSpeed;   // xyz = direction, w = speed
-    vec4 windGustParams;          // x = gustStrength, y = gustFrequency, z = turbulenceScale, w = time
+    vec4 windGustParams;          // x = gustStrength, y = gustFrequency, z = turbulenceScale
+    vec4 windPhases;              // x = sway (rad), y = gust (turns), z = turbulence (cells)
 };
 
 const uint FLAG_FOLIAGE_WIND = 1u << 8;
@@ -137,10 +138,11 @@ void main() {
             windMinY = windObj.aabbMin.y;
             windInvH = 1.0 / windHeight;
             vec3 windOrigin = payload.instanceModelMatrix[3].xyz;
-            vec4 windGust = windGustParams;
-            windGust.w += windHash(windOrigin.xz) * 6.28318530718;  // per-instance decorrelation
+            // Per-instance decorrelation: constant, so a change of the wind does not move it.
+            float windSeed = windHash(windOrigin.xz) * 6.28318530718;
+            vec3 phases = windPhases.xyz + windSeed * vec3(1.0, 0.5, 0.3);
             // vertexHeight = 1 => full tip displacement; per-vertex height² scaling below.
-            windTipBend = calculateWindDisplacement(windOrigin, 1.0, windDirectionAndSpeed, windGust);
+            windTipBend = calculateWindDisplacement(windOrigin, 1.0, windDirectionAndSpeed, windGustParams, phases);
         } else {
             windActive = false;
         }

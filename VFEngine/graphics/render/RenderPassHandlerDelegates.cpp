@@ -15,6 +15,15 @@
 
 namespace render
 {
+    void RenderPassHandler::setShaderTime(double time)
+    {
+        shaderTime = time;
+        if (gpuDrivenRenderer)
+        {
+            gpuDrivenRenderer->setShaderTime(time);
+        }
+    }
+
     void RenderPassHandler::setGPUDrivenCameraData(const glm::vec3& cameraPos, float nearPlane, float farPlane,
                                                    float time)
     {

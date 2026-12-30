@@ -92,20 +92,79 @@ TEST_SUITE("ShaderClock")
 
     TEST_CASE("VK-1904: wind and fog noise follow the camera's clock, not the frame count")
     {
-        const std::string frame = compactEngineSource("graphics/render/RenderPassHandlerAsyncCompute.cpp");
-        CHECK(occurrences(frame, "updateWind(") == 2);
-        CHECK(occurrences(frame, "updateWind(currentTime,") == 2);
+        // The main thread hands the clock over once per frame, in double.
+        const std::string prepare = compactEngineSource("graphics/controllers/offscreen/FramePreparationSystemData.cpp");
+        CHECK(occurrences(prepare, "renderHandler->setShaderTime(ctx.shaderTime);") == 1);
+        const std::string controller = compactEngineSource("graphics/controllers/OffScreenControllerFrame.cpp");
+        CHECK(occurrences(controller, "ctx.shaderTime=engineTime::Timer::getShaderTime();") == 1);
+        const std::string handler = compactEngineSource("graphics/render/RenderPassHandlerDelegates.cpp");
+        CHECK(occurrences(handler, "gpuDrivenRenderer->setShaderTime(time);") == 1);
 
-        const std::string wind = compactEngineSource("graphics/render/vegetation/WindSystem.cpp");
-        CHECK(occurrences(wind, "config.turbulenceScale,std::fmod(time,10000.0f)") == 1);
-        CHECK(occurrences(wind, "+=") == 0); // no clock of its own
-
-        const std::string fog = compactEngineSource("graphics/render/volumetric/VolumetricPipeline.cpp");
-        CHECK(occurrences(fog, "std::fmod(time,1000.0f)*settings.noiseSpeed,") == 1);
-        CHECK(occurrences(fog, "/60.0f") == 0);
+        const std::string vegetation = compactEngineSource("graphics/render/gpudriven/GPUDrivenRendererVegetation.cpp");
+        CHECK(occurrences(vegetation, "vegetation.windSystem->update(shaderTime,config);") == 1);
         const std::string compute = compactEngineSource("graphics/render/gpudriven/GPUDrivenRendererCompute.cpp");
         CHECK(occurrences(compute, "volumetricPipeline->update(") == 1);
-        CHECK(occurrences(compute, "sunShadowsValid,cachedCamera.time);") == 1);
+        CHECK(occurrences(compute, "sunShadowsValid,shaderTime);") == 1);
+    }
+
+    TEST_CASE("VK-1935: nothing sends the clock times a speed that can change")
+    {
+        const std::string wind = compactEngineSource("graphics/render/vegetation/WindSystem.cpp");
+        CHECK(occurrences(wind, "phases.advance(clock.advance(shaderTime),config.speed,config.gustFrequency);") == 1);
+        CHECK(occurrences(wind, "shaderTime") == 2); // the parameter and the step
+        const std::string fog = compactEngineSource("graphics/render/volumetric/VolumetricPipeline.cpp");
+        CHECK(occurrences(fog, "advancePhase(noiseOffset,noiseClock.advance(shaderTime)*settings.noiseSpeed,") == 1);
+        CHECK(occurrences(fog, "shaderTime") == 2);
+        const std::string cloud = compactEngineSource("graphics/render/cloud/CloudPipeline.cpp");
+        CHECK(occurrences(cloud, "(windClock.advance(shaderTime)*settings.windSpeed);") == 1);
+        CHECK(occurrences(cloud, "shaderTime") == 2);
+        CHECK(occurrences(cloud, "params.windParams=glm::vec4(glm::vec3(windOffset),0.0f);") == 1);
+
+        // The noise of the VFX forces moves with the tick deltas, not with the number of ticks.
+        const std::string vfx = compactEngineSource("graphics/controllers/VFXSceneRenderer.cpp");
+        CHECK(occurrences(vfx, "noiseTime+=deltaTime;") == 1);
+        const std::string vfxGpu = compactEngineSource("graphics/controllers/VFXSceneRendererGPU.cpp");
+        CHECK(occurrences(vfxGpu, "noiseOffset(f.scrollSpeed)") == 2);
+        CHECK(occurrences(vfxGpu, "noiseOffset(1.0)") == 1);
+
+        const auto shader = [](const std::string& name) { return compactEngineSource("../resources/shaders/" + name); };
+        const std::string particles = shader("vfx/vfx_particle_sim.glsl");
+        CHECK(occurrences(particles, "0.016") == 0);
+        CHECK(occurrences(particles, "config.windNoise.y+vec3(config.windNoise.z);") == 1);
+        CHECK(occurrences(particles, "noisePos+=vec3(config.turbulence.z);") == 1);
+        CHECK(occurrences(particles, "config.curlNoiseParams.y+vec3(config.curlNoiseParams.z);") == 1);
+        CHECK(occurrences(shader("cloud/cloud_raymarch.glsl"), "windParams.w") == 0);
+        CHECK(occurrences(shader("volumetric/volumetric_inject.glsl"),
+                          "vec3(noiseParams.z*0.6,noiseParams.z*0.2,noiseParams.z*0.4)") == 1); // fogNoisePeriod
+    }
+
+    TEST_CASE("VK-1935: both wind shaders read the phases of GPUWindData")
+    {
+        const std::string header = compactEngineSource("graphics/render/vegetation/WindSystem.hpp");
+        CHECK(occurrences(header, "structGPUWindData{glm::vec4directionAndSpeed;glm::vec4gustParams;glm::vec4windPhases;};") == 1);
+        for (const std::string name : {"vegetation/mesh_grass.glsl", "gpudriven/mesh_shader_gpudriven.glsl"})
+        {
+            CAPTURE(name);
+            const std::string code = compactEngineSource("../resources/shaders/" + name);
+            CHECK(occurrences(code, "{vec4windDirectionAndSpeed;vec4windGustParams;vec4windPhases;};") == 1);
+            CHECK(occurrences(code, "windGustParams.w") == 0);
+        }
+        const std::string common = compactEngineSource("../resources/shaders/vegetation/wind_common.glsl");
+        CHECK(occurrences(common, "constfloatWIND_NOISE_CELLS=256.0;") == 1); // render::windTurbulencePeriod
+        CHECK(occurrences(common, "gustParams.w") == 0);
+    }
+
+    TEST_CASE("VK-1935: the phase offset of a plant does not depend on the wind")
+    {
+        // An offset times the wind speed moves for as long as the speed changes.
+        const std::string foliage = compactEngineSource("../resources/shaders/gpudriven/mesh_shader_gpudriven.glsl");
+        CHECK(occurrences(foliage, "floatwindSeed=windHash(windOrigin.xz)*6.28318530718;") == 1);
+        CHECK(occurrences(foliage, "vec3phases=windPhases.xyz+windSeed*vec3(1.0,0.5,0.3);") == 1);
+        CHECK(occurrences(foliage, "windSeed") == 2);
+        const std::string grass = compactEngineSource("../resources/shaders/vegetation/mesh_grass.glsl");
+        CHECK(occurrences(grass, "*0.5+windPhases.x+windPhase;") == 1);
+        CHECK(occurrences(grass, "sin((windPhases.y+windPhase*0.5)*6.28318+") == 1);
+        CHECK(occurrences(grass, "windPhase*") == 1);
     }
 
     TEST_CASE("Render textures and the classic mesh path are drawn at the main camera's time")

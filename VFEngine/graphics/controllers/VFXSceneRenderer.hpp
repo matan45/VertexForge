@@ -261,6 +261,7 @@ namespace controllers
         glm::mat4 currentProjection{1.0f};
         glm::vec3 currentCameraPos{0.0f};
         float currentTime = 0.0f;
+        double noiseTime = 0.0; // summed tick deltas; one clock for all emitters, so neighbours share a noise field
 
         uint32_t activeDistortionCount = 0;
 

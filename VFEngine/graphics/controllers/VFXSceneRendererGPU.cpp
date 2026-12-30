@@ -20,6 +20,7 @@
 #include "vfx/VFXChannelMath.hpp" // review #15: shared ring-packing helpers
 #include "vfx/VFXShapePlacementMath.hpp"
 #include "vfx/VFXOrientationMode.hpp"
+#include "render/ShaderPhase.hpp"
 #include "print/Log.hpp"
 #include <random>
 #include <type_traits>
@@ -597,9 +598,15 @@ namespace controllers
         gpuConfig.killVolumeParams0 = glm::vec4(0.0f);
         gpuConfig.killVolumeParams1 = glm::vec4(0.0f);
 
+        // Wrapped at the period of the noise, for each scroll speed on its own.
+        const auto noiseOffset = [this](double scrollSpeed)
+        {
+            return static_cast<float>(render::wrapPhase(noiseTime * scrollSpeed, render::simplexScrollPeriod));
+        };
+
         for (const auto& force : cpuConfig.forces.forces)
         {
-            std::visit([&gpuConfig](const auto& f) {
+            std::visit([&gpuConfig, &noiseOffset](const auto& f) {
                 using T = std::decay_t<decltype(f)>;
                 if constexpr (std::is_same_v<T, ::vfx::GravityForceConfig>)
                 {
@@ -610,12 +617,12 @@ namespace controllers
                 {
                     gpuConfig.modifierFlags |= render::vfx::ForceFlags::Wind;
                     gpuConfig.windDir = glm::vec4(f.direction, f.strength);
-                    gpuConfig.windNoise = glm::vec4(f.noiseStrength, f.noiseFrequency, 0.0f, 0.0f);
+                    gpuConfig.windNoise = glm::vec4(f.noiseStrength, f.noiseFrequency, noiseOffset(1.0), 0.0f);
                 }
                 else if constexpr (std::is_same_v<T, ::vfx::TurbulenceForceConfig>)
                 {
                     gpuConfig.modifierFlags |= render::vfx::ForceFlags::Turbulence;
-                    gpuConfig.turbulence = glm::vec4(f.strength, f.frequency, f.scrollSpeed, static_cast<float>(f.octaves));
+                    gpuConfig.turbulence = glm::vec4(f.strength, f.frequency, noiseOffset(f.scrollSpeed), static_cast<float>(f.octaves));
                 }
                 else if constexpr (std::is_same_v<T, ::vfx::VortexForceConfig>)
                 {
@@ -641,7 +648,7 @@ namespace controllers
                 else if constexpr (std::is_same_v<T, ::vfx::CurlNoiseForceConfig>)
                 {
                     gpuConfig.modifierFlags |= render::vfx::ForceFlags::CurlNoise;
-                    gpuConfig.curlNoiseParams = glm::vec4(f.strength, f.frequency, f.scrollSpeed, static_cast<float>(f.octaves));
+                    gpuConfig.curlNoiseParams = glm::vec4(f.strength, f.frequency, noiseOffset(f.scrollSpeed), static_cast<float>(f.octaves));
                 }
                 else if constexpr (std::is_same_v<T, ::vfx::KillVolumeForceConfig>)
                 {

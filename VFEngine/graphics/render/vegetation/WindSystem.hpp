@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.hpp>
 #include "../../core/VulkanMemoryManager.hpp"
+#include "render/ShaderPhase.hpp"
 #include <glm/glm.hpp>
 
 namespace vegetation
@@ -19,7 +20,8 @@ namespace render::vegetation
     struct GPUWindData
     {
         glm::vec4 directionAndSpeed;    // xyz=direction, w=speed
-        glm::vec4 gustParams;           // x=strength, y=frequency, z=turbulenceScale, w=time
+        glm::vec4 gustParams;           // x=strength, y=frequency, z=turbulenceScale, w=0
+        glm::vec4 windPhases;           // x=sway (rad), y=gust (turns), z=turbulence (cells), w=0
     };
 
     class WindSystem
@@ -31,6 +33,8 @@ namespace render::vegetation
         core::VulkanAllocation allocation;
         void* mapped = nullptr;
         GPUWindData data{};
+        render::ShaderClockStep clock;
+        render::WindPhases phases;
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;

@@ -9,6 +9,7 @@
 #include "../../core/OffScreen.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include <cmath>
 #include <cstring>
 #include <glm/gtc/matrix_inverse.hpp>
 
@@ -180,7 +181,7 @@ namespace render::cloud
 
     void CloudPipeline::setCameraData(const glm::mat4& view, const glm::mat4& projection,
                                        const glm::vec3& cameraPos, float nearPlane, float farPlane,
-                                       float time)
+                                       double shaderTime)
     {
         prevViewProjection = cachedProjection * cachedView;
         cachedView = view;
@@ -188,7 +189,15 @@ namespace render::cloud
         cachedCameraPos = cameraPos;
         cachedNear = nearPlane;
         cachedFar = farPlane;
-        cachedTime = time;
+
+        // A frame with async compute calls this twice; the second step is 0.
+        const double windRad = glm::radians(static_cast<double>(settings.windDirectionDeg));
+        const glm::dvec3 step = glm::dvec3(std::cos(windRad), 0.0, std::sin(windRad)) *
+                                (windClock.advance(shaderTime) * settings.windSpeed);
+        if (std::isfinite(step.x) && std::isfinite(step.z))
+        {
+            windOffset += step;
+        }
     }
 
     GPUCloudParams CloudPipeline::buildGPUParams() const
@@ -213,11 +222,7 @@ namespace render::cloud
         params.cloudDensity = glm::vec4(settings.globalDensity, settings.globalCoverage, 0.0f, settings.cloudType);
         params.cloudShaping = glm::vec4(settings.shapeScale, settings.detailScale, settings.erosionStrength, settings.curlStrength);
 
-        // Wind direction from degrees
-        float windRad = glm::radians(settings.windDirectionDeg);
-        glm::vec3 windDir = glm::vec3(std::cos(windRad), 0.0f, std::sin(windRad));
-        float timeOffset = cachedTime;
-        params.windParams = glm::vec4(windDir * settings.windSpeed, timeOffset);
+        params.windParams = glm::vec4(glm::vec3(windOffset), 0.0f);
 
         params.lightParams = glm::vec4(settings.lightAbsorption, settings.phaseForward, settings.phaseBackward, settings.phaseBlend);
         params.lightColor = glm::vec4(sunIrradiance, settings.ambientIntensity);

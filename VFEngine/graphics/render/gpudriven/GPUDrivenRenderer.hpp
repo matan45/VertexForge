@@ -364,6 +364,7 @@ namespace render::gpudriven
         detail::MaterialState materials;
         detail::CullingConfig culling;
         detail::CachedCamera cachedCamera;
+        double shaderTime = 0.0; // Timer::getShaderTime(), set once per frame on the main thread
         bool wireframeMode = false;
 
         // VK-1334: the active cull descriptor set and the terrain view-projection override are
@@ -812,7 +813,8 @@ namespace render::gpudriven
                                      const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
         void renderGrassDraw(vk::CommandBuffer cmd,
                              uint32_t screenWidth = 0, uint32_t screenHeight = 0);
-        void updateWind(float time, const ::vegetation::WindConfig& config);
+        void setShaderTime(double time) { shaderTime = time; }
+        void updateWind(const ::vegetation::WindConfig& config);
         void updateVegetationStreaming(const std::vector<terrain::TerrainTile*>& visibleTiles,
                                        const std::vector<terrain::TerrainTile*>& allLoadedTiles,
                                        const glm::vec3& cameraPosition);

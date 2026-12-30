@@ -221,6 +221,7 @@ namespace controllers::offscreen
     void FramePreparationSystem::prepareSceneData(const FrameContext& ctx)
     {
         auto* renderHandler = ctx.renderHandler;
+        renderHandler->setShaderTime(ctx.shaderTime);
 
         prepareMeshes(ctx);
 

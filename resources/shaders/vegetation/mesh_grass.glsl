@@ -19,6 +19,7 @@ layout(set = 1, binding = 0) uniform CameraUBO {
 layout(set = 2, binding = 0) uniform WindUBO {
     vec4 windDirectionAndSpeed;
     vec4 windGustParams;
+    vec4 windPhases;  // x = sway (rad), y = gust (turns), z = turbulence (cells)
 };
 
 layout(push_constant) uniform PushConstants {
@@ -54,13 +55,12 @@ float windHash(vec2 p) {
 vec3 calcWind(vec3 worldPos, float vertH, float windPhase) {
     float windSpeed = windDirectionAndSpeed.w;
     vec3 windDir = windDirectionAndSpeed.xyz;
-    float t = windGustParams.w + windPhase;
     float gustStr = windGustParams.x;
-    float gustFreq = windGustParams.y;
 
-    float phase = dot(worldPos.xz, windDir.xz) * 0.5 + t * windSpeed;
+    // windPhase is a constant offset per blade, so a change of the wind does not move it.
+    float phase = dot(worldPos.xz, windDir.xz) * 0.5 + windPhases.x + windPhase;
     float baseSway = sin(phase) * 0.5 + 0.5;
-    float gust = sin(t * gustFreq * 6.28318 + windHash(worldPos.xz * 0.01) * 6.28318) * 0.5 + 0.5;
+    float gust = sin((windPhases.y + windPhase * 0.5) * 6.28318 + windHash(worldPos.xz * 0.01) * 6.28318) * 0.5 + 0.5;
     float strength = (baseSway + gust * gustStr) * windSpeed;
     float hFactor = vertH * vertH;
 
