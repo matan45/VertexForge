@@ -355,6 +355,18 @@ namespace terrain
         return relocationEpoch == terrainFileRelocationEpoch();
     }
 
+    bool TerrainFileCache::pollIndexCurrent()
+    {
+        if (isIndexCurrent())
+            return true;
+        if (std::chrono::steady_clock::now() < nextPoll)
+            return false;
+        if (followFile())
+            return true;
+        nextPoll = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        return false;
+    }
+
     std::vector<TileCoord> TerrainFileCache::getAvailableCoords() const
     {
         std::vector<TileCoord> coords;

@@ -26,6 +26,7 @@
 #include <cassert>
 #include <cmath>
 #include <exception>
+#include <format>
 
 namespace services
 {
@@ -424,8 +425,9 @@ namespace services
                     return false;
 
                 // Fresh tiled navmesh with the requested settings — tileManager
-                // holds a reference to lastBakeSettings
-                clearNavmesh();
+                // holds a reference to lastBakeSettings. The scene names its old navmesh
+                // until the new one is complete, so a bake that stops does not lose it.
+                unloadNavmesh();
                 lastBakeSettings = cmd.settings;
                 return worldBaker->start(cmd.outputDirectory);
             });
@@ -571,6 +573,15 @@ namespace services
             return refuse("cellSize, cellHeight and tileSize must be positive");
         }
 
+        const auto failAndRefuse = [&refuse](const std::string& message)
+        {
+            events::navmesh::NavmeshBakeCompleteNotification notification;
+            notification.success = false;
+            notification.message = message;
+            ::events::EventDispatcher::instance().publish(notification);
+            return refuse(message);
+        };
+
         navigation::NavmeshInputGeometry geometry;
         const SceneGeometryCollector collector(geometrySourcesFor(settings));
         if (bounds)
@@ -591,32 +602,31 @@ namespace services
             tiles.max = glm::vec3((std::floor(boxMax.x / tileWorldSize) + 1.0f) * tileWorldSize, boxMax.y,
                                   (std::floor(boxMax.z / tileWorldSize) + 1.0f) * tileWorldSize);
             collector.collect(navigation::expandBoundsForOverlap(tiles, settings), geometry);
-
-            if (!geometry.isEmpty())
-            {
-                geometry.boundsMin = glm::max(geometry.boundsMin, boxMin);
-                geometry.boundsMax = glm::min(geometry.boundsMax, boxMax);
-                if (geometry.boundsMin.x > geometry.boundsMax.x || geometry.boundsMin.y > geometry.boundsMax.y ||
-                    geometry.boundsMin.z > geometry.boundsMax.z)
-                {
-                    geometry = navigation::NavmeshInputGeometry{};
-                }
-            }
         }
         else
         {
             collector.collect(geometry);
         }
 
-        if (geometry.isEmpty())
+        if (geometry.unreadableTerrainTiles > 0)
         {
-            const std::string message = bounds ? "No geometry inside the bake bounds" : "No geometry found in scene";
-            events::navmesh::NavmeshBakeCompleteNotification notification;
-            notification.success = false;
-            notification.message = message;
-            ::events::EventDispatcher::instance().publish(notification);
-            return refuse(message);
+            return failAndRefuse(std::format("{} terrain tile(s) cannot be read, so the navmesh would have holes (see the "
+                                             "log)", geometry.unreadableTerrainTiles));
         }
+
+        if (bounds && !geometry.isEmpty())
+        {
+            geometry.boundsMin = glm::max(geometry.boundsMin, glm::vec3(bounds->min));
+            geometry.boundsMax = glm::min(geometry.boundsMax, glm::vec3(bounds->max));
+            if (geometry.boundsMin.x > geometry.boundsMax.x || geometry.boundsMin.y > geometry.boundsMax.y ||
+                geometry.boundsMin.z > geometry.boundsMax.z)
+            {
+                geometry = navigation::NavmeshInputGeometry{};
+            }
+        }
+
+        if (geometry.isEmpty())
+            return failAndRefuse(bounds ? "No geometry inside the bake bounds" : "No geometry found in scene");
 
         vfLogInfo("NavmeshService: Baking navmesh with {} vertices, {} triangles",
                   geometry.getVertexCount(), geometry.getTriangleCount());
@@ -871,13 +881,7 @@ namespace services
 
     void NavmeshServiceImpl::clearNavmesh()
     {
-        abandonRunningBake();
-        resetCrowdBookkeeping();
-        navmeshProvider->clearNavmesh();
-        tileManager.clear();
-        unsavedBake = false;
-        lastObstaclePositions.clear();
-        lastModifierVolumePositions.clear();
+        unloadNavmesh();
 
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::NavmeshComponent>();
@@ -885,6 +889,17 @@ namespace services
         {
             registry.remove<components::NavmeshComponent>(entity);
         }
+    }
+
+    void NavmeshServiceImpl::unloadNavmesh()
+    {
+        abandonRunningBake();
+        resetCrowdBookkeeping();
+        navmeshProvider->clearNavmesh();
+        tileManager.clear();
+        unsavedBake = false;
+        lastObstaclePositions.clear();
+        lastModifierVolumePositions.clear();
 
         // The debug mesh lives in the editor viewport: the Runtime registers no handler.
         events::render::ClearNavmeshDebugMeshCommand clearCmd;

@@ -287,12 +287,6 @@ namespace services
                 return getTerrainTileData(query.entity);
             });
 
-        dispatcher.registerQueryHandler<events::terrain::GetTerrainGeometryQuery>(
-            [this](const events::terrain::GetTerrainGeometryQuery&)
-            {
-                return getTerrainGeometryForNavmesh();
-            });
-
         dispatcher.registerQueryHandler<events::terrain::GetTerrainBakeGeometryQuery>(
             [this](const events::terrain::GetTerrainBakeGeometryQuery&)
             {

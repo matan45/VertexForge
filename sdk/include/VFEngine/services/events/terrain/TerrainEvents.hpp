@@ -333,19 +333,6 @@ namespace events::terrain
         std::string_view getName() const override { return "GetTerrainLayerWeightsBatch"; }
     };
 
-    struct TerrainGeometryResult
-    {
-        std::vector<float> vertices; // Flat: x,y,z,x,y,z,...
-        std::vector<int> triangles; // Index triplets
-        glm::vec3 boundsMin{0.0f};
-        glm::vec3 boundsMax{0.0f};
-    };
-
-    struct GetTerrainGeometryQuery : IQuery<TerrainGeometryResult>
-    {
-        std::string_view getName() const override { return "GetTerrainGeometry"; }
-    };
-
     struct TerrainTileGeometryInfo
     {
         int32_t coordX = 0;
@@ -363,6 +350,7 @@ namespace events::terrain
         std::vector<float> vertices; // Flat: x,y,z,x,y,z,...
         std::vector<int> triangles; // Index triplets
         std::vector<TerrainTileGeometryInfo> tileInfos;
+        std::vector<TerrainTileGeometryInfo> unreadableTiles; // no geometry: their ground is not known
     };
 
     struct GetTerrainBakeGeometryQuery : IQuery<TerrainBakeGeometryResult>

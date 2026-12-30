@@ -14,6 +14,7 @@
 #include "print/Log.hpp"
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -140,45 +141,22 @@ namespace services
         {
             auto& dispatcher = ::events::EventDispatcher::instance();
 
-            if (!bounds)
+            const auto isInside = [bounds](const events::terrain::TerrainTileGeometryInfo& tileInfo)
             {
-                auto terrainGeometry = dispatcher.query(events::terrain::GetTerrainGeometryQuery{});
-                if (terrainGeometry.vertices.empty())
-                    return;
-
-                int baseVertex = outGeometry.getVertexCount();
-
-                for (size_t i = 0; i + 2 < terrainGeometry.vertices.size(); i += 3)
-                {
-                    outGeometry.addVertex(glm::vec3(
-                        terrainGeometry.vertices[i],
-                        terrainGeometry.vertices[i + 1],
-                        terrainGeometry.vertices[i + 2]));
-                }
-
-                for (size_t i = 0; i + 2 < terrainGeometry.triangles.size(); i += 3)
-                {
-                    outGeometry.addTriangle(
-                        baseVertex + terrainGeometry.triangles[i],
-                        baseVertex + terrainGeometry.triangles[i + 1],
-                        baseVertex + terrainGeometry.triangles[i + 2]);
-                }
-
-                vfLogInfo("SceneGeometryCollector: Collected terrain geometry: {} verts, {} tris",
-                          terrainGeometry.vertices.size() / 3, terrainGeometry.triangles.size() / 3);
-                return;
-            }
+                const glm::vec3 tileMin = tileInfo.worldOrigin;
+                return !bounds ||
+                       overlaps2D(*bounds, tileMin, tileMin + glm::vec3(tileInfo.tileSize, 1e6f, tileInfo.tileSize));
+            };
 
             auto bakeGeometry = dispatcher.query(events::terrain::GetTerrainBakeGeometryQuery{});
+            outGeometry.unreadableTerrainTiles +=
+                static_cast<int>(std::ranges::count_if(bakeGeometry.unreadableTiles, isInside));
             if (bakeGeometry.vertices.empty())
                 return;
 
             for (const auto& tileInfo : bakeGeometry.tileInfos)
             {
-                glm::vec3 tileMin = tileInfo.worldOrigin;
-                glm::vec3 tileMax = tileMin + glm::vec3(tileInfo.tileSize, 1e6f, tileInfo.tileSize);
-
-                if (!overlaps2D(*bounds, tileMin, tileMax))
+                if (!isInside(tileInfo))
                     continue;
 
                 int baseVertex = outGeometry.getVertexCount();
@@ -547,6 +525,7 @@ namespace services
             navigation::NavmeshInputGeometry terrain;
             collectTerrain(&bounds, terrain);
             appendTriangles(terrain, out.terrainVertices, out.terrainIndices);
+            out.unreadableTerrainTiles = terrain.unreadableTerrainTiles;
         }
 
         navigation::NavmeshInputGeometry solids;

@@ -52,6 +52,7 @@ namespace render::gpudriven
             if (tile && tile->isVisible)
                 tileMap_[{tile->coord.x, tile->coord.z}] = tile;
 
+        loadPutOff = false;
         pollCompletions();
 
         std::vector<TileWithDistance> sortedTiles;
@@ -68,8 +69,10 @@ namespace render::gpudriven
         size_t memoryBeforeEvictions = currentMemoryUsage;
         processEvictions(cameraPosition);
         updateStats();
-        streamingSettled = (stats.uploadsThisFrame == 0) && pendingLoads.empty()
-                           && (currentMemoryUsage == memoryBeforeEvictions);
+        streamingSettled = isTerrainStreamingSettled({.uploaded = stats.uploadsThisFrame != 0,
+                                                      .loadsInFlight = !pendingLoads.empty(),
+                                                      .evicted = currentMemoryUsage != memoryBeforeEvictions,
+                                                      .loadPutOff = loadPutOff});
         tileMap_.clear();
     }
 
@@ -537,7 +540,11 @@ namespace render::gpudriven
 
         // Phase 1 (main thread): gather file path + index entry — no I/O, just map lookups
         auto ctx = tileLoadContextProvider(key);
-        if (!ctx.valid) return;
+        if (!ctx.valid)
+        {
+            loadPutOff = loadPutOff || ctx.askAgain;
+            return;
+        }
 
         // The index entry below is a SNAPSHOT of absolute file offsets, read on a worker some
         // frames from now. terrainFileMutex() makes each read atomic against a rewrite, but it

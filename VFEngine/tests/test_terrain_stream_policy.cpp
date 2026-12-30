@@ -90,6 +90,16 @@ TEST_SUITE("TerrainStreamPolicy")
         CHECK(decideCompletedTerrainTileLoad(load) == CompletedTerrainTileLoadAction::DropNotNeeded);
     }
 
+    TEST_CASE("streaming rests only after a pass that did nothing and left nothing open")
+    {
+        CHECK(isTerrainStreamingSettled({}));
+        CHECK_FALSE(isTerrainStreamingSettled({.uploaded = true}));
+        CHECK_FALSE(isTerrainStreamingSettled({.loadsInFlight = true}));
+        CHECK_FALSE(isTerrainStreamingSettled({.evicted = true}));
+        // A tile that a terrain save made wait would stay coarse until the camera moves.
+        CHECK_FALSE(isTerrainStreamingSettled({.loadPutOff = true}));
+    }
+
     TEST_CASE("VK-1743: failed, non-resident and over-budget loads are dropped as before")
     {
         CompletedTerrainTileLoad failed = cleanLoad();

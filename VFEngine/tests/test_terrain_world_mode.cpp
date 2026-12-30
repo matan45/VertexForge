@@ -20,6 +20,7 @@
 #include "events/vegetation/GrassEvents.hpp"
 #include "events/world/WorldInspectionEvents.hpp"
 #include "events/world/WorldSectorEvents.hpp"
+#include "impl/navigation/SceneGeometryCollector.hpp"
 #include "impl/scene/TerrainService.hpp"
 #include <asset/AssetDatabase.hpp>
 #include <math/Frustum.hpp>
@@ -1523,11 +1524,6 @@ TEST_SUITE("TerrainWorldMode")
                 fixture.unloadTile(coord.x, coord.z);
             REQUIRE(terrain::TerrainSerializer::rewriteMaterialPath(fixture.terrainPath(), "", std::string(length, 'm')));
 
-            CHECK(fixture.service.prepareTileLoadContext(-1, -1).indexEntry == fixture.entryInFile(-1, -1));
-            {
-                const UnreadableTerrain scanner(fixture.terrainPath());
-                CHECK(fixture.service.prepareTileLoadContext(-1, -1).valid); // one look at the file is enough
-            }
             for (const terrain::TileCoord& coord : TerrainWorldFixture::allCoords)
                 fixture.activateSector({coord.x, coord.z});
             fixture.tick();
@@ -1539,10 +1535,55 @@ TEST_SUITE("TerrainWorldMode")
                                                         static_cast<float>(heights.size() - 1)).epsilon(0.01));
             }
 
+            // The renderer is another reader of the index, and follows by itself.
+            REQUIRE(terrain::TerrainSerializer::rewriteMaterialPath(fixture.terrainPath(), std::string(length, 'm'),
+                                                                     std::string(length + 5, 'n')));
+            CHECK(fixture.service.prepareTileLoadContext(-1, -1).indexEntry == fixture.entryInFile(-1, -1));
+            {
+                const UnreadableTerrain scanner(fixture.terrainPath());
+                CHECK(fixture.service.prepareTileLoadContext(-1, -1).valid); // one look at the file is enough
+            }
+
             TerrainWorldFixture::plant(-1, -1);
             REQUIRE(fixture.trySaveTerrain(terrain));
             fixture.checkSlopesInFile();
         }
+    }
+
+    TEST_CASE("terrain_world_mode: the renderer asks again for a tile whose file could not be read for a moment")
+    {
+        TerrainWorldFixture fixture;
+        const services::EntityHandle terrain = fixture.createTerrain();
+        fixture.sculptAndSaveAll(terrain);
+        REQUIRE(terrain::TerrainSerializer::rewriteMaterialPath(fixture.terrainPath(), "", "a new name.vfTerrainMat"));
+        {
+            const UnreadableTerrain scanner(fixture.terrainPath());
+            const auto refused = fixture.service.prepareTileLoadContext(0, 0);
+            CHECK_FALSE(refused.valid);
+            CHECK(refused.askAgain);
+        }
+
+        auto context = fixture.service.prepareTileLoadContext(0, 0);
+        CHECK(context.askAgain); // not every tile looks at the file again in every frame
+        for (int i = 0; i < 500 && context.askAgain; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            context = fixture.service.prepareTileLoadContext(0, 0);
+        }
+        REQUIRE(context.valid);
+        CHECK(context.indexEntry == fixture.entryInFile(0, 0));
+    }
+
+    TEST_CASE("terrain_world_mode: the renderer does not wait for a tile that no file holds")
+    {
+        TerrainWorldFixture fixture;
+        const services::EntityHandle terrain = fixture.createTerrain();
+        CHECK_FALSE(fixture.service.prepareTileLoadContext(0, 0).askAgain);
+        fixture.saveTerrain(terrain);
+        REQUIRE(fixture.service.addTile(terrain, 1, 0));
+        const auto context = fixture.service.prepareTileLoadContext(1, 0);
+        CHECK_FALSE(context.valid);
+        CHECK_FALSE(context.askAgain);
     }
 
     TEST_CASE("terrain_world_mode: no tile is read at its old place between the end of a save and its result")
@@ -1555,7 +1596,9 @@ TEST_SUITE("TerrainWorldMode")
         const terrain::TileIndexEntry after = fixture.entryInFile(-1, -1);
         REQUIRE_FALSE(after == before);
 
-        CHECK_FALSE(fixture.service.prepareTileLoadContext(-1, -1).valid);
+        const auto refused = fixture.service.prepareTileLoadContext(-1, -1);
+        CHECK_FALSE(refused.valid);
+        CHECK(refused.askAgain);
         TerrainWorldFixture::unlockAfterSave();
         CHECK(fixture.service.prepareTileLoadContext(-1, -1).indexEntry == after);
     }
@@ -1565,19 +1608,44 @@ TEST_SUITE("TerrainWorldMode")
         TerrainWorldFixture fixture;
         const services::EntityHandle terrain = fixture.createTerrain();
         fixture.sculptAndSaveAll(terrain);
-        const auto bakedTiles = []
+        const auto bakeGeometry = []
         {
-            const auto geometry =
-                events::EventDispatcher::instance().query(events::terrain::GetTerrainBakeGeometryQuery{});
-            return geometry.tileInfos.size();
+            return events::EventDispatcher::instance().query(events::terrain::GetTerrainBakeGeometryQuery{});
         };
+        const auto bakedTiles = [&bakeGeometry] { return bakeGeometry().tileInfos.size(); };
+        const auto wholeScene = []
+        {
+            services::SceneGeometrySources sources;
+            sources.terrain = true;
+            sources.staticMeshes = sources.colliders = sources.foliage = sources.obstacles = false;
+            navigation::NavmeshInputGeometry geometry;
+            services::SceneGeometryCollector(sources).collect(geometry);
+            return geometry;
+        };
+        const int allVertices = wholeScene().getVertexCount();
+        REQUIRE(allVertices > 0);
         CHECK(bakedTiles() == 4);
+        CHECK(bakeGeometry().unreadableTiles.empty());
         for (terrain::TerrainTile* tile : fixture.service.getAllLoadedTiles())
             fixture.service.releaseTileRAMData(*tile);
         {
             const UnreadableTerrain scanner(fixture.terrainPath());
-            CHECK(bakedTiles() == 0);
+            const auto geometry = bakeGeometry();
+            CHECK(geometry.tileInfos.empty());
+            REQUIRE(geometry.unreadableTiles.size() == 4);
+            for (const auto& unreadable : geometry.unreadableTiles)
+            {
+                const terrain::TerrainTile& tile = fixture.tileAt(unreadable.coordX, unreadable.coordZ);
+                CHECK(unreadable.worldOrigin.x == tile.worldOrigin.x);
+                CHECK(unreadable.worldOrigin.z == tile.worldOrigin.z);
+                CHECK(unreadable.tileSize == tile.config.worldTileSize);
+            }
+            CHECK(wholeScene().unreadableTerrainTiles == 4);
         }
+        CHECK(wholeScene().getVertexCount() == allVertices); // left out the tiles that were not in memory
+        CHECK(wholeScene().unreadableTerrainTiles == 0);
+        for (terrain::TerrainTile* tile : fixture.service.getAllLoadedTiles())
+            fixture.service.releaseTileRAMData(*tile);
         TerrainWorldFixture::plant(-1, 0);
         REQUIRE(fixture.trySaveTerrain(terrain)); // wrote flat ground over the good file
         fixture.checkSlopesInFile();

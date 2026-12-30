@@ -66,9 +66,12 @@ namespace services
                 return result;
 
             auto& cache = *cacheIt->second;
-            // Following the file would wait for the thread of a save, which also reads the index. The tile is asked for again.
-            if (isSaveLocked() ? !cache.isIndexCurrent() : !cache.ensureIndexCurrent())
+            // During a save its thread reads the index too, and following the file would wait for it.
+            if (isSaveLocked() ? !cache.isIndexCurrent() : !cache.pollIndexCurrent())
+            {
+                result.askAgain = true;
                 return result;
+            }
             const auto& indexMap = cache.getIndexMap();
             auto indexIt = indexMap.find(coord);
             if (indexIt == indexMap.end())

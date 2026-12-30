@@ -6,6 +6,7 @@
 #include "events/editor/EditorModeEvents.hpp"
 #include "events/project/ResourceEvents.hpp"
 #include "events/render/DebugDrawEvents.hpp"
+#include "events/terrain/TerrainEvents.hpp"
 #include "events/volumetric/VolumetricNavEvents.hpp"
 #include "data/EntityConversion.hpp"
 #include "components/Components.hpp"
@@ -319,6 +320,33 @@ TEST_SUITE("VolumetricNavService")
         CHECK(inPlay.error.find("Play") != std::string::npos);
         ServiceFixture::setPlayMode(false);
         CHECK_FALSE(fixture.service->isPlayMode());
+    }
+
+    TEST_CASE("a bake over terrain that cannot be read is refused")
+    {
+        ServiceFixture fixture;
+        glm::vec3 unreadableAt(-10.0f, 0.0f, -10.0f);
+        events::EventDispatcher::instance().registerQueryHandler<events::terrain::GetTerrainBakeGeometryQuery>(
+            [&unreadableAt](const events::terrain::GetTerrainBakeGeometryQuery&)
+            {
+                events::terrain::TerrainBakeGeometryResult result;
+                events::terrain::TerrainTileGeometryInfo tile;
+                tile.worldOrigin = unreadableAt;
+                result.unreadableTiles.push_back(tile);
+                return result;
+            });
+
+        ScopedEntity sky("Sky", glm::vec3(0.0f));
+        addVolume(sky, 916820, glm::vec3(2.0f));
+        volumeOf(sky).includeTerrain = true;
+        const services::VolumetricBakeTicket refused = fixture.service->requestBake(sky.entityHandle());
+        CHECK_FALSE(refused.accepted);
+        CHECK(refused.error.starts_with("1 terrain tile(s) inside the volume cannot be read"));
+
+        unreadableAt.x = 500.0f; // not under the volume
+        const services::VolumetricBakeTicket accepted = fixture.service->requestBake(sky.entityHandle());
+        REQUIRE(accepted.accepted);
+        CHECK(fixture.finish(accepted.ticket).state == services::VolumetricBakeState::Succeeded);
     }
 
     TEST_CASE("a cancelled, cleared or orphaned bake loads no grid")

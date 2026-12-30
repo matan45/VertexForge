@@ -3,6 +3,7 @@
 
 #include "TerrainSerializer.hpp"
 #include "TerrainTileGenerator.hpp"
+#include <chrono>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,6 +24,7 @@ namespace terrain
         uint64_t relocationEpoch = 0; // the index is good for as long as terrainFileRelocationEpoch() is this
         bool tilesAddedOrRemoved = false;
         bool wholeSavePrepared = false;
+        std::chrono::steady_clock::time_point nextPoll{};
         size_t currentRAMUsage = 0;
     public:
         // Precondition: TerrainSerializer::recoverPending() has already run for this path. The
@@ -65,6 +67,8 @@ namespace terrain
         // at an old place there are the bytes of something else.
         bool ensureIndexCurrent();
         [[nodiscard]] bool isIndexCurrent() const;
+        // The same for the renderer, which asks in every frame: a file that cannot be read is left alone for a while.
+        bool pollIndexCurrent();
 
         // The worker of a save cannot see that the main thread has prepared the whole terrain and not only the dirty tiles.
         void setWholeSavePrepared(bool prepared) { wholeSavePrepared = prepared; }

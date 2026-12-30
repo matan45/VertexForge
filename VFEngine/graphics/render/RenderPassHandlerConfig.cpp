@@ -79,6 +79,7 @@ namespace render
                     ctx.indexEntry = serviceResult.indexEntry;
                     ctx.hasMeshletCache = serviceResult.hasMeshletCache;
                     ctx.valid = serviceResult.valid;
+                    ctx.askAgain = serviceResult.askAgain;
                     return ctx;
                 });
         }

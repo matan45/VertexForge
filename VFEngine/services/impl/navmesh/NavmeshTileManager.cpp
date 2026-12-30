@@ -136,6 +136,29 @@ namespace services
         dirtyTiles.insert({tileX, tileZ});
     }
 
+    bool NavmeshTileManager::collectWholeTile(const navigation::NavmeshTileBounds& bounds,
+                                              navigation::NavmeshInputGeometry& outGeometry) const
+    {
+        collectTileGeometry(bounds, bakeSettings, outGeometry);
+        return outGeometry.unreadableTerrainTiles == 0;
+    }
+
+    bool NavmeshTileManager::isWaitingForGround(const navigation::NavmeshTileCoord& coord)
+    {
+        const auto it = groundRetryAt.find(coord);
+        if (it == groundRetryAt.end())
+            return false;
+        if (std::chrono::steady_clock::now() < it->second)
+            return true;
+        groundRetryAt.erase(it);
+        return false;
+    }
+
+    void NavmeshTileManager::waitForGround(const navigation::NavmeshTileCoord& coord)
+    {
+        groundRetryAt[coord] = std::chrono::steady_clock::now() + GROUND_RETRY_DELAY;
+    }
+
     bool NavmeshTileManager::bakeSingleTile(int tileX, int tileZ)
     {
         if (!navmeshProvider->hasNavmesh())
@@ -145,7 +168,8 @@ namespace services
         auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
         navigation::NavmeshInputGeometry geometry;
-        collectTileGeometry(bounds, bakeSettings, geometry);
+        if (!collectWholeTile(bounds, geometry))
+            return false;
 
         if (geometry.isEmpty())
         {
@@ -228,8 +252,7 @@ namespace services
                 auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
                 navigation::NavmeshInputGeometry geometry;
-                collectTileGeometry(bounds, bakeSettings, geometry);
-                if (geometry.isEmpty())
+                if (!collectWholeTile(bounds, geometry) || geometry.isEmpty())
                     continue;
 
                 navigation::NavmeshOffMeshConnections offMeshLinks;
@@ -374,6 +397,7 @@ namespace services
     {
         tileCache = std::make_unique<navigation::NavmeshTileCache>(directory);
         streamer.setTileCache(tileCache.get());
+        worldBakeTilesWithoutGround = 0;
     }
 
     void NavmeshTileManager::submitTileBake(const navigation::NavmeshTileCoord& coord,
@@ -415,7 +439,11 @@ namespace services
         auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
         navigation::NavmeshInputGeometry geometry;
-        collectTileGeometry(bounds, bakeSettings, geometry);
+        if (!collectWholeTile(bounds, geometry))
+        {
+            ++worldBakeTilesWithoutGround;
+            return false;
+        }
         if (geometry.isEmpty())
             return false;
 
@@ -558,13 +586,19 @@ namespace services
                 break;
 
             navigation::NavmeshTileCoord coord = *it;
-            it = pendingGenerationTiles.erase(it);
+            it = pendingGenerationTiles.erase(it); // the streamer asks for it again in every frame
+            if (isWaitingForGround(coord))
+                continue;
 
             auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
             navigation::NavmeshInputGeometry geometry;
-            collectTileGeometry(bounds, bakeSettings, geometry);
-
+            if (!collectWholeTile(bounds, geometry))
+            {
+                waitForGround(coord);
+                ++submitted; // a look costs as much as a bake that starts
+                continue;
+            }
             if (geometry.isEmpty())
                 continue;
 
@@ -597,12 +631,23 @@ namespace services
                 break;
 
             navigation::NavmeshTileCoord coord = *it;
-            it = dirtyTiles.erase(it);
+            if (isWaitingForGround(coord))
+            {
+                ++it;
+                continue;
+            }
 
             auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
             navigation::NavmeshInputGeometry geometry;
-            collectTileGeometry(bounds, bakeSettings, geometry);
+            if (!collectWholeTile(bounds, geometry))
+            {
+                waitForGround(coord);
+                ++submitted;
+                ++it; // stays dirty
+                continue;
+            }
+            it = dirtyTiles.erase(it);
 
             if (geometry.isEmpty())
             {
@@ -673,6 +718,7 @@ namespace services
             completedBakes.clear();
         }
         dirtyTiles.clear();
+        groundRetryAt.clear();
         pendingGenerationTiles.clear();
         pendingTileBakes.clear();
         pendingSectorTileRequests.clear();

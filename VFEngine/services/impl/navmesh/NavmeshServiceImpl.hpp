@@ -105,6 +105,7 @@ namespace services
         // stale crowd index is read back as a position. Agents re-register on their next destination. (A
         // bake uses agentManager.beginCrowdRebuild instead, which also keeps the moves in progress.)
         void resetCrowdBookkeeping();
+        void unloadNavmesh(); // clearNavmesh() without the reference in the scene
         bool navmeshDebugVisible();
         void attachNavmeshAssetToSceneRoot(const std::string& assetPath);
         std::string sceneNavmeshAssetPath() const;

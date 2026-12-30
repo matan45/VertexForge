@@ -40,6 +40,7 @@ namespace navigation
         std::vector<int> triangles;      // Index triplets
         glm::vec3 boundsMin{0.0f};
         glm::vec3 boundsMax{0.0f};
+        int unreadableTerrainTiles = 0; // inside the bounds, so a navmesh of this geometry would have holes
 
         void addVertex(const glm::vec3& v)
         {

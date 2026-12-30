@@ -426,7 +426,6 @@ namespace services
         void releaseTileRAMData(terrain::TerrainTile& tile);
         TileLoadContextResult prepareTileLoadContext(int32_t coordX, int32_t coordZ);
 
-        ::events::terrain::TerrainGeometryResult getTerrainGeometryForNavmesh();
         ::events::terrain::TerrainBakeGeometryResult getTerrainBakeGeometry();
         ::events::terrain::TerrainHeightfieldResult getTerrainHeightfield();
         ::terrain::TerrainHeightAtResult getTerrainHeightAt(float worldX, float worldZ);

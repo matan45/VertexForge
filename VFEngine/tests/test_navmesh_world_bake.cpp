@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -138,11 +140,13 @@ namespace
         bool keepAliveRegistered = false;
         bool keepAliveUnregistered = false;
 
+        std::function<bool(const navigation::NavmeshTileBounds&)> isGroundUnreadable;
+
         fs::path outputDir;
 
         BakeFixture()
             : manager(&provider, settings,
-                      [](const navigation::NavmeshTileBounds& bounds,
+                      [this](const navigation::NavmeshTileBounds& bounds,
                          const types::NavmeshBakeSettings&,
                          navigation::NavmeshInputGeometry& outGeometry)
                       {
@@ -150,6 +154,8 @@ namespace
                           outGeometry.addVertex({bounds.max.x, bounds.min.y, bounds.min.z});
                           outGeometry.addVertex({bounds.min.x, bounds.min.y, bounds.max.z});
                           outGeometry.addTriangle(0, 1, 2);
+                          if (isGroundUnreadable && isGroundUnreadable(bounds))
+                              outGeometry.unreadableTerrainTiles = 1;
                       }),
               outputDir(fs::temp_directory_path() / "vf_test_world_bake")
         {
@@ -250,6 +256,38 @@ TEST_SUITE("NavmeshWorldBake")
         CHECK(f.keepAliveRegistered);
         CHECK(f.keepAliveUnregistered);
         CHECK(f.keepAliveUpdates >= 2);
+    }
+
+    TEST_CASE("a world bake over terrain that cannot be read fails and keeps the old index")
+    {
+        BakeFixture f;
+        f.allSectors = {{0, 0}, {1, 0}};
+        REQUIRE(f.baker->start(f.outputDir.string()));
+        REQUIRE(f.runToCompletion());
+
+        std::string message;
+        bool succeeded = true;
+        f.baker->setCompletionCallback([&](bool success, const std::string& text)
+        {
+            succeeded = success;
+            message = text;
+        });
+        f.isGroundUnreadable = [](const navigation::NavmeshTileBounds& bounds) { return bounds.min.x < 1.0f; };
+        REQUIRE(f.baker->start(f.outputDir.string()));
+        REQUIRE(f.runToCompletion());
+        CHECK(f.baker->getProgress().state == events::navmesh::WorldNavmeshBakeState::Failed);
+        CHECK_FALSE(succeeded);
+        CHECK(message.starts_with("2 navmesh tile(s) lie on terrain that cannot be read"));
+
+        navigation::NavmeshTileCache cache(f.outputDir.string());
+        navigation::NavmeshTileIndex index;
+        REQUIRE(cache.loadIndex(index));
+        CHECK(index.tileCoords.size() == 8);
+
+        f.isGroundUnreadable = nullptr;
+        REQUIRE(f.baker->start(f.outputDir.string()));
+        REQUIRE(f.runToCompletion());
+        CHECK(f.baker->getProgress().state == events::navmesh::WorldNavmeshBakeState::Complete);
     }
 
     TEST_CASE("every baker-loaded sector is released by the end")
@@ -438,16 +476,26 @@ TEST_SUITE("NavmeshWorldBake")
         bake.settings.includeFoliage = false;
         const auto bakeState = [&] { return f.dispatcher().query(events::navmesh::GetWorldNavmeshBakeProgressQuery{}).state; };
 
+        const auto sceneRoot = f.registry().create();
+        f.registry().emplace<components::NavmeshComponent>(sceneRoot);
+        const auto namesOldNavmesh = [&] { return f.registry().all_of<components::NavmeshComponent>(sceneRoot); };
+
         navmesh.update(false, 0.0f);
         REQUIRE(f.dispatcher().execute(bake));
         REQUIRE(bakeState() == events::navmesh::WorldNavmeshBakeState::Baking);
+        CHECK(namesOldNavmesh()); // Play takes its copy of the scene now
 
         navmesh.update(true, 0.0f); // Play is paused: no game time
         CHECK(bakeState() == events::navmesh::WorldNavmeshBakeState::Cancelled);
+        CHECK(namesOldNavmesh());
         CHECK_FALSE(f.dispatcher().execute(bake));
 
         navmesh.update(false, 0.0f); // back in Edit mode
         CHECK(f.dispatcher().execute(bake));
         f.dispatcher().execute(events::navmesh::CancelWorldNavmeshBakeCommand{});
+        CHECK(namesOldNavmesh());
+        navmesh.clearNavmesh();
+        CHECK_FALSE(namesOldNavmesh());
+        f.registry().destroy(sceneRoot);
     }
 }

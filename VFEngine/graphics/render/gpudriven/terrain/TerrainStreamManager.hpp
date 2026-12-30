@@ -102,6 +102,7 @@ namespace render::gpudriven
         terrain::TileIndexEntry indexEntry;
         bool hasMeshletCache = false;
         bool valid = false;
+        bool askAgain = false; // see services::TileLoadContextResult
     };
 
     struct TerrainEditedTileBounds
@@ -172,6 +173,7 @@ namespace render::gpudriven
         glm::vec3 lastStreamCameraPos{0.0f};
         size_t lastVisibleTileCount = 0;
         bool streamingSettled = false;
+        bool loadPutOff = false; // in this pass, a tile could not be loaded yet
 
         static constexpr uint8_t FALLBACK_LOD = TERRAIN_LOD_LEVEL_COUNT - 1;
 

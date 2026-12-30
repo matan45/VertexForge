@@ -18,6 +18,7 @@
 #include "events/physics/PhysicsSettingsEvents.hpp"
 #include "events/audio/AudioSettingsEvents.hpp"
 #include "events/terrain/OceanEvents.hpp"
+#include "events/terrain/TerrainEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "components/Components.hpp"
@@ -643,6 +644,56 @@ TEST_SUITE("NavmeshAuthoringEvents")
         CHECK(finished.message == "Rasterization failed");
         CHECK_FALSE(f.status().unsavedChanges);
         CHECK_FALSE(f.status().hasNavmesh);
+    }
+
+    TEST_CASE("a bake over terrain that cannot be read is refused, so the old navmesh has no hole")
+    {
+        NavmeshFixture f;
+        f.makeGround();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.registerQueryHandler<events::terrain::GetTerrainBakeGeometryQuery>(
+            [](const events::terrain::GetTerrainBakeGeometryQuery&)
+            {
+                events::terrain::TerrainBakeGeometryResult result;
+                events::terrain::TerrainTileGeometryInfo tile;
+                tile.tileSize = 32.0f;
+                tile.worldOrigin = kSite;
+                result.unreadableTiles.push_back(tile);
+                tile.worldOrigin = kSite + glm::vec3(3000.0f, 0.0f, 0.0f);
+                result.unreadableTiles.push_back(tile);
+                return result;
+            });
+        std::vector<events::navmesh::NavmeshBakeCompleteNotification> finished;
+        const auto token = dispatcher.subscribe<events::navmesh::NavmeshBakeCompleteNotification>(
+            [&finished](const events::navmesh::NavmeshBakeCompleteNotification& n) { finished.push_back(n); });
+
+        types::NavmeshBakeSettings settings = collidersOnly();
+        settings.includeTerrain = true;
+        events::navmesh::NavmeshBakeBounds bounds;
+        bounds.min = kSite - glm::vec3(5.0f);
+        bounds.max = kSite + glm::vec3(5.0f);
+        const auto ticket = f.requestBake(bounds, settings);
+        CHECK_FALSE(ticket.accepted);
+        CHECK(ticket.error.starts_with("1 terrain tile(s) cannot be read"));
+        const auto wholeScene = f.requestBake(std::nullopt, settings);
+        CHECK_FALSE(wholeScene.accepted);
+        CHECK(wholeScene.error.starts_with("2 terrain tile(s) cannot be read"));
+        CHECK(f.provider.buildCalls() == 0);
+        REQUIRE(finished.size() == 2);
+        CHECK_FALSE(finished[0].success);
+        CHECK(finished[0].message == ticket.error);
+
+        // Away from both tiles there is nothing to refuse.
+        f.make(kSite + glm::vec3(500.0f, 0.0f, 0.0f));
+        auto& collider = scene::EntityRegistry::getRegistry().emplace<components::ColliderComponent>(f.entities.back());
+        collider.shape = components::ColliderShape::Box;
+        collider.size = glm::vec3(20.0f, 1.0f, 20.0f);
+        bounds.min.x += 500.0f;
+        bounds.max.x += 500.0f;
+        const auto other = f.requestBake(bounds, settings);
+        CHECK(other.accepted);
+        CHECK(f.pumpUntilFinished(other.ticket).state == NavmeshBakeState::Succeeded);
+        dispatcher.unsubscribe(token);
     }
 
     TEST_CASE("a bake with nothing to rasterize or invalid input is refused at request time")

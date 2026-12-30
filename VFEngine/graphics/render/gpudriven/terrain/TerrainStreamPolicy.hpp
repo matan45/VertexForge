@@ -41,6 +41,21 @@ namespace render::gpudriven
         return (isDirty || edgeSyncDirty) && dirtyLODMask != 0;
     }
 
+    // What one streaming pass did or left open.
+    struct TerrainStreamPass
+    {
+        bool uploaded = false;
+        bool loadsInFlight = false;
+        bool evicted = false;    // the freed budget may allow uploads in the next pass
+        bool loadPutOff = false; // a tile could not be loaded yet, for example during a terrain save
+    };
+
+    // After such a pass nothing changes until the camera moves or a tile does, so the next passes are skipped.
+    [[nodiscard]] constexpr bool isTerrainStreamingSettled(const TerrainStreamPass& pass) noexcept
+    {
+        return !pass.uploaded && !pass.loadsInFlight && !pass.evicted && !pass.loadPutOff;
+    }
+
     // What pollCompletions knows when an async LOD load (from the .vfTerrain on disk) finishes.
     struct CompletedTerrainTileLoad
     {

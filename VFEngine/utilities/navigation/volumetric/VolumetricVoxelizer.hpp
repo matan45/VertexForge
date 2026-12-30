@@ -41,6 +41,7 @@ namespace volumetric
         std::vector<uint32_t> terrainIndices;
         std::vector<VoxelSphere> spheres;   // solid
         std::vector<VoxelCapsule> capsules; // solid
+        int unreadableTerrainTiles = 0;     // inside the box: their ground is missing above
     };
 
     struct VolumetricBakeResult
