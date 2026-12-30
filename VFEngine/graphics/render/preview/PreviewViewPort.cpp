@@ -1,4 +1,5 @@
 #include "PreviewViewPort.hpp"
+#include "PreviewExtent.hpp"
 #include "PreviewRenderHandler.hpp"
 #include "PreviewFrameSlot.hpp"
 #include "../../core/Device.hpp"
@@ -104,7 +105,7 @@ namespace render::preview
 
         const core::ColorImage& src = offscreenResources.colorImages[imageIndex];
         vk::Format colorFormat = swapChain.getSceneColorFormat();
-        vk::Extent2D srcExtent = swapChain.getSwapchainExtent();
+        const vk::Extent2D srcExtent = offscreenResources.extent;
 
         SnapshotImage snap{};
 
@@ -246,24 +247,6 @@ namespace render::preview
         }
     }
 
-    void PreviewViewPort::recreate()
-    {
-        device.getLogicalDevice().waitIdle();
-
-        for (auto const& resources : offscreenResources.colorImages)
-        {
-            if (resources.descriptorSet)
-            {
-                ImGui_ImplVulkan_RemoveTexture(resources.descriptorSet);
-            }
-        }
-
-        cleanupOffscreenResources();
-        createOffscreenResources();
-
-        renderHandler->recreate();
-    }
-
     void PreviewViewPort::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const
     {
         renderHandler->draw(commandBuffer, imageIndex);
@@ -271,20 +254,21 @@ namespace render::preview
 
     void PreviewViewPort::createOffscreenResources()
     {
+        offscreenResources.extent = vk::Extent2D{PREVIEW_WIDTH, PREVIEW_HEIGHT};
         vk::Format colorFormat = swapChain.getSceneColorFormat();
         vk::Format depthFormat = swapChain.getSwapchainDepthStencilFormat();
 
         core::ImageInfoRequest imageColorInfo(device.getLogicalDevice(), device.getPhysicalDevice());
-        imageColorInfo.width = swapChain.getSwapchainExtent().width;
-        imageColorInfo.height = swapChain.getSwapchainExtent().height;
+        imageColorInfo.width = offscreenResources.extent.width;
+        imageColorInfo.height = offscreenResources.extent.height;
         imageColorInfo.format = colorFormat;
         imageColorInfo.tiling = vk::ImageTiling::eOptimal;
         imageColorInfo.usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc;
         imageColorInfo.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::ImageInfoRequest imageDepthInfo(device.getLogicalDevice(), device.getPhysicalDevice());
-        imageDepthInfo.width = swapChain.getSwapchainExtent().width;
-        imageDepthInfo.height = swapChain.getSwapchainExtent().height;
+        imageDepthInfo.width = offscreenResources.extent.width;
+        imageDepthInfo.height = offscreenResources.extent.height;
         imageDepthInfo.format = depthFormat;
         imageDepthInfo.tiling = vk::ImageTiling::eOptimal;
         imageDepthInfo.usage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled;

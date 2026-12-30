@@ -59,6 +59,8 @@ namespace core
 
         std::unique_ptr<controllers::MeshPreviewController> meshController;
         std::unique_ptr<controllers::MaterialPreviewController> materialController;
+        uint32_t drawnMaterials = 0;     // since the last release
+        uint32_t idleMaterialFrames = 0; // with no material waiting
         bool handlersRegistered = false;
         events::SubscriptionToken assetReloadToken;
 
@@ -75,6 +77,7 @@ namespace core
 
         void processMeshSlot();
         void processMaterialSlot();
+        void releaseMaterialsWhenIdle();
         void ensureControllers();
         void removeFromQueue(std::deque<void*>& queue, void* id);
     };

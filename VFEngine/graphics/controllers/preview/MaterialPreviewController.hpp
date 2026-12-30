@@ -121,6 +121,10 @@ namespace controllers
         // VK-1900: the file was rewritten in place. Main thread, no preview frame is being recorded.
         void reloadTexture(const std::string& path);
 
+        // Frees the textures and pipelines of every material drawn so far. Snapshots stay. The next setMaterialParams
+        // loads what it needs. Main thread, no preview frame is being recorded.
+        void releaseMaterials();
+
         // Get texture slot index for a path (-1 if not loaded)
         int getTextureSlot(const std::string& path) const;
         

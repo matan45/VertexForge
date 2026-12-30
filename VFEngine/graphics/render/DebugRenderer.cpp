@@ -11,6 +11,7 @@
 #include "tools/UICanvasImageRenderer.hpp"
 #include "tools/NavmeshDebugRenderer.hpp"
 #include "tools/ImmediateDebugRenderer.hpp"
+#include "../core/SwapChain.hpp"
 
 namespace render
 {
@@ -48,7 +49,7 @@ namespace render
         aabbRenderer->init(colorFormat, depthFormat);
         frustumRenderer->init(colorFormat, depthFormat);
         audioSphereRenderer->init(colorFormat, depthFormat);
-        gridRenderer->init(colorFormat, depthFormat);
+        gridRenderer->init(swapChain.getSwapchainExtent(), colorFormat, depthFormat);
         physicsDebugRenderer->init(colorFormat, depthFormat);
         lightGizmoRenderer->init(colorFormat, depthFormat);
         clusterDebugRenderer->init(colorFormat, depthFormat);
@@ -65,7 +66,7 @@ namespace render
         aabbRenderer->recreate(colorFormat, depthFormat);
         frustumRenderer->recreate(colorFormat, depthFormat);
         audioSphereRenderer->recreate(colorFormat, depthFormat);
-        gridRenderer->recreate(colorFormat, depthFormat);
+        gridRenderer->recreate(swapChain.getSwapchainExtent(), colorFormat, depthFormat);
         physicsDebugRenderer->recreate(colorFormat, depthFormat);
         lightGizmoRenderer->recreate(colorFormat, depthFormat);
         clusterDebugRenderer->recreate(colorFormat, depthFormat);

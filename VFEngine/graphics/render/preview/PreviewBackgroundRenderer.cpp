@@ -66,12 +66,12 @@ namespace render::preview
         inputAssembly.topology = vk::PrimitiveTopology::eTriangleList;
 
         vk::Viewport viewport{};
-        viewport.width = static_cast<float>(swapChain.getSwapchainExtent().width);
-        viewport.height = static_cast<float>(swapChain.getSwapchainExtent().height);
+        viewport.width = static_cast<float>(offscreenResources.extent.width);
+        viewport.height = static_cast<float>(offscreenResources.extent.height);
         viewport.maxDepth = 1.0f;
 
         vk::Rect2D scissor{};
-        scissor.extent = swapChain.getSwapchainExtent();
+        scissor.extent = offscreenResources.extent;
 
         vk::PipelineViewportStateCreateInfo viewportState{};
         viewportState.viewportCount = 1;
@@ -141,7 +141,7 @@ namespace render::preview
             vk::ImageAspectFlagBits::eColor);
 
         core::DynamicRenderingInfo renderingInfo{};
-        renderingInfo.extent = swapChain.getSwapchainExtent();
+        renderingInfo.extent = offscreenResources.extent;
         renderingInfo.colorAttachments = {core::colorLoad(colorView)};
 
         core::beginDynamicRendering(commandBuffer, renderingInfo);

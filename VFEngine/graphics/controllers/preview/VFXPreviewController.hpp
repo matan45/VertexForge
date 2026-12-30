@@ -155,7 +155,6 @@ namespace controllers
 
         VFXPreviewParams currentParams;
         bool initialized = false;
-        vk::Extent2D lastExtent{};
 
         // VK-1451 — composited sequence preview. When sequenceMode is on, render()
         // composites every live step bundle into the one offscreen image instead of the
@@ -228,7 +227,6 @@ namespace controllers
     private:
         void createOffscreenResources();
         void cleanupOffscreenResources();
-        void recreateOffscreenResources();
         void createSampler();
         void updateDescriptorSets(vk::DescriptorSet& descriptorSet, const vk::ImageView& imageView) const;
 

@@ -58,7 +58,6 @@ namespace render::preview
         ~PreviewRenderHandler();
 
         void init();
-        void recreate();
         void cleanUp() const;
 
         mesh::StaticMeshPipeline* getMeshPipeline() const { return meshPipeline.get(); }

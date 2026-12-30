@@ -626,8 +626,9 @@ namespace render
         vk::Format colorFormat = swapChain.getSceneColorFormat();
         vk::Format depthFormat = swapChain.getSwapchainDepthStencilFormat();
 
-        uint32_t renderWidth = swapChain.getSwapchainExtent().width;
-        uint32_t renderHeight = swapChain.getSwapchainExtent().height;
+        offscreenResources.extent = swapChain.getSwapchainExtent();
+        uint32_t renderWidth = offscreenResources.extent.width;
+        uint32_t renderHeight = offscreenResources.extent.height;
         uint32_t displayWidth = swapChain.getDisplayExtent().width;
         uint32_t displayHeight = swapChain.getDisplayExtent().height;
 

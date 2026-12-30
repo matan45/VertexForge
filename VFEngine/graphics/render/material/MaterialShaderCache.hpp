@@ -43,7 +43,6 @@ namespace render::mesh
         std::string lastCompilationError;
         core::Device& device;
         vk::PipelineLayout pipelineLayout;
-        vk::Extent2D swapchainExtent;
         vk::Format colorFormat = vk::Format::eUndefined;
         vk::Format depthFormat = vk::Format::eUndefined;
         bool initialized = false;
@@ -63,7 +62,6 @@ namespace render::mesh
         ~MaterialShaderCache();
 
         void init(vk::PipelineLayout pipelineLayout,
-                  vk::Extent2D swapchainExtent,
                   vk::Format colorFormat,
                   vk::Format depthFormat);
         
@@ -95,7 +93,7 @@ namespace render::mesh
 
     private:
         // Compile shaders + create the 5 blend-mode pipelines into `outData`. Touches only
-        // `outData` + session-fixed config (device/layout/extent/formats), so it is safe to
+        // `outData` + session-fixed config (device/layout/formats), so it is safe to
         // run concurrently from multiple threads. The compile error (if any) is returned via
         // `outError` rather than the shared member, so concurrent warm-up jobs don't race.
         bool compileAndCreatePipeline(const std::string& materialPath,

@@ -37,15 +37,6 @@ namespace render::vfx
         vfxShader->readShader("../../resources/shaders/vfx/vfx_billboard.glsl");
     }
 
-    void VFXBillboardPipeline::recreate()
-    {
-        device.getLogicalDevice().destroyPipeline(graphicsPipeline);
-        if (multiplyPipeline) { device.getLogicalDevice().destroyPipeline(multiplyPipeline); multiplyPipeline = nullptr; } // VK-1472
-        device.getLogicalDevice().destroyPipelineLayout(pipelineLayout);
-
-        createPipeline();
-    }
-
     void VFXBillboardPipeline::cleanUp()
     {
         auto& dev = device.getLogicalDevice();

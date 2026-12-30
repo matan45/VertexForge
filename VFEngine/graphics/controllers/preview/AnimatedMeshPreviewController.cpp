@@ -10,6 +10,7 @@
 #include "../../render/mesh/SkinnedMeshPipeline.hpp"
 #include "../../render/ClearColor.hpp"
 #include "../../render/preview/PreviewBackgroundRenderer.hpp"
+#include "../../render/preview/PreviewExtent.hpp"
 #include "../../render/preview/PreviewFrameSlot.hpp"
 #include "../../render/preview/PreviewGridRenderer.hpp"
 #include "resource/AnimationResource.hpp"
@@ -172,21 +173,22 @@ namespace controllers
     void AnimatedMeshPreviewController::createOffscreenResources()
     {
         offscreenResources = std::make_unique<core::OffscreenResources>();
+        offscreenResources->extent = vk::Extent2D{render::preview::PREVIEW_WIDTH, render::preview::PREVIEW_HEIGHT};
 
         vk::Format colorFormat = swapChain.getSceneColorFormat();
         vk::Format depthFormat = swapChain.getSwapchainDepthStencilFormat();
 
         core::ImageInfoRequest imageColorInfo(device.getLogicalDevice(), device.getPhysicalDevice());
-        imageColorInfo.width = swapChain.getSwapchainExtent().width;
-        imageColorInfo.height = swapChain.getSwapchainExtent().height;
+        imageColorInfo.width = offscreenResources->extent.width;
+        imageColorInfo.height = offscreenResources->extent.height;
         imageColorInfo.format = colorFormat;
         imageColorInfo.tiling = vk::ImageTiling::eOptimal;
         imageColorInfo.usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled;
         imageColorInfo.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::ImageInfoRequest imageDepthInfo(device.getLogicalDevice(), device.getPhysicalDevice());
-        imageDepthInfo.width = swapChain.getSwapchainExtent().width;
-        imageDepthInfo.height = swapChain.getSwapchainExtent().height;
+        imageDepthInfo.width = offscreenResources->extent.width;
+        imageDepthInfo.height = offscreenResources->extent.height;
         imageDepthInfo.format = depthFormat;
         imageDepthInfo.tiling = vk::ImageTiling::eOptimal;
         imageDepthInfo.usage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled;

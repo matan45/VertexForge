@@ -14,18 +14,18 @@ namespace render::mesh
 
     GridRenderer::~GridRenderer() = default;
 
-    void GridRenderer::init(vk::Format colorFormat, vk::Format depthFormat)
+    void GridRenderer::init(vk::Extent2D extent, vk::Format colorFormat, vk::Format depthFormat)
     {
         loadShader();
-        createPipeline(colorFormat, depthFormat);
+        createPipeline(extent, colorFormat, depthFormat);
         createBuffers();
         initialized = true;
     }
 
-    void GridRenderer::recreate(vk::Format colorFormat, vk::Format depthFormat)
+    void GridRenderer::recreate(vk::Extent2D extent, vk::Format colorFormat, vk::Format depthFormat)
     {
         destroyPipelineAndLayout(gridPipeline, gridPipelineLayout);
-        createPipeline(colorFormat, depthFormat);
+        createPipeline(extent, colorFormat, depthFormat);
     }
 
     void GridRenderer::cleanUp()
@@ -50,11 +50,11 @@ namespace render::mesh
         gridShader->readShader("../../resources/shaders/tools/gridOverlay.glsl");
     }
 
-    void GridRenderer::createPipeline(vk::Format colorFormat, vk::Format depthFormat)
+    void GridRenderer::createPipeline(vk::Extent2D extent, vk::Format colorFormat, vk::Format depthFormat)
     {
         core::WireframePipelineConfig config{
             .device = device.getLogicalDevice(),
-            .extent = swapChain.getSwapchainExtent(),
+            .extent = extent,
             .colorAttachmentFormats = {colorFormat},
             .depthAttachmentFormat = depthFormat,
             .pushConstantSize = sizeof(GridPushConstants),

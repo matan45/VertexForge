@@ -35,7 +35,6 @@ namespace render::preview
         ~PreviewViewPort();
 
         void init();
-        void recreate();
         vk::DescriptorSet render(const PreRenderCallback& preRenderCallback = nullptr);
         void cleanUp();
 

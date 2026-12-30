@@ -205,6 +205,7 @@ namespace controllers
         // IN PLACE (cleanupOffscreenResources keeps the object). Only final cleanUp resets the ptr.
         if (!offscreenResources)
             offscreenResources = std::make_unique<core::OffscreenResources>();
+        offscreenResources->extent = refExtent;
 
         const vk::Format colorFormat = swapChain.getSceneColorFormat();
 

@@ -403,7 +403,7 @@ namespace render::mesh
             : core::depthLoad(offscreenResources.depthImage.depthImageView);
 
         core::DynamicRenderingInfo dynInfo{};
-        dynInfo.extent = swapChain.getSwapchainExtent();
+        dynInfo.extent = offscreenResources.extent;
         dynInfo.colorAttachments = {colorAttach};
         dynInfo.depthAttachment = depthAttach;
 

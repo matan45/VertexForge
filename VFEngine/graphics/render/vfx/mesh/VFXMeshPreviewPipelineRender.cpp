@@ -34,7 +34,8 @@ namespace render::vfx
 
     void VFXMeshPreviewPipeline::setTexture(const std::string& texturePath)
     {
-        if (texturePath == currentTexturePath)
+        // A texture that could not be loaded is tried again.
+        if (texturePath == currentTexturePath && (customTexture || texturePath.empty()))
         {
             return;
         }
@@ -42,7 +43,7 @@ namespace render::vfx
         device.getLogicalDevice().waitIdle();
 
         customTexture.reset();
-        currentTexturePath.clear();
+        currentTexturePath = texturePath; // also when it cannot be loaded: a reimport may repair it
 
         if (texturePath.empty() || !std::filesystem::exists(texturePath))
         {
@@ -57,11 +58,7 @@ namespace render::vfx
         try
         {
             customTexture = std::make_unique<core::Texture>(device);
-            if (customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false))
-            {
-                currentTexturePath = texturePath;
-            }
-            else
+            if (!customTexture->loadTextureFromFile(texturePath, vk::Format::eR8G8B8A8Srgb, false))
             {
                 customTexture.reset(); // it has no image to bind
             }
@@ -70,7 +67,6 @@ namespace render::vfx
         {
             vfLogError("Failed to load VFX mesh preview texture '{}': {}", texturePath, e.what());
             customTexture.reset();
-            currentTexturePath.clear();
         }
 
         updateDescriptorSets();
@@ -159,7 +155,7 @@ namespace render::vfx
 
     bool VFXMeshPreviewPipeline::usesTexture(const std::string& path) const
     {
-        return (customTexture && asset::isSameAsset(currentTexturePath, path)) ||
+        return asset::isSameAsset(currentTexturePath, path) ||
             std::any_of(materialMapPaths.begin(), materialMapPaths.end(),
                         [&path](const std::string& map) { return asset::isSameAsset(map, path); });
     }
@@ -172,9 +168,12 @@ namespace render::vfx
             if (auto fresh = source.create(format)) replaced.push_back(std::exchange(texture, std::move(fresh)));
         };
 
-        if (customTexture && source.matches(currentTexturePath)) replace(customTexture, customTexture->getRequestedFormat());
+        // What could not be loaded gets another try, so its format cannot come from an old copy.
+        if (source.matches(currentTexturePath))
+        {
+            replace(customTexture, customTexture ? customTexture->getRequestedFormat() : vk::Format::eR8G8B8A8Srgb);
+        }
 
-        // A map that could not be loaded gets another try, so its format cannot come from an old copy.
         const std::array maps{&matAlbedoTexture, &matNormalTexture, &matOrmTexture, &matEmissiveTexture};
         const std::array formats{vk::Format::eR8G8B8A8Srgb, vk::Format::eR8G8B8A8Unorm, vk::Format::eR8G8B8A8Unorm,
                                  vk::Format::eR8G8B8A8Srgb};
@@ -278,7 +277,7 @@ namespace render::vfx
             offscreenResources.depthImage.depthImageView, 1.0f, 0);
 
         core::DynamicRenderingInfo dynInfo{};
-        dynInfo.extent = swapChain.getSwapchainExtent();
+        dynInfo.extent = offscreenResources.extent;
         dynInfo.colorAttachments = {colorAttach};
         dynInfo.depthAttachment = depthAttach;
 

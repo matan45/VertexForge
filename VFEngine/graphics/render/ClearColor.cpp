@@ -40,7 +40,7 @@ namespace render
             offscreenResources.depthImage.depthImageView, 1.0f, 0);
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = {colorAttach};
         info.depthAttachment = depthAttach;
 
@@ -73,7 +73,7 @@ namespace render
         auto depthAttach = core::depthClear(depthView, 1.0f, 0);
 
         core::DynamicRenderingInfo info{};
-        info.extent = swapChain.getSwapchainExtent();
+        info.extent = offscreenResources.extent;
         info.colorAttachments = {colorAttach};
         info.depthAttachment = depthAttach;
 

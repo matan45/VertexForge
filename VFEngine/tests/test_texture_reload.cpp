@@ -433,6 +433,41 @@ TEST_SUITE("TextureReload")
         CHECK(contains(code, "paths{resolved.albedoPath,resolved.normalPath,ormPath,resolved.emissivePath};"));
     }
 
+    TEST_CASE("VK-1936: an effect preview remembers a texture that could not be loaded, so a reimport repairs it")
+    {
+        struct Pipeline
+        {
+            const char* file;
+            const char* type;
+        };
+        for (const Pipeline& pipeline : {
+                 Pipeline{"graphics/render/vfx/billboard/VFXBillboardPipelineRender.cpp", "VFXBillboardPipeline"},
+                 Pipeline{"graphics/render/vfx/mesh/VFXMeshPreviewPipelineRender.cpp", "VFXMeshPreviewPipeline"},
+                 Pipeline{"graphics/render/vfx/ribbon/VFXRibbonPreviewPipelineRender.cpp", "VFXRibbonPreviewPipeline"},
+             })
+        {
+            CAPTURE(pipeline.file);
+            const std::string type = pipeline.type;
+            const std::string code = compactSource(pipeline.file);
+
+            const std::string set = bodyOf(code, "void" + type + "::setTexture(", type + "::");
+            checkInOrder(set, {"if(texturePath==currentTexturePath&&(customTexture||texturePath.empty())){return;}",
+                               "waitIdle();", "customTexture.reset();", "currentTexturePath=texturePath;",
+                               "loadTextureFromFile("});
+            CHECK_FALSE(contains(set, "currentTexturePath.clear("));
+
+            const std::string uses = bodyOf(code, "bool" + type + "::usesTexture(", type + "::");
+            CHECK(contains(uses, "asset::isSameAsset(currentTexturePath,path)"));
+            CHECK_FALSE(contains(uses, "customTexture"));
+
+            const std::string reload = bodyOf(code, "bool" + type + "::reloadTexture(", type + "::");
+            CHECK(contains(reload, "source.matches(currentTexturePath)"));
+            CHECK_FALSE(contains(reload, "customTexture&&source.matches("));
+            CHECK_FALSE(contains(reload, "!customTexture||"));
+            CHECK(contains(reload, "vk::Format::eR8G8B8A8Srgb"));
+        }
+    }
+
     TEST_CASE("VK-1900: the material preview reads values as values, and drops an old texture only on an idle GPU")
     {
         const std::string code = compactSource("graphics/controllers/preview/MaterialPreviewController.cpp");

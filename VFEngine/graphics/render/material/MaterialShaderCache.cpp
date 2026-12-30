@@ -37,12 +37,10 @@ namespace render::mesh
     }
 
     void MaterialShaderCache::init(vk::PipelineLayout pipelineLayout,
-                                   vk::Extent2D swapchainExtent,
                                    vk::Format colorFormat,
                                    vk::Format depthFormat)
     {
         this->pipelineLayout = pipelineLayout;
-        this->swapchainExtent = swapchainExtent;
         this->colorFormat = colorFormat;
         this->depthFormat = depthFormat;
         initialized = true;
@@ -240,7 +238,6 @@ namespace render::mesh
             {
                 core::GraphicsPipelineConfig config{
                 .device = device.getLogicalDevice(),
-                .extent = swapchainExtent,
                 .colorAttachmentFormats = { colorFormat },
                 .depthAttachmentFormat = depthFormat,
                 .shaderStages = data.shader->getShaderStages(),
@@ -257,6 +254,8 @@ namespace render::mesh
                 // sample count mismatches the MSAA target and binding the pipeline
                 // invalidates the pass's setRasterizationSamplesEXT for later draws.
                 .dynamicSampleCount = true,
+                // Set by StaticMeshPipeline: a new size of the scene must not compile the materials again.
+                .dynamicStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor},
                 };
 
                 switch (mode)

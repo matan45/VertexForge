@@ -252,6 +252,13 @@ namespace render::mesh
         }
     }
 
+    void MaterialTextureCache::releaseMaterials()
+    {
+        freeMaterialDescriptorSets();
+        textureCache.clear();
+        failedTextures.clear();
+    }
+
     void MaterialTextureCache::createDefaultTexture()
     {
         if (defaultTextureCreated) return;

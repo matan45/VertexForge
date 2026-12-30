@@ -754,6 +754,7 @@ namespace render
 
     void RenderTextureViewPort::createOffscreenResources()
     {
+        offscreenResources.extent = vk::Extent2D{width, height};
         vk::Format colorFormat = swapChain.getSceneColorFormat();
         vk::Format depthFormat = swapChain.getSwapchainDepthStencilFormat();
 

@@ -89,8 +89,8 @@ namespace render::mesh
         createDescriptorSet(irradianceMap, prefilterMap, brdfLUT);
         createPipelineLayout();
         createGraphicsPipeline();
-        materialShaderCache->init(pipelineLayout, swapChain.getSwapchainExtent(),
-                                  swapChain.getSceneColorFormat(), swapChain.getSwapchainDepthStencilFormat());
+        materialShaderCache->init(pipelineLayout, swapChain.getSceneColorFormat(),
+                                  swapChain.getSwapchainDepthStencilFormat());
         initializeDefaultTextureDescriptors();
         registerMaterialChangeCallback();
     }
@@ -113,8 +113,8 @@ namespace render::mesh
                             defaultIBLFactory->getBrdfLUT());
         createPipelineLayout();
         createGraphicsPipeline();
-        materialShaderCache->init(pipelineLayout, swapChain.getSwapchainExtent(),
-                                  swapChain.getSceneColorFormat(), swapChain.getSwapchainDepthStencilFormat());
+        materialShaderCache->init(pipelineLayout, swapChain.getSceneColorFormat(),
+                                  swapChain.getSwapchainDepthStencilFormat());
         initializeDefaultTextureDescriptors();
         usingDefaultTextures = true;
         registerMaterialChangeCallback();
@@ -126,11 +126,12 @@ namespace render::mesh
         meshShader->readShader("../../resources/shaders/mesh/mesh.glsl");
     }
 
-    void StaticMeshPipeline::recreate()
+    void StaticMeshPipeline::releaseMaterials()
     {
-        device.getLogicalDevice().destroyPipeline(graphicsPipeline);
-
-        createGraphicsPipeline();
+        materialCacheManager->clear();
+        materialShaderCache->invalidateAll();
+        parameterBufferCache->invalidateAll();
+        textureCache->releaseMaterials();
     }
 
     void StaticMeshPipeline::updateCameraUBO(const glm::mat4& view, const glm::mat4& projection,

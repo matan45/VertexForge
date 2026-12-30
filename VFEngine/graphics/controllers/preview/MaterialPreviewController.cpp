@@ -491,6 +491,29 @@ namespace controllers
         requestDescriptorUpdate();
     }
 
+    void MaterialPreviewController::releaseMaterials()
+    {
+        if (!initialized) return;
+
+        device.getLogicalDevice().waitIdle();
+        if (auto* meshPipeline = offScreen->getRenderHandler()->getMeshPipeline())
+        {
+            meshPipeline->releaseMaterials();
+        }
+
+        for (auto& [key, texture] : textureManager->textureCache)
+        {
+            destroyTextureImpl(device, texture);
+        }
+        textureManager->textureCache.clear();
+        for (auto& slot : textureManager->textureSlots)
+        {
+            slot.clear();
+        }
+        // The sets still name the freed views; each is written before its image is recorded again.
+        requestDescriptorUpdate();
+    }
+
     void MaterialPreviewController::loadAndAssignTextures(
         const std::array<std::string, TextureManagerImpl::MAX_TEXTURES>& texturePaths)
     {

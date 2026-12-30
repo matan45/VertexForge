@@ -289,14 +289,14 @@ namespace render::mesh
         vk::Viewport viewport{};
         viewport.x = 0.0f;
         viewport.y = 0.0f;
-        viewport.width = static_cast<float>(swapChain.getSwapchainExtent().width);
-        viewport.height = static_cast<float>(swapChain.getSwapchainExtent().height);
+        viewport.width = static_cast<float>(offscreenResources.extent.width);
+        viewport.height = static_cast<float>(offscreenResources.extent.height);
         viewport.minDepth = 0.0f;
         viewport.maxDepth = 1.0f;
 
         vk::Rect2D scissor{};
         scissor.offset = vk::Offset2D(0, 0);
-        scissor.extent = swapChain.getSwapchainExtent();
+        scissor.extent = offscreenResources.extent;
 
         vk::PipelineViewportStateCreateInfo viewportState{};
         viewportState.viewportCount = 1;
