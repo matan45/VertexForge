@@ -137,6 +137,7 @@ namespace terrain
         // stream-out path, and the base has no persistence until VK-1646 -- dropping it here
         // would silently destroy artist edits the moment the camera walked away. Only the
         // deliberate tile deletion in TerrainService::removeTile erases it.
+        std::erase(lastVisibleTiles, tile);
         tiles.erase(it);
         return true;
     }
@@ -798,6 +799,7 @@ namespace terrain
     bool TerrainGrid::loadFromSerialized(const std::vector<TileLoadResult>& loadedTiles,
                                           ProgressCallback progress)
     {
+        lastVisibleTiles.clear();
         tiles.clear();
         uint32_t total = static_cast<uint32_t>(loadedTiles.size());
         uint32_t current = 0;
@@ -864,6 +866,7 @@ namespace terrain
     bool TerrainGrid::loadMetadataOnly(const TerrainFileHeader& header,
                                        const std::vector<TileIndexEntry>& index)
     {
+        lastVisibleTiles.clear();
         tiles.clear();
 
         for (const auto& entry : index)
