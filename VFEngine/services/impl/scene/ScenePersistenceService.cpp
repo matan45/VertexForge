@@ -4,6 +4,7 @@
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/BillboardAnimation.hpp"
 #include "components/Components.hpp"
 #include "serialization/SceneSerialization.hpp"
 #include "serialization/PrefabSerialization.hpp"
@@ -942,6 +943,11 @@ namespace services
         if (!success)
         {
             completeNotif.errorMessage = "Failed to load scene file";
+        }
+        else
+        {
+            // An incremental load draws entities before it ends. Before the notification: a save slot sets its starts there.
+            scene::resetBillboardAnimations(scene::EntityRegistry::getRegistry());
         }
         dispatcher.publish(completeNotif);
 

@@ -9,6 +9,7 @@
 #include "../../render/text/TextPipeline.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
+#include "scene/BillboardAnimation.hpp"
 #include "components/Components.hpp"
 #include "components/LightTextComponents.hpp"
 #include "resource/DefaultFont.hpp"
@@ -56,7 +57,7 @@ namespace controllers::offscreen
             renderData.pulseAmplitude = billboard.pulseAmplitude;
             renderData.pulseFrequency = billboard.pulseFrequency;
             renderData.spinSpeed = billboard.spinSpeed;
-            renderData.animStartTime = billboard.animStartTime;
+            renderData.animStartTime = billboard.animStartTime.value_or(0.0f);
             renderData.loopAnimation = billboard.loopAnimation;
             renderData.worldMarker = billboard.worldMarker;
 
@@ -174,7 +175,7 @@ namespace controllers::offscreen
                 // xy = scroll speed, z = animStartTime (anchors play-once and the
                 // shader's t origin so CPU/GPU agree), w unused.
                 inst.atlasUVRect = glm::vec4(billboard.scrollU, billboard.scrollV,
-                                             billboard.animStartTime, 0.0f);
+                                             billboard.animStartTime.value_or(0.0f), 0.0f);
                 inst.rotation = billboard.spinSpeed; // rad/sec, time-driven in shader
                 inst.flipbookColsRows = render::gpudriven::encodeFlipbookColsRows(
                     billboard.flipbookColumns, billboard.flipbookRows);
@@ -243,6 +244,9 @@ namespace controllers::offscreen
             registry.storage<components::DecalComponent>();
             storageAssured = true;
         }
+
+        // The same cast to float as the camera's time, so a play-once flipbook begins at exactly 0.
+        scene::startBillboardAnimations(scene::EntityRegistry::getRegistry(), static_cast<float>(ctx.shaderTime));
 
         auto& jobs = threading::JobSystem::instance();
 

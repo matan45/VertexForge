@@ -56,7 +56,7 @@ TEST_SUITE("ShaderClock")
         const std::string code = compactEngineSource("core/adapters/api/BillboardAPI.cpp");
         // The same cast to float as the camera's, so a restart and that frame's camera time are equal.
         CHECK(occurrences(code, "comp->animStartTime=static_cast<float>(engineTime::Timer::getShaderTime());") == 1);
-        CHECK(occurrences(code, "static_cast<float>(engineTime::Timer::getShaderTime())-comp->animStartTime;") == 1);
+        CHECK(occurrences(code, "static_cast<float>(engineTime::Timer::getShaderTime())-*comp->animStartTime;") == 1);
         CHECK(occurrences(code, "engineTime::Timer::") == 2);
     }
 

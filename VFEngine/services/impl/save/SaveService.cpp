@@ -14,10 +14,13 @@
 #include "../../providers/scripting/IScriptingProvider.hpp"
 #include "print/Log.hpp"
 #include "resource/VFSHelpers.hpp"
+#include "time/Timer.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <system_error>
@@ -27,6 +30,62 @@ namespace services
 {
     using json = nlohmann::json;
     namespace fs = std::filesystem;
+
+    namespace
+    {
+        // The shader clock starts at 0 in every process, so a slot holds how long an animation has run (VK-1932).
+        json writeBillboardAges()
+        {
+            json ages = json::array();
+            auto view = scene::EntityRegistry::getRegistry()
+                            .view<const components::BillboardComponent, const components::UUIDComponent>();
+            for (auto [entity, billboard, uuid] : view.each())
+            {
+                if (!billboard.animStartTime) continue;
+                json age;
+                age["entityUUID"] = uuid.id.getValue();
+                // The start is a rounded float, so it can lie just after the double it came from.
+                age["elapsed"] = std::max(0.0, engineTime::Timer::getShaderTime() - *billboard.animStartTime);
+                ages.push_back(std::move(age));
+            }
+            return ages;
+        }
+
+        std::vector<std::pair<uint64_t, double>> readBillboardAges(const json& scriptStates)
+        {
+            std::vector<std::pair<uint64_t, double>> ages;
+            const auto saved = scriptStates.find("billboards");
+            if (saved == scriptStates.end() || !saved->is_array()) return ages;
+
+            for (const json& age : *saved)
+            {
+                if (!age.is_object()) continue;
+                const auto uuid = age.find("entityUUID");
+                const auto elapsed = age.find("elapsed");
+                if (uuid == age.end() || !uuid->is_number_unsigned() || elapsed == age.end() || !elapsed->is_number())
+                    continue;
+                const uint64_t id = uuid->get<uint64_t>();
+                const double seconds = elapsed->get<double>();
+                if (id == 0 || !std::isfinite(seconds) || seconds < 0.0) continue;
+                ages.emplace_back(id, seconds);
+            }
+            return ages;
+        }
+
+        void applyBillboardAges(const std::vector<std::pair<uint64_t, double>>& ages)
+        {
+            auto& registry = scene::EntityRegistry::getRegistry();
+            for (const auto& [uuid, elapsed] : ages)
+            {
+                const entt::entity entity = scene::EntityRegistry::findByUUID(uuid);
+                if (!registry.valid(entity)) continue;
+                if (auto* billboard = registry.try_get<components::BillboardComponent>(entity))
+                {
+                    billboard->animStartTime = static_cast<float>(engineTime::Timer::getShaderTime() - elapsed);
+                }
+            }
+        }
+    }
 
     SaveService::SaveService(std::shared_ptr<scene::SceneGraphSystem> sceneGraph,
                              IScriptingProvider* scriptingProvider,
@@ -356,6 +415,8 @@ namespace services
             return;
         }
 
+        applyBillboardAges(pendingRestore->billboardAges);
+
         pendingRestore->phase = PendingRestore::Phase::AwaitingScripts;
         passCompletedSubscription = ::events::ScopedSubscription(
             ::events::EventDispatcher::instance().subscribe<::events::scripting::ScriptUpdatePassCompletedNotification>(
@@ -647,6 +708,7 @@ namespace services
             }
 
             scriptStates["instances"] = instancesArray;
+            scriptStates["billboards"] = writeBillboardAges();
 
             std::string scriptsPath = slotDir + "/scripts.json";
             std::ofstream file(scriptsPath);
@@ -681,8 +743,15 @@ namespace services
         {
             json scriptStates = resource::readJsonFile(scriptsPath);
 
-            if (!scriptStates.is_object() || !scriptStates.contains("instances") ||
-                !scriptStates["instances"].is_array())
+            if (!scriptStates.is_object())
+            {
+                vfLogError("[SaveService] Save slot '{}' has an unreadable {}: it holds no JSON object", restore.slotName,
+                           scriptsPath);
+                return false;
+            }
+            restore.billboardAges = readBillboardAges(scriptStates);
+
+            if (!scriptStates.contains("instances") || !scriptStates["instances"].is_array())
             {
                 return true;
             }

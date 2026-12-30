@@ -19,6 +19,7 @@
 #include <impl/save/SaveService.hpp>
 #include <impl/scripting/ScriptingServiceImpl.hpp>
 #include <providers/scripting/IScriptingProvider.hpp>
+#include <time/Timer.hpp>
 
 #include <any>
 #include <cstdint>
@@ -155,6 +156,7 @@ namespace
 
         explicit RestoreFixture(const std::wstring& name)
         {
+            scene::EntityRegistry::init(); // SaveService finds the billboards of a slot by UUID
             root = fs::temp_directory_path() / (L"VertexForge_SaveRestore_" + name + L"_" + kHebrewWide);
             std::error_code ec;
             fs::remove_all(root, ec);
@@ -420,10 +422,14 @@ TEST_SUITE("SaveRestore")
     TEST_CASE("an unreadable scripts.json refuses the load and keeps the current scene")
     {
         RestoreFixture f(L"Corrupt");
-        const std::string broken = "{ not json";
-        f.writeSlot("slot1", {}, &broken);
-        CHECK_FALSE(f.saves->loadGame("slot1"));
-        CHECK(f.loadedScenes.empty());
-        CHECK(f.completions.empty());
+        // The last two are JSON, but no script states: loading them started the scene with every script reset.
+        for (const std::string broken : {"{ not json", "", "null", "[]"})
+        {
+            CAPTURE(broken);
+            f.writeSlot("slot1", {}, &broken);
+            CHECK_FALSE(f.saves->loadGame("slot1"));
+            CHECK(f.loadedScenes.empty());
+            CHECK(f.completions.empty());
+        }
     }
 }

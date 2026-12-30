@@ -70,7 +70,6 @@ TEST_SUITE("BillboardComponentService")
         comp.pulseAmplitude = 0.75f;
         comp.pulseFrequency = 3.0f;
         comp.spinSpeed = 1.5f;
-        comp.animStartTime = 42.0f;
         comp.loopAnimation = false; // non-default so a dropped mapping is caught
         comp.worldMarker = true;
 
@@ -90,7 +89,6 @@ TEST_SUITE("BillboardComponentService")
         CHECK(data->pulseAmplitude == doctest::Approx(0.75f));
         CHECK(data->pulseFrequency == doctest::Approx(3.0f));
         CHECK(data->spinSpeed == doctest::Approx(1.5f));
-        CHECK(data->animStartTime == doctest::Approx(42.0f));
         CHECK(data->loopAnimation == false);
         CHECK(data->worldMarker == true);
     }
@@ -100,6 +98,7 @@ TEST_SUITE("BillboardComponentService")
         scene::Entity entity = makeEntity();
         auto& comp = entity.addComponent<components::BillboardComponent>();
         comp.editorOnly = false; // user billboard so set is not rejected
+        comp.animStartTime = 100.0f;
 
         services::BillboardData data;
         data.size = glm::vec2(9.0f, 11.0f);
@@ -112,7 +111,6 @@ TEST_SUITE("BillboardComponentService")
         data.pulseAmplitude = 0.33f;
         data.pulseFrequency = 6.0f;
         data.spinSpeed = -2.0f;
-        data.animStartTime = 100.0f;
         data.loopAnimation = false;
         data.worldMarker = true;
 
@@ -133,7 +131,7 @@ TEST_SUITE("BillboardComponentService")
         CHECK(after.pulseAmplitude == doctest::Approx(0.33f));
         CHECK(after.pulseFrequency == doctest::Approx(6.0f));
         CHECK(after.spinSpeed == doctest::Approx(-2.0f));
-        CHECK(after.animStartTime == doctest::Approx(100.0f));
+        CHECK(after.animStartTime == 100.0f); // VK-1932: an edit does not touch the running animation
         CHECK(after.loopAnimation == false);
         CHECK(after.worldMarker == true);
     }

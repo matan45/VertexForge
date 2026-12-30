@@ -35,6 +35,12 @@ namespace components
     }
 
     template <>
+    inline void resetClonedRuntimeState<BillboardComponent>(BillboardComponent& c)
+    {
+        c.animStartTime.reset(); // VK-1932: the copy starts its own animation
+    }
+
+    template <>
     inline void resetClonedRuntimeState<UIImageComponent>(UIImageComponent& c)
     {
         c.renderTextureSource = entt::null; // keep renderTextureSourceName for later resolution

@@ -3,6 +3,8 @@
 #include "../../events/project/SceneEvents.hpp"
 #include "../../events/scene/SceneSettingsEvents.hpp"
 #include "../../events/scripting/ScriptingEvents.hpp"
+#include "scene/BillboardAnimation.hpp"
+#include "scene/EntityRegistry.hpp"
 #include "time/Timer.hpp"
 #include "print/Log.hpp"
 
@@ -56,6 +58,9 @@ namespace services
             // savedScenePath remains the disk fallback if capture fails.
             snapshotCaptured = events::EventDispatcher::instance().execute(
                 events::scene::CaptureSceneSnapshotCommand{});
+
+            // A play-once billboard that already ran in Edit mode plays again.
+            scene::resetBillboardAnimations(scene::EntityRegistry::getRegistry());
         }
 
         // Publish notification BEFORE restoring scene so scripts can call onDestroy
