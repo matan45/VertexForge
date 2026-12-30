@@ -67,8 +67,11 @@ namespace render::gpudriven
         void setParams(float minX, float minZ, float maxX, float maxZ,
                        float wetnessScale, float snowScale, bool enabled);
 
-        // Records the pending copy. MUST be called outside any render pass — same contract as
-        // PluginTextureManager::flushUploads, and it is called from the same place for that reason.
+        // Writes the params that changed since the last call. Outside a render pass, before the terrain is drawn.
+        void recordParams(const vk::CommandBuffer& commandBuffer);
+
+        // Records the pending copy. Outside a render pass, and after the frame's last createMask() or releaseMask():
+        // both destroy the image the copy names.
         void flushUploads(const vk::CommandBuffer& commandBuffer);
 
         void releaseMask();
@@ -89,8 +92,6 @@ namespace render::gpudriven
         [[nodiscard]] bool consumeDescriptorDirty();
 
     private:
-        void writeParams();
-
         core::Device& device;
 
         vk::Image maskImage{};
@@ -108,6 +109,7 @@ namespace render::gpudriven
         vk::Buffer paramsBuffer{};
         core::VulkanAllocation paramsAllocation{};
         TerrainWeatherMaskUBOData params{};
+        bool paramsDirty = false;
 
         core::PerFrameBuffer staging;
         std::vector<uint8_t> pendingData;

@@ -112,8 +112,7 @@ namespace render::gpudriven
         [[nodiscard]] bool isInitialized() const { return initialized; }
 
         // Frame lifecycle (mirrors VSM's feedback-driven loop):
-        void markFeedbackReady() { if (feedback) feedback->markReady(); }
-        void beginFrameReadback();                 // decode last frame's feedback into requestedPages
+        void beginFrameReadback();                 // decode the newest finished feedback into requestedPages
         void updateResidency(uint32_t frame, const CoveragePredicate& covered = {}); // plan + evict + allocate + schedule bakes
         void recordBakes(vk::CommandBuffer cmd, const BakeFn& bake);
         void uploadPageTable(vk::CommandBuffer cmd) { if (pageTable) pageTable->uploadToGPU(cmd); }

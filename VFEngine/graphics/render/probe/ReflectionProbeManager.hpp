@@ -79,6 +79,8 @@ namespace render::probe
         //     scene converges in ~48 frames without ever hitching.
         //     Returns whether a face was submitted.
         bool tickSceneCapture(RenderPassHandler* passHandler);
+        // Writes the probe metadata of this frame, outside a render pass and before the scene is drawn.
+        void recordUpload(const vk::CommandBuffer& cmd) const { bufferManager.recordUpload(cmd); }
         // (b) Recorded onto the frame-graph command buffer. Runs the GGX prefilter work items for
         //     the probe whose env faces are complete, and publishes staging -> that probe's live cube.
         void recordGraphWork(const vk::CommandBuffer& cmd, uint32_t budget);

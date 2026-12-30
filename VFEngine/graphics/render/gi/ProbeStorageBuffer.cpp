@@ -1,14 +1,12 @@
 #include "ProbeStorageBuffer.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 #include <cstring>
 
 namespace render::gi
 {
-    static constexpr uint32_t MAX_CASCADES = 8;
-    static constexpr vk::DeviceSize CASCADE_BUFFER_SIZE = 16 + MAX_CASCADES * sizeof(GPUCascadeInfo);
-
     ProbeStorageBuffer::ProbeStorageBuffer(core::Device& device)
         : device(device)
     {
@@ -39,7 +37,7 @@ namespace render::gi
         initialized = true;
         vfLogInfo("ProbeStorageBuffer: Initialized with {} probes, {} cascades ({} KB)",
                   probeCount, cascadeCount,
-                  (probeCount * sizeof(ProbeData) * 2 + MAX_CASCADES * sizeof(GPUCascadeInfo)) / 1024);
+                  (probeCount * sizeof(ProbeData) * 2 + sizeof(CascadeInfoBlock)) / 1024);
     }
 
     void ProbeStorageBuffer::cleanup()
@@ -118,16 +116,18 @@ namespace render::gi
 
         // Cascade info UBO (16 bytes header + cascade data)
         {
-            vk::DeviceSize cascadeBufferSize = CASCADE_BUFFER_SIZE;
-
             core::BufferInfoRequest request(logicalDevice, physicalDevice);
-            request.size = cascadeBufferSize;
-            request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eStorageBuffer;
-            request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+            request.size = sizeof(CascadeInfoBlock);
+            request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
+                            vk::BufferUsageFlagBits::eTransferDst;
+            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, cascadeInfoBuffer, cascadeInfoAllocation, device.getMemoryManager());
-            cascadeInfoMapped = cascadeInfoAllocation.mappedPtr;
 
-            std::memset(cascadeInfoMapped, 0, static_cast<size_t>(cascadeBufferSize));
+            // No cascades until the first recordCascadeInfo(): a render texture may sample the set before it.
+            cascadeBlock = {};
+            core::BufferUtilities::copyToBuffer(logicalDevice, physicalDevice, device.getGraphicsQueue(),
+                                                device.getStagingCommandPool(), cascadeInfoBuffer,
+                                                &cascadeBlock, sizeof(cascadeBlock));
         }
     }
 
@@ -136,7 +136,6 @@ namespace render::gi
         const auto& logicalDevice = device.getLogicalDevice();
 
         probeStagingMapped = nullptr;
-        cascadeInfoMapped = nullptr;
 
         core::BufferUtilities::destroyBuffer(logicalDevice, probeBufferA, probeAllocationA, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(logicalDevice, probeBufferB, probeAllocationB, device.getMemoryManager());
@@ -353,7 +352,7 @@ namespace render::gi
         }
 
         {
-            vk::DescriptorBufferInfo bufferInfo(cascadeInfoBuffer, 0, CASCADE_BUFFER_SIZE);
+            vk::DescriptorBufferInfo bufferInfo(cascadeInfoBuffer, 0, sizeof(CascadeInfoBlock));
 
             vk::WriteDescriptorSet write{};
             write.dstSet = cascadeInfoDescSet;
@@ -367,7 +366,7 @@ namespace render::gi
         // Sampling set A: probe read from A + cascade info as SSBO
         {
             vk::DescriptorBufferInfo probeInfo(probeBufferA, 0, probeBufferSize);
-            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, CASCADE_BUFFER_SIZE);
+            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, sizeof(CascadeInfoBlock));
 
             std::array<vk::WriteDescriptorSet, 2> writes{};
             writes[0].dstSet = samplingDescSetA;
@@ -388,7 +387,7 @@ namespace render::gi
         // Sampling set B: probe read from B + cascade info as SSBO
         {
             vk::DescriptorBufferInfo probeInfo(probeBufferB, 0, probeBufferSize);
-            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, CASCADE_BUFFER_SIZE);
+            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, sizeof(CascadeInfoBlock));
 
             std::array<vk::WriteDescriptorSet, 2> writes{};
             writes[0].dstSet = samplingDescSetB;
@@ -409,7 +408,7 @@ namespace render::gi
         // Compute sampling set A: same data, compute-compatible layout
         {
             vk::DescriptorBufferInfo probeInfo(probeBufferA, 0, probeBufferSize);
-            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, CASCADE_BUFFER_SIZE);
+            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, sizeof(CascadeInfoBlock));
 
             std::array<vk::WriteDescriptorSet, 2> writes{};
             writes[0].dstSet = computeSamplingDescSetA;
@@ -430,7 +429,7 @@ namespace render::gi
         // Compute sampling set B: same data, compute-compatible layout
         {
             vk::DescriptorBufferInfo probeInfo(probeBufferB, 0, probeBufferSize);
-            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, CASCADE_BUFFER_SIZE);
+            vk::DescriptorBufferInfo cascadeInfo(cascadeInfoBuffer, 0, sizeof(CascadeInfoBlock));
 
             std::array<vk::WriteDescriptorSet, 2> writes{};
             writes[0].dstSet = computeSamplingDescSetB;
@@ -449,31 +448,32 @@ namespace render::gi
         }
     }
 
-    void ProbeStorageBuffer::uploadCascadeInfo(const std::vector<CascadeLevel>& cascades)
+    void ProbeStorageBuffer::setCascadeInfo(const std::vector<CascadeLevel>& cascades)
     {
-        if (!cascadeInfoMapped)
+        const size_t count = std::min(cascades.size(), cascadeBlock.cascades.size());
+        cascadeBlock.count.x = static_cast<uint32_t>(count);
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            GPUCascadeInfo& gpuCascade = cascadeBlock.cascades[i];
+            gpuCascade.gridOriginSpacing = glm::vec4(cascades[i].gridOrigin, cascades[i].spacing);
+            gpuCascade.gridDimsOffset = glm::ivec4(cascades[i].gridDimensions, static_cast<int>(cascades[i].probeOffset));
+        }
+    }
+
+    void ProbeStorageBuffer::recordCascadeInfo(vk::CommandBuffer cmd) const
+    {
+        if (!initialized)
         {
             return;
         }
 
-        // Header: [cascadeCount, pad, pad, pad]
-        auto* header = static_cast<uint32_t*>(cascadeInfoMapped);
-        header[0] = static_cast<uint32_t>(std::min(cascades.size(), static_cast<size_t>(MAX_CASCADES)));
-        header[1] = 0;
-        header[2] = 0;
-        header[3] = 0;
-
-        // Cascade data follows header (16 bytes offset)
-        auto* gpuCascades = reinterpret_cast<GPUCascadeInfo*>(header + 4);
-        for (uint32_t i = 0; i < cascades.size() && i < MAX_CASCADES; ++i)
-        {
-            gpuCascades[i].gridOriginSpacing = glm::vec4(cascades[i].gridOrigin, cascades[i].spacing);
-            gpuCascades[i].gridDimsOffset = glm::ivec4(
-                cascades[i].gridDimensions.x,
-                cascades[i].gridDimensions.y,
-                cascades[i].gridDimensions.z,
-                static_cast<int>(cascades[i].probeOffset));
-        }
+        common::recordBufferUpdate(cmd, cascadeInfoBuffer, &cascadeBlock, sizeof(cascadeBlock),
+                                   core::sharedStages(device.getQueueFamilyIndices(),
+                                                      vk::PipelineStageFlagBits::eComputeShader |
+                                                      vk::PipelineStageFlagBits::eVertexShader |
+                                                      vk::PipelineStageFlagBits::eFragmentShader),
+                                   vk::AccessFlagBits::eUniformRead | vk::AccessFlagBits::eShaderRead);
     }
 
     void ProbeStorageBuffer::uploadToGPU(vk::CommandBuffer cmd)

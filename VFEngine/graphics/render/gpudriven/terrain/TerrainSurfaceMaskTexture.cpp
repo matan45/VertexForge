@@ -2,9 +2,8 @@
 
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/Device.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
-
-#include <cstring>
 
 namespace render::gpudriven
 {
@@ -45,9 +44,8 @@ namespace render::gpudriven
 
         core::BufferInfoRequest paramsRequest(vkDevice, device.getPhysicalDevice());
         paramsRequest.size = sizeof(TerrainWeatherMaskUBOData);
-        paramsRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        paramsRequest.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                                   vk::MemoryPropertyFlagBits::eHostCoherent;
+        paramsRequest.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        paramsRequest.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(paramsRequest, paramsBuffer, paramsAllocation,
                                             device.getMemoryManager());
 
@@ -81,7 +79,9 @@ namespace render::gpudriven
                                                     MASK_BYTES_PER_TEXEL, 1, 1);
 
         params = {};
-        writeParams();
+        paramsDirty = false;
+        core::BufferUtilities::copyToBuffer(vkDevice, device.getPhysicalDevice(), device.getGraphicsQueue(),
+                                            device.getStagingCommandPool(), paramsBuffer, &params, sizeof(params));
 
         resourcesCreated = true;
         descriptorDirty = true;
@@ -177,7 +177,16 @@ namespace render::gpudriven
         // disabling here means such a mask contributes nothing rather than a smear.
         const bool rectValid = (maxX - minX) > 1e-4f && (maxZ - minZ) > 1e-4f;
         params.flags = (enabled && rectValid && maskImage) ? TERRAIN_WEATHER_MASK_FLAG_ENABLED : 0u;
-        writeParams();
+        paramsDirty = true;
+    }
+
+    void TerrainSurfaceMaskTexture::recordParams(const vk::CommandBuffer& commandBuffer)
+    {
+        if (!resourcesCreated || !paramsDirty) return;
+
+        render::common::recordUniformUpdate(commandBuffer, paramsBuffer, params,
+                                            vk::PipelineStageFlagBits::eFragmentShader);
+        paramsDirty = false;
     }
 
     void TerrainSurfaceMaskTexture::flushUploads(const vk::CommandBuffer& commandBuffer)
@@ -210,12 +219,6 @@ namespace render::gpudriven
         if (!descriptorDirty) return false;
         descriptorDirty = false;
         return true;
-    }
-
-    void TerrainSurfaceMaskTexture::writeParams()
-    {
-        if (paramsAllocation.mappedPtr)
-            std::memcpy(paramsAllocation.mappedPtr, &params, sizeof(params));
     }
 
     void TerrainSurfaceMaskTexture::releaseMask()
@@ -251,7 +254,7 @@ namespace render::gpudriven
         // The descriptor now has to fall back to the dummy, so it must be rewritten.
         descriptorDirty = true;
         params.flags = 0;
-        writeParams();
+        paramsDirty = true;
     }
 
     void TerrainSurfaceMaskTexture::cleanup()

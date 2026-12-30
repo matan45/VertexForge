@@ -81,11 +81,6 @@ namespace render
         }
     }
 
-    vk::Buffer RenderPassHandler::getSharedCameraBuffer() const
-    {
-        return sharedCameraUBO ? sharedCameraUBO->getBuffer() : nullptr;
-    }
-
     void RenderPassHandler::setVisibleLightsFromBVH(const std::vector<uint32_t>& visibleLights)
     {
         if (gpuDrivenRenderer && gpuDrivenRendererInitialized)
@@ -108,11 +103,10 @@ namespace render
         {
             gpuDrivenRenderer->readBackLightOcclusionResults();
 
-            // VSM feedback readback (1-frame latency, same sync point)
+            // VSM feedback readback (same sync point)
             auto* shadowSystem = gpuDrivenRenderer->getShadowSystem();
             if (shadowSystem && shadowSystem->isFeedbackEnabled())
             {
-                shadowSystem->markFeedbackReady();
                 shadowSystem->readBackFeedback();
             }
 

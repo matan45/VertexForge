@@ -1,9 +1,9 @@
 #include "ClusterGridManager.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 #include <cmath>
-#include <cstring>
 #include <algorithm>
 
 namespace render::lighting
@@ -102,12 +102,13 @@ namespace render::lighting
 
             core::BufferInfoRequest request(logicalDevice, physicalDevice);
             request.size = bufferSize;
-            request.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-            request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+            request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, paramsBuffer, paramsAllocation, device.getMemoryManager());
 
-            paramsMapped = paramsAllocation.mappedPtr;
-            std::memset(paramsMapped, 0, sizeof(GPUClusterGridParams));
+            const GPUClusterGridParams zeroParams{};
+            core::BufferUtilities::copyToBuffer(logicalDevice, physicalDevice, device.getGraphicsQueue(),
+                                                device.getStagingCommandPool(), paramsBuffer, &zeroParams, sizeof(zeroParams));
         }
 
         {
@@ -118,26 +119,16 @@ namespace render::lighting
             request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
             request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, clusterAABBBuffer, clusterAABBAllocation, device.getMemoryManager());
-
-            request.usage = vk::BufferUsageFlagBits::eTransferSrc;
-            request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-            core::BufferUtilities::createBuffer(request, clusterAABBStagingBuffer, clusterAABBStagingAllocation, device.getMemoryManager());
-
-            clusterAABBStagingMapped = clusterAABBStagingAllocation.mappedPtr;
         }
 
         vfLogInfo("ClusterGridManager: Created cluster grid buffers (~{} KB)",
-                   (sizeof(GPUClusterGridParams) + totalClusters * sizeof(GPUClusterAABB) * 2) / 1024);
+                   (sizeof(GPUClusterGridParams) + totalClusters * sizeof(GPUClusterAABB)) / 1024);
     }
 
     void ClusterGridManager::destroyBuffers()
     {
         const auto& logicalDevice = device.getLogicalDevice();
 
-        paramsMapped = nullptr;
-        clusterAABBStagingMapped = nullptr;
-
-        core::BufferUtilities::destroyBuffer(logicalDevice, clusterAABBStagingBuffer, clusterAABBStagingAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(logicalDevice, clusterAABBBuffer, clusterAABBAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(logicalDevice, paramsBuffer, paramsAllocation, device.getMemoryManager());
     }
@@ -273,7 +264,7 @@ namespace render::lighting
     void ClusterGridManager::rebuildClusterGrid()
     {
         computeClusterAABBs();
-        updateParamsBuffer();
+        updateParams();
     }
 
     void ClusterGridManager::computeClusterAABBs()
@@ -358,11 +349,8 @@ namespace render::lighting
         return glm::vec3(xView, yView, zView);
     }
 
-    void ClusterGridManager::updateParamsBuffer()
+    void ClusterGridManager::updateParams()
     {
-        if (!paramsMapped)
-            return;
-
         const float zNear = cachedCameraParams.nearPlane;
         const float zFar = cachedCameraParams.farPlane;
         const float logFarNear = std::log(zFar / zNear);
@@ -382,22 +370,6 @@ namespace render::lighting
                                             static_cast<float>(config.slicesZ) / logFarNear, 0.0f);
         cpuParams.clusterBias = glm::vec4(0.0f, 0.0f,
                                            -static_cast<float>(config.slicesZ) * std::log(zNear) / logFarNear, 0.0f);
-
-        std::memcpy(paramsMapped, &cpuParams, sizeof(GPUClusterGridParams));
-    }
-
-    static vk::BufferMemoryBarrier makeClusterBufferBarrier(
-        vk::AccessFlags srcAccess, vk::AccessFlags dstAccess, vk::Buffer buffer)
-    {
-        vk::BufferMemoryBarrier barrier{};
-        barrier.srcAccessMask = srcAccess;
-        barrier.dstAccessMask = dstAccess;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = buffer;
-        barrier.offset = 0;
-        barrier.size = VK_WHOLE_SIZE;
-        return barrier;
     }
 
     static constexpr vk::PipelineStageFlags CLUSTER_SHADER_STAGES =
@@ -418,24 +390,9 @@ namespace render::lighting
             return;
         }
 
-        size_t copySize = totalClusters * sizeof(GPUClusterAABB);
-        std::memcpy(clusterAABBStagingMapped, cpuClusterAABBs.data(), copySize);
-
-        auto preBarrier = makeClusterBufferBarrier(
-            vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eTransferWrite, clusterAABBBuffer);
-        cmd.pipelineBarrier(CLUSTER_SHADER_STAGES, vk::PipelineStageFlagBits::eTransfer,
-                            {}, {}, preBarrier, {});
-
-        vk::BufferCopy region{};
-        region.srcOffset = 0;
-        region.dstOffset = 0;
-        region.size = copySize;
-        cmd.copyBuffer(clusterAABBStagingBuffer, clusterAABBBuffer, region);
-
-        auto postBarrier = makeClusterBufferBarrier(
-            vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead, clusterAABBBuffer);
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, CLUSTER_SHADER_STAGES,
-                            {}, {}, postBarrier, {});
+        common::recordUniformUpdate(cmd, paramsBuffer, cpuParams, CLUSTER_SHADER_STAGES);
+        common::recordBufferUpdate(cmd, clusterAABBBuffer, cpuClusterAABBs.data(), totalClusters * sizeof(GPUClusterAABB),
+                                   CLUSTER_SHADER_STAGES, vk::AccessFlagBits::eShaderRead);
 
         needsUpload = false;
     }

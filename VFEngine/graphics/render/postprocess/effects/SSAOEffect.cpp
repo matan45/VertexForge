@@ -86,7 +86,6 @@ namespace render::postprocess
 
         if (paramsBuffer)
         {
-            paramsBufferMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
         }
 
@@ -135,7 +134,7 @@ namespace render::postprocess
     void SSAOEffect::preRecord(const vk::CommandBuffer& commandBuffer,
                                 vk::DescriptorSet inputDescriptorSet)
     {
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         core::ImageUtilities::transitionImageLayout(commandBuffer,
             offscreenResources.depthImage.depthImage,

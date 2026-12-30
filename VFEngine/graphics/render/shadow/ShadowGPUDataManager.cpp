@@ -3,6 +3,7 @@
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/PipelineUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 #include <cmath>
 
@@ -77,32 +78,12 @@ namespace render::shadow
             );
             core::BufferUtilities::createBuffer(request, shadowDataBuffer, shadowDataAllocation, memManager);
         }
-
-        // Per-frame staging buffers
-        for (auto& sf : stagingFrames)
-        {
-            core::BufferInfoRequest request(
-                logicalDevice,
-                physicalDevice,
-                bufferSize,
-                vk::BufferUsageFlagBits::eTransferSrc,
-                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-            );
-            core::BufferUtilities::createBuffer(request, sf.buffer, sf.allocation, memManager);
-            sf.mapped = sf.allocation.mappedPtr;
-        }
     }
 
     void ShadowGPUDataManager::destroyShadowDataBuffer()
     {
         const auto& logicalDevice = device.getLogicalDevice();
         auto& memManager = device.getMemoryManager();
-
-        for (auto& sf : stagingFrames)
-        {
-            sf.mapped = nullptr;
-            core::BufferUtilities::destroyBuffer(logicalDevice, sf.buffer, sf.allocation, memManager);
-        }
 
         core::BufferUtilities::destroyBuffer(logicalDevice, shadowDataBuffer, shadowDataAllocation, memManager);
     }
@@ -410,36 +391,11 @@ namespace render::shadow
         if (!initialized || gpuShadowData.empty())
             return;
 
-        auto& sf = stagingFrames[currentStagingFrame];
-
-        size_t dataSize = sizeof(vsm::GPUVSMLight) * gpuShadowData.size();
-        std::memcpy(sf.mapped, gpuShadowData.data(), dataSize);
-
-        vk::BufferCopy copyRegion{};
-        copyRegion.srcOffset = 0;
-        copyRegion.dstOffset = 0;
-        copyRegion.size = dataSize;
-
-        cmd.copyBuffer(sf.buffer, shadowDataBuffer, 1, &copyRegion);
-
-        vk::BufferMemoryBarrier barrier{};
-        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = shadowDataBuffer;
-        barrier.offset = 0;
-        barrier.size = dataSize;
-
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            // + compute: the volumetric inject pass reads the sun's clipmap views (light shafts).
-            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eVertexShader |
-                vk::PipelineStageFlagBits::eComputeShader,
-            {},
-            0, nullptr,
-            1, &barrier,
-            0, nullptr
-        );
+        // Compute: the volumetric inject pass reads the sun's clipmap views (light shafts).
+        common::recordBufferUpdate(cmd, shadowDataBuffer, gpuShadowData.data(),
+                                   sizeof(vsm::GPUVSMLight) * gpuShadowData.size(),
+                                   vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eVertexShader |
+                                   vk::PipelineStageFlagBits::eComputeShader,
+                                   vk::AccessFlagBits::eShaderRead);
     }
 }

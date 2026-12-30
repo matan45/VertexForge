@@ -3,7 +3,6 @@
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/PipelineUtilities.hpp"
 #include "print/Log.hpp"
-#include <cstring>
 
 namespace render::lighting
 {
@@ -88,16 +87,6 @@ namespace render::lighting
             request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
             request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, directionalBuffer, directionalAllocation, device.getMemoryManager());
-
-            for (auto& sf : stagingFrames)
-            {
-                core::BufferInfoRequest stagingReq(logicalDevice, physicalDevice);
-                stagingReq.size = bufferSize;
-                stagingReq.usage = vk::BufferUsageFlagBits::eTransferSrc;
-                stagingReq.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-                core::BufferUtilities::createBuffer(stagingReq, sf.directionalStagingBuffer, sf.directionalStagingAllocation, device.getMemoryManager());
-                sf.directionalStagingMapped = sf.directionalStagingAllocation.mappedPtr;
-            }
         }
 
         {
@@ -108,16 +97,6 @@ namespace render::lighting
             request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
             request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, pointBuffer, pointAllocation, device.getMemoryManager());
-
-            for (auto& sf : stagingFrames)
-            {
-                core::BufferInfoRequest stagingReq(logicalDevice, physicalDevice);
-                stagingReq.size = bufferSize;
-                stagingReq.usage = vk::BufferUsageFlagBits::eTransferSrc;
-                stagingReq.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-                core::BufferUtilities::createBuffer(stagingReq, sf.pointStagingBuffer, sf.pointStagingAllocation, device.getMemoryManager());
-                sf.pointStagingMapped = sf.pointStagingAllocation.mappedPtr;
-            }
         }
 
         {
@@ -128,16 +107,6 @@ namespace render::lighting
             request.usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
             request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, spotBuffer, spotAllocation, device.getMemoryManager());
-
-            for (auto& sf : stagingFrames)
-            {
-                core::BufferInfoRequest stagingReq(logicalDevice, physicalDevice);
-                stagingReq.size = bufferSize;
-                stagingReq.usage = vk::BufferUsageFlagBits::eTransferSrc;
-                stagingReq.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
-                core::BufferUtilities::createBuffer(stagingReq, sf.spotStagingBuffer, sf.spotStagingAllocation, device.getMemoryManager());
-                sf.spotStagingMapped = sf.spotStagingAllocation.mappedPtr;
-            }
         }
 
         {
@@ -145,14 +114,13 @@ namespace render::lighting
 
             core::BufferInfoRequest request(logicalDevice, physicalDevice);
             request.size = bufferSize;
-            request.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-            request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+            request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
             core::BufferUtilities::createBuffer(request, countsBuffer, countsAllocation, device.getMemoryManager());
 
-            countsMapped = countsAllocation.mappedPtr;
-
-            GPULightCounts counts{0, 0, 0, 0.5f, 0, {}};
-            std::memcpy(countsMapped, &counts, sizeof(GPULightCounts));
+            const GPULightCounts counts{0, 0, 0, 0.5f, 0, {}};
+            core::BufferUtilities::copyToBuffer(logicalDevice, physicalDevice, device.getGraphicsQueue(),
+                                                device.getStagingCommandPool(), countsBuffer, &counts, sizeof(counts));
         }
 
     }
@@ -160,20 +128,6 @@ namespace render::lighting
     void GPULightBufferManager::destroyBuffers()
     {
         const auto& logicalDevice = device.getLogicalDevice();
-
-        for (auto& sf : stagingFrames)
-        {
-            sf.directionalStagingMapped = nullptr;
-            core::BufferUtilities::destroyBuffer(logicalDevice, sf.directionalStagingBuffer, sf.directionalStagingAllocation, device.getMemoryManager());
-
-            sf.pointStagingMapped = nullptr;
-            core::BufferUtilities::destroyBuffer(logicalDevice, sf.pointStagingBuffer, sf.pointStagingAllocation, device.getMemoryManager());
-
-            sf.spotStagingMapped = nullptr;
-            core::BufferUtilities::destroyBuffer(logicalDevice, sf.spotStagingBuffer, sf.spotStagingAllocation, device.getMemoryManager());
-        }
-
-        countsMapped = nullptr;
 
         core::BufferUtilities::destroyBuffer(logicalDevice, directionalBuffer, directionalAllocation, device.getMemoryManager());
         core::BufferUtilities::destroyBuffer(logicalDevice, pointBuffer, pointAllocation, device.getMemoryManager());

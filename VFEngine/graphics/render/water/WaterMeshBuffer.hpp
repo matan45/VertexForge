@@ -25,11 +25,10 @@ namespace render::water
         // Per-LOD mesh info (offsets into shared buffers)
         std::array<WaterLODMeshInfo, WATER_LOD_COUNT> lodMeshes;
 
-        // Per-tile instance SSBO (host-visible, persistent mapped)
+        // Per-tile instance SSBO
         vk::Buffer tileSSBO;
         core::VulkanAllocation tileSSBOAllocation;
-        void* mappedTileData = nullptr;
-        uint32_t currentTileCount = 0;
+        std::vector<WaterTileGPUData> tileData;
 
         bool initialized = false;
 
@@ -39,11 +38,13 @@ namespace render::water
         void cleanup();
 
         void updateTileData(const std::vector<WaterTileGPUData>& tiles);
+        // Writes the tiles of the last updateTileData(). Outside a render pass, before the water is drawn.
+        void recordUpload(vk::CommandBuffer cmd) const;
 
         [[nodiscard]] vk::Buffer getVertexBuffer() const { return vertexBuffer; }
         [[nodiscard]] vk::Buffer getIndexBuffer() const { return indexBuffer; }
         [[nodiscard]] vk::Buffer getTileSSBO() const { return tileSSBO; }
-        [[nodiscard]] uint32_t getTileCount() const { return currentTileCount; }
+        [[nodiscard]] uint32_t getTileCount() const { return static_cast<uint32_t>(tileData.size()); }
         [[nodiscard]] bool isInitialized() const { return initialized; }
 
         [[nodiscard]] const WaterLODMeshInfo& getLODMesh(uint32_t lod) const { return lodMeshes[lod]; }

@@ -86,7 +86,9 @@ namespace render::gpudriven
         // VK-1807: reports a main-view terrain draw that is recorded but never executes.
         TerrainDrawCanary drawCanary;
 
-        void* tileDataBufferMapped = nullptr;
+        // The tiles of the last updateTileData(), written to the buffer by recordUploads().
+        std::vector<TerrainTileGPUData> tileData;
+        bool tileDataDirty = false;
 
         vk::DescriptorSetLayout cachedIBLLayout;
         vk::DescriptorSetLayout cachedBindlessLayout;
@@ -185,17 +187,19 @@ namespace render::gpudriven
         vk::DescriptorPool weightMapPool;
         vk::DescriptorSet weightMapDescriptorSet;
 
-        // Terrain layer info buffer (weight-map set, binding 1) - host-visible for easy updates
+        // Terrain layer info buffer (weight-map set, binding 1). layerInfo always holds every layer slot.
         vk::Buffer terrainLayerBuffer;
         core::VulkanAllocation terrainLayerBufferAllocation;
-        void* terrainLayerBufferMapped = nullptr;
+        std::vector<TerrainLayerGPUData> layerInfo;
+        bool layerInfoDirty = false;
 
         // VK-1611 material-global anti-tiling scalars (weight-map set, binding 2 — the one set the RVT
         // bake pipeline also binds, so the shared generated composite reads the same values in
         // the baked and live paths).
         vk::Buffer terrainAntiTilingBuffer;
         core::VulkanAllocation terrainAntiTilingBufferAllocation;
-        void* terrainAntiTilingBufferMapped = nullptr;
+        TerrainAntiTilingGPUData antiTiling{};
+        bool antiTilingDirty = false;
 
         // Shared descriptor sets (owned elsewhere)
         vk::DescriptorSet iblDescriptorSet;
@@ -229,6 +233,7 @@ namespace render::gpudriven
         vk::Buffer parallaxParamsBuffer;
         core::VulkanAllocation parallaxParamsAllocation;
         TerrainParallaxUBOData parallaxParams{};
+        bool parallaxDirty = false;
 
         // Stamp overlay
         vk::Buffer stampDummyBuffer;
@@ -281,9 +286,11 @@ namespace render::gpudriven
         void updateWeightMapDescriptor(vk::Buffer weightMapBuffer, vk::Buffer heightFieldBuffer);
 
         void updateTerrainLayerInfo(const std::vector<TerrainLayerGPUData>& layers);
-        // VK-1611. Host-coherent mapped write, same as updateTerrainLayerInfo — the buffer is 32
-        // bytes and changes only when a terrain material is (re)loaded.
+        // VK-1611. Changes only when a terrain material is (re)loaded.
         void updateTerrainAntiTiling(const TerrainAntiTilingGPUData& params);
+        // Writes what the update functions above, setParallaxParams and the surface mask changed. Outside a render
+        // pass, before the first terrain pass of the frame.
+        void recordUploads(vk::CommandBuffer cmd);
 
         void updateSharedDescriptors(vk::DescriptorSet iblDescSet,
                                      vk::DescriptorSet bindlessDescSet,
@@ -448,12 +455,11 @@ namespace render::gpudriven
         }
         bool isParallaxEnabled() const { return parallaxEnabled; }
 
-        // VK-1625 - upload the resolved parallax scalars to the terrain-data set, binding 7. Cheap enough to call
-        // every frame: the buffer is host-visible/coherent and 32 bytes, and the write is skipped when
-        // nothing changed. The descriptor itself never needs rewriting — the buffer is created once
-        // and written eagerly at set creation, which this layout requires (createUpdateAfterBindLayout
-        // sets only eUpdateAfterBind, never ePartiallyBound, so a statically-used binding must always
-        // hold a valid descriptor).
+        // VK-1625 - keeps the resolved parallax scalars for the terrain-data set, binding 7; recordUploads() writes
+        // them when they changed. Cheap enough to call every frame. The descriptor itself never needs rewriting — the
+        // buffer is created once and written eagerly at set creation, which this layout requires
+        // (createUpdateAfterBindLayout sets only eUpdateAfterBind, never ePartiallyBound, so a statically-used
+        // binding must always hold a valid descriptor).
         void setParallaxParams(const TerrainParallaxUBOData& params);
 
         // VK-1614 surface-mask resource access. The pipeline owns the texture (it owns the terrain-data set), so

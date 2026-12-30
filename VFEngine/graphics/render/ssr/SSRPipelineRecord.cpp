@@ -201,7 +201,7 @@ namespace render::ssr
         if (!initialized)
             return;
 
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         // Standalone path: transition depth and normalRoughness ourselves
         core::ImageUtilities::transitionImageLayout(commandBuffer,
@@ -244,7 +244,7 @@ namespace render::ssr
         if (!initialized)
             return;
 
-        updateParamsBuffer();
+        updateParamsBuffer(commandBuffer);
 
         // Graph provides color in ColorAttachmentOptimal, depth already in DepthReadOnly.
         // Transition scene color to ShaderReadOnly for trace sampling.

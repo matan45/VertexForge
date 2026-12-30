@@ -1,6 +1,7 @@
 #include "DepthOfFieldEffect.hpp"
 #include "../FocusSmoothing.hpp"
 #include "../PostProcessPipeline.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include "../../../core/Device.hpp"
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/Shader.hpp"
@@ -9,7 +10,6 @@
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/PipelineUtilities.hpp"
 #include "../../../core/DynamicRenderingHelpers.hpp"
-#include <cstring>
 
 namespace render::postprocess
 {
@@ -82,7 +82,6 @@ namespace render::postprocess
 
         if (dofBuffer)
         {
-            dofBufferMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, dofBuffer, dofBufferAllocation, device.getMemoryManager());
         }
 
@@ -138,7 +137,7 @@ namespace render::postprocess
     void DepthOfFieldEffect::preRecord(const vk::CommandBuffer& commandBuffer,
                                          vk::DescriptorSet inputDescriptorSet)
     {
-        updateDoFBuffer();
+        updateDoFBuffer(commandBuffer);
 
         core::ImageUtilities::transitionImageLayout(commandBuffer,
             offscreenResources.depthImage.depthImage,
@@ -269,12 +268,10 @@ namespace render::postprocess
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(DoFParams);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, dofBuffer, dofBufferAllocation, device.getMemoryManager());
-        dofBufferMapped = dofBufferAllocation.mappedPtr;
     }
 
     void DepthOfFieldEffect::createDescriptorSetLayouts()
@@ -566,7 +563,7 @@ namespace render::postprocess
         }
     }
 
-    void DepthOfFieldEffect::updateDoFBuffer()
+    void DepthOfFieldEffect::updateDoFBuffer(const vk::CommandBuffer& commandBuffer)
     {
         const auto& camInfo = pipeline.getCameraData();
 
@@ -601,6 +598,6 @@ namespace render::postprocess
         data.farPlane = camInfo.farPlane;
         data.sampleCount = currentSampleCount;
 
-        std::memcpy(dofBufferMapped, &data, sizeof(DoFParams));
+        common::recordUniformUpdate(commandBuffer, dofBuffer, data, vk::PipelineStageFlagBits::eFragmentShader);
     }
 }

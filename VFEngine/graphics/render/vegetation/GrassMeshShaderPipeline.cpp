@@ -17,6 +17,7 @@ namespace render::vegetation
     }
 
     void GrassMeshShaderPipeline::init(core::Device& device,
+                                        vk::DescriptorSetLayout cameraLayout,
                                         vk::DescriptorSetLayout windLayout,
                                         vk::DescriptorSetLayout lightLayout,
                                         vk::DescriptorSetLayout bindlessLayout,
@@ -27,8 +28,7 @@ namespace render::vegetation
         devicePtr = &device;
 
         createGrassDataDescriptor();
-        createCameraDescriptor();
-        createGrassPipeline(windLayout, lightLayout, bindlessLayout, colorFormats, depthFormat);
+        createGrassPipeline(cameraLayout, windLayout, lightLayout, bindlessLayout, colorFormats, depthFormat);
 
         if (graphicsPipeline)
         {
@@ -77,23 +77,12 @@ namespace render::vegetation
             grassDataLayout = nullptr;
         }
 
-        if (cameraPool)
-        {
-            vkDevice.destroyDescriptorPool(cameraPool);
-            cameraPool = nullptr;
-        }
-
-        if (cameraLayout)
-        {
-            vkDevice.destroyDescriptorSetLayout(cameraLayout);
-            cameraLayout = nullptr;
-        }
-
         initialized = false;
         devicePtr = nullptr;
     }
 
-    void GrassMeshShaderPipeline::recreate(vk::DescriptorSetLayout windLayout,
+    void GrassMeshShaderPipeline::recreate(vk::DescriptorSetLayout cameraLayout,
+                                            vk::DescriptorSetLayout windLayout,
                                             vk::DescriptorSetLayout lightLayout,
                                             vk::DescriptorSetLayout bindlessLayout,
                                             const std::vector<vk::Format>& colorFormats, vk::Format depthFormat)
@@ -121,7 +110,7 @@ namespace render::vegetation
             pipelineLayout = nullptr;
         }
 
-        createGrassPipeline(windLayout, lightLayout, bindlessLayout, colorFormats, depthFormat);
+        createGrassPipeline(cameraLayout, windLayout, lightLayout, bindlessLayout, colorFormats, depthFormat);
 
         vfLogInfo("GrassMeshShaderPipeline: Recreated pipeline");
     }
@@ -160,28 +149,6 @@ namespace render::vegetation
         vkDevice.updateDescriptorSets(writes, {});
     }
 
-    void GrassMeshShaderPipeline::updateCameraDescriptor(vk::Buffer cameraBuffer)
-    {
-        if (!initialized || !devicePtr) return;
-
-        vk::Device vkDevice = devicePtr->getLogicalDevice();
-
-        vk::DescriptorBufferInfo bufferInfo{};
-        bufferInfo.buffer = cameraBuffer;
-        bufferInfo.offset = 0;
-        bufferInfo.range = VK_WHOLE_SIZE;
-
-        vk::WriteDescriptorSet write{};
-        write.dstSet = cameraDescriptorSet;
-        write.dstBinding = 0;
-        write.dstArrayElement = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = vk::DescriptorType::eUniformBuffer;
-        write.pBufferInfo = &bufferInfo;
-
-        vkDevice.updateDescriptorSets(1, &write, 0, nullptr);
-    }
-
     void GrassMeshShaderPipeline::updateSharedDescriptors(vk::DescriptorSet windDescSet,
                                                            vk::DescriptorSet lightDescSet,
                                                            vk::DescriptorSet bindlessDescSet)
@@ -193,12 +160,12 @@ namespace render::vegetation
         bindlessDescriptorSet = bindlessDescSet;
     }
 
-    void GrassMeshShaderPipeline::bindDescriptorSets(vk::CommandBuffer cmd)
+    void GrassMeshShaderPipeline::bindDescriptorSets(vk::CommandBuffer cmd, vk::DescriptorSet cameraDescSet)
     {
         if (lightDataDescriptorSet && bindlessDescriptorSet)
         {
             std::array<vk::DescriptorSet, 5> sets = {
-                grassDataDescriptorSet, cameraDescriptorSet, windDescriptorSet,
+                grassDataDescriptorSet, cameraDescSet, windDescriptorSet,
                 lightDataDescriptorSet, bindlessDescriptorSet
             };
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, sets, {});
@@ -206,7 +173,7 @@ namespace render::vegetation
         else if (lightDataDescriptorSet)
         {
             std::array<vk::DescriptorSet, 4> sets = {
-                grassDataDescriptorSet, cameraDescriptorSet, windDescriptorSet,
+                grassDataDescriptorSet, cameraDescSet, windDescriptorSet,
                 lightDataDescriptorSet
             };
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, sets, {});
@@ -214,19 +181,20 @@ namespace render::vegetation
         else
         {
             std::array<vk::DescriptorSet, 3> sets = {
-                grassDataDescriptorSet, cameraDescriptorSet, windDescriptorSet
+                grassDataDescriptorSet, cameraDescSet, windDescriptorSet
             };
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, sets, {});
         }
     }
 
-    void GrassMeshShaderPipeline::dispatch(vk::CommandBuffer cmd, const GrassDispatchParams& params)
+    void GrassMeshShaderPipeline::dispatch(vk::CommandBuffer cmd, vk::DescriptorSet cameraDescSet,
+                                           const GrassDispatchParams& params)
     {
         if (!initialized || params.instanceCount == 0 || !graphicsPipeline) return;
-        if (!grassDataDescriptorSet || !cameraDescriptorSet || !windDescriptorSet) return;
+        if (!grassDataDescriptorSet || !cameraDescSet || !windDescriptorSet) return;
 
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-        bindDescriptorSets(cmd);
+        bindDescriptorSets(cmd, cameraDescSet);
 
         GrassMeshPushConstants pc{params.baseColor, params.tipColor, params.fadeStartDistance,
                                    params.fadeEndDistance, params.sssDistortion, params.sssPower,
@@ -275,40 +243,14 @@ namespace render::vegetation
         grassDataDescriptorSet = sets[0];
     }
 
-    void GrassMeshShaderPipeline::createCameraDescriptor()
-    {
-        vk::Device vkDevice = devicePtr->getLogicalDevice();
-
-        vk::DescriptorSetLayoutBinding binding{};
-        binding.binding = 0;
-        binding.descriptorType = vk::DescriptorType::eUniformBuffer;
-        binding.descriptorCount = 1;
-        binding.stageFlags = vk::ShaderStageFlagBits::eTaskEXT |
-                             vk::ShaderStageFlagBits::eMeshEXT |
-                             vk::ShaderStageFlagBits::eFragment;
-
-        cameraLayout = core::PipelineUtilities::createUpdateAfterBindLayout(vkDevice, &binding, 1);
-
-        vk::DescriptorPoolSize poolSize{};
-        poolSize.type = vk::DescriptorType::eUniformBuffer;
-        poolSize.descriptorCount = 1;
-
-        cameraPool = core::PipelineUtilities::createUpdateAfterBindPool(vkDevice, 1, &poolSize, 1);
-
-        vk::DescriptorSetAllocateInfo allocInfo{};
-        allocInfo.descriptorPool = cameraPool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &cameraLayout;
-        auto sets = vkDevice.allocateDescriptorSets(allocInfo);
-        cameraDescriptorSet = sets[0];
-    }
-
-    void GrassMeshShaderPipeline::createPipelineLayout(vk::DescriptorSetLayout windLayout,
+    void GrassMeshShaderPipeline::createPipelineLayout(vk::DescriptorSetLayout cameraLayout,
+                                                        vk::DescriptorSetLayout windLayout,
                                                         vk::DescriptorSetLayout lightLayout,
                                                         vk::DescriptorSetLayout bindlessLayout)
     {
         vk::Device vkDevice = devicePtr->getLogicalDevice();
 
+        this->cameraLayout = cameraLayout;
         this->windLayout = windLayout;
         this->lightDataLayout = lightLayout;
         this->bindlessLayout = bindlessLayout;
@@ -333,14 +275,15 @@ namespace render::vegetation
         pipelineLayout = vkDevice.createPipelineLayout(layoutCreateInfo);
     }
 
-    void GrassMeshShaderPipeline::createGrassPipeline(vk::DescriptorSetLayout windLayout,
+    void GrassMeshShaderPipeline::createGrassPipeline(vk::DescriptorSetLayout cameraLayout,
+                                                       vk::DescriptorSetLayout windLayout,
                                                        vk::DescriptorSetLayout lightLayout,
                                                        vk::DescriptorSetLayout bindlessLayout,
                                                        const std::vector<vk::Format>& colorFormats, vk::Format depthFormat)
     {
         if (!loadGrassShaders()) return;
 
-        createPipelineLayout(windLayout, lightLayout, bindlessLayout);
+        createPipelineLayout(cameraLayout, windLayout, lightLayout, bindlessLayout);
 
         core::MeshShaderPipelineConfig config{};
         config.device = devicePtr->getLogicalDevice();

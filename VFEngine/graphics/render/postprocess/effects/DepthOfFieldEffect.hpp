@@ -62,7 +62,6 @@ namespace render::postprocess
 
         vk::Buffer dofBuffer;
         core::VulkanAllocation dofBufferAllocation;
-        void* dofBufferMapped = nullptr;
 
         vk::Sampler sampler;
         vk::ImageAspectFlags depthAspectMask;
@@ -115,6 +114,6 @@ namespace render::postprocess
 
         void cleanupBlurImage();
         void cleanupPipelines();
-        void updateDoFBuffer();
+        void updateDoFBuffer(const vk::CommandBuffer& commandBuffer);
     };
 }

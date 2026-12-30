@@ -199,6 +199,7 @@ namespace render
         vk::CommandBuffer commandBuffer = commandPool->getCommandBuffer(imageIndex);
         commandBuffer.reset();
         commandBuffer.begin(vk::CommandBufferBeginInfo{});
+        rttGPUDrivenCameraBuffers[imageIndex]->recordUpload(commandBuffer);
 
         // VK-1398: pass the RTT image index so set-13 RT-mask binds use this submission's ring slot.
         gpuRenderer->dispatchCompute(commandBuffer, imageIndex);

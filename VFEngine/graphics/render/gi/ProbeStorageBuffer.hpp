@@ -3,6 +3,7 @@
 #include "GITypes.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
+#include <array>
 #include <vector>
 
 namespace core
@@ -12,6 +13,16 @@ namespace core
 
 namespace render::gi
 {
+    // The cascade buffer as the shaders read it.
+    struct CascadeInfoBlock
+    {
+        static constexpr uint32_t maxCascades = 8;
+
+        glm::uvec4 count{0};    // x = number of cascades
+        std::array<GPUCascadeInfo, maxCascades> cascades{};
+    };
+    static_assert(sizeof(CascadeInfoBlock) == 16 + CascadeInfoBlock::maxCascades * sizeof(GPUCascadeInfo));
+
     class ProbeStorageBuffer
     {
     private:
@@ -29,7 +40,7 @@ namespace render::gi
 
         vk::Buffer cascadeInfoBuffer;
         core::VulkanAllocation cascadeInfoAllocation;
-        void* cascadeInfoMapped = nullptr;
+        CascadeInfoBlock cascadeBlock;
 
         vk::DescriptorSetLayout probeDataLayout;
         vk::DescriptorSetLayout cascadeInfoLayout;
@@ -59,7 +70,9 @@ namespace render::gi
         void init(uint32_t maxProbes, uint32_t maxCascades);
         void cleanup();
 
-        void uploadCascadeInfo(const std::vector<CascadeLevel>& cascades);
+        void setCascadeInfo(const std::vector<CascadeLevel>& cascades);
+        // Writes what setCascadeInfo() was given last. Outside a render pass.
+        void recordCascadeInfo(vk::CommandBuffer cmd) const;
         void uploadToGPU(vk::CommandBuffer cmd);
 
         void swapBuffers();

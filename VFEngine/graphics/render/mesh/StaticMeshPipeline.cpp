@@ -83,7 +83,6 @@ namespace render::mesh
         createDescriptorSetLayout();
         createTextureDescriptorSetLayout();
         parameterBufferCache->initLayout();
-        parameterBufferCache->setImageCount(static_cast<uint32_t>(swapChain.getImageCount()));
         createDescriptorPool();
         createTextureDescriptorPool();
         createCameraUBO();
@@ -102,7 +101,6 @@ namespace render::mesh
         createDescriptorSetLayout();
         createTextureDescriptorSetLayout();
         parameterBufferCache->initLayout();
-        parameterBufferCache->setImageCount(static_cast<uint32_t>(swapChain.getImageCount()));
         createDescriptorPool();
         createTextureDescriptorPool();
         createCameraUBO();

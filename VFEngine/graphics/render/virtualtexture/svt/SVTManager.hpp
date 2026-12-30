@@ -147,7 +147,6 @@ namespace render::gpudriven
         [[nodiscard]] bool isSrgbImage(uint32_t taggedIndex) const;
 
         // Frame lifecycle (mirrors the RVT loop; upload replaces bake).
-        void markFeedbackReady() { if (feedback) feedback->markReady(); }
         void beginFrameReadback();
         void updateAndUpload(vk::CommandBuffer cmd, uint32_t frame); // drain async tiles + plan + submit + page-table
         void clearFeedback(vk::CommandBuffer cmd) { if (feedback) feedback->clear(cmd); }

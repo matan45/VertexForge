@@ -305,7 +305,6 @@ namespace render::gpudriven
         // there is no manager, so this only guards against a direct call.
         if (!terrainRVT)
             return;
-        terrainRVT->markFeedbackReady();   // the prior frame's copy has completed (fence-gated caller)
         terrainRVT->beginFrameReadback();  // decode requested pages
 
         // Coverage gate: only make a page resident if its border-expanded world rect overlaps a

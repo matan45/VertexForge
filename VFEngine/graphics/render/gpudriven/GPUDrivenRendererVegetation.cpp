@@ -109,17 +109,12 @@ namespace render::gpudriven
             : vk::DescriptorSetLayout{};
         vegetation.grassMeshPipeline->init(
             device,
+            cameraBuffer->getDescriptorSetLayout(),
             vegetation.windSystem->getDescriptorSetLayout(),
             lightLayout,
             bindlessLayout,
             colorFormats, depthFormat
         );
-
-        // Bind the shared camera buffer so grass reads correct camera data
-        if (cameraBuffer)
-        {
-            vegetation.grassMeshPipeline->updateCameraDescriptor(cameraBuffer->getBuffer());
-        }
 
         vegetation.grassInitialized = true;
         vegetation.cachedColorFormats = colorFormats;
@@ -436,12 +431,6 @@ namespace render::gpudriven
             return;
         }
 
-        // Update camera buffer each frame (data may have changed)
-        if (cameraBuffer)
-        {
-            vegetation.grassMeshPipeline->updateCameraDescriptor(cameraBuffer->getBuffer());
-        }
-
         vegetation.grassMeshPipeline->updateSharedDescriptors(
             vegetation.windSystem ? vegetation.windSystem->getDescriptorSet() : vk::DescriptorSet{},
             lightBufferManager ? lightBufferManager->getDescriptorSet() : vk::DescriptorSet{},
@@ -457,7 +446,9 @@ namespace render::gpudriven
         params.sssDistortion = vegetation.grassConfig.sssDistortion;
         params.sssPower = vegetation.grassConfig.sssPower;
         params.sssScale = vegetation.grassConfig.sssScale;
-        vegetation.grassMeshPipeline->dispatch(cmd, params);
+        const vk::DescriptorSet renderTextureCamera = getThreadLocalCameraDescriptorSet();
+        vegetation.grassMeshPipeline->dispatch(
+            cmd, renderTextureCamera ? renderTextureCamera : cameraBuffer->getDescriptorSet(), params);
     }
 
     void GPUDrivenRenderer::cleanupVegetation()

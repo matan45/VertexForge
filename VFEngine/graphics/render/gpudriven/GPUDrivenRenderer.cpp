@@ -631,6 +631,7 @@ namespace render::gpudriven
             if (vegetation.grassMeshPipeline && vegetation.grassMeshPipeline->isInitialized())
             {
                 vegetation.grassMeshPipeline->recreate(
+                    cameraBuffer->getDescriptorSetLayout(),
                     vegetation.windSystem ? vegetation.windSystem->getDescriptorSetLayout() : vk::DescriptorSetLayout{},
                     lightBufferManager ? lightBufferManager->getDescriptorSetLayout() : vk::DescriptorSetLayout{},
                     bindlessTextures ? bindlessTextures->getDescriptorSetLayout() : vk::DescriptorSetLayout{},

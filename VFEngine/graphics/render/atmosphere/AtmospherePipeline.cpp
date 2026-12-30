@@ -76,7 +76,6 @@ namespace render::atmosphere
 
         if (paramsBuffer) { core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager()); }
 
-        compositeParamsMapped = nullptr;
         if (compositeParamsBuffer) { core::BufferUtilities::destroyBuffer(dev, compositeParamsBuffer, compositeParamsAllocation, device.getMemoryManager()); }
 
         if (lutSampler) { dev.destroySampler(lutSampler); lutSampler = nullptr; }
@@ -149,10 +148,9 @@ namespace render::atmosphere
 
         core::BufferInfoRequest compositeReq(dev, device.getPhysicalDevice());
         compositeReq.size = sizeof(AtmosphereCompositeParams);
-        compositeReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        compositeReq.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        compositeReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        compositeReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
         core::BufferUtilities::createBuffer(compositeReq, compositeParamsBuffer, compositeParamsAllocation, device.getMemoryManager());
-        compositeParamsMapped = compositeParamsAllocation.mappedPtr;
     }
 
     AtmosphereGPUParams AtmospherePipeline::buildGPUParams() const

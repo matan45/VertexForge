@@ -16,6 +16,7 @@
 #include "../raytracing/RTShadowUpsamplePipeline.hpp"
 #include "../raytracing/RTLayeredShadowUpsamplePipeline.hpp"
 #include "../upscaling/UpscaleManager.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "../custom/PluginTextureManager.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/Device.hpp"
@@ -508,6 +509,8 @@ namespace render::gpudriven
         if (meshletBuffer) meshletBuffer->flushPendingTransfers();
         if (terrain.meshBuffer) terrain.meshBuffer->flushPendingTransfers();
 
+        // The copies below overwrite buffers that the previous submission may still read.
+        render::common::orderUploadsAfterReads(cmd, render::common::sceneReaderStages);
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
         // VK-1809: same per-frame terrain reset as dispatchCompute (main view only, before the early return).
@@ -541,7 +544,6 @@ namespace render::gpudriven
 
         if (boneMatrixManager) boneMatrixManager->uploadToGPU(cmd);
         buildAndDispatchLightOcclusion(cmd);
-        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
 
         // B1: stage + reset the shadow bins before the barrier so the cull sees zeroed counts.
         prepareShadowBinCull(cmd);

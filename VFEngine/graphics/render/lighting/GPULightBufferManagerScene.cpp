@@ -1,6 +1,7 @@
 #include "GPULightBufferManager.hpp"
 #include "../../core/Device.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "../shadow/ShadowSystem.hpp"
 #include "../shadow/ShadowTypes.hpp"
 #include "print/Log.hpp"
@@ -166,7 +167,7 @@ namespace render::lighting
 
         if (detectChanges())
         {
-            updateCountsBuffer();
+            countsDirty = true;
             needsUpload = true;
         }
     }
@@ -490,9 +491,9 @@ namespace render::lighting
         }
     }
 
-    void GPULightBufferManager::updateCountsBuffer()
+    void GPULightBufferManager::uploadCounts(vk::CommandBuffer cmd)
     {
-        if (!countsMapped)
+        if (!initialized || !countsDirty)
         {
             return;
         }
@@ -506,7 +507,11 @@ namespace render::lighting
         counts.rtSpotShadowActive = rtSpotShadowActive ? 1u : 0u;
         counts.rtPointShadowActive = rtPointShadowActive ? 1u : 0u;
 
-        std::memcpy(countsMapped, &counts, sizeof(GPULightCounts));
+        common::recordUniformUpdate(cmd, countsBuffer, counts,
+                                    vk::PipelineStageFlagBits::eFragmentShader |
+                                    vk::PipelineStageFlagBits::eComputeShader |
+                                    vk::PipelineStageFlagBits::eMeshShaderEXT);
+        countsDirty = false;
     }
 
     void GPULightBufferManager::setShadowIntensity(float intensity)
@@ -514,8 +519,7 @@ namespace render::lighting
         if (shadowIntensity != intensity)
         {
             shadowIntensity = intensity;
-            updateCountsBuffer();
-            needsUpload = true;
+            countsDirty = true;
         }
     }
 
@@ -524,7 +528,7 @@ namespace render::lighting
         if (rtShadowActive != active)
         {
             rtShadowActive = active;
-            updateCountsBuffer();
+            countsDirty = true;
         }
     }
 
@@ -533,7 +537,7 @@ namespace render::lighting
         if (rtSpotShadowActive != active)
         {
             rtSpotShadowActive = active;
-            updateCountsBuffer();
+            countsDirty = true;
         }
     }
 
@@ -542,7 +546,7 @@ namespace render::lighting
         if (rtPointShadowActive != active)
         {
             rtPointShadowActive = active;
-            updateCountsBuffer();
+            countsDirty = true;
         }
     }
 
@@ -560,6 +564,9 @@ namespace render::lighting
 
     void GPULightBufferManager::uploadToGPU(vk::CommandBuffer cmd)
     {
+        // The shadow flags change without any light, so before the early return.
+        uploadCounts(cmd);
+
         if (!initialized || !needsUpload)
         {
             return;
@@ -602,42 +609,24 @@ namespace render::lighting
             {}
         );
 
-        auto& sf = stagingFrames[currentStagingFrame];
+        // Each array fits one vkCmdUpdateBuffer.
+        static_assert(LightConstants::MAX_DIRECTIONAL_LIGHTS * sizeof(GPUDirectionalLight) <= common::maxInlineUpdateBytes);
+        static_assert(LightConstants::MAX_POINT_LIGHTS * sizeof(GPUPointLight) <= common::maxInlineUpdateBytes);
+        static_assert(LightConstants::MAX_SPOT_LIGHTS * sizeof(GPUSpotLight) <= common::maxInlineUpdateBytes);
 
         if (directionalCount > 0)
         {
-            size_t copySize = directionalCount * sizeof(GPUDirectionalLight);
-            std::memcpy(sf.directionalStagingMapped, cpuDirectionalLights.data(), copySize);
-
-            vk::BufferCopy region{};
-            region.srcOffset = 0;
-            region.dstOffset = 0;
-            region.size = copySize;
-            cmd.copyBuffer(sf.directionalStagingBuffer, directionalBuffer, region);
+            cmd.updateBuffer(directionalBuffer, 0, directionalCount * sizeof(GPUDirectionalLight), cpuDirectionalLights.data());
         }
 
         if (pointCount > 0)
         {
-            size_t copySize = pointCount * sizeof(GPUPointLight);
-            std::memcpy(sf.pointStagingMapped, cpuPointLights.data(), copySize);
-
-            vk::BufferCopy region{};
-            region.srcOffset = 0;
-            region.dstOffset = 0;
-            region.size = copySize;
-            cmd.copyBuffer(sf.pointStagingBuffer, pointBuffer, region);
+            cmd.updateBuffer(pointBuffer, 0, pointCount * sizeof(GPUPointLight), cpuPointLights.data());
         }
 
         if (spotCount > 0)
         {
-            size_t copySize = spotCount * sizeof(GPUSpotLight);
-            std::memcpy(sf.spotStagingMapped, cpuSpotLights.data(), copySize);
-
-            vk::BufferCopy region{};
-            region.srcOffset = 0;
-            region.dstOffset = 0;
-            region.size = copySize;
-            cmd.copyBuffer(sf.spotStagingBuffer, spotBuffer, region);
+            cmd.updateBuffer(spotBuffer, 0, spotCount * sizeof(GPUSpotLight), cpuSpotLights.data());
         }
 
         std::array<vk::BufferMemoryBarrier, 3> barriers{};

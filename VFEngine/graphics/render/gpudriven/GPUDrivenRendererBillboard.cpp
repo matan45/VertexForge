@@ -63,13 +63,7 @@ namespace render::gpudriven
             return;
         }
 
-        billboard.bufferManager->uploadInstances(instances);
-
-        // Re-update descriptors in case buffer was recreated
-        billboard.meshShaderPipeline->updateInstanceDescriptors(
-            billboard.bufferManager->getInstanceBuffer(),
-            billboard.bufferManager->getCountBuffer()
-        );
+        billboard.bufferManager->setInstances(instances);
     }
 
     void GPUDrivenRenderer::updateBillboards(std::vector<BillboardInstanceGPU> instances,

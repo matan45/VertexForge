@@ -27,16 +27,6 @@ namespace render::shadow
         vk::Buffer shadowDataBuffer;
         core::VulkanAllocation shadowDataAllocation;
 
-        struct ShadowStagingFrame
-        {
-            vk::Buffer buffer;
-            core::VulkanAllocation allocation;
-            void* mapped = nullptr;
-        };
-
-        std::array<ShadowStagingFrame, core::MAX_FRAMES_IN_FLIGHT> stagingFrames{};
-        uint32_t currentStagingFrame = 0;
-
         // Page table SSBO descriptor (actual buffer owned by VSMPageTable)
         vk::DescriptorSetLayout shadowDataLayout;  // set 9: binding 0 = VSMLight[], binding 1 = pageTable[]
         vk::DescriptorPool shadowDataPool;
@@ -73,8 +63,8 @@ namespace render::shadow
             const std::unordered_map<uint32_t, LightShadowData>& lightShadowData);
 
         void uploadToGPU(vk::CommandBuffer cmd);
-        void advanceStagingFrame() { currentStagingFrame = (currentStagingFrame + 1) % core::MAX_FRAMES_IN_FLIGHT; }
 
+        // Only when the pool is created: a frame in flight may use the set.
         void updateShadowTextureDescriptor(VSMPhysicalTilePool* tilePool);
 
         [[nodiscard]] vk::DescriptorSetLayout getShadowDataLayout() const { return shadowDataLayout; }

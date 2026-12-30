@@ -50,16 +50,13 @@ namespace render::vegetation
         vk::PipelineLayout pipelineLayout;
 
         vk::DescriptorSetLayout grassDataLayout;    // Set 0: instance buffer + count
-        vk::DescriptorSetLayout cameraLayout;       // Set 1: camera UBO (owned)
+        vk::DescriptorSetLayout cameraLayout;       // Set 1: camera UBO
         vk::DescriptorSetLayout windLayout;          // Set 2: wind UBO
         vk::DescriptorSetLayout lightDataLayout;     // Set 3: light buffers
         vk::DescriptorSetLayout bindlessLayout;      // Set 4: bindless textures
 
         vk::DescriptorPool grassDataPool;
         vk::DescriptorSet grassDataDescriptorSet;
-
-        vk::DescriptorPool cameraPool;
-        vk::DescriptorSet cameraDescriptorSet;
 
         vk::DescriptorSet windDescriptorSet;
         vk::DescriptorSet lightDataDescriptorSet;
@@ -75,6 +72,7 @@ namespace render::vegetation
         GrassMeshShaderPipeline& operator=(const GrassMeshShaderPipeline&) = delete;
 
         void init(core::Device& device,
+                  vk::DescriptorSetLayout cameraLayout,
                   vk::DescriptorSetLayout windLayout,
                   vk::DescriptorSetLayout lightLayout,
                   vk::DescriptorSetLayout bindlessLayout,
@@ -82,7 +80,8 @@ namespace render::vegetation
 
         void cleanup();
 
-        void recreate(vk::DescriptorSetLayout windLayout,
+        void recreate(vk::DescriptorSetLayout cameraLayout,
+                      vk::DescriptorSetLayout windLayout,
                       vk::DescriptorSetLayout lightLayout,
                       vk::DescriptorSetLayout bindlessLayout,
                       const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
@@ -90,27 +89,27 @@ namespace render::vegetation
         void updateGrassDataDescriptors(vk::Buffer grassInstanceBuffer,
                                          vk::Buffer grassCountBuffer);
 
-        void updateCameraDescriptor(vk::Buffer cameraBuffer);
-
         void updateSharedDescriptors(vk::DescriptorSet windDescSet,
                                       vk::DescriptorSet lightDescSet,
                                       vk::DescriptorSet bindlessDescSet);
 
-        void dispatch(vk::CommandBuffer cmd, const GrassDispatchParams& params);
+        // cameraDescSet is a parameter and no member: the main view and a render texture may record at the same time.
+        void dispatch(vk::CommandBuffer cmd, vk::DescriptorSet cameraDescSet, const GrassDispatchParams& params);
 
         bool isInitialized() const { return initialized; }
 
     private:
         void createGrassDataDescriptor();
-        void createCameraDescriptor();
-        void createPipelineLayout(vk::DescriptorSetLayout windLayout,
+        void createPipelineLayout(vk::DescriptorSetLayout cameraLayout,
+                                   vk::DescriptorSetLayout windLayout,
                                    vk::DescriptorSetLayout lightLayout,
                                    vk::DescriptorSetLayout bindlessLayout);
-        void createGrassPipeline(vk::DescriptorSetLayout windLayout,
+        void createGrassPipeline(vk::DescriptorSetLayout cameraLayout,
+                                  vk::DescriptorSetLayout windLayout,
                                   vk::DescriptorSetLayout lightLayout,
                                   vk::DescriptorSetLayout bindlessLayout,
                                   const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
-        void bindDescriptorSets(vk::CommandBuffer cmd);
+        void bindDescriptorSets(vk::CommandBuffer cmd, vk::DescriptorSet cameraDescSet);
         bool loadGrassShaders();
     };
 }

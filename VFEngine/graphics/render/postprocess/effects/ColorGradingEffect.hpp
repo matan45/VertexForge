@@ -55,7 +55,8 @@ namespace render::postprocess
 
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
+        ColorGradingParamsUBO params{};
+        bool paramsDirty = true;
 
         vk::DescriptorPool descriptorPool;
         vk::DescriptorSet lutDescriptorSet;
@@ -96,6 +97,7 @@ namespace render::postprocess
         void createDescriptorPool();
         void allocateDescriptorSet();
         void updateDescriptorSets();
+        void reloadPendingLuts();
 
         void generateIdentityLUT(uint32_t size = 32);
         void loadLUT(const std::string& path, LUTTexture& lut);

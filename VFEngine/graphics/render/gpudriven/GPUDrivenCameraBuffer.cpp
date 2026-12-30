@@ -3,9 +3,9 @@
 #include "../../core/Device.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/BufferUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "math/Frustum.hpp"
 #include <glm/gtc/matrix_transform.hpp>
-#include <cstring>
 
 namespace render::gpudriven
 {
@@ -27,19 +27,58 @@ namespace render::gpudriven
 
         core::BufferInfoRequest request(logicalDevice, physicalDevice);
         request.size = sizeof(GPUCameraData);
-        request.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        request.properties = vk::MemoryPropertyFlagBits::eHostVisible |
-                            vk::MemoryPropertyFlagBits::eHostCoherent;
+        request.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(request, buffer, allocation, device.getMemoryManager());
-        mapped = allocation.mappedPtr;
+        createDescriptorSet();
+    }
+
+    void GPUDrivenCameraBuffer::createDescriptorSet()
+    {
+        const auto& logicalDevice = device.getLogicalDevice();
+
+        vk::DescriptorSetLayoutBinding binding{};
+        binding.descriptorType = vk::DescriptorType::eUniformBuffer;
+        binding.descriptorCount = 1;
+        binding.stageFlags = vk::ShaderStageFlagBits::eTaskEXT | vk::ShaderStageFlagBits::eMeshEXT |
+                             vk::ShaderStageFlagBits::eFragment;
+        vk::DescriptorSetLayoutCreateInfo layoutInfo{};
+        layoutInfo.bindingCount = 1;
+        layoutInfo.pBindings = &binding;
+        descriptorSetLayout = logicalDevice.createDescriptorSetLayout(layoutInfo);
+
+        const vk::DescriptorPoolSize poolSize{vk::DescriptorType::eUniformBuffer, 1};
+        vk::DescriptorPoolCreateInfo poolInfo{};
+        poolInfo.maxSets = 1;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        descriptorPool = logicalDevice.createDescriptorPool(poolInfo);
+
+        vk::DescriptorSetAllocateInfo allocInfo{};
+        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorSetCount = 1;
+        allocInfo.pSetLayouts = &descriptorSetLayout;
+        descriptorSet = logicalDevice.allocateDescriptorSets(allocInfo)[0];
+
+        const vk::DescriptorBufferInfo bufferInfo{buffer, 0, sizeof(GPUCameraData)};
+        vk::WriteDescriptorSet write{};
+        write.dstSet = descriptorSet;
+        write.descriptorCount = 1;
+        write.descriptorType = vk::DescriptorType::eUniformBuffer;
+        write.pBufferInfo = &bufferInfo;
+        logicalDevice.updateDescriptorSets(write, {});
     }
 
     void GPUDrivenCameraBuffer::cleanup()
     {
         const auto& logicalDevice = device.getLogicalDevice();
 
-        mapped = nullptr;
+        if (descriptorPool) logicalDevice.destroyDescriptorPool(descriptorPool);
+        if (descriptorSetLayout) logicalDevice.destroyDescriptorSetLayout(descriptorSetLayout);
+        descriptorPool = nullptr;
+        descriptorSetLayout = nullptr;
+        descriptorSet = nullptr;
 
         core::BufferUtilities::destroyBuffer(logicalDevice, buffer, allocation, device.getMemoryManager());
     }
@@ -89,9 +128,16 @@ namespace render::gpudriven
 
         data.cullExtra = glm::uvec4(params.cullingMask, 0u, 0u, 0u);
 
-        std::memcpy(mapped, &data, sizeof(GPUCameraData));
-
         storedPrevViewProjection = viewProjection;
+    }
+
+    void GPUDrivenCameraBuffer::recordUpload(vk::CommandBuffer cmd) const
+    {
+        common::recordUniformUpdate(cmd, buffer, data,
+                                    vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eTaskShaderEXT |
+                                    vk::PipelineStageFlagBits::eMeshShaderEXT |
+                                    vk::PipelineStageFlagBits::eFragmentShader |
+                                    vk::PipelineStageFlagBits::eComputeShader);
     }
 
     void GPUDrivenCameraBuffer::extractFrustumPlanes(const glm::mat4& viewProjection, glm::vec4 planes[6])

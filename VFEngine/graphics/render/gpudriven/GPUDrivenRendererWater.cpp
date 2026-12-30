@@ -208,10 +208,7 @@ namespace render::gpudriven
 
         water.meshBuffer->updateTileData(water.tileData);
 
-        water.pipeline->updateDescriptors(
-            water.meshBuffer->getTileSSBO(),
-            static_cast<uint32_t>(water.tileData.size())
-        );
+        water.pipeline->bindTileBuffer(water.meshBuffer->getTileSSBO());
 
         water.cachedPushConstants.shallowColor = visualSettings.shallowColor;
         water.cachedPushConstants.deepColor = visualSettings.deepColor;

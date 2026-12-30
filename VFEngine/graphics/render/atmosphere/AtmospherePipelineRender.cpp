@@ -100,19 +100,21 @@ namespace render::atmosphere
             vk::ImageAspectFlagBits::eColor);
     }
 
+    void AtmospherePipeline::recordCompositeParams(const vk::CommandBuffer& cmd)
+    {
+        AtmosphereCompositeParams params{};
+        params.nearPlane = cachedNear;
+        params.farPlane = cachedFar;
+        params.aerialMaxDist = settings.aerialMaxDist;
+        params.intensity = settings.aerialIntensity;
+        common::recordUniformUpdate(cmd, compositeParamsBuffer, params, vk::PipelineStageFlagBits::eFragmentShader);
+    }
+
     void AtmospherePipeline::renderComposite(const vk::CommandBuffer& cmd, uint32_t imageIndex)
     {
         if (!initialized || !enabled) return;
 
-        if (compositeParamsMapped)
-        {
-            AtmosphereCompositeParams params{};
-            params.nearPlane = cachedNear;
-            params.farPlane = cachedFar;
-            params.aerialMaxDist = settings.aerialMaxDist;
-            params.intensity = settings.aerialIntensity;
-            std::memcpy(compositeParamsMapped, &params, sizeof(params));
-        }
+        recordCompositeParams(cmd);
 
         vk::Image sceneColor = offscreenResources.colorImages[imageIndex].colorImage;
         core::ImageUtilities::transitionImageLayout(cmd, sceneColor,
@@ -176,15 +178,7 @@ namespace render::atmosphere
     {
         if (!initialized || !enabled) return;
 
-        if (compositeParamsMapped)
-        {
-            AtmosphereCompositeParams params{};
-            params.nearPlane = cachedNear;
-            params.farPlane = cachedFar;
-            params.aerialMaxDist = settings.aerialMaxDist;
-            params.intensity = settings.aerialIntensity;
-            std::memcpy(compositeParamsMapped, &params, sizeof(params));
-        }
+        recordCompositeParams(cmd);
 
         auto colorAttach = core::colorLoad(offscreenResources.colorImages[imageIndex].colorImageView);
 

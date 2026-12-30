@@ -392,7 +392,6 @@ namespace render::probe
         if (!initialized || !passHandler) return false;
 
         bufferManager.updateFromScene();
-        bufferManager.uploadToGPU();
 
         if (!selectNextDirtyProbe()) return false;
         if (scheduler.cycleComplete()) return false; // waiting on the graph half to prefilter + publish

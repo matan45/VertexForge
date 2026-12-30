@@ -561,7 +561,6 @@ namespace render
 
         void updateSharedCameraUBO(const glm::mat4& view, const glm::mat4& projection,
                                    const glm::vec3& cameraPos, float time);
-        vk::Buffer getSharedCameraBuffer() const;
 
         void setSnowAccumulation(float value) { currentSnowAccumulation = value; }
         void setWetness(float value) { currentWetness = value; }

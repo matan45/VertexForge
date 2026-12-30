@@ -31,7 +31,6 @@ namespace render::vegetation
 
         vk::Buffer buffer;
         core::VulkanAllocation allocation;
-        void* mapped = nullptr;
         GPUWindData data{};
         render::ShaderClockStep clock;
         render::WindPhases phases;
@@ -48,8 +47,10 @@ namespace render::vegetation
         WindSystem& operator=(const WindSystem&) = delete;
 
         void init(core::Device& device);
-        // time: the shader clock (VK-1904), so the wind stops, slows and steps with the game.
-        void update(float time, const ::vegetation::WindConfig& config);
+        // shaderTime: the shader clock (VK-1904), so the wind stops, slows and steps with the game.
+        void update(double shaderTime, const ::vegetation::WindConfig& config);
+        // Writes the last update(). Outside a render pass.
+        void recordUpload(vk::CommandBuffer cmd) const;
         void cleanup();
 
         vk::Buffer getBuffer() const { return buffer; }

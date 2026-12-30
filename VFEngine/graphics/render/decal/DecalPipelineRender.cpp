@@ -8,6 +8,7 @@
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/DynamicRenderingHelpers.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <utility>
@@ -257,18 +258,15 @@ namespace render::decal
         currentFarPlane = farPlane;
     }
 
-    void DecalPipeline::uploadDecalData()
+    void DecalPipeline::uploadDecalData(const vk::CommandBuffer& cmd)
     {
-        if (gpuDecalData.empty()) return;
-        uint32_t count = std::min(static_cast<uint32_t>(gpuDecalData.size()), maxDecals);
-        vk::Device vkDevice = device.getLogicalDevice();
-        if (decalDataAllocation.mappedPtr)
-        {
-            memcpy(decalDataAllocation.mappedPtr, gpuDecalData.data(), sizeof(DecalGPUData) * count);
-        }
+        const uint32_t count = std::min(static_cast<uint32_t>(gpuDecalData.size()), maxDecals);
+        common::recordBufferUpdate(cmd, decalDataBuffer, gpuDecalData.data(), sizeof(DecalGPUData) * count,
+                                   vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader,
+                                   vk::AccessFlagBits::eShaderRead);
     }
 
-    void DecalPipeline::uploadCameraUBO()
+    void DecalPipeline::uploadCameraUBO(const vk::CommandBuffer& cmd)
     {
         auto extent = swapChain.getSwapchainExtent();
         CameraUBO ubo{};
@@ -280,10 +278,8 @@ namespace render::decal
         ubo.cameraPosition = glm::vec4(0.0f, 0.0f, 0.0f, currentNearPlane);
         ubo.farPlane = currentFarPlane;
 
-        if (cameraUBOAllocation.mappedPtr)
-        {
-            memcpy(cameraUBOAllocation.mappedPtr, &ubo, sizeof(CameraUBO));
-        }
+        common::recordUniformUpdate(cmd, cameraUBOBuffer, ubo,
+                                    vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     void DecalPipeline::transitionDepthToReadOnly(const vk::CommandBuffer& cmd)
@@ -330,8 +326,8 @@ namespace render::decal
     {
         if (!initialized || currentDecals.empty() || !pipeline) return;
 
-        uploadDecalData();
-        uploadCameraUBO();
+        uploadDecalData(cmd);
+        uploadCameraUBO(cmd);
         transitionDepthToReadOnly(cmd);
 
         auto extent = swapChain.getSwapchainExtent();
@@ -394,8 +390,8 @@ namespace render::decal
     {
         if (!initialized || currentDecals.empty() || !pipeline) return;
 
-        uploadDecalData();
-        uploadCameraUBO();
+        uploadDecalData(cmd);
+        uploadCameraUBO(cmd);
         transitionDepthToReadOnly(cmd);
 
         auto extent = swapChain.getSwapchainExtent();

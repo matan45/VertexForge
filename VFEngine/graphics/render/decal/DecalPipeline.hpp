@@ -127,8 +127,8 @@ namespace render::decal
         void createFallbackTexture();
 
         void updateGlobalDescriptorSet();
-        void uploadDecalData();
-        void uploadCameraUBO();
+        void uploadDecalData(const vk::CommandBuffer& cmd);
+        void uploadCameraUBO(const vk::CommandBuffer& cmd);
 
         vk::DescriptorSet getOrCreateDecalTextureSet(const std::string& albedoPath,
                                                        const std::string& normalPath,

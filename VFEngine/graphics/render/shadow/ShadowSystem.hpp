@@ -303,7 +303,7 @@ namespace render
                                   const glm::mat4& invViewProjection,
                                   uint32_t screenWidth, uint32_t screenHeight);
             void copyFeedbackToStaging(vk::CommandBuffer cmd);
-            void markFeedbackReady();
+            // Once per frame, before copyFeedbackToStaging().
             void readBackFeedback();
             [[nodiscard]] bool isFeedbackEnabled() const { return feedbackEnabled && initialized; }
 

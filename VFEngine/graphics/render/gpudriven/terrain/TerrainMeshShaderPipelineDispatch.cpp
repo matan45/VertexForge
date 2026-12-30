@@ -4,6 +4,7 @@
 #include "../../../core/Device.hpp"
 #include "../../../core/SwapChain.hpp"
 #include "../../../core/BufferUtilities.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
 #include "terrain/TerrainMaterialTypes.hpp"
 #include <array>
@@ -26,8 +27,8 @@ namespace render::gpudriven
         }
 
         currentTileCount = static_cast<uint32_t>(std::min(tiles.size(), static_cast<size_t>(maxTileCount)));
-        vk::DeviceSize dataSize = currentTileCount * sizeof(TerrainTileGPUData);
-        std::memcpy(tileDataBufferMapped, tiles.data(), dataSize);
+        tileData.assign(tiles.begin(), tiles.begin() + currentTileCount);
+        tileDataDirty = true;
     }
 
     void TerrainMeshShaderPipeline::updateWeightMapDescriptor(vk::Buffer weightMapBuffer,
@@ -69,23 +70,56 @@ namespace render::gpudriven
 
     void TerrainMeshShaderPipeline::updateTerrainLayerInfo(const std::vector<TerrainLayerGPUData>& layers)
     {
-        if (!terrainLayerBufferMapped) return;
-
-        constexpr uint32_t maxLayers = terrain::MAX_TERRAIN_LAYERS;
         if (layers.empty())
-        {
-            std::memset(terrainLayerBufferMapped, 0, maxLayers * sizeof(TerrainLayerGPUData));
-            return;
-        }
-
-        uint32_t count = static_cast<uint32_t>(std::min(layers.size(), static_cast<size_t>(maxLayers)));
-        std::memcpy(terrainLayerBufferMapped, layers.data(), count * sizeof(TerrainLayerGPUData));
+            std::fill(layerInfo.begin(), layerInfo.end(), TerrainLayerGPUData{});
+        else
+            std::copy_n(layers.begin(), std::min(layers.size(), layerInfo.size()), layerInfo.begin());
+        layerInfoDirty = true;
     }
 
     void TerrainMeshShaderPipeline::updateTerrainAntiTiling(const TerrainAntiTilingGPUData& params)
     {
-        if (!terrainAntiTilingBufferMapped) return;
-        std::memcpy(terrainAntiTilingBufferMapped, &params, sizeof(TerrainAntiTilingGPUData));
+        antiTiling = params;
+        antiTilingDirty = true;
+    }
+
+    void TerrainMeshShaderPipeline::recordUploads(vk::CommandBuffer cmd)
+    {
+        if (!tileDataBuffer) return;
+
+        if (tileDataDirty)
+        {
+            render::common::recordBufferUpdate(cmd, tileDataBuffer, tileData.data(),
+                                               tileData.size() * sizeof(TerrainTileGPUData),
+                                               vk::PipelineStageFlagBits::eTaskShaderEXT |
+                                               vk::PipelineStageFlagBits::eMeshShaderEXT |
+                                               vk::PipelineStageFlagBits::eFragmentShader,
+                                               vk::AccessFlagBits::eShaderRead);
+            tileDataDirty = false;
+        }
+        if (layerInfoDirty)
+        {
+            render::common::recordBufferUpdate(cmd, terrainLayerBuffer, layerInfo.data(),
+                                               layerInfo.size() * sizeof(TerrainLayerGPUData),
+                                               vk::PipelineStageFlagBits::eFragmentShader,
+                                               vk::AccessFlagBits::eShaderRead);
+            layerInfoDirty = false;
+        }
+        if (antiTilingDirty)
+        {
+            render::common::recordBufferUpdate(cmd, terrainAntiTilingBuffer, &antiTiling, sizeof(antiTiling),
+                                               vk::PipelineStageFlagBits::eFragmentShader,
+                                               vk::AccessFlagBits::eShaderRead);
+            antiTilingDirty = false;
+        }
+        if (parallaxDirty)
+        {
+            render::common::recordUniformUpdate(cmd, parallaxParamsBuffer, parallaxParams,
+                                                vk::PipelineStageFlagBits::eFragmentShader);
+            parallaxDirty = false;
+        }
+        surfaceMask.flushUploads(cmd);
+        surfaceMask.recordParams(cmd);
     }
 
     void TerrainMeshShaderPipeline::updateSharedDescriptors(vk::DescriptorSet iblDescSet,

@@ -20,6 +20,7 @@
 #include "postprocess/PostProcessPipeline.hpp"
 #include "volumetric/VolumetricFogComposite.hpp"
 #include "gi/SSGIPipeline.hpp"
+#include "probe/ReflectionProbeManager.hpp"
 #include "atmosphere/AtmospherePipeline.hpp"
 #include "cloud/CloudPipeline.hpp"
 #include "transparency/WBOITPipeline.hpp"
@@ -87,6 +88,9 @@ namespace render
                     registerExternalTexture(key, imageIndex, view, sampler);
                 });
         }
+
+        if (sharedCameraUBO) sharedCameraUBO->recordUpload(commandBuffer);
+        if (reflectionProbes) reflectionProbes->recordUpload(commandBuffer);
 
         // VK-1895: the UI draw list was prepared before this image was acquired. Its external textures get this
         // image's slots here, after everything that registers one (render textures did so before draw()).
@@ -753,6 +757,8 @@ namespace render
             || hasBillboardsToRender || hasFogToCompute);
 
         updateGPUDrivenSceneData();
+        // Before the early return: a render texture of the next frame reads this data too.
+        if (gpuDrivenRendererInitialized && gpuDrivenRenderer) gpuDrivenRenderer->recordSceneUploads(commandBuffer);
 
         if (!needsMeshPass)
         {
@@ -856,6 +862,8 @@ namespace render
 
         if (gpuDrivenRenderer->isRTPointShadowReady())
             gpuDrivenRenderer->dispatchRTPointShadow(commandBuffer, imageIndex);
+
+        gpuDrivenRenderer->recordLightCounts(commandBuffer);
 
         if (oceanFFTInitialized)
         {

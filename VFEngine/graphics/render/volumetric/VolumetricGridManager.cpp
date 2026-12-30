@@ -3,8 +3,8 @@
 #include "../../core/ImageUtilities.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/Utilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "print/Log.hpp"
-#include <cstring>
 #include <array>
 
 // Windows defines MemoryBarrier as a macro
@@ -75,7 +75,6 @@ namespace render::volumetric
 
         if (paramsBuffer)
         {
-            paramsMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsAllocation, device.getMemoryManager());
         }
 
@@ -107,12 +106,9 @@ namespace render::volumetric
         currentHistoryIndex = 1 - currentHistoryIndex;
     }
 
-    void VolumetricGridManager::updateParams(const GPUVolumetricParams& params)
+    void VolumetricGridManager::recordParams(const vk::CommandBuffer& cmd) const
     {
-        if (paramsMapped)
-        {
-            std::memcpy(paramsMapped, &params, sizeof(GPUVolumetricParams));
-        }
+        common::recordUniformUpdate(cmd, paramsBuffer, params, vk::PipelineStageFlagBits::eComputeShader);
     }
 
     void VolumetricGridManager::create3DImage(vk::Image& image, core::VulkanAllocation& allocation,
@@ -285,15 +281,10 @@ namespace render::volumetric
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(GPUVolumetricParams);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsAllocation, device.getMemoryManager());
-        paramsMapped = paramsAllocation.mappedPtr;
-
-        GPUVolumetricParams defaultParams{};
-        std::memcpy(paramsMapped, &defaultParams, sizeof(GPUVolumetricParams));
     }
 
     void VolumetricGridManager::createDescriptorSetLayout()

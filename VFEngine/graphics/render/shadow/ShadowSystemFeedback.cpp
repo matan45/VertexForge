@@ -745,19 +745,10 @@ namespace render::shadow
         feedbackPipeline->copyResultsToStaging(cmd);
     }
 
-    void ShadowSystem::markFeedbackReady()
-    {
-        if (feedbackPipeline)
-            feedbackPipeline->markResultsReady();
-    }
-
     void ShadowSystem::readBackFeedback()
     {
         if (!feedbackPipeline || !feedbackEnabled)
             return;
-        if (feedbackPipeline->getReadbackState() != FeedbackReadbackState::Ready)
-            return;
-
         uint32_t usedEntries = 0;
         for (const auto& [entityId, data] : lightShadowData)
             if (data.usesVSM())
@@ -766,8 +757,12 @@ namespace render::shadow
         if (usedEntries == 0)
             return;
 
-        prevFrameFeedback = feedbackPipeline->readbackResults(usedEntries);
-        feedbackHasResults = !prevFrameFeedback.empty();
+        std::vector<uint32_t> results = feedbackPipeline->readbackResults(usedEntries);
+        if (results.empty())
+            return;
+
+        prevFrameFeedback = std::move(results);
+        feedbackHasResults = true;
     }
 
     void ShadowSystem::allocateNonStaticLightPages(LightShadowData& data)
@@ -861,7 +856,7 @@ namespace render::shadow
 
         // Non-static lights allocate ALL pages eagerly (bypasses feedback).
         // This ensures tiles are ready on the first frame after scene load,
-        // before feedback results are available (feedback has 1-frame latency).
+        // before feedback results are available (they come two frames later).
         // Directional clipmaps are the exception: too large to allocate eagerly, so they
         // go through the feedback path below (level-0 pages were seeded at registration).
         for (auto& [entityId, data] : lightShadowData)
@@ -886,7 +881,6 @@ namespace render::shadow
                                             lightShadowData);
         gpuDataManager->uploadToGPU(cmd);
         if (pageTable) pageTable->uploadToGPU(cmd);
-        gpuDataManager->updateShadowTextureDescriptor(tilePool.get());
         needsUpdate = false;
     }
 

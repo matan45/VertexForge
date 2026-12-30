@@ -6,6 +6,7 @@
 #include "../../../core/BufferUtilities.hpp"
 #include "../../../core/ImageUtilities.hpp"
 #include "../../../core/Utilities.hpp"
+#include "../../common/UniformBufferUpdate.hpp"
 #include <spdlog/spdlog.h>
 #include <cstring>
 #include <fstream>
@@ -91,7 +92,6 @@ namespace render::postprocess
 
         if (paramsBuffer)
         {
-            paramsBufferMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
         }
 
@@ -150,7 +150,34 @@ namespace render::postprocess
     void ColorGradingEffect::preRecord(const vk::CommandBuffer& commandBuffer,
                                         vk::DescriptorSet inputDescriptorSet)
     {
-        // Deferred LUT reload - safe to destroy/create since previous frame is complete
+        if (primaryPathPending || secondaryPathPending)
+        {
+            reloadPendingLuts();
+            descriptorsDirty = true;
+            paramsDirty = true;
+        }
+
+        if (descriptorsDirty && initialized)
+        {
+            updateDescriptorSets();
+            descriptorsDirty = false;
+        }
+
+        if (paramsDirty)
+        {
+            // Of the LUTs that are bound now (primary > identity).
+            params.lutSize = static_cast<float>(primaryLut.size > 0 ? primaryLut.size : identityLut.size);
+            params.hasSecondaryLut = secondaryLut.size > 0 ? 1.0f : 0.0f;
+            common::recordUniformUpdate(commandBuffer, paramsBuffer, params, vk::PipelineStageFlagBits::eFragmentShader);
+            paramsDirty = false;
+        }
+    }
+
+    void ColorGradingEffect::reloadPendingLuts()
+    {
+        // The previous frame may still sample the LUTs and the set that names them.
+        device.waitGraphicsIdle();
+
         if (primaryPathPending)
         {
             destroyLUT(primaryLut);
@@ -160,7 +187,6 @@ namespace render::postprocess
                 loadLUT(currentPrimaryPath, primaryLut);
             }
             primaryPathPending = false;
-            descriptorsDirty = true;
         }
 
         if (secondaryPathPending)
@@ -172,13 +198,6 @@ namespace render::postprocess
                 loadLUT(currentSecondaryPath, secondaryLut);
             }
             secondaryPathPending = false;
-            descriptorsDirty = true;
-        }
-
-        if (descriptorsDirty && initialized)
-        {
-            updateDescriptorSets();
-            descriptorsDirty = false;
         }
     }
 
@@ -191,27 +210,16 @@ namespace render::postprocess
         requestLut(currentPrimaryPath, pendingPrimaryPath, primaryPathPending, cg.primaryLutPath);
         requestLut(currentSecondaryPath, pendingSecondaryPath, secondaryPathPending, cg.secondaryLutPath);
 
-        // Update UBO
-        if (paramsBufferMapped)
-        {
-            // Determine which LUT size to use (primary > identity)
-            uint32_t activeLutSize = primaryLut.size > 0 ? primaryLut.size : identityLut.size;
-
-            ColorGradingParamsUBO ubo{};
-            ubo.lift[0] = cg.liftR; ubo.lift[1] = cg.liftG; ubo.lift[2] = cg.liftB; ubo.lift[3] = 0.0f;
-            ubo.gamma[0] = cg.gammaR; ubo.gamma[1] = cg.gammaG; ubo.gamma[2] = cg.gammaB; ubo.gamma[3] = 0.0f;
-            ubo.gain[0] = cg.gainR; ubo.gain[1] = cg.gainG; ubo.gain[2] = cg.gainB; ubo.gain[3] = 0.0f;
-            ubo.saturation = cg.saturation;
-            ubo.colorTemperature = cg.colorTemperature;
-            ubo.colorTint = cg.colorTint;
-            ubo.lutIntensity = cg.lutIntensity;
-            ubo.lutBlendFactor = cg.lutBlendFactor;
-            ubo.hasSecondaryLut = secondaryLut.size > 0 ? 1.0f : 0.0f;
-            ubo.lutSize = static_cast<float>(activeLutSize);
-            ubo.pad = 0.0f;
-
-            std::memcpy(paramsBufferMapped, &ubo, sizeof(ColorGradingParamsUBO));
-        }
+        // preRecord adds what depends on the loaded LUTs.
+        params.lift[0] = cg.liftR; params.lift[1] = cg.liftG; params.lift[2] = cg.liftB;
+        params.gamma[0] = cg.gammaR; params.gamma[1] = cg.gammaG; params.gamma[2] = cg.gammaB;
+        params.gain[0] = cg.gainR; params.gain[1] = cg.gainG; params.gain[2] = cg.gainB;
+        params.saturation = cg.saturation;
+        params.colorTemperature = cg.colorTemperature;
+        params.colorTint = cg.colorTint;
+        params.lutIntensity = cg.lutIntensity;
+        params.lutBlendFactor = cg.lutBlendFactor;
+        paramsDirty = true;
     }
 
     // ---- Resource creation ----
@@ -303,12 +311,11 @@ namespace render::postprocess
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(ColorGradingParamsUBO);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
+        paramsDirty = true;
     }
 
     void ColorGradingEffect::createDescriptorPool()

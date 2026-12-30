@@ -37,9 +37,10 @@ namespace render::water
 
         void copySceneColor(vk::CommandBuffer cmd, vk::Image srcColorImage, uint32_t width, uint32_t height);
 
-        // VK-1604: memcpy into the persistently-mapped set 9 binding 2 UBO. Same single-buffered
-        // per-frame update model the water tile SSBO and the caustics params already use.
-        void updateParams(const WaterExtendedParams& params);
+        // VK-1604: set 9 binding 2. recordUpload() writes the values, outside a render pass and before the water is
+        // drawn.
+        void updateParams(const WaterExtendedParams& newParams) { params = newParams; }
+        void recordUpload(vk::CommandBuffer cmd) const;
 
         [[nodiscard]] vk::DescriptorSetLayout getDescriptorSetLayout() const { return descriptorSetLayout; }
         [[nodiscard]] vk::DescriptorSet getDescriptorSet() const { return descriptorSet; }
@@ -60,7 +61,7 @@ namespace render::water
 
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsAllocation;
-        void* paramsMapped = nullptr;
+        WaterExtendedParams params{};
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;

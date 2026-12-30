@@ -5,6 +5,7 @@
 #include "../../core/OffScreen.hpp"
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/ImageUtilities.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
 #include <cstring>
 
@@ -95,7 +96,6 @@ namespace render::ssr
 
         if (paramsBuffer)
         {
-            paramsBufferMapped = nullptr;
             core::BufferUtilities::destroyBuffer(dev, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
         }
 
@@ -289,19 +289,14 @@ namespace render::ssr
 
         core::BufferInfoRequest bufReq(dev, device.getPhysicalDevice());
         bufReq.size = sizeof(SSRParamsUBO);
-        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer;
-        bufReq.properties = vk::MemoryPropertyFlagBits::eHostVisible
-                          | vk::MemoryPropertyFlagBits::eHostCoherent;
+        bufReq.usage = vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        bufReq.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
 
         core::BufferUtilities::createBuffer(bufReq, paramsBuffer, paramsBufferAllocation, device.getMemoryManager());
-        paramsBufferMapped = paramsBufferAllocation.mappedPtr;
     }
 
-    void SSRPipeline::updateParamsBuffer()
+    void SSRPipeline::updateParamsBuffer(const vk::CommandBuffer& commandBuffer)
     {
-        if (!paramsBufferMapped)
-            return;
-
         SSRParamsUBO params{};
         params.projection = cachedProjection;
         params.inverseProjection = cachedInverseProjection;
@@ -321,7 +316,7 @@ namespace render::ssr
         params.halfResolution = ssrHalfResolution ? 1u : 0u;
         params.temporalBlend = ssrTemporalBlend;
 
-        std::memcpy(paramsBufferMapped, &params, sizeof(SSRParamsUBO));
+        common::recordUniformUpdate(commandBuffer, paramsBuffer, params, vk::PipelineStageFlagBits::eFragmentShader);
     }
 
     void SSRPipeline::cleanupIntermediateImages()

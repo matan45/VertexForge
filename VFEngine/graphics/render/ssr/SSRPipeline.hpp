@@ -106,7 +106,6 @@ namespace render::ssr
         // UBO
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsBufferAllocation;
-        void* paramsBufferMapped = nullptr;
 
         // Push constants for denoise pass
         struct DenoisePushConstants
@@ -206,7 +205,7 @@ namespace render::ssr
         void createDenoisePipeline();
         void createCompositePipeline();
 
-        void updateParamsBuffer();
+        void updateParamsBuffer(const vk::CommandBuffer& commandBuffer);
 
         void cleanupIntermediateImages();
         void cleanupPipelines();

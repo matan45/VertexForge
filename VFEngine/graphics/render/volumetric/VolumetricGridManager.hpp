@@ -41,7 +41,7 @@ namespace render::volumetric
 
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsAllocation;
-        void* paramsMapped = nullptr;
+        GPUVolumetricParams params{};
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;
@@ -75,7 +75,9 @@ namespace render::volumetric
         void recreate(VolumetricQuality quality);
 
         void swapHistory();
-        void updateParams(const GPUVolumetricParams& params);
+        void updateParams(const GPUVolumetricParams& newParams) { params = newParams; }
+        // Writes the last updateParams(). Outside a render pass, before the first pass that reads it.
+        void recordParams(const vk::CommandBuffer& cmd) const;
 
         [[nodiscard]] vk::ImageView getScatteringView() const { return scatteringView; }
         [[nodiscard]] vk::Image getScatteringImage() const { return scatteringImage; }

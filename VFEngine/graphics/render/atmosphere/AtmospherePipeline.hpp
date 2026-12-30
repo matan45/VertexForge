@@ -108,7 +108,6 @@ namespace render::atmosphere
         std::shared_ptr<core::Shader> compositeShader;
         vk::Buffer compositeParamsBuffer;
         core::VulkanAllocation compositeParamsAllocation;
-        void* compositeParamsMapped = nullptr;
 
         vk::ImageAspectFlags depthAspectMask;
         vk::Extent2D currentExtent{};
@@ -186,6 +185,7 @@ namespace render::atmosphere
         void createSampler();
         void createParamsBuffer();
         AtmosphereGPUParams buildGPUParams() const;
+        void recordCompositeParams(const vk::CommandBuffer& cmd);
 
         // LUT image creation
         void create2DImage(uint32_t width, uint32_t height,

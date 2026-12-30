@@ -6,6 +6,7 @@
 #include "../volumetric/VolumetricFogComputePlan.hpp"
 #include "../raytracing/AccelerationStructureManager.hpp"
 #include "../raytracing/RTShadowProfiler.hpp"
+#include "../common/UniformBufferUpdate.hpp"
 #include "../../core/SwapChain.hpp"
 #include "../../core/Device.hpp"
 #include "components/Components.hpp"
@@ -61,6 +62,9 @@ namespace render::gpudriven
 
     void GPUDrivenRenderer::buildAndDispatchLightOcclusion(vk::CommandBuffer cmd)
     {
+        // Tests the lights against the main camera's Hi-Z, once per frame.
+        if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
+
         if (!lightCulling.useOcclusion || !lightOcclusionCulling || !lightOcclusionCulling->isInitialized())
             return;
 
@@ -208,7 +212,11 @@ namespace render::gpudriven
         else
             lightCulling.lightsAfterBVHCull = lightCulling.totalSceneLights;
 
-        lightCulling.lightsAfterHiZCull = lightCulling.lightsAfterBVHCull;
+        // The readback counts an earlier frame, so it may still hold lights that are gone.
+        if (lightCulling.useOcclusion && lightCulling.hasPrevFrameOcclusionData)
+            lightCulling.lightsAfterHiZCull = std::min(lightCulling.lightsAfterHiZCull, lightCulling.lightsAfterBVHCull);
+        else
+            lightCulling.lightsAfterHiZCull = lightCulling.lightsAfterBVHCull;
 
         if (shadowSystem && shadowSystem->isInitialized())
         {
@@ -374,7 +382,7 @@ namespace render::gpudriven
         if (fogVolumeBufferManager && fogVolumeBufferManager->isInitialized())
         {
             fogVolumeBufferManager->updateFromScene();
-            fogVolumeBufferManager->uploadToGPU();
+            fogVolumeBufferManager->uploadToGPU(cmd);
         }
 
         volumetricPipeline->dispatch(cmd,
@@ -393,9 +401,7 @@ namespace render::gpudriven
     void GPUDrivenRenderer::dispatchFogWithoutGeometry(vk::CommandBuffer cmd, bool runLightCulling)
     {
         // The light buffers were uploaded by updateLightCullingState just before the caller's early return.
-        // What the inject pass still needs is the cluster grid and the per-cluster light lists.
-        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
-
+        // What the inject pass still needs is the per-cluster light lists.
         vk::MemoryBarrier memBarrier{
             vk::AccessFlagBits::eTransferWrite,
             vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite
@@ -443,6 +449,8 @@ namespace render::gpudriven
         if (meshletBuffer) meshletBuffer->flushPendingTransfers();
         if (terrain.meshBuffer) terrain.meshBuffer->flushPendingTransfers();
 
+        // The copies below overwrite buffers that the previous submission may still read.
+        render::common::orderUploadsAfterReads(cmd, render::common::sceneReaderStages);
         batchManager->resetAllBatches(cmd);
         if (meshShaderPipeline) meshShaderPipeline->resetStats(cmd);
         // VK-1809: per-frame terrain counters, reset by the main view only. Render-texture and probe views
@@ -479,7 +487,6 @@ namespace render::gpudriven
 
         if (boneMatrixManager) boneMatrixManager->uploadToGPU(cmd);
         buildAndDispatchLightOcclusion(cmd);
-        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
 
         // B1: stage + reset the shadow bins before the barrier so the cull sees zeroed counts.
         prepareShadowBinCull(cmd);

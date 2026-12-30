@@ -185,6 +185,8 @@ namespace render::volumetric
         if (!canIntegrate(shadowDataDescSet, shadowTextureDescSet))
             return;
 
+        gridManager->recordParams(cmd);
+
         auto gridDescSet = gridManager->getDescriptorSet();
 
         // Ensure previous frame's fragment reads (composite) are complete before compute writes

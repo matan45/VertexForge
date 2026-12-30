@@ -43,6 +43,7 @@ namespace render::gpudriven
     namespace
     {
         thread_local vk::DescriptorSet tlsActiveCullDescriptorSet = nullptr;
+        thread_local vk::DescriptorSet tlsCameraDescriptorSet = nullptr;
         thread_local bool tlsHasTerrainViewProjectionOverride = false;
         thread_local glm::mat4 tlsTerrainViewProjectionOverride{1.0f};
         thread_local uint32_t tlsRTTCullingMask = 0xFFFFFFFFu;
@@ -295,6 +296,7 @@ namespace render::gpudriven
         // (binding 1 -> RTT camera buffer). Thread-local so a concurrently-recording main pass
         // on another worker thread is not affected. Cleared by endRTTContext().
         tlsActiveCullDescriptorSet = ctx.cullDescriptorSet;
+        tlsCameraDescriptorSet = ctx.cameraBuffer->getDescriptorSet();
 
         // Per-thread terrain view-projection override. The terrain pipeline's
         // `viewProjection` member is shared; mutating it would race with a concurrent main
@@ -314,6 +316,7 @@ namespace render::gpudriven
         }
 
         tlsActiveCullDescriptorSet = nullptr;
+        tlsCameraDescriptorSet = nullptr;
         tlsHasTerrainViewProjectionOverride = false;
         tlsRTTCullingMask = 0xFFFFFFFFu;
         tlsInRTTContext = false;
@@ -322,6 +325,11 @@ namespace render::gpudriven
     vk::DescriptorSet GPUDrivenRenderer::getThreadLocalCullDescriptorSet()
     {
         return tlsActiveCullDescriptorSet;
+    }
+
+    vk::DescriptorSet GPUDrivenRenderer::getThreadLocalCameraDescriptorSet()
+    {
+        return tlsCameraDescriptorSet;
     }
 
     bool GPUDrivenRenderer::tryGetThreadLocalTerrainViewProjection(glm::mat4& outVP)
@@ -844,6 +852,26 @@ namespace render::gpudriven
         wire(wboitMeshShaderPipeline.get());
     }
 
+    void GPUDrivenRenderer::recordSceneUploads(vk::CommandBuffer cmd)
+    {
+        if (!initialized) return;
+
+        cameraBuffer->recordUpload(cmd);
+        if (clusterGridManager) clusterGridManager->uploadToGPU(cmd);
+        if (vegetation.windSystem) vegetation.windSystem->recordUpload(cmd);
+        if (terrain.pipeline) terrain.pipeline->recordUploads(cmd);
+        if (water.meshBuffer) water.meshBuffer->recordUpload(cmd);
+        if (water.pipeline) water.pipeline->recordDummyParams(cmd);
+        if (water.refractionResources) water.refractionResources->recordUpload(cmd);
+        if (water.causticsResources) water.causticsResources->recordUpload(cmd);
+        if (billboard.bufferManager) billboard.bufferManager->recordUpload(cmd);
+    }
+
+    void GPUDrivenRenderer::recordLightCounts(vk::CommandBuffer cmd)
+    {
+        if (initialized && lightBufferManager) lightBufferManager->uploadCounts(cmd);
+    }
+
     void GPUDrivenRenderer::uploadToonProfiles(vk::CommandBuffer cmd)
     {
         if (toonProfileTable)
@@ -878,7 +906,6 @@ namespace render::gpudriven
     void GPUDrivenRenderer::beginSVTFrame()
     {
         if (!svtManager) return;
-        svtManager->markFeedbackReady();
         svtManager->beginFrameReadback();
     }
 

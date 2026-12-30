@@ -258,14 +258,12 @@ namespace render::gpudriven
             return;
         }
 
-        lightOcclusionCulling->markResultsReady();
-
-        const auto& visibleLights = lightOcclusionCulling->getVisibleLightIds();
+        if (!lightOcclusionCulling->readResults()) return;
 
         lightCulling.prevFrameOccludedLights = lightOcclusionCulling->getOccludedLightIds();
         lightCulling.hasPrevFrameOcclusionData = true;
 
-        lightCulling.lightsAfterHiZCull = static_cast<uint32_t>(visibleLights.size());
+        lightCulling.lightsAfterHiZCull = static_cast<uint32_t>(lightOcclusionCulling->getVisibleLightIds().size());
     }
 
     uint32_t GPUDrivenRenderer::getTotalSceneLights() const

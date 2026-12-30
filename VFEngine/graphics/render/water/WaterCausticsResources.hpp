@@ -44,7 +44,9 @@ namespace render::water
         void init(vk::ImageView causticView);
         void cleanup();
 
-        void updateParams(const CausticParams& params);
+        void updateParams(const CausticParams& newParams) { params = newParams; }
+        // Writes the params. Outside a render pass, before anything samples the caustics.
+        void recordUpload(vk::CommandBuffer cmd) const;
 
         [[nodiscard]] vk::DescriptorSetLayout getDescriptorSetLayout() const { return descriptorSetLayout; }
         [[nodiscard]] vk::DescriptorSet getDescriptorSet() const { return descriptorSet; }
@@ -57,7 +59,7 @@ namespace render::water
 
         vk::Buffer paramsBuffer;
         core::VulkanAllocation paramsAllocation;
-        void* paramsMapped = nullptr;
+        CausticParams params{};
 
         vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorPool descriptorPool;

@@ -427,11 +427,18 @@ namespace render::gpudriven
         // correct cull descriptor / terrain view-projection for the current recording thread,
         // letting main and RTT record concurrently without stomping on each other.
         static vk::DescriptorSet getThreadLocalCullDescriptorSet();
+        static vk::DescriptorSet getThreadLocalCameraDescriptorSet(); // GPUDrivenCameraBuffer's set; null in the main view
         static bool tryGetThreadLocalTerrainViewProjection(glm::mat4& outVP);
         static uint32_t getThreadLocalRTTCullingMask();
         // VK-1604: true while an RTT / reflection-probe view is being recorded on this thread.
         // Distinct from the culling mask, whose "all layers" default is ambiguous.
         static bool isThreadLocalRTTContext();
+
+        // Writes the camera, wind, terrain, water and billboard data that the scene updates left on the CPU. Outside a
+        // render pass, before anything of this frame reads them. A render texture reads the data of the frame before.
+        void recordSceneUploads(vk::CommandBuffer cmd);
+        // The RT shadow dispatches switch their flags after the light upload of the frame.
+        void recordLightCounts(vk::CommandBuffer cmd);
 
         void dispatchCompute(vk::CommandBuffer cmd, uint32_t imageIndex = 0);
 
