@@ -328,8 +328,8 @@ TEST_SUITE("VfxFramesInFlight")
         const std::string code = compactSource("graphics/render/vfx/compute/GPUVFXComputePipeline.cpp");
         checkInOrder(bodyOf(code, "GPUVFXComputePipeline::drawReadStages()const",
                             "voidGPUVFXComputePipeline::insertBarriersAfterCompute("), {
-            "if(device.getQueueFamilyIndices().hasDedicatedComputeFamily()){returnvk::PipelineStageFlagBits::eAllCommands;}",
-            "returnvk::PipelineStageFlagBits::eDrawIndirect|vk::PipelineStageFlagBits::eVertexShader;",
+            "returncore::sharedStages(device.getQueueFamilyIndices(),"
+            "vk::PipelineStageFlagBits::eDrawIndirect|vk::PipelineStageFlagBits::eVertexShader);",
         });
         CHECK(code.find("PipelineStageFlagBits::eVertexShader") == code.rfind("PipelineStageFlagBits::eVertexShader"));
 

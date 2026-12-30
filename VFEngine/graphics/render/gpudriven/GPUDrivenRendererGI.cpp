@@ -128,7 +128,8 @@ namespace render::gpudriven
             vk::MemoryBarrier2 initBarrier{};
             initBarrier.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
             initBarrier.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
-            initBarrier.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
+            initBarrier.dstStageMask = core::sharedStages(device.getQueueFamilyIndices(),
+                vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader);
             initBarrier.dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite;
             vk::DependencyInfo depInfo{};
             depInfo.memoryBarrierCount = 1;
@@ -203,7 +204,8 @@ namespace render::gpudriven
         vk::MemoryBarrier2 copyBarrier{};
         copyBarrier.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
         copyBarrier.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
-        copyBarrier.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader;
+        copyBarrier.dstStageMask = core::sharedStages(device.getQueueFamilyIndices(),
+            vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader);
         copyBarrier.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
         vk::DependencyInfo copyDepInfo{};
         copyDepInfo.memoryBarrierCount = 1;

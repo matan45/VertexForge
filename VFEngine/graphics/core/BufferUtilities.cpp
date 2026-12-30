@@ -1,4 +1,5 @@
 #include "BufferUtilities.hpp"
+#include "Device.hpp"
 #include "VulkanMemoryManager.hpp"
 #include "VulkanContext.hpp"
 #include "Utilities.hpp"
@@ -15,7 +16,7 @@ namespace core
 		vk::BufferCreateInfo bufferCreateInfo{};
 		bufferCreateInfo.size = bufferInfo.size;
 		bufferCreateInfo.usage = bufferInfo.usage;
-		bufferCreateInfo.sharingMode = vk::SharingMode::eExclusive;
+		memManager.getDevice().getBufferSharing().applyTo(bufferCreateInfo);
 
 		buffer = bufferInfo.logicalDevice.createBuffer(bufferCreateInfo);
 

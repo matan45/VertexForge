@@ -860,15 +860,7 @@ namespace render
         vk::Format colorFormat = swapChain.getSceneColorFormat();
 
         // Motion vector image (R16G16_SFLOAT) at render resolution
-        // Use concurrent sharing when async compute uses a dedicated queue family
         {
-            const auto& queueIndices = device.getQueueFamilyIndices();
-            bool needsConcurrent = queueIndices.hasDedicatedComputeFamily();
-            std::array<uint32_t, 2> families = {
-                queueIndices.graphicsAndComputeFamily.value_or(0),
-                queueIndices.asyncComputeFamily.value_or(0)
-            };
-
             vk::ImageCreateInfo mvImageInfo{};
             mvImageInfo.imageType = vk::ImageType::e2D;
             mvImageInfo.extent = vk::Extent3D(renderWidth, renderHeight, 1);
@@ -881,17 +873,7 @@ namespace render
                                 vk::ImageUsageFlagBits::eSampled |
                                 vk::ImageUsageFlagBits::eTransferSrc;
             mvImageInfo.samples = vk::SampleCountFlagBits::e1;
-
-            if (needsConcurrent)
-            {
-                mvImageInfo.sharingMode = vk::SharingMode::eConcurrent;
-                mvImageInfo.queueFamilyIndexCount = 2;
-                mvImageInfo.pQueueFamilyIndices = families.data();
-            }
-            else
-            {
-                mvImageInfo.sharingMode = vk::SharingMode::eExclusive;
-            }
+            mvImageInfo.sharingMode = vk::SharingMode::eExclusive;
 
             offscreenResources.motionVectors.image =
                 device.getLogicalDevice().createImage(mvImageInfo);
@@ -1087,13 +1069,6 @@ namespace render
         if (offscreenResources.prevFrameDepthCreated) return;
 
         vk::Format depthFormat = swapChain.getSwapchainDepthStencilFormat();
-        const auto& queueIndices = device.getQueueFamilyIndices();
-        bool needsConcurrent = queueIndices.hasDedicatedComputeFamily();
-
-        std::array<uint32_t, 2> families = {
-            queueIndices.graphicsAndComputeFamily.value_or(0),
-            queueIndices.asyncComputeFamily.value_or(0)
-        };
 
         for (uint32_t i = 0; i < core::MAX_FRAMES_IN_FLIGHT; ++i)
         {
@@ -1107,17 +1082,7 @@ namespace render
             imageInfo.initialLayout = vk::ImageLayout::eUndefined;
             imageInfo.usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
             imageInfo.samples = vk::SampleCountFlagBits::e1;
-
-            if (needsConcurrent)
-            {
-                imageInfo.sharingMode = vk::SharingMode::eConcurrent;
-                imageInfo.queueFamilyIndexCount = 2;
-                imageInfo.pQueueFamilyIndices = families.data();
-            }
-            else
-            {
-                imageInfo.sharingMode = vk::SharingMode::eExclusive;
-            }
+            device.getAsyncImageSharing().applyTo(imageInfo);
 
             offscreenResources.prevFrameDepth[i].image =
                 device.getLogicalDevice().createImage(imageInfo);

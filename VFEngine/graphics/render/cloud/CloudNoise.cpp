@@ -119,8 +119,10 @@ namespace render::cloud
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, weatherGenPipelineLayout, 0, weatherGenDS, nullptr);
         cmd.dispatch(1024 / 16, 1024 / 16, 1); // (64, 64, 1)
 
-        // Final barrier: ensure all writes are visible to subsequent fragment shader reads
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eFragmentShader,
+        // The ray march of the same command buffer reads them, and so do the scene passes.
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+                            core::sharedStages(device.getQueueFamilyIndices(),
+                                vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader),
                             {}, computeBarrier, {}, {});
 
         generated = true;
@@ -143,7 +145,7 @@ namespace render::cloud
         imageInfo.initialLayout = vk::ImageLayout::eUndefined;
         imageInfo.usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
         imageInfo.samples = vk::SampleCountFlagBits::e1;
-        imageInfo.sharingMode = vk::SharingMode::eExclusive;
+        device.getAsyncImageSharing().applyTo(imageInfo);
 
         image = dev.createImage(imageInfo);
         vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(image);
@@ -172,7 +174,7 @@ namespace render::cloud
         imageInfo.initialLayout = vk::ImageLayout::eUndefined;
         imageInfo.usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
         imageInfo.samples = vk::SampleCountFlagBits::e1;
-        imageInfo.sharingMode = vk::SharingMode::eExclusive;
+        device.getAsyncImageSharing().applyTo(imageInfo);
 
         image = dev.createImage(imageInfo);
         vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(image);
@@ -209,7 +211,7 @@ namespace render::cloud
         imageInfo.initialLayout = vk::ImageLayout::eUndefined;
         imageInfo.usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
         imageInfo.samples = vk::SampleCountFlagBits::e1;
-        imageInfo.sharingMode = vk::SharingMode::eExclusive;
+        device.getAsyncImageSharing().applyTo(imageInfo);
 
         blueNoiseImage = dev.createImage(imageInfo);
         vk::MemoryRequirements memReqs = dev.getImageMemoryRequirements(blueNoiseImage);

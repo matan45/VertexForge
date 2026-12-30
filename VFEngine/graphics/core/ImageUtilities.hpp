@@ -23,6 +23,8 @@ namespace core
 		vk::ImageCreateFlags imageFlags;
 		// MSAA sample count. Default e1 (no MSAA). Set directly by name for MSAA targets.
 		vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
+		// VK-1922: set by name for an image that async compute work reads or writes.
+		bool usedByAsyncCompute = false;
 
 		explicit ImageInfoRequest(
 			const vk::Device& logicalDevice,

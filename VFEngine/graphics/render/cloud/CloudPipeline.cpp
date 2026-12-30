@@ -45,6 +45,7 @@ namespace render::cloud
         imgInfo.initialLayout = vk::ImageLayout::eUndefined;
         imgInfo.usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
         imgInfo.samples = vk::SampleCountFlagBits::e1;
+        device.getAsyncImageSharing().applyTo(imgInfo);
         fallbackImage = dev.createImage(imgInfo);
 
         auto memReqs = dev.getImageMemoryRequirements(fallbackImage);

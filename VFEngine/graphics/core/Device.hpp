@@ -96,6 +96,8 @@ namespace core
         vk::Queue asyncComputeQueue{nullptr};
 
         QueueFamilyIndices queueFamilyIndices{};
+        QueueSharing bufferQueueSharing{};
+        QueueSharing asyncImageQueueSharing{};
 
         MeshShaderCapabilities meshShaderCapabilities{};
         RayQueryCapabilities rayQueryCapabilities{};
@@ -174,6 +176,10 @@ namespace core
         const vk::PhysicalDevice& getPhysicalDevice() const { return physicalDevice; }
         const vk::Device& getLogicalDevice() const { return logicalDevice.get(); }
         const QueueFamilyIndices& getQueueFamilyIndices() const { return queueFamilyIndices; }
+        // VK-1922: BufferUtilities applies the first one to every buffer. An image that async compute work reads or
+        // writes needs the second one.
+        const QueueSharing& getBufferSharing() const { return bufferQueueSharing; }
+        const QueueSharing& getAsyncImageSharing() const { return asyncImageQueueSharing; }
         const vk::Queue& getPresentQueue() const { return presentQueue; }
         const vk::Queue& getGraphicsQueue() const { return graphicsAndComputeQueue; }
         const vk::Queue& getTransferQueue() const { return transferQueue; }

@@ -314,6 +314,7 @@ namespace render::vfx
             vk::ImageTiling::eOptimal,
             vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
             vk::MemoryPropertyFlagBits::eDeviceLocal);
+        fallbackInfo.usedByAsyncCompute = true;
         core::ImageUtilities::createImage(fallbackInfo, fallbackDepthImage, fallbackDepthAllocation, device.getMemoryManager());
 
         core::ImageViewInfoRequest fallbackView(
@@ -521,13 +522,8 @@ namespace render::vfx
 
     vk::PipelineStageFlags GPUVFXComputePipeline::drawReadStages() const
     {
-        // With a compute-only family the commands may be recorded for its queue, where a barrier must not name the
-        // vertex shader. The graphics submit then waits for the compute submit's semaphore.
-        if (device.getQueueFamilyIndices().hasDedicatedComputeFamily())
-        {
-            return vk::PipelineStageFlagBits::eAllCommands;
-        }
-        return vk::PipelineStageFlagBits::eDrawIndirect | vk::PipelineStageFlagBits::eVertexShader;
+        return core::sharedStages(device.getQueueFamilyIndices(),
+            vk::PipelineStageFlagBits::eDrawIndirect | vk::PipelineStageFlagBits::eVertexShader);
     }
 
     void GPUVFXComputePipeline::insertBarriersAfterCompute(vk::CommandBuffer cmd,

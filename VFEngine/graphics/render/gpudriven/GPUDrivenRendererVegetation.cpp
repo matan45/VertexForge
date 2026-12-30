@@ -400,16 +400,16 @@ namespace render::gpudriven
 
         std::memcpy(staging.allocation.mappedPtr, allInstances.data(), dataSize);
 
+        const vk::PipelineStageFlags readers = core::sharedStages(device.getQueueFamilyIndices(),
+            vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT);
+
         // The previous frame's draws may still read the instances.
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT,
-                            vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, {});
+        cmd.pipelineBarrier(readers, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, {});
         cmd.copyBuffer(staging.buffer, vegetation.grassInstanceBuffer, vk::BufferCopy(0, 0, dataSize));
         cmd.updateBuffer(vegetation.grassCounterBuffer, 0, sizeof(uint32_t), &instanceCount);
 
         vk::MemoryBarrier barrier(vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead);
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eTaskShaderEXT | vk::PipelineStageFlagBits::eMeshShaderEXT,
-            {}, 1, &barrier, 0, nullptr, 0, nullptr);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, readers, {}, 1, &barrier, 0, nullptr, 0, nullptr);
 
         if (vegetation.grassMeshPipeline)
         {

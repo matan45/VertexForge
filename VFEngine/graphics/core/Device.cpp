@@ -420,6 +420,8 @@ namespace core
     void Device::createLogicalDevice()
     {
         queueFamilyIndices = Utilities::findQueueFamiliesFromDevice(physicalDevice, surface);
+        bufferQueueSharing = bufferSharing(queueFamilyIndices);
+        asyncImageQueueSharing = asyncImageSharing(queueFamilyIndices);
 
         // Precondition: pickPhysicalDevice() ensures queue families are available
         assert((window ? queueFamilyIndices.isComplete() : queueFamilyIndices.isCompleteHeadless()) &&
@@ -668,14 +670,18 @@ namespace core
                     asyncComputeQueue = logicalDevice.get().getQueue(
                         queueFamilyIndices.asyncComputeFamily.value(), 0);
                 }
-
-                if (debug)
-                {
-                    vfLogDebug("Async compute queue enabled (family={}, dedicated={})",
-                              queueFamilyIndices.asyncComputeFamily.value(),
-                              queueFamilyIndices.hasDedicatedComputeFamily());
-                }
             }
+
+            const auto familyName = [](const std::optional<uint32_t>& family)
+            {
+                return family ? std::to_string(*family) : std::string("none");
+            };
+            vfLogInfo("Queue families: graphics {}, transfer {}, async compute {}{}, present {}",
+                      familyName(queueFamilyIndices.graphicsAndComputeFamily),
+                      familyName(queueFamilyIndices.transferFamily),
+                      familyName(queueFamilyIndices.asyncComputeFamily),
+                      queueFamilyIndices.asyncComputeUsesSecondQueue ? " (second queue)" : "",
+                      familyName(queueFamilyIndices.presentFamily));
         }
         catch (const vk::SystemError& err)
         {

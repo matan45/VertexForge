@@ -83,6 +83,8 @@ namespace core
 
 		void free(const VulkanAllocation& allocation);
 
+		const Device& getDevice() const { return ownerDevice; }
+
 		// Reclaim empty blocks to return memory to the OS.
 		// Call at a safe point when no GPU work is in flight (e.g., after device idle).
 		void reclaimEmptyBlocks();
