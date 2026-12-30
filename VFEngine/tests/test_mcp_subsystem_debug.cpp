@@ -433,7 +433,7 @@ TEST_SUITE("McpSubsystemDebug")
         stats.culledEntities = 3;
         stats.lodCounts[0] = 4;
         stats.lodCounts[1] = 1;
-        const services::events::animation::AnimationLODConfigResult lod; // 25/75/150/300 m, every 1/2/6 frames
+        const services::events::animation::AnimationLODConfigResult lod; // 25/75/150 m, every 1/2/6 frames
 
         const json out = dbg::animationJson(true, stats, lod);
         CHECK(out.at("animators") == 10);

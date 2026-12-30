@@ -281,7 +281,6 @@ namespace types
         float lod0Distance = 25.0f;
         float lod1Distance = 75.0f;
         float lod2Distance = 150.0f;
-        float lod3Distance = 300.0f;
         uint32_t lod0Interval = 1;
         uint32_t lod1Interval = 2;
         uint32_t lod2Interval = 6;

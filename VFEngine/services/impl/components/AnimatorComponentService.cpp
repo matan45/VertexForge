@@ -256,7 +256,6 @@ namespace services
                 result.lod0Distance = lc.lod0Distance;
                 result.lod1Distance = lc.lod1Distance;
                 result.lod2Distance = lc.lod2Distance;
-                result.lod3Distance = lc.lod3Distance;
                 result.lod0Interval = lc.lod0Interval;
                 result.lod1Interval = lc.lod1Interval;
                 result.lod2Interval = lc.lod2Interval;
@@ -270,7 +269,6 @@ namespace services
                 config.lod0Distance = cmd.lod0Distance;
                 config.lod1Distance = cmd.lod1Distance;
                 config.lod2Distance = cmd.lod2Distance;
-                config.lod3Distance = cmd.lod3Distance;
                 config.lod0Interval = cmd.lod0Interval;
                 config.lod1Interval = cmd.lod1Interval;
                 config.lod2Interval = cmd.lod2Interval;
@@ -320,7 +318,6 @@ namespace services
                 cmd.lod0Distance = animLOD.lod0Distance;
                 cmd.lod1Distance = animLOD.lod1Distance;
                 cmd.lod2Distance = animLOD.lod2Distance;
-                cmd.lod3Distance = animLOD.lod3Distance;
                 cmd.lod0Interval = animLOD.lod0Interval;
                 cmd.lod1Interval = animLOD.lod1Interval;
                 cmd.lod2Interval = animLOD.lod2Interval;

@@ -528,14 +528,12 @@ namespace windows
             changed |= ImGui::SliderFloat("LOD 0 Max##anim", &settings.animationLOD.lod0Distance, 5.0f, 50.0f, "%.0f m");
             changed |= ImGui::SliderFloat("LOD 1 Max##anim", &settings.animationLOD.lod1Distance, 25.0f, 150.0f, "%.0f m");
             changed |= ImGui::SliderFloat("LOD 2 Max##anim", &settings.animationLOD.lod2Distance, 50.0f, 300.0f, "%.0f m");
-            changed |= ImGui::SliderFloat("LOD 3 Max##anim", &settings.animationLOD.lod3Distance, 100.0f, 500.0f, "%.0f m");
+            ImGui::TextDisabled("Beyond LOD 2 Max: posed once when it comes into view, then held");
 
             if (settings.animationLOD.lod1Distance <= settings.animationLOD.lod0Distance)
                 settings.animationLOD.lod1Distance = settings.animationLOD.lod0Distance + 1.0f;
             if (settings.animationLOD.lod2Distance <= settings.animationLOD.lod1Distance)
                 settings.animationLOD.lod2Distance = settings.animationLOD.lod1Distance + 1.0f;
-            if (settings.animationLOD.lod3Distance <= settings.animationLOD.lod2Distance)
-                settings.animationLOD.lod3Distance = settings.animationLOD.lod2Distance + 1.0f;
 
             ImGui::Spacing();
             ImGui::Text("Update Intervals (frames)");
@@ -564,7 +562,6 @@ namespace windows
                 cmd.lod0Distance = settings.animationLOD.lod0Distance;
                 cmd.lod1Distance = settings.animationLOD.lod1Distance;
                 cmd.lod2Distance = settings.animationLOD.lod2Distance;
-                cmd.lod3Distance = settings.animationLOD.lod3Distance;
                 cmd.lod0Interval = settings.animationLOD.lod0Interval;
                 cmd.lod1Interval = settings.animationLOD.lod1Interval;
                 cmd.lod2Interval = settings.animationLOD.lod2Interval;

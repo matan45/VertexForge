@@ -23,6 +23,7 @@ Rules for the runtime animator (instance groups, playheads, LOD, drawn palette, 
       - Never accumulate skipped time (root motion is lost on a loop wrap, events come late), and never advance a stack and then call `update(0)` (it clears the events and the root delta).
       - Events and root motion run over `FrameAnimators::advanced`, IK only over `posed` (a held palette already contains IK).
       - An animator is posed on its first visible frame and when it reaches a finer level, whatever the interval, LOD3 included. At LOD1 the evaluation frame shows the previous evaluation's pose, so interpolation never steps back; it lags one interval.
+      - There are three distances. Everything beyond the third is LOD3, and nothing is cheaper than that (VK-1944).
       - Off-screen sockets and shadows still use the last pose. The VK-1410 LOD0 pin only keeps a root-motion agent's feet in step now.
       - VK-1851: an animator whose pose physics reads (`physics::needsPoseEveryFrame`: Kinematic, PoweredRagdoll, a blend-out) skips the frustum test and is pinned to LOD0. An Animated character that starts to ragdoll off screen still spawns from its last pose.
     - Drawn palette (VK-1851, pinned by `test_animation_drawn_palette`): the renderer and physics read `RuntimeAnimatorSystem::findDrawnPalette(entity)`, never `getAnimator()->getBoneMatrices()` (the base layer alone, stale on followers and throttled animators). Never store the pointer.
