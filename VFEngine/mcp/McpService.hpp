@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace mcp
 {
@@ -35,6 +36,7 @@ namespace mcp
         uint64_t toolCalls = 0;
         uint64_t toolErrors = 0;
         std::size_t connections = 0;
+        std::size_t finishingCalls = 0;  // connections of servers that were stopped (McpService::retire())
         std::size_t toolCount = 0;
         std::size_t eventStreams = 0;  // open GET /mcp SSE streams (VK-1652)
     };
@@ -46,7 +48,9 @@ namespace mcp
     // queue, SSE hub, plugin tool bridge and the loopback HTTP listener.
     //
     // Lifetime: tools/resources/prompts are registered before start(). drain()
-    // must be pumped from the editor main thread every frame while running.
+    // must be pumped from the editor main thread every frame, also while no
+    // server runs: a call of a retired one can still need the main thread.
+    // start(), retire(), stop(), drain() and status() are main-thread only.
     class McpService
     {
     public:
@@ -71,14 +75,22 @@ namespace mcp
         // Sends a JSON-RPC notification to every open SSE stream (dropped when none).
         void broadcastNotification(const std::string& jsonText);
 
-        // port 0 = ephemeral. token empty = no Authorization required.
+        // port 0 = ephemeral. token empty = no Authorization required. Retires a running server first.
         bool start(uint16_t port, const std::string& token);
+
+        // Stops listening and returns at once (VK-1956). Idle connections and event streams close. A tool call that
+        // still runs finishes, replies and then loses its connection.
+        void retire();
+        bool hasRetired() const { return !retired.empty(); }
+
+        // Before the engine goes (editor exit). Pending and later main-thread work fails with QueueShutdown, and this
+        // waits for the calls that still run.
         void stop();
 
         // Main thread, once per frame.
         void drain(std::chrono::milliseconds budget = std::chrono::milliseconds(8));
 
-        bool isRunning() const { return http.isRunning(); }
+        bool isRunning() const { return http->isRunning(); }
         McpStatus status() const;
 
         // Exposed for tests: routes one HTTP request exactly as the listener does.
@@ -93,7 +105,10 @@ namespace mcp
         http::EventStreamHub hub;
         tools::PluginToolBridge pluginTools;
         bool pluginToolsEnabled = false;
-        http::HttpServer http;
+        std::unique_ptr<http::HttpServer> http = std::make_unique<http::HttpServer>();
+        // Stopped servers whose last calls still run. One object each: a call must never see the handler, the options or
+        // the `running` flag of the server that came after its own.
+        std::vector<std::unique_ptr<http::HttpServer>> retired;
         http::SecurityPolicy security;
 
         mutable std::mutex statusMutex;

@@ -69,27 +69,29 @@ namespace controllers
             return fileTypeToAssetType(ctx.fileType);
         }
 
+        using OutputAsset = pipeline::ImportContext::OutputAsset;
+
         // Writes the sidecar for a freshly imported asset, or refreshes an existing
         // one in place (VK-1629: a reimport must update the source path, timestamp
         // and chosen options while the GUID and everything scanned into the sidecar
         // afterwards — dependencies, fracture data — survive untouched).
-        // False: the sidecar is the one from before, or there is none.
-        bool createVfMeta(const std::string& outputPath, const std::string& sourcePath,
-                          resource::AssetType assetType, const importConfig::ImportConfig& config)
+        // Throws when it could not: the sidecar is the one from before, or there is none.
+        void writeVfMeta(const OutputAsset& output, const importConfig::ImportFiles& source)
         {
-            const auto lock = types::lockImportOutputs(); // another import may be giving this file new fracture data
-            auto metaPath = asset::AssetMetadataSerializer::getMetaPath(outputPath);
+            constexpr const char* notWritten = "its .vfmeta could not be written, so a Reimport does not know these "
+                                               "settings. Is the .vfmeta read-only, damaged or open in another program?";
+            const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(output.path);
             const auto existing = asset::AssetMetadataSerializer::load(metaPath);
             if (!existing && !asset::AssetMetadataSerializer::mayCreate(metaPath))
-                return false;
+                throw std::runtime_error(notWritten);
 
             asset::AssetMetadata metadata = existing.value_or(asset::AssetMetadata{});
             if (!existing)
-                metadata.guid = asset::AssetDatabase::instance().guidForNewMeta(outputPath);
-            metadata.type = assetType;
-            metadata.importSourcePath = sourcePath;
+                metadata.guid = asset::AssetDatabase::instance().guidForNewMeta(output.path);
+            metadata.type = output.type;
+            metadata.importSourcePath = source.path;
             metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
-            metadata.importOptions = config.customOptions;
+            metadata.importOptions = source.config.customOptions;
 
             auto now = std::chrono::system_clock::now();
             auto time = std::chrono::system_clock::to_time_t(now);
@@ -103,64 +105,60 @@ namespace controllers
             std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
             metadata.importTimestamp = buf;
 
-            return asset::AssetMetadataSerializer::save(metadata, metaPath);
+            if (!asset::AssetMetadataSerializer::save(metadata, metaPath))
+                throw std::runtime_error(notWritten);
         }
 
-        // `errors` gets what went wrong after an asset was written; its result stays a success.
-        std::vector<ImportFileResult> handleFileSuccess(const pipeline::ImportContext& ctx,
-                                                        std::vector<std::string>& errors)
+        // The .vfmeta belongs to the commit that swaps its asset in (VK-1956). Written later, it could name the
+        // options of this import for an asset that another one had replaced meanwhile.
+        void recordOutputs(pipeline::ImportContext& ctx, types::ImportFileScope& scope)
+        {
+            // An importer that names no output has one, whose path is predicted.
+            if (ctx.outputFiles.empty())
+            {
+                const std::string predicted = deriveOutputPath(ctx);
+                if (!predicted.empty())
+                    ctx.outputFiles.push_back({predicted});
+            }
+
+            const resource::AssetType contextType = assetTypeForContext(ctx);
+            for (OutputAsset& output : ctx.outputFiles)
+            {
+                // One file can become assets of several types (a mesh import also extracts .vfImage textures).
+                if (output.type == resource::AssetType::COUNT)
+                    output.type = contextType;
+                if (output.type == resource::AssetType::COUNT)
+                    continue;
+                scope.afterCommit(output.path, [output, source = ctx.file]
+                {
+                    std::error_code ec;
+                    if (std::filesystem::exists(output.path, ec)) // else the importer did not write what it named
+                        writeVfMeta(output, source);
+                });
+            }
+        }
+
+        std::vector<ImportFileResult> handleFileSuccess(const pipeline::ImportContext& ctx)
         {
             vfLogInfo("Successfully processed: {}", ctx.file.path);
 
-            const resource::AssetType assetType = assetTypeForContext(ctx);
+            std::vector<OutputAsset> outputs = ctx.outputFiles;
+            if (outputs.empty())
+                outputs.push_back({{}, assetTypeForContext(ctx)}); // written somewhere the importer does not say
 
             std::vector<ImportFileResult> results;
-
-            auto addResult = [&](const std::string& outputPath, resource::AssetType outputType)
+            for (const OutputAsset& output : outputs)
             {
                 ImportFileResult fileResult;
                 fileResult.success = true;
-                fileResult.fileName = outputPath.empty()
+                fileResult.fileName = output.path.empty()
                                           ? ctx.fileName
-                                          : std::filesystem::path(outputPath).stem().string();
+                                          : std::filesystem::path(output.path).stem().string();
                 fileResult.sourcePath = ctx.file.path;
-                fileResult.outputPath = outputPath;
+                fileResult.outputPath = output.path;
                 fileResult.fileType = ctx.fileType;
-
-                // A single import can emit mixed asset types (e.g. .vfMesh outputs
-                // plus extracted .vfImage textures); a per-output type overrides
-                // the context default.
-                const resource::AssetType resolvedType =
-                    (outputType != resource::AssetType::COUNT) ? outputType : assetType;
-                fileResult.assetType = resolvedType;
-
-                // Create or refresh the .vfmeta sidecar (importSource, timestamp,
-                // import options).
-                if (!outputPath.empty() && resolvedType != resource::AssetType::COUNT &&
-                    !createVfMeta(outputPath, ctx.file.path, resolvedType, ctx.file.config))
-                {
-                    errors.push_back("'" + outputPath + "' was imported, but its .vfmeta could not be written, so a "
-                                     "Reimport does not know these settings. Is the .vfmeta read-only, damaged or "
-                                     "open in another program?");
-                }
-
+                fileResult.assetType = output.type;
                 results.push_back(std::move(fileResult));
-            };
-
-            if (!ctx.outputFiles.empty())
-            {
-                // One input file emitted multiple engine assets (e.g. one
-                // .vfMesh per mesh in the model): a .vfmeta and a result each.
-                for (const auto& output : ctx.outputFiles)
-                    addResult(output.path, output.type);
-            }
-            else
-            {
-                // The default output path is a prediction.
-                const std::string outputPath = deriveOutputPath(ctx);
-                if (!outputPath.empty() && !std::filesystem::exists(outputPath))
-                    throw std::runtime_error("the importer did not write '" + outputPath + "'");
-                addResult(outputPath, resource::AssetType::COUNT);
             }
             return results;
         }
@@ -235,8 +233,9 @@ namespace controllers
         // Own a copy: targetLocation may alias the static `location`, which the UI
         // thread can reassign while the pipeline is still running.
         const std::string targetCopy(targetLocation);
-        result = waitForCompletion(importPipeline->processFiles(paths, targetCopy, progressCallback, cancelToken),
-                                   progressCallback, paths);
+        result = waitForCompletion(
+            importPipeline->processFiles(paths, targetCopy, progressCallback, cancelToken, &recordOutputs),
+            progressCallback, paths);
 
         vfLogInfo("Import process completed");
         return result;
@@ -437,7 +436,6 @@ namespace controllers
 
             if (outcome.cancelled)
                 addCancelled(result, sourcePath);
-            addFailures(result, sourcePath, outcome.errors);
 
             // A file whose only output could not be replaced has nothing left to report as written.
             if (outcome.context && (outcome.errors.empty() || !outcome.context->outputFiles.empty()))
@@ -446,11 +444,9 @@ namespace controllers
                 {
                     // A single input file may yield several output assets
                     // (one .vfMesh per mesh), so success produces N results.
-                    std::vector<std::string> errors;
-                    auto successResults = handleFileSuccess(*outcome.context, errors);
+                    auto successResults = handleFileSuccess(*outcome.context);
                     result.successCount += successResults.size();
                     std::ranges::move(successResults, std::back_inserter(result.fileResults));
-                    addFailures(result, sourcePath, errors);
                 }
                 catch (const std::exception& e)
                 {
@@ -458,6 +454,7 @@ namespace controllers
                     addFailures(result, sourcePath, {e.what()});
                 }
             }
+            addFailures(result, sourcePath, outcome.errors);
 
             if (progressCallback)
                 progressCallback(sourcePath, static_cast<uint32_t>(i + 1), totalFiles, 1.0f);

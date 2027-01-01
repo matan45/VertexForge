@@ -6,7 +6,10 @@
 #include <types/MeshSocketWriter.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <optional>
+#include <thread>
 
 // VK-1903: the import writers truncated the old asset and only logged when the file could not be written, so a
 // reimport of an asset in use was a success with an old, empty or cut-off file. Now a file writes everything beside
@@ -132,6 +135,64 @@ namespace
                 if (contains(bytes, "broken"))
                     throw std::runtime_error("the second part is broken");
             }
+        }
+    };
+
+    // Holds the import of "first" back until "second" has its .vfmeta. Two files are imported at once.
+    class SidecarWaitImporter : public import::AssetImporter
+    {
+    public:
+        explicit SidecarWaitImporter(std::atomic<bool>& seen) : sidecarSeen(seen) {}
+
+        std::vector<import::FormatInfo> formats() const override
+        {
+            return {{"VFWAITFMT", "Test Files", {"vfwaitfmt"}, "vfTestOut", resource::AssetType::Texture, 1000}};
+        }
+
+        bool matches(const std::string& fileType, const import::DetectionInput&) const override
+        {
+            return fileType == "VFWAITFMT";
+        }
+
+        void process(pipeline::ImportContext& context) override
+        {
+            const fs::path folder(context.location);
+            context.writeOutput((folder / (context.fileName + ".vfTestOut")).string(), "asset");
+            if (context.fileName != "first")
+                return;
+            const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!sidecarSeen && std::chrono::steady_clock::now() < giveUp)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                sidecarSeen = fs::exists(folder / "second.vfTestOut.vfmeta");
+            }
+        }
+
+    private:
+        std::atomic<bool>& sidecarSeen;
+    };
+
+    // One asset through writeOutput, and one that it writes itself, as a plugin may.
+    class OwnFileImporter : public import::AssetImporter
+    {
+    public:
+        std::vector<import::FormatInfo> formats() const override
+        {
+            return {{"VFOWNFMT", "Test Files", {"vfownfmt"}, "vfTestOut", resource::AssetType::Texture, 1000}};
+        }
+
+        bool matches(const std::string& fileType, const import::DetectionInput&) const override
+        {
+            return fileType == "VFOWNFMT";
+        }
+
+        void process(pipeline::ImportContext& context) override
+        {
+            const fs::path folder(context.location);
+            context.writeOutput((folder / "staged.vfTestOut").string(), "asset");
+            std::ofstream(folder / "own.vfTestOut", std::ios::binary) << "asset";
+            for (const char* name : {"own.vfTestOut", "staged.vfTestOut"})
+                context.outputFiles.push_back({(folder / name).string()});
         }
     };
 
@@ -454,6 +515,59 @@ TEST_SUITE("ImportFailure")
             CHECK((after.at(asset) != before.at(asset)));
             CHECK((after.at(sidecar) == before.at(sidecar))); // the GUID every reference uses
         }
+    }
+
+    TEST_CASE("VK-1956: an asset gets its .vfmeta with its own commit, not when the files before it are done")
+    {
+        const ImportFolder folder("VertexForge_VK1956_Sidecar");
+        folder.put("first.vfwaitfmt", "VFWAITFMT");
+        folder.put("second.vfwaitfmt", "VFWAITFMT");
+        std::atomic<bool> sidecarSeen{false};
+        controllers::Import::registerImporter(std::make_unique<SidecarWaitImporter>(sidecarSeen), "test_import_failure");
+        const auto result = folder.import({"first.vfwaitfmt", "second.vfwaitfmt"}, {{"tint", int32_t{3}}});
+        controllers::Import::unregisterImportersByOwner("test_import_failure");
+
+        CHECK(sidecarSeen);
+        CHECK(result.successCount == 2);
+        CHECK(result.failureCount == 0);
+        for (const char* name : {"first", "second"})
+        {
+            CAPTURE(name);
+            const fs::path asset = folder.dir / (std::string(name) + ".vfTestOut");
+            const auto metadata =
+                asset::AssetMetadataSerializer::load(asset::AssetMetadataSerializer::getMetaPath(asset.string()));
+            REQUIRE(metadata.has_value());
+            CHECK((metadata->type == resource::AssetType::Texture));
+            CHECK(metadata->importSourcePath == (folder.dir / (std::string(name) + ".vfwaitfmt")).string());
+            CHECK(metadata->importOptions.contains("tint"));
+        }
+    }
+
+    TEST_CASE("VK-1956: a refused commit reports no asset as imported, because none gets its .vfmeta")
+    {
+        const ImportFolder folder("VertexForge_VK1956_Refused");
+        folder.put("pair.vfownfmt", "VFOWNFMT");
+        folder.put("staged.vfTestOut", "old");
+        controllers::Import::registerImporter(std::make_unique<OwnFileImporter>(), "test_import_failure");
+        controllers::ImportResult refused;
+        {
+            const Obstacle inUse(folder.dir / "staged.vfTestOut", "in use");
+            refused = folder.import({"pair.vfownfmt"});
+        }
+        const bool sidecarOfRefused = folder.snapshot().contains("own.vfTestOut.vfmeta");
+        const auto imported = folder.import({"pair.vfownfmt"});
+        controllers::Import::unregisterImportersByOwner("test_import_failure");
+
+        CHECK(refused.successCount == 0);
+        CHECK(refused.failureCount == 1);
+        REQUIRE((firstFailure(refused) != nullptr));
+        CHECK(contains(firstFailure(refused)->errorMessage, "staged.vfTestOut"));
+        CHECK_FALSE(sidecarOfRefused);
+
+        CHECK(imported.successCount == 2);
+        CHECK(imported.failureCount == 0);
+        for (const char* sidecar : {"own.vfTestOut.vfmeta", "staged.vfTestOut.vfmeta"})
+            CHECK(folder.snapshot().contains(sidecar));
     }
 
     TEST_CASE("VK-1903: a fractured mesh with an unreadable .vfmeta gets no new GUID")

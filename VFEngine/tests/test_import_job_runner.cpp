@@ -511,12 +511,21 @@ TEST_SUITE("ImportJobRunner")
         CHECK(commitLock < firstCheck);
         CHECK(firstCheck < firstSwap);
 
+        // VK-1956: the .vfmeta is written by an action of that commit, so it must not take the lock again.
         const std::string import = repoCode("VFEngine/import/controllers/Import.cpp");
-        const size_t sidecar = import.find("boolcreateVfMeta(");
+        const size_t sidecar = import.find("voidwriteVfMeta(");
+        const size_t recorder = import.find("voidrecordOutputs(", sidecar);
+        const size_t afterRecorder = import.find("handleFileSuccess(", recorder);
         REQUIRE(sidecar != std::string::npos);
-        const size_t sidecarLock = import.find("constautolock=types::lockImportOutputs();", sidecar);
-        REQUIRE(sidecarLock != std::string::npos);
-        CHECK(sidecarLock < import.find("AssetMetadataSerializer::load(", sidecar));
+        REQUIRE(recorder != std::string::npos);
+        REQUIRE(afterRecorder != std::string::npos);
+        CHECK_FALSE(contains(import.substr(sidecar, recorder - sidecar), "lockImportOutputs"));
+        CHECK(contains(import.substr(recorder, afterRecorder - recorder), "scope.afterCommit(output.path,"));
+
+        const std::string pipeline = repoCode("VFEngine/import/pipeline/Pipeline.cpp");
+        const size_t recorded = pipeline.find("recordOutputs(context,scope);");
+        REQUIRE(recorded != std::string::npos);
+        CHECK(recorded < pipeline.find("scope.commit()"));
 
         // The editor's tools that rewrite a part of an asset: they read the old file first.
         for (const char* writer : {"MeshSocketWriter", "MeshIKChainWriter", "AnimationEventWriter"})

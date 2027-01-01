@@ -56,7 +56,7 @@ namespace mcp
         // Fails all pending tasks and every later invoke() and post() with QueueShutdown.
         void shutdown();
 
-        // Re-arms a queue after shutdown() (server restarted from preferences).
+        // Re-arms a queue after shutdown() (a server started again after stop()).
         void reset();
 
         std::size_t pending() const;

@@ -26,7 +26,7 @@ namespace mcp::tools
     {
         std::vector<services::ImportResult> results; // one per result of the import, in its order
         // False: the main thread was too busy for it so far. The announcement keeps its place in the queue and goes
-        // out when its turn comes; only a server that stops drops it.
+        // out when its turn comes; only an editor that closes drops it.
         bool notified = true;
     };
 

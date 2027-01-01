@@ -26,8 +26,8 @@ namespace editor
     // EventDispatcher is per-binary: only this binary sees the real event handlers.
     //
     // Threading: every member function is main-thread only. Tool work reaches the main
-    // thread through drain(), which EditorHandler pumps once per frame after the frame
-    // task graph has joined.
+    // thread through drain(), which EditorHandler pumps once per frame before the frame
+    // task graph runs (VK-1653).
     class EditorMcpHost
     {
     public:
@@ -51,7 +51,8 @@ namespace editor
         void setEditorCamera(EditorCamera* camera) { editorCamera = camera; }
 
         // Runs queued tool work on the main thread (8 ms budget) and applies a pending
-        // restart requested by a preference change.
+        // restart requested by a preference change. Never waits for a tool call that still
+        // runs: it finishes on the old server while the new one listens (VK-1956).
         void drain();
 
         // Stops the server; pending tool calls fail with "shutting down". Must run
@@ -89,9 +90,8 @@ namespace editor
         std::unique_ptr<mcp::McpService> service;
         EditorCamera* editorCamera = nullptr;
         Endpoint active;
-        // Restarts are deferred to drain(): a settings change may be published from
-        // inside a tool call that drain() is running, and stopping the server there
-        // would join the connection thread that is waiting on that very call.
+        // Restarts wait for the next drain(): a settings change may be published in the
+        // middle of a frame or from inside a tool call.
         std::optional<Endpoint> pending;
         config::McpSettings lastPreference;
         bool commandLineOverride = false;

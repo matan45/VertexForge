@@ -54,7 +54,7 @@ namespace mcp::http
         void serve(const std::shared_ptr<Stream>& stream, StreamSink& sink,
                    std::chrono::milliseconds keepalive = defaultKeepalive);
 
-        // Closes every stream and refuses new ones (McpService::stop()).
+        // Closes every stream and refuses new ones (McpService::retire() and stop()).
         void close();
 
         // Accepts streams again after close() (McpService::start()).

@@ -672,7 +672,8 @@ namespace windows
     void EditorPreferencesWindow::drawMcpSection()
     {
         ImGui::TextWrapped("Lets an AI agent (e.g. Claude Code) drive the editor through the Model Context "
-                           "Protocol. The server listens on 127.0.0.1 only. Changes take effect on Apply.");
+                           "Protocol. The server listens on 127.0.0.1 only. Changes take effect on Apply; a tool "
+                           "call that is still running finishes first.");
         ImGui::Spacing();
 
         drawMcpStatusLine();

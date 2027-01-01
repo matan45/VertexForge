@@ -202,8 +202,11 @@ namespace editor
             applyEndpoint(endpoint);
         }
 
-        if (service->isRunning())
-            service->drain();
+        const bool hadRetired = service->hasRetired();
+        service->drain(); // also while the server is off: a call of the old one can still need the main thread
+        // Such a call can have switched the agent's voice capture on after applyEndpoint() took it back.
+        if (hadRetired && !service->hasRetired() && !service->isRunning())
+            releaseVoiceCapture();
     }
 
     void EditorMcpHost::applyEndpoint(const Endpoint& endpoint)
@@ -221,13 +224,13 @@ namespace editor
 
         if (!endpoint.enabled)
         {
-            service->stop();
+            service->retire();
             return;
         }
 
         if (endpoint.port < minPort || endpoint.port > maxPort)
         {
-            service->stop();
+            service->retire();
             configError = "Port " + std::to_string(endpoint.port) + " is outside " +
                           std::to_string(minPort) + "-" + std::to_string(maxPort);
             vfLogWarning("[MCP] not started: {}", configError);
@@ -236,7 +239,7 @@ namespace editor
 
         try
         {
-            // start() stops a running server first and reports bind failures via status().
+            // start() retires a running server first and reports bind failures via status().
             service->start(static_cast<uint16_t>(endpoint.port), endpoint.token);
         }
         catch (const std::exception& e)

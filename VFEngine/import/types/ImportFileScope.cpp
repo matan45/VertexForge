@@ -113,6 +113,9 @@ namespace types
         {
             for (const resource::AtomicFileWriter& output : outputs)
                 failedTargets.push_back(output.target());
+            // Also what the importer wrote itself: without its action it is not completed.
+            for (const auto& [target, action] : pendingActions)
+                failedTargets.push_back(target);
             return {std::move(obstacle)};
         }
 

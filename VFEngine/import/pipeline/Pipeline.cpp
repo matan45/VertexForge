@@ -101,7 +101,8 @@ namespace pipeline
         const std::vector<importConfig::ImportFiles>& files,
         std::string_view location,
         controllers::ImportProgressCallback progressCallback,
-        threading::CancellationToken::Ptr cancelToken)
+        threading::CancellationToken::Ptr cancelToken,
+        OutputRecorder recordOutputs)
     {
         // Threads of its own, not the JobSystem: a file waits for the LOD jobs it submits, and with a file on
         // every worker nobody was left to run them. A file also takes seconds, which starved the frame's jobs.
@@ -125,11 +126,12 @@ namespace pipeline
         {
             queue->tasks.emplace_back(
                 [this, file = files[fileIndex], location = std::string(location), fileIndex, totalFiles,
-                    progressCallback, cancelToken, claims, repeatedFile = repeatedFiles[fileIndex]]
+                    progressCallback, cancelToken, claims, recordOutputs, repeatedFile = repeatedFiles[fileIndex]]
                 {
                     if (!repeatedFile.empty())
                         return failedOutcome(file.path, repeatedFile);
-                    return processFile(file, location, fileIndex, totalFiles, progressCallback, cancelToken, claims);
+                    return processFile(file, location, fileIndex, totalFiles, progressCallback, cancelToken, claims,
+                                       recordOutputs);
                 });
             run.files.push_back(queue->tasks.back().get_future());
         }
@@ -153,7 +155,8 @@ namespace pipeline
                                                   uint32_t totalFiles,
                                                   const controllers::ImportProgressCallback& progressCallback,
                                                   const threading::CancellationToken::Ptr& cancelToken,
-                                                  const std::shared_ptr<types::ImportOutputClaims>& claims) const
+                                                  const std::shared_ptr<types::ImportOutputClaims>& claims,
+                                                  const OutputRecorder& recordOutputs) const
     {
         // Everything the importer writes on this thread waits in the scope: a file that fails or is cancelled
         // leaves the assets of its last import as they were.
@@ -194,6 +197,8 @@ namespace pipeline
             }
 
             // No check here: the importer is done, and one that writes its files itself has already replaced them.
+            if (recordOutputs)
+                recordOutputs(context, scope);
             ImportFileOutcome outcome;
             outcome.errors = scope.commit();
             for (const std::string& error : outcome.errors)

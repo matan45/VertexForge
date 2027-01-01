@@ -2,6 +2,7 @@
 #include "print/Log.hpp"
 
 #include <random>
+#include <utility>
 
 namespace mcp
 {
@@ -96,7 +97,7 @@ namespace mcp
 
     bool McpService::start(uint16_t port, const std::string& token)
     {
-        stop();
+        retire();
         queue.reset();
         hub.reset();
 
@@ -119,7 +120,7 @@ namespace mcp
         }
 
         std::string error;
-        bool ok = http.start(options, [this](const http::HttpRequest& r) { return handleHttp(r); }, error);
+        bool ok = http->start(options, [this](const http::HttpRequest& r) { return handleHttp(r); }, error);
 
         std::lock_guard<std::mutex> lock(statusMutex);
         if (!ok)
@@ -130,11 +131,23 @@ namespace mcp
         }
 
         lastError.clear();
-        security = http::SecurityPolicy(http.boundPort(), token);
-        vfLogInfo("[MCP] listening on http://127.0.0.1:{}{} ({} tools, {} resources, {} prompts{})", http.boundPort(),
+        security = http::SecurityPolicy(http->boundPort(), token);
+        vfLogInfo("[MCP] listening on http://127.0.0.1:{}{} ({} tools, {} resources, {} prompts{})", http->boundPort(),
                   endpointPath, tools.size(), resources.resources().size() + resources.templates().size(),
                   prompts.all().size(), token.empty() ? "" : ", bearer token required");
         return true;
+    }
+
+    void McpService::retire()
+    {
+        if (!http->isRunning())
+        {
+            return;
+        }
+        hub.close();
+        http->beginStop();
+        retired.push_back(std::exchange(http, std::make_unique<http::HttpServer>()));
+        vfLogInfo("[MCP] server stopped");
     }
 
     void McpService::stop()
@@ -144,9 +157,15 @@ namespace mcp
         // and HttpServer::stop() can join them.
         queue.shutdown();
         hub.close();
-        if (http.isRunning())
+        const bool wasRunning = http->isRunning();
+        http->stop();
+        for (auto& old : retired)
         {
-            http.stop();
+            old->stop();
+        }
+        retired.clear();
+        if (wasRunning)
+        {
             vfLogInfo("[MCP] server stopped");
         }
     }
@@ -158,6 +177,7 @@ namespace mcp
             pluginTools.syncIfDirty(true);
         }
         queue.drain(budget);
+        std::erase_if(retired, [](const std::unique_ptr<http::HttpServer>& old) { return old->tryFinishStop(); });
     }
 
     McpStatus McpService::status() const
@@ -167,10 +187,10 @@ namespace mcp
             std::lock_guard<std::mutex> lock(statusMutex);
             s.error = lastError;
         }
-        if (http.isRunning())
+        if (http->isRunning())
         {
             s.state = McpStatus::State::Listening;
-            s.port = http.boundPort();
+            s.port = http->boundPort();
         }
         else
         {
@@ -180,7 +200,11 @@ namespace mcp
         s.lastTool = server.lastToolName();
         s.toolCalls = server.toolCallCount();
         s.toolErrors = server.toolErrorCount();
-        s.connections = http.activeConnections();
+        s.connections = http->activeConnections();
+        for (const auto& old : retired)
+        {
+            s.finishingCalls += old->activeConnections();
+        }
         s.toolCount = tools.size();
         s.eventStreams = hub.streamCount();
         return s;
@@ -227,7 +251,8 @@ namespace mcp
             }
             // The stream registers once the response head is out, so a connection
             // that fails before that never occupies a hub slot. The hub outlives
-            // the connection: stop() closes it, then joins every connection.
+            // the connection: retire() and stop() close it, and stop() joins every
+            // connection.
             http::HttpResponse out;
             out.stream = [streamHub = &hub](http::StreamSink& sink)
             {

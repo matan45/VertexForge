@@ -219,8 +219,26 @@ TEST_SUITE("AudioVoiceCaptureService")
         REQUIRE(unchanged != std::string::npos);
         REQUIRE(release != std::string::npos);
         CHECK(unchanged < release); // a server that goes on keeps the capture
-        CHECK(release < applyBody.find("service->stop();"));
-        CHECK(release < applyBody.find("service->start("));
+        const size_t retire = applyBody.find("service->retire();");
+        const size_t start = applyBody.find("service->start(");
+        REQUIRE(retire != std::string::npos);
+        REQUIRE(start != std::string::npos);
+        CHECK(release < retire);
+        CHECK(release < start);
+        // VK-1956: stop() waits for the running calls and drops what they announce; only the exit may do that.
+        CHECK(applyBody.find("service->stop()") == std::string::npos);
+
+        // A call that outlives the switched-off server can take the capture again.
+        const size_t drain = host.find("voidEditorMcpHost::drain(");
+        REQUIRE(drain != std::string::npos);
+        REQUIRE(drain < apply);
+        const std::string drainBody = host.substr(drain, apply - drain);
+        const size_t pump = drainBody.find("service->drain();");
+        const size_t late =
+            drainBody.find("if(hadRetired&&!service->hasRetired()&&!service->isRunning())releaseVoiceCapture();");
+        REQUIRE(pump != std::string::npos);
+        REQUIRE(late != std::string::npos);
+        CHECK(pump < late);
 
         const std::string shutdownBody = host.substr(shutdown, status - shutdown);
         CHECK(shutdownBody.find("releaseVoiceCapture();") != std::string::npos);

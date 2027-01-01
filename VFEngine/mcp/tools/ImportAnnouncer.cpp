@@ -73,7 +73,7 @@ namespace mcp::tools
             }
             catch (const std::exception&)
             {
-                announced.notified = false; // the server stops
+                announced.notified = false; // the editor closes
             }
         }
         return announced;

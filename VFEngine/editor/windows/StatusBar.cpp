@@ -257,6 +257,8 @@ namespace windows
                 ImGui::TextDisabled("Configured from the command line");
             ImGui::Text("Client: %s", status.clientName.empty() ? "(none)" : status.clientName.c_str());
             ImGui::Text("Connections: %zu", status.connections);
+            if (status.finishingCalls > 0)
+                ImGui::Text("Still finishing: %zu call(s) of the stopped server", status.finishingCalls);
             ImGui::Text("Tools: %zu", status.toolCount);
             ImGui::Text("Tool calls: %llu (%llu errors)",
                         static_cast<unsigned long long>(status.toolCalls),

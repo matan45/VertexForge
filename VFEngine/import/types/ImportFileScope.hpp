@@ -77,7 +77,7 @@ namespace types
         // replaced.
         // Holds lockImportOutputs() meanwhile.
         std::vector<std::string> commit();
-        // Whether commit() could not replace this target.
+        // Whether commit() could not replace this target, or dropped its actions with a refused commit.
         bool failed(const std::filesystem::path& target) const;
 
     private:

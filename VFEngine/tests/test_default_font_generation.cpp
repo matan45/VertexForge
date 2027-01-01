@@ -18,7 +18,7 @@
 // resources/fonts/DefaultFont.vfFont is a COMMITTED binary and the generator below
 // is how it is produced. It runs on every plain Tests.exe invocation, so a test run
 // REWRITES that artifact in the source tree. Measured: the .vfFont itself comes back
-// byte-identical, but createVfMeta stamps a fresh importTimestamp, so the .vfmeta
+// byte-identical, but writeVfMeta stamps a fresh importTimestamp, so the .vfmeta
 // sidecar differs every run and `git status` is dirty afterwards. Discard it —
 //
 //     git checkout -- resources/fonts/DefaultFont.vfFont.vfmeta
