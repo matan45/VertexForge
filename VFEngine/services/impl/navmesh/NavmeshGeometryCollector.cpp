@@ -153,6 +153,15 @@ namespace services
             edgeCount[makeEdge(meshIndices[i + 2], meshIndices[i])]++;
         }
 
+        // The provider also finds ground up to a few cells beside the point.
+        const auto hasGroundUnder = [&](const glm::vec3& point)
+        {
+            if (!navmeshProvider->isPointOnNavmesh(point, 0.5f))
+                return false;
+            const glm::vec3 ground = navmeshProvider->getClosestPoint(point, 0.5f);
+            return glm::length(glm::vec2(ground.x - point.x, ground.z - point.z)) < settings.agentRadius;
+        };
+
         uint32_t autoID = 100000;
 
         for (const auto& [edge, count] : edgeCount)
@@ -172,8 +181,8 @@ namespace services
             // The outward direction is the one NOT on the navmesh
             glm::vec3 test1 = edgeMid + perp1 * settings.agentRadius * 2.0f;
             glm::vec3 test2 = edgeMid + perp2 * settings.agentRadius * 2.0f;
-            bool onMesh1 = navmeshProvider->isPointOnNavmesh(test1, 0.5f);
-            bool onMesh2 = navmeshProvider->isPointOnNavmesh(test2, 0.5f);
+            bool onMesh1 = hasGroundUnder(test1);
+            bool onMesh2 = hasGroundUnder(test2);
 
             glm::vec3 outwardNormal;
             if (!onMesh1 && onMesh2)
