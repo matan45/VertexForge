@@ -153,9 +153,9 @@ namespace controllers
             asyncLoader->clearFinishedLoads();
             return true;
         }
-        else if (asyncLoader->getProgress(pendingMeshPath).isDone())
+        else if (asyncLoader->getProgress(pendingMeshPath).state == services::LoadingState::Cancelled)
         {
-            // Loading failed or was cancelled
+            // A failed load stays: getMeshLoadingProgress() says why until the next load (VK-1973).
             pendingMeshPath.clear();
             asyncLoader->clearFinishedLoads();
             return true;

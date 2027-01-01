@@ -141,6 +141,7 @@ namespace loaders
         {
             result.errorMessage = "No CPU data available";
             pending->state = services::LoadingState::Error;
+            pending->errorMessage = result.errorMessage;
             gpuUploadReadyPath.clear();
             return result;
         }

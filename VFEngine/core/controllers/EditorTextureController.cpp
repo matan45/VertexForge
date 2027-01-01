@@ -7,7 +7,10 @@ namespace controllers {
 	std::unique_ptr<dto::EditorTexture> EditorTextureController::loadTexture(std::string_view path)
 	{
 		auto texture = TextureController::createTexture();
-		texture->loadTextureFromFile(path);
+		if (!texture->loadTextureFromFile(path))
+		{
+			return nullptr;
+		}
 		return std::make_unique<dto::EditorTexture>(std::move(texture));
 	}
 
@@ -24,7 +27,10 @@ namespace controllers {
 	std::unique_ptr<dto::EditorTexture> EditorTextureController::loadHdrTextureFromData(const resource::HDRData& hdrData)
 	{
 		auto texture = TextureController::createTexture();
-		texture->loadHDRFromData(hdrData, true);
+		if (!texture->loadHDRFromData(hdrData, true))
+		{
+			return nullptr;
+		}
 		return std::make_unique<dto::EditorTexture>(std::move(texture));
 	}
 }

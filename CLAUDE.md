@@ -306,7 +306,7 @@ This encapsulates all Core/Graphics dependencies within bootstrap, keeping Edito
 
 `.vfImage`, `.vfHdr`, `.vfMesh`, `.vfAudio`, `.vfAnim`, `.vfImposter`, `.vfWorld` - Binary formats for engine-processed assets.
 
-The shared header of `.vfImage`/`.vfHdr`/`.vfMesh`/`.vfAnim`/`.vfAudio` carries `AssetFormatVersion` (`Config.hpp`, 1.0.0, exact match via `AssetFormatVersion::matches`), never the engine `Version` (VK-1680). Writers, plugin importers included, stamp `AssetFormatVersion::*`. Bump it ONLY when that binary layout changes: a bump invalidates every asset on disk. `test_asset_format_version` loads hand-built 1.0.0 files and scans `VFEngine/` + `plugins/` so that only the tests read `Version::major/minor/patch`. Fonts, terrain, sectors etc. own their own format versions.
+The shared header of `.vfImage`/`.vfHdr`/`.vfMesh`/`.vfAnim`/`.vfAudio` carries `AssetFormatVersion` (`Config.hpp`, 1.0.0, exact match via `AssetFormatVersion::matches`), never the engine `Version` (VK-1680). Writers, plugin importers included, stamp `AssetFormatVersion::*`. Bump it ONLY when that binary layout changes: a bump invalidates every asset on disk. `test_asset_format_version` loads hand-built 1.0.0 files and scans `VFEngine/` + `plugins/` so that only the tests read `Version::major/minor/patch`. Each mip of a `.vfImage` or `.vfHdr` must have the size that the header gives (halved per level) and all the bytes that its format needs, or the readers refuse the file (`resource::TextureMipLayout`, VK-1973, `test_texture_reload`). Fonts, terrain, sectors etc. own their own format versions.
 
 ## Adding New Features
 

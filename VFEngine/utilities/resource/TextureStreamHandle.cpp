@@ -1,5 +1,6 @@
 #include "TextureStreamHandle.hpp"
 #include "EndianUtils.hpp"
+#include "TextureMipLayout.hpp"
 #include "../print/Log.hpp"
 #include "../config/Config.hpp"
 
@@ -110,6 +111,7 @@ namespace resource
         // The file is re-opened on demand for each readMipLevel call to avoid
         // holding OS file descriptors for potentially thousands of textures.
         std::ifstream file;
+        uint64_t fileEnd = 0; // of the texture, which may lie inside an archive
 
         if (resource::VirtualFileSystem::instance().isArchiveMode())
         {
@@ -117,6 +119,7 @@ namespace resource
             if (region)
             {
                 baseOffset = region->baseOffset;
+                fileEnd = static_cast<uint64_t>(std::streamoff{baseOffset}) + region->regionSize;
                 file = std::move(region->stream);
                 // Store the archive path for re-opening in readMipLevel
                 // The stream's underlying file is the archive file
@@ -130,7 +133,12 @@ namespace resource
         }
         else
         {
-            file.open(filePath, std::ios::binary);
+            file.open(filePath, std::ios::binary | std::ios::ate);
+            if (file)
+            {
+                fileEnd = static_cast<uint64_t>(std::streamoff{file.tellg()});
+                file.seekg(0);
+            }
         }
 
         if (!file)
@@ -139,7 +147,7 @@ namespace resource
             return false;
         }
 
-        if (!parseHeader(file))
+        if (!parseHeader(file, fileEnd))
         {
             filePath.clear();
             return false;
@@ -156,7 +164,7 @@ namespace resource
         baseOffset = 0;
     }
 
-    bool TextureStreamHandle::parseHeader(std::ifstream& file)
+    bool TextureStreamHandle::parseHeader(std::ifstream& file, uint64_t fileEnd)
     {
         // Read file type byte
         uint8_t headerFileType = endian::readLE<uint8_t>(file);
@@ -194,6 +202,8 @@ namespace resource
 
         // Now scan through mip levels to record file offsets
         // Each mip in the file is: [width(4) height(4) dataSize(4) data(dataSize)]
+        const TextureMipLayout layout{header.width, header.height, header.compression};
+        header.mipLevels = layout.usableLevels(header.mipLevels);
         header.mipInfos.resize(header.mipLevels);
 
         for (uint32_t level = 0; level < header.mipLevels; ++level)
@@ -204,6 +214,13 @@ namespace resource
             uint32_t mipWidth = endian::readLE<uint32_t>(file);
             uint32_t mipHeight = endian::readLE<uint32_t>(file);
             uint32_t mipDataSize = endian::readLE<uint32_t>(file);
+
+            if (const std::string problem = layout.problem(file, fileEnd, level, mipWidth, mipHeight, mipDataSize);
+                !problem.empty())
+            {
+                vfLogError("TextureStreamHandle: '{}' was not opened: {}", filePath, problem);
+                return false;
+            }
 
             header.mipInfos[level].width = mipWidth;
             header.mipInfos[level].height = mipHeight;
@@ -220,21 +237,7 @@ namespace resource
             }
 
             // Skip past this mip's pixel data
-            if (header.compression == TextureCompressionFormat::Uncompressed)
-            {
-                // Uncompressed TGA data: width*height*4 bytes
-                file.seekg(static_cast<std::streamoff>(mipWidth * mipHeight * 4), std::ios::cur);
-            }
-            else
-            {
-                file.seekg(static_cast<std::streamoff>(mipDataSize), std::ios::cur);
-            }
-
-            if (!file)
-            {
-                vfLogError("TextureStreamHandle: Failed to scan mip level {} in {}", level, filePath);
-                return false;
-            }
+            file.seekg(static_cast<std::streamoff>(header.mipInfos[level].dataSize), std::ios::cur);
         }
 
         return true;

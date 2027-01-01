@@ -52,7 +52,7 @@ namespace core {
 		bool loadTextureFromFile(std::string_view filePath, vk::Format format = vk::Format::eR8G8B8A8Srgb, bool isEditor = true);
 		void loadHDRFromFile(std::string_view filePath, bool isEditor = true);
 		
-		void loadHDRFromData(const resource::HDRData& hdrData, bool isEditor = false);
+		bool loadHDRFromData(const resource::HDRData& hdrData, bool isEditor = false);
 		bool loadTextureFromData(const resource::TextureData& textureData, vk::Format format = vk::Format::eR8G8B8A8Srgb, bool isEditor = true);
 		
 		const vk::DescriptorSet& getDescriptorSet() const { return descriptorSet; }

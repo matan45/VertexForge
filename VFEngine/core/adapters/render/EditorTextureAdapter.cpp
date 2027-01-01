@@ -171,8 +171,5 @@ namespace core
                 break;
             }
         }
-
-        // Clean up failed loads to prevent memory leaks
-        asyncLoader->clearFinishedLoads();
     }
 }

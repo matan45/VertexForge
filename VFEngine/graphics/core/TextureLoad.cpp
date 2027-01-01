@@ -177,12 +177,12 @@ namespace core
         }
     }
 
-    void Texture::loadHDRFromData(const resource::HDRData& hdrData, bool isEditor)
+    bool Texture::loadHDRFromData(const resource::HDRData& hdrData, bool isEditor)
     {
         if (hdrData.mipData.empty())
         {
             vfLogError("HDR data is empty");
-            return;
+            return false;
         }
 
         imageData = {hdrData.width, hdrData.height, hdrData.numbersOfChannels, hdrData.mipLevels};
@@ -190,7 +190,7 @@ namespace core
 
         MipUploadParams params{device, commandPool, image, imageAllocation, hdrData.mipData,
                                hdrData.width, hdrData.height, hdrData.mipLevels, hdrFormat, true};
-        if (!stageAndUploadMips(params)) return;
+        if (!stageAndUploadMips(params)) return false;
 
         createSampler(hdrData.mipLevels);
 
@@ -205,6 +205,7 @@ namespace core
             descriptorSet = ImGui_ImplVulkan_AddTexture(sampler, imageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             createPerMipViews(hdrFormat);
         }
+        return true;
     }
 
     bool Texture::loadTextureFromFile(std::string_view filePath, vk::Format format, bool isEditor)

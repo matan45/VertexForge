@@ -1,6 +1,7 @@
 #include "../print/Log.hpp"
 #include "TextureResource.hpp"
 #include "EndianUtils.hpp"
+#include "TextureMipLayout.hpp"
 #include "VFSHelpers.hpp"
 
 #include <sstream>
@@ -8,76 +9,75 @@
 
 namespace resource
 {
-    TextureData TextureResource::loadTexture(std::string_view path)
+    namespace
     {
-        resource::TextureData textureData;
+        constexpr uint32_t kMaxTextureSize = 16384;
+        constexpr uint32_t kMaxChannels = 4;
+        constexpr uint32_t kMaxMipLevels = 16;
 
-        // Validate input
-        if (path.empty())
+        // Empty when the version is the one this engine reads.
+        std::string readVersionProblem(std::istream& file)
         {
-            vfLogError("Empty path provided for texture loading");
+            const uint32_t major = endian::readLE<uint32_t>(file);
+            const uint32_t minor = endian::readLE<uint32_t>(file);
+            const uint32_t patch = endian::readLE<uint32_t>(file);
+            if (AssetFormatVersion::matches(major, minor, patch)) return {};
+            return fmt::format("Incompatible format version {}.{}.{}, expected {}.{}.{}. Re-import required.", major, minor,
+                               patch, AssetFormatVersion::major, AssetFormatVersion::minor, AssetFormatVersion::patch);
+        }
+
+        // Empty when the numbers of the header can be true.
+        std::string shapeProblem(uint32_t width, uint32_t height, uint32_t channels, uint32_t mipLevels)
+        {
+            if (width == 0 || height == 0) return fmt::format("{}x{} is no valid size", width, height);
+            if (channels == 0 || channels > kMaxChannels) return fmt::format("{} channels are not valid", channels);
+            if (mipLevels == 0 || mipLevels > kMaxMipLevels) return fmt::format("{} mip levels are not valid", mipLevels);
             return {};
         }
+    }
+
+    TextureData TextureResource::loadTexture(std::string_view path, std::string* error)
+    {
+        const auto fail = [&](const std::string& reason) -> TextureData
+        {
+            vfLogError("Texture '{}' was not loaded: {}", path, reason);
+            if (error) *error = reason;
+            return {};
+        };
+
+        if (path.empty()) return fail("no path was given");
 
         // Read entire file via VFS
         auto data = resource::readFileBytes(std::string(path));
-        if (data.empty())
-        {
-            vfLogError("Failed to read texture file: {}", path);
-            return {};
-        }
+        if (data.empty()) return fail("the file is missing, empty or cannot be read");
 
         std::string dataStr(data.begin(), data.end());
         std::istringstream inFile(dataStr, std::ios::binary);
+
+        resource::TextureData textureData;
 
         // Read header file type (single byte, endian-safe)
         uint8_t headerFileType = endian::readLE<uint8_t>(inFile);
         textureData.headerFileType = static_cast<resource::FileType>(headerFileType);
 
-        // Read version information (endian-safe)
-        uint32_t majorVersion = endian::readLE<uint32_t>(inFile);
-        uint32_t minorVersion = endian::readLE<uint32_t>(inFile);
-        uint32_t patchVersion = endian::readLE<uint32_t>(inFile);
-
-        if (!AssetFormatVersion::matches(majorVersion, minorVersion, patchVersion))
-        {
-            vfLogError("Incompatible texture file version: {}.{}.{}, expected {}.{}.{}. Re-import required. path: {}",
-                       majorVersion, minorVersion, patchVersion,
-                       AssetFormatVersion::major, AssetFormatVersion::minor, AssetFormatVersion::patch, path);
-            return {};
-        }
+        if (const std::string problem = readVersionProblem(inFile); !problem.empty()) return fail(problem);
 
         // Read texture dimensions (endian-safe)
         textureData.width = endian::readLE<uint32_t>(inFile);
         textureData.height = endian::readLE<uint32_t>(inFile);
         textureData.numbersOfChannels = endian::readLE<uint32_t>(inFile);
-
-        // Validate texture dimensions
-        if (textureData.width == 0 || textureData.height == 0)
-        {
-            vfLogError("Invalid texture dimensions: {}x{}", textureData.width, textureData.height);
-            return {};
-        }
-
-        if (textureData.width > 16384 || textureData.height > 16384)
-        {
-            vfLogError("Texture dimensions {}x{} exceed maximum limit (16384x16384)", textureData.width,
-                       textureData.height);
-            return {};
-        }
-
-        if (textureData.numbersOfChannels == 0 || textureData.numbersOfChannels > 4)
-        {
-            vfLogError("Invalid number of channels: {}", textureData.numbersOfChannels);
-            return {};
-        }
-
         textureData.mipLevels = endian::readLE<uint32_t>(inFile);
 
-        if (textureData.mipLevels == 0 || textureData.mipLevels > 16)
+        if (const std::string problem = shapeProblem(textureData.width, textureData.height,
+                                                     textureData.numbersOfChannels, textureData.mipLevels);
+            !problem.empty())
         {
-            vfLogError("Invalid mip level count: {}", textureData.mipLevels);
-            return {};
+            return fail(problem);
+        }
+        if (textureData.width > kMaxTextureSize || textureData.height > kMaxTextureSize)
+        {
+            return fail(fmt::format("{}x{} is larger than {}x{}", textureData.width, textureData.height, kMaxTextureSize,
+                                    kMaxTextureSize));
         }
 
         // Read compression format
@@ -85,7 +85,9 @@ namespace resource
         textureData.compressionFormat = static_cast<TextureCompressionFormat>(compressionByte);
 
         bool isCompressed = (textureData.compressionFormat != TextureCompressionFormat::Uncompressed);
+        const TextureMipLayout layout{textureData.width, textureData.height, textureData.compressionFormat};
 
+        textureData.mipLevels = layout.usableLevels(textureData.mipLevels);
         textureData.mipData.reserve(textureData.mipLevels);
 
         for (uint32_t level = 0; level < textureData.mipLevels; ++level)
@@ -94,6 +96,13 @@ namespace resource
             mipLevel.width = endian::readLE<uint32_t>(inFile);
             mipLevel.height = endian::readLE<uint32_t>(inFile);
             mipLevel.dataSize = endian::readLE<uint32_t>(inFile);
+
+            if (const std::string problem = layout.problem(inFile, data.size(), level, mipLevel.width, mipLevel.height,
+                                                           mipLevel.dataSize);
+                !problem.empty())
+            {
+                return fail(problem);
+            }
 
             if (isCompressed)
             {
@@ -108,56 +117,54 @@ namespace resource
                 mipLevel.dataSize = static_cast<uint32_t>(mipLevel.data.size());
             }
 
-            if (!inFile || mipLevel.data.empty())
-            {
-                vfLogError("Failed to read mip level {} data from texture file: {}", level, path);
-                return {};
-            }
-
             textureData.mipData.push_back(std::move(mipLevel));
         }
 
         return textureData;
     }
 
-    HDRData TextureResource::loadHDR(std::string_view path)
+    HDRData TextureResource::loadHDR(std::string_view path, std::string* error)
     {
-        resource::HDRData hdrData;
+        const auto fail = [&](const std::string& reason) -> HDRData
+        {
+            vfLogError("HDR texture '{}' was not loaded: {}", path, reason);
+            if (error) *error = reason;
+            return {};
+        };
+
+        if (path.empty()) return fail("no path was given");
 
         auto data = resource::readFileBytes(std::string(path));
-        if (data.empty())
-        {
-            vfLogError("Failed to read HDR file: {}", path);
-            return {};
-        }
+        if (data.empty()) return fail("the file is missing, empty or cannot be read");
 
         std::string dataStr(data.begin(), data.end());
         std::istringstream inFile(dataStr, std::ios::binary);
 
+        resource::HDRData hdrData;
+
         uint8_t headerFileType = endian::readLE<uint8_t>(inFile);
         hdrData.headerFileType = static_cast<resource::FileType>(headerFileType);
 
-        uint32_t majorVersion = endian::readLE<uint32_t>(inFile);
-        uint32_t minorVersion = endian::readLE<uint32_t>(inFile);
-        uint32_t patchVersion = endian::readLE<uint32_t>(inFile);
-
-        if (!AssetFormatVersion::matches(majorVersion, minorVersion, patchVersion))
-        {
-            vfLogError("Incompatible HDR file version: {}.{}.{}, expected {}.{}.{}. Re-import required.",
-                       majorVersion, minorVersion, patchVersion,
-                       AssetFormatVersion::major, AssetFormatVersion::minor, AssetFormatVersion::patch);
-            return {};
-        }
+        if (const std::string problem = readVersionProblem(inFile); !problem.empty()) return fail(problem);
 
         hdrData.width = endian::readLE<uint32_t>(inFile);
         hdrData.height = endian::readLE<uint32_t>(inFile);
         hdrData.numbersOfChannels = endian::readLE<uint32_t>(inFile);
         hdrData.mipLevels = endian::readLE<uint32_t>(inFile);
 
+        if (const std::string problem = shapeProblem(hdrData.width, hdrData.height, hdrData.numbersOfChannels,
+                                                     hdrData.mipLevels);
+            !problem.empty())
+        {
+            return fail(problem);
+        }
+
         // Read compression format
         uint8_t compressionByte = endian::readLE<uint8_t>(inFile);
         hdrData.compressionFormat = static_cast<TextureCompressionFormat>(compressionByte);
+        const TextureMipLayout layout{hdrData.width, hdrData.height, hdrData.compressionFormat, true};
 
+        hdrData.mipLevels = layout.usableLevels(hdrData.mipLevels);
         hdrData.mipData.reserve(hdrData.mipLevels);
 
         for (uint32_t level = 0; level < hdrData.mipLevels; ++level)
@@ -166,6 +173,13 @@ namespace resource
             mipLevel.width = endian::readLE<uint32_t>(inFile);
             mipLevel.height = endian::readLE<uint32_t>(inFile);
             mipLevel.dataSize = endian::readLE<uint32_t>(inFile);
+
+            if (const std::string problem = layout.problem(inFile, data.size(), level, mipLevel.width, mipLevel.height,
+                                                           mipLevel.dataSize);
+                !problem.empty())
+            {
+                return fail(problem);
+            }
 
             mipLevel.data.resize(mipLevel.dataSize);
             inFile.read(reinterpret_cast<char*>(mipLevel.data.data()), mipLevel.dataSize);

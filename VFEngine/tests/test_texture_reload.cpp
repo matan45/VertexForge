@@ -9,7 +9,11 @@
 #include <render/gpudriven/scene/TextureMipCheck.hpp>
 #include <config/Config.hpp>
 #include <render/ibl/HdrSourceEpoch.hpp>
+#include <print/Log.hpp>
 #include <resource/AssetTypes.hpp>
+#include <resource/EndianUtils.hpp>
+#include <resource/TextureMipLayout.hpp>
+#include <resource/TextureResource.hpp>
 #include <resource/TextureStreamHandle.hpp>
 #include <windows/asset/GeneratedTextureAsset.hpp>
 
@@ -19,12 +23,16 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
+#include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
 
 #include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
+#include <psapi.h>
 
 // VK-1900: a reimported texture or HDR stayed on screen as the old picture, because every cache that had uploaded it
 // kept its own copy. AssetReloadedNotification now comes for them too, and each owner replaces its copy in place, so
@@ -580,6 +588,240 @@ TEST_SUITE("TextureReload")
             CAPTURE(setting);
             CHECK_FALSE(contains(release, setting));
         }
+    }
+
+    struct MipNumbers
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t dataSize = 0;
+        uint32_t bytes = 0; // what the file really holds
+    };
+
+    // The numbers of a small texture or HDR file. A case damages one of them.
+    struct TextureFile
+    {
+        uint32_t minorVersion = AssetFormatVersion::minor;
+        uint32_t width = 2;
+        uint32_t height = 2;
+        uint32_t channels = 4;
+        uint32_t mipLevels = 2;
+        TextureCompressionFormat format = TextureCompressionFormat::BC7;
+        MipNumbers first{2, 2, 16, 16};
+        MipNumbers second{1, 1, 16, 16};
+
+        void write(const fs::path& path) const
+        {
+            namespace endian = resource::endian;
+            std::ofstream file(path, std::ios::binary);
+            endian::writeLE<uint8_t>(file, 0);
+            endian::writeLE<uint32_t>(file, AssetFormatVersion::major);
+            endian::writeLE<uint32_t>(file, minorVersion);
+            endian::writeLE<uint32_t>(file, AssetFormatVersion::patch);
+            endian::writeLE<uint32_t>(file, width);
+            endian::writeLE<uint32_t>(file, height);
+            endian::writeLE<uint32_t>(file, channels);
+            endian::writeLE<uint32_t>(file, mipLevels);
+            endian::writeLE<uint8_t>(file, static_cast<uint8_t>(format));
+            for (const MipNumbers& mip : {first, second})
+            {
+                endian::writeLE<uint32_t>(file, mip.width);
+                endian::writeLE<uint32_t>(file, mip.height);
+                endian::writeLE<uint32_t>(file, mip.dataSize);
+                file << std::string(mip.bytes, 'x');
+            }
+        }
+    };
+
+    std::vector<std::string> errorsSince(uint64_t since)
+    {
+        std::vector<std::string> lines;
+        std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+        for (const util::LogEntry& entry : util::imguiConsoleBuffer)
+        {
+            if (entry.sequenceNumber >= since && entry.level == util::LogLevel::Error)
+                lines.push_back(entry.message);
+        }
+        return lines;
+    }
+
+    // The most memory that this process ever had.
+    size_t peakMemory()
+    {
+        PROCESS_MEMORY_COUNTERS counters{};
+        counters.cb = sizeof(counters);
+        REQUIRE(K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)));
+        return counters.PeakPagefileUsage;
+    }
+
+    TEST_CASE("VK-1973: a texture that cannot be read says why, in the answer and in the log")
+    {
+        const TempFolder folder("VertexForge_VK1973_Reasons");
+        for (const bool hdr : {false, true})
+        {
+            CAPTURE(hdr);
+            const fs::path file = folder.dir / (hdr ? "sky.vfHdr" : "wall.vfImage");
+            const std::string path = file.generic_string();
+            const auto mipsOf = [&](std::string& reason)
+            {
+                return hdr ? resource::TextureResource::loadHDR(path, &reason).mipData.size()
+                           : resource::TextureResource::loadTexture(path, &reason).mipData.size();
+            };
+            const auto refused = [&](const char* expected)
+            {
+                CAPTURE(expected);
+                const uint64_t since = util::logSequenceCounter.load();
+                std::string reason;
+                CHECK(mipsOf(reason) == 0);
+                CHECK(contains(reason, expected));
+
+                const std::vector<std::string> lines = errorsSince(since);
+                REQUIRE(lines.size() == 1);
+                CHECK(contains(lines[0], path.c_str()));
+                CHECK(contains(lines[0], expected));
+            };
+
+            refused("missing");
+            TextureFile{}.write(file);
+            std::string reason;
+            CHECK(mipsOf(reason) == 2);
+            CHECK(reason.empty());
+
+            TextureFile{.minorVersion = AssetFormatVersion::minor + 1}.write(file);
+            refused("Re-import required");
+            TextureFile{.width = 0}.write(file);
+            refused("0x2 is no valid size");
+            TextureFile{.channels = 9}.write(file);
+            refused("9 channels");
+            TextureFile{.mipLevels = 4000000000u}.write(file);
+            refused("4000000000 mip levels");
+            TextureFile{.width = 4, .height = 4, .mipLevels = 3, .first = {4, 4, 16, 16}, .second = {2, 2, 16, 16}}.write(file);
+            refused("mip level 2 is damaged or cut off");
+            TextureFile{.second = {1, 1, 16, 5}}.write(file);
+            refused("mip level 1 is damaged or cut off");
+            TextureFile{.second = {1, 1, 4000000000u, 16}}.write(file); // refused before it takes 4 GB
+            refused("mip level 1 is damaged or cut off");
+        }
+
+        const fs::path file = folder.dir / "large.vfImage";
+        TextureFile{.width = 16385}.write(file);
+        std::string reason;
+        CHECK(resource::TextureResource::loadTexture(file.generic_string(), &reason).mipData.empty());
+        CHECK(contains(reason, "16385x2 is larger than 16384x16384"));
+    }
+
+    // The GPU copies as many bytes as size and format need. With fewer in the file it read past the staging buffer.
+    TEST_CASE("VK-1973: a mip level without the pixels that the GPU copies is refused")
+    {
+        constexpr auto Raw = TextureCompressionFormat::Uncompressed;
+        constexpr auto BC7 = TextureCompressionFormat::BC7;
+        constexpr auto BC6H = TextureCompressionFormat::BC6H;
+        constexpr uint32_t max = 0xFFFFFFFFu;
+        constexpr uint32_t half = 0x80000000u;
+        enum Reader { Image, Hdr, Stream };
+        struct Case
+        {
+            std::initializer_list<Reader> readers;
+            TextureFile file;
+            const char* problem; // empty: the file is good
+        };
+        const Case cases[] = {
+            {{Image, Stream}, {.width = 5, .height = 9, .format = BC7, .first = {5, 9, 96, 96}, .second = {2, 4, 16, 16}}, ""},
+            {{Hdr}, {.width = 5, .height = 9, .format = BC6H, .first = {5, 9, 96, 96}, .second = {2, 4, 16, 16}}, ""},
+            {{Hdr}, {.format = Raw, .first = {2, 2, 64, 64}, .second = {1, 1, 16, 16}}, ""},
+            // The data size of an uncompressed .vfImage says nothing: older files have 0 there.
+            {{Image, Stream}, {.format = Raw, .first = {2, 2, 0, 16}, .second = {1, 1, 0, 4}}, ""},
+            // Vulkan allows no level after the first 1x1 one. Such a file loads without them.
+            {{Image, Hdr, Stream}, {.mipLevels = 3}, ""},
+            {{Image, Hdr, Stream}, {.width = 1, .mipLevels = 16, .first = {1, 2, 16, 16}}, ""},
+            {{Image, Hdr, Stream}, {.height = 1, .mipLevels = 16, .first = {2, 1, 16, 16}}, ""},
+
+            {{Image, Stream}, {.width = 4096, .height = 4096, .format = BC7, .first = {4096, 4096, 16, 16}},
+             "mip level 0 has 16 bytes, too few for 4096x4096"},
+            {{Image, Stream}, {.width = 5, .height = 9, .format = BC7, .first = {5, 9, 95, 95}, .second = {2, 4, 16, 16}},
+             "mip level 0 has 95 bytes, too few for 5x9"},
+            {{Image, Hdr, Stream}, {.second = {1, 1, 15, 15}}, "mip level 1 has 15 bytes, too few for 1x1"},
+            {{Image, Hdr, Stream}, {.second = {1, 1, 0, 0}}, "mip level 1 has 0 bytes, too few for 1x1"},
+            {{Hdr}, {.width = 5, .height = 9, .format = BC6H, .first = {5, 9, 80, 80}, .second = {2, 4, 16, 16}},
+             "mip level 0 has 80 bytes, too few for 5x9"},
+            {{Hdr}, {.format = Raw, .first = {2, 2, 16, 16}}, "mip level 0 has 16 bytes, too few for 2x2"},
+            {{Hdr}, {.format = Raw, .first = {2, 2, 64, 64}, .second = {1, 1, 4, 4}},
+             "mip level 1 has 4 bytes, too few for 1x1"},
+            {{Image, Stream}, {.format = Raw, .first = {2, 2, 16, 16}, .second = {1, 1, 4, 3}},
+             "mip level 1 is damaged or cut off"},
+            {{Image, Stream}, {.width = 16384, .height = 16384, .format = Raw, .first = {16384, 16384, 1u << 30, 16}},
+             "mip level 0 is damaged or cut off"},
+
+            // The copy region of a level has to fit into the image.
+            {{Image, Hdr, Stream}, {.first = {4, 4, 16, 16}}, "mip level 0 is 4x4 instead of 2x2"},
+            {{Image, Hdr, Stream}, {.first = {2, 1, 16, 16}}, "mip level 0 is 2x1 instead of 2x2"},
+            {{Image, Hdr, Stream}, {.second = {2, 1, 16, 16}}, "mip level 1 is 2x1 instead of 1x1"},
+
+            {{Image, Hdr, Stream}, {.format = static_cast<TextureCompressionFormat>(7)}, "compression format 7 is not known"},
+
+            // As bytes these sizes are 0 in 64 bits, the last one in 32 bits.
+            {{Hdr}, {.width = half, .height = half, .format = Raw, .first = {half, half, 16, 16}}, "too few for"},
+            {{Hdr, Stream}, {.width = max, .height = max, .format = BC6H, .first = {max, max, 16, 16}}, "too few for"},
+            {{Stream}, {.width = half, .height = half, .format = Raw, .first = {half, half, 0, 16}}, "cut off"},
+            {{Stream}, {.width = 65536, .height = 16384, .format = Raw, .first = {65536, 16384, 0, 16}}, "cut off"},
+        };
+
+        const TempFolder folder("VertexForge_VK1973_Mips");
+        const std::string path = (folder.dir / "texture.bin").generic_string();
+        const size_t peakBefore = peakMemory();
+        for (size_t i = 0; i < std::size(cases); ++i)
+        {
+            const Case& c = cases[i];
+            c.file.write(path);
+            for (const Reader reader : c.readers)
+            {
+                CAPTURE(i);
+                CAPTURE(static_cast<int>(reader));
+                CAPTURE(std::string(c.problem));
+                const uint64_t since = util::logSequenceCounter.load();
+                size_t levels = 0;
+                uint32_t announced = 0; // what the GPU image gets
+                if (reader == Image)
+                {
+                    const auto texture = resource::TextureResource::loadTexture(path);
+                    levels = texture.mipData.size();
+                    announced = texture.mipLevels;
+                }
+                if (reader == Hdr)
+                {
+                    const auto texture = resource::TextureResource::loadHDR(path);
+                    levels = texture.mipData.size();
+                    announced = texture.mipLevels;
+                }
+                if (reader == Stream)
+                {
+                    std::vector<resource::MipLevelData> mips;
+                    const auto stream = resource::TextureStreamResource::openStream(path);
+                    if (stream) announced = stream->getHeader().mipLevels;
+                    if (stream && stream->readMipRange(0, announced - 1, mips)) levels = mips.size();
+                }
+
+                const std::vector<std::string> errors = errorsSince(since);
+                if (*c.problem == 0)
+                {
+                    CHECK(levels == 2);
+                    CHECK(announced == 2);
+                    CHECK(errors.empty());
+                    continue;
+                }
+                CHECK(levels == 0);
+                REQUIRE(errors.size() == 1);
+                CHECK(contains(errors[0], path.c_str()));
+                CHECK(contains(errors[0], c.problem));
+            }
+        }
+        // 16384x16384 pixels are 1 GB. Seen when no earlier test took as much.
+        CHECK(peakMemory() - peakBefore < 256u * 1024 * 1024);
+
+        // Also when the file has all of the 4 GB: a level counts its bytes in 32 bits.
+        std::istringstream file("x");
+        const resource::TextureMipLayout layout{65536, 16384, Raw};
+        CHECK(contains(layout.problem(file, uint64_t{1} << 40, 0, 65536, 16384, 0), "cut off"));
     }
 
     TEST_CASE("VK-1900: a tool that overwrites a texture keeps its GUID")

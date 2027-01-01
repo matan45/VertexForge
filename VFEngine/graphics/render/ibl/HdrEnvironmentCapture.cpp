@@ -642,8 +642,7 @@ namespace render::ibl
         }
 
         auto newTex = std::make_shared<core::Texture>(device);
-        newTex->loadHDRFromData(*hdr, false);
-        if (!newTex->getImageView())
+        if (!newTex->loadHDRFromData(*hdr, false))
         {
             vfLogError("HdrEnvironmentCapture: HDR upload failed; keeping previous environment");
             return;

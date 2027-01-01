@@ -5,6 +5,7 @@
 #include "../../core/controllers/texture/EditorTexture.hpp"
 #include "print/Log.hpp"
 #include <chrono>
+#include <stdexcept>
 #include <utility>
 
 namespace loaders
@@ -13,8 +14,9 @@ namespace loaders
     {
         std::lock_guard<std::mutex> lock(mutex);
 
-        // Check if already loading for this instance
-        if (pendingLoads.find(instanceId) != pendingLoads.end())
+        // A failed load of this instance is replaced.
+        if (const auto it = pendingLoads.find(instanceId);
+            it != pendingLoads.end() && it->second->state != services::LoadingState::Error)
         {
             vfLogWarning("AsyncTextureLoader: Already loading texture for instance {:p}", instanceId);
             return;
@@ -37,14 +39,17 @@ namespace loaders
                 if (isHDR) return resource::HDRData{};
                 return resource::TextureData{};
             }
+            // update() shows the text of the exception.
+            std::string reason;
             if (isHDR)
             {
-                return resource::TextureResource::loadHDR(texturePath);
+                auto data = resource::TextureResource::loadHDR(texturePath, &reason);
+                if (data.mipData.empty()) throw std::runtime_error(reason);
+                return data;
             }
-            else
-            {
-                return resource::TextureResource::loadTexture(texturePath);
-            }
+            auto data = resource::TextureResource::loadTexture(texturePath, &reason);
+            if (data.mipData.empty()) throw std::runtime_error(reason);
+            return data;
         });
 
         pendingLoads[instanceId] = std::move(pending);
@@ -212,6 +217,7 @@ namespace loaders
             pending->state = services::LoadingState::Error;
             pending->errorMessage = errorMessage;
             pending->statusMessage = "GPU upload failed";
+            pending->cpuData.reset();
             vfLogError("AsyncTextureLoader: GPU upload failed for {}: {}", texturePath, errorMessage);
 
             if (gpuUploadReadyInstance == instanceId)
@@ -226,6 +232,7 @@ namespace loaders
             pending->state = services::LoadingState::Error;
             pending->errorMessage = "Failed to create GPU texture";
             pending->statusMessage = "GPU texture creation failed";
+            pending->cpuData.reset();
             vfLogError("AsyncTextureLoader: Failed to create GPU texture for {}", texturePath);
 
             if (gpuUploadReadyInstance == instanceId)
@@ -315,22 +322,5 @@ namespace loaders
         pendingLoads.erase(it);
 
         return texture;
-    }
-
-    void AsyncTextureLoader::clearFinishedLoads()
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-
-        std::erase_if(pendingLoads, [this](const auto& pair) {
-            const auto& pending = pair.second;
-            bool shouldRemove = pending->state == services::LoadingState::Error;
-
-            if (shouldRemove && gpuUploadReadyInstance == pair.first)
-            {
-                gpuUploadReadyInstance = nullptr;
-            }
-
-            return shouldRemove;
-        });
     }
 }

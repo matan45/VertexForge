@@ -143,6 +143,10 @@ namespace windows
                 {
                     drawLoadingIndicator(viewportSize.x, viewportSize.y);
                 }
+                else if (loadingProgress.state == services::LoadingState::Error)
+                {
+                    editor::preview::drawLoadError("Failed to load mesh", loadingProgress.errorMessage);
+                }
                 else
                 {
                     drawViewport(viewportSize.x, viewportSize.y);

@@ -618,4 +618,60 @@ TEST_SUITE("ResourceLoadSharing")
         REQUIRE(kept != std::string::npos);
         CHECK(cancel.find("pendingLoads.erase(it)", kept) != std::string::npos);
     }
+
+    // The loader needs the editor's texture class and a GPU to link, so its rule is read here too.
+    TEST_CASE("VK-1973: a failed texture load waits for its owner, which shows the reason and then cancels it")
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE(root.has_value());
+        const auto codeOf = [&root](const char* file)
+        {
+            return repo_scan::stripComments(repo_scan::readFile(*root / "VFEngine" / file));
+        };
+        const auto body = [](const std::string& code, const char* from, const char* to)
+        {
+            CAPTURE(from);
+            CAPTURE(to);
+            const size_t start = code.find(from);
+            REQUIRE(start != std::string::npos);
+            const size_t end = code.find(to, start);
+            REQUIRE(end != std::string::npos);
+            return code.substr(start, end - start);
+        };
+        const auto has = [](const std::string& code, const char* text) { return code.find(text) != std::string::npos; };
+
+        const std::string loader = codeOf("graphics/loaders/AsyncTextureLoader.cpp");
+        CHECK_FALSE(has(loader, "clearFinishedLoads"));
+        CHECK_FALSE(has(codeOf("core/adapters/render/EditorTextureAdapter.cpp"), "clearFinishedLoads"));
+        const std::string startLoad = body(loader, "::startLoad(", "::cancelLoad(");
+        CHECK(has(startLoad, "->state != services::LoadingState::Error"));
+        CHECK(has(startLoad, "loadHDR(texturePath, &reason)"));
+        CHECK(has(startLoad, "loadTexture(texturePath, &reason)"));
+        CHECK(has(startLoad, "throw std::runtime_error(reason)"));
+        const std::string upload = body(loader, "::processGPUUpload(", "::getProgress(");
+        std::size_t freed = 0;
+        for (size_t at = upload.find("cpuData.reset()"); at != std::string::npos; at = upload.find("cpuData.reset()", at + 1))
+            ++freed;
+        CHECK(freed == 3); // both failures and the success
+
+        const std::string window = codeOf("editor/windows/preview/ImagePreviewWindow.cpp");
+        const std::string draw = body(window, "::draw()", "::handleAssetDrop()");
+        const size_t shown = draw.find("drawLoadError(\"Failed to load image\", loadingProgress.errorMessage)");
+        REQUIRE(shown != std::string::npos);
+        CHECK(shown < draw.find("drawImagePanel()"));
+        CHECK(has(body(window, "::releaseImage()", "::switchToImage("),
+                  "loadingProgress.isLoading() || loadingProgress.state == services::LoadingState::Error"));
+
+        CHECK(has(body(codeOf("editor/windows/contentbrowser/AssetThumbnailCache.cpp"),
+                       "progress.state == services::LoadingState::Error", "::cancelLoad("),
+                  "cancelLoad(it);"));
+
+        // The mesh preview keeps a failed upload in the same way.
+        const std::string mesh = body(codeOf("graphics/controllers/preview/MeshPreviewController.cpp"),
+                                      "::updateAsyncLoading()", "::getSubMeshInfo()");
+        CHECK(has(mesh, "state == services::LoadingState::Cancelled"));
+        CHECK_FALSE(has(mesh, "isDone()"));
+        CHECK(has(codeOf("editor/windows/preview/MeshPreviewWindow.cpp"),
+                  "drawLoadError(\"Failed to load mesh\", loadingProgress.errorMessage)"));
+    }
 }

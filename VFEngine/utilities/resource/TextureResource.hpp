@@ -11,8 +11,9 @@ namespace resource
         inline static const size_t chunkSize = 1024 * 1024;
 
     public:
-        static TextureData loadTexture(std::string_view path);
-        static HDRData loadHDR(std::string_view path);
+        // Empty data when it fails. `error` then says why, without the path; the log names both.
+        static TextureData loadTexture(std::string_view path, std::string* error = nullptr);
+        static HDRData loadHDR(std::string_view path, std::string* error = nullptr);
     };
 
     class HDRReader

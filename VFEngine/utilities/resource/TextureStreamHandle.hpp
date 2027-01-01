@@ -58,7 +58,7 @@ namespace resource
         bool readMipRange(uint32_t fromLevel, uint32_t toLevel, std::vector<MipLevelData>& out);
 
     private:
-        bool parseHeader(std::ifstream& file);
+        bool parseHeader(std::ifstream& file, uint64_t fileEnd);
     };
 
     class TextureStreamResource

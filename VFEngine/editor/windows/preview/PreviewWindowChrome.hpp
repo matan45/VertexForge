@@ -4,6 +4,7 @@
 #include <IconsFontAwesome6.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <glm/glm.hpp>
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorSettingsEvents.hpp"
@@ -167,6 +168,13 @@ namespace editor::preview
     {
         return detail::splitter(strId, ImGuiAxis_Y, thickness, size1, size2,
                                 minSize1, minSize2, width);
+    }
+
+    // In place of the picture when the asset could not be loaded.
+    inline void drawLoadError(const char* title, const std::string& reason)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "%s", title);
+        ImGui::TextWrapped("%s", reason.empty() ? "The log may say why." : reason.c_str());
     }
 
     // Remembered per-window-type sizes, stored in EditorPreferences

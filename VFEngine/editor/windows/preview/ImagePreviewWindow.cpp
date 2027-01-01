@@ -100,6 +100,10 @@ namespace windows
                     ImVec2 size = ImGui::GetContentRegionAvail();
                     drawLoadingIndicator(size.x, size.y);
                 }
+                else if (loadingProgress.state == services::LoadingState::Error)
+                {
+                    editor::preview::drawLoadError("Failed to load image", loadingProgress.errorMessage);
+                }
                 else
                 {
                     drawImagePanel();
@@ -163,13 +167,14 @@ namespace windows
     {
         auto& dispatcher = events::EventDispatcher::instance();
 
-        if (loadingProgress.isLoading())
+        // A failed load stays with its loader until it is cancelled (VK-1973).
+        if (loadingProgress.isLoading() || loadingProgress.state == services::LoadingState::Error)
         {
             events::render::CancelTextureLoadingCommand cancelCmd;
             cancelCmd.instanceId = this;
             dispatcher.execute(cancelCmd);
-            loadingProgress = {};
         }
+        loadingProgress = {};
 
         channelFuture = {}; // a load that still runs goes on without this window
         releaseChannelTexture();
@@ -350,23 +355,13 @@ namespace windows
         ImGui::ProgressBar(loadingProgress.progress, ImVec2(200.0f, 20.0f), "");
 
         ImGui::PopStyleColor();
-
-        if (loadingProgress.state == services::LoadingState::Error)
-        {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-            std::string errorText = "Error: " + loadingProgress.errorMessage;
-            textSize = ImGui::CalcTextSize(errorText.c_str());
-            ImGui::SetCursorPosX((width - textSize.x) * 0.5f);
-            ImGui::TextWrapped("%s", errorText.c_str());
-            ImGui::PopStyleColor();
-        }
     }
 
     void ImagePreviewWindow::drawImagePanel()
     {
         if (!imageHandle.isValid())
         {
-            ImGui::TextDisabled("Failed to load image");
+            ImGui::TextDisabled("No image");
             return;
         }
 

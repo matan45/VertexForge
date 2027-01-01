@@ -25,6 +25,7 @@ namespace dto
 
 namespace loaders
 {
+    // A failed load stays, so that its owner can read why, until cancelLoad() or the next startLoad().
     class AsyncTextureLoader
     {
     public:
@@ -81,8 +82,5 @@ namespace loaders
         bool isLoadComplete(void* instanceId) const;
 
         std::unique_ptr<dto::EditorTexture> takeTexture(void* instanceId);
-
-        // Remove failed entries to prevent memory leaks
-        void clearFinishedLoads();
     };
 }

@@ -236,9 +236,8 @@ namespace windows
             // kept ticking). Treat it as terminal so the entry leaves Loading and
             // frees its in-flight slot; otherwise the slot leaks permanently and
             // thumbnail loading eventually stalls once all MAX_IN_FLIGHT slots are
-            // stuck.
-            it->state = State::Failed;
-            --inFlight;
+            // stuck. A failed load stays with its loader until it is cancelled (VK-1973).
+            cancelLoad(it);
         }
         // otherwise still loading; poll again next frame
     }
