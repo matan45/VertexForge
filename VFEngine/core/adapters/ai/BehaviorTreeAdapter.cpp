@@ -942,7 +942,7 @@ namespace core
         // VK-1457: fire the optional onEnd(success) completion hook when the task returns a terminal
         // status. onAbort covers the preempted path; onEnd covers natural success/failure completion.
         const bool running = (result == "running");
-        if (!running && scriptingProvider->hasMethod(it->second, "onEnd"))
+        if (!running && scriptingProvider->hasMethod(instanceId, "onEnd", 1))
         {
             scriptingProvider->callMethodWithReturn(instanceId, "onEnd", {std::any(result == "success")});
         }
@@ -1070,7 +1070,7 @@ namespace core
             auto sit = scriptInstances.find({entity.id, node.scriptPath});
             if (sit != scriptInstances.end() &&
                 scriptingProvider->isScriptLoaded(sit->second) &&
-                scriptingProvider->hasMethod(sit->second, "onAbort"))
+                scriptingProvider->hasMethod(sit->second, "onAbort", 0))
             {
                 scriptingProvider->callMethodWithReturn(sit->second, "onAbort");
             }

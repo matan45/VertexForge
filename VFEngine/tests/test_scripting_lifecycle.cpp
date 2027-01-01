@@ -131,8 +131,8 @@ namespace
 
         // --- misc ---
         std::string callMethodWithReturn(uint64_t, const std::string&, const std::vector<std::any>&) override { return {}; }
-        bool hasMethod(uint64_t, const std::string&) const override { return false; }
-        void playVFX(uint64_t) override {}
+        bool hasMethod(uint64_t, const std::string&, size_t) const override { return false; }
+        void playVFX(uint64_t id) override { record("onStart", id); }
         void setInstancePriority(uint64_t, int) override {}
 
         // --- error handling ---

@@ -256,8 +256,8 @@ namespace core
 
             auto result = interpreter->callMethod(instance, methodName, valueArgs);
 
-            if (value::isString(result))
-                return value::asString(result);
+            if (value::isAnyString(result)) // a literal is interned, and isString is false for it
+                return std::string(value::asStringView(result));
             if (value::isBool(result))
                 return value::asBool(result) ? "success" : "failure";
 
@@ -270,7 +270,7 @@ namespace core
         }
     }
 
-    bool ScriptingAdapter::hasMethod(uint64_t instanceId, const std::string& methodName) const
+    bool ScriptingAdapter::hasMethod(uint64_t instanceId, const std::string& methodName, size_t argCount) const
     {
         if (!isScriptLoaded(instanceId)) return false;
 
@@ -283,7 +283,7 @@ namespace core
             if (!value::isObject(instance)) return false;
 
             auto classDef = value::asObject(instance)->getClassDefinition();
-            return classDef && classDef->findInstanceMethodInHierarchy(methodName, 0) != nullptr;
+            return classDef && classDef->findInstanceMethodInHierarchy(methodName, argCount) != nullptr;
         }
         catch (const std::exception&)
         {

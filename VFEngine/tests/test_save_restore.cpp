@@ -109,7 +109,7 @@ namespace
         void tickCoroutines(float) override {}
         void tickFixedUpdateCoroutines() override {}
         std::string callMethodWithReturn(uint64_t, const std::string&, const std::vector<std::any>&) override { return {}; }
-        bool hasMethod(uint64_t, const std::string&) const override { return false; }
+        bool hasMethod(uint64_t, const std::string&, size_t) const override { return false; }
         void setInstancePriority(uint64_t, int) override {}
         std::optional<services::ScriptError> getLastError() const override { return std::nullopt; }
         void clearError() override {}

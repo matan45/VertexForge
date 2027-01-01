@@ -159,7 +159,7 @@ namespace
         {
             return {};
         }
-        bool hasMethod(uint64_t, const std::string&) const override { return false; }
+        bool hasMethod(uint64_t, const std::string&, size_t) const override { return false; }
         void playVFX(uint64_t) override {}
         void setInstancePriority(uint64_t, int) override {}
 
@@ -508,6 +508,13 @@ TEST_SUITE("ScriptHookErrors")
         CHECK(adapter.find("catch(conststd::exception&){}") == std::string::npos);
         // onUpdate, onFixedUpdate, onLateUpdate, onEnable and onDisable rethrow; onStart and onDestroy log and return.
         CHECK(countOccurrences(adapter, "throw;") == 5);
+
+        // A script task of a behavior tree says "running" or "success" with a literal, which mType keeps as an
+        // interned string: value::isString is false for it, and the tree took every task as failed.
+        CHECK(adapter.find("if(value::isAnyString(result))") != std::string::npos);
+        const std::string trees = compactSource("VFEngine/core/adapters/ai/BehaviorTreeAdapter.cpp");
+        CHECK(trees.find("hasMethod(instanceId,\"onEnd\",1)") != std::string::npos); // onEnd(bool success)
+        CHECK(trees.find("hasMethod(sit->second,\"onAbort\",0)") != std::string::npos);
 
         // The four optional hooks (Behaviour declares none of them) are skipped when the class does not declare them,
         // so a script without onLateUpdate does not report "Method 'onLateUpdate' not found" every frame (the live
