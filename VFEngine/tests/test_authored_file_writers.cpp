@@ -176,6 +176,7 @@ TEST_SUITE("AuthoredFileWriters")
                                  "utilities/vegetation/VegetationSerializer.cpp",
                                  "utilities/vegetation/ScatterProfileSerialization.hpp",
                                  "utilities/navigation/NavmeshSerializer.cpp",
+                                 "utilities/navigation/NavmeshTileCache.cpp",
                                  "utilities/water/OceanSerializer.cpp",
                                  "utilities/world/WorldDefinitionSerialization.cpp",
                                  "utilities/texture/OrmTexturePacker.cpp",

@@ -2,6 +2,7 @@
 #include "print/Log.hpp"
 #include <algorithm>
 #include <format>
+#include <utility>
 
 namespace services
 {
@@ -28,7 +29,12 @@ namespace services
                !readiness.fileLoadPending && !readiness.entitySpawnsPending;
     }
 
-    bool NavmeshWorldBaker::start(const std::string& outputDirectory)
+    std::chrono::steady_clock::time_point NavmeshWorldBaker::now() const
+    {
+        return ops.now ? ops.now() : std::chrono::steady_clock::now();
+    }
+
+    bool NavmeshWorldBaker::start(const std::string& directory, const types::NavmeshBakeSettings& settings)
     {
         if (isRunning())
         {
@@ -40,6 +46,12 @@ namespace services
         if (sectorCoords.empty())
         {
             vfLogError("NavmeshWorldBaker: no sectors to bake (world mode required)");
+            resultState = ::events::navmesh::WorldNavmeshBakeState::Failed;
+            return false;
+        }
+
+        if (!tileManager.beginWorldBake(settings, directory))
+        {
             resultState = ::events::navmesh::WorldNavmeshBakeState::Failed;
             return false;
         }
@@ -56,17 +68,12 @@ namespace services
         settleFrames = 0;
         waitFrames = 0;
         submittedTiles.clear();
-        bakerLoadedSectors.clear();
+        bakerLoadedSectors = std::exchange(leavingSectors, {});
         tileQueue.clear();
         currentNeighborhood.clear();
+        outputDirectory = directory;
 
         sectorWorldSize = ops.getSectorWorldSize ? ops.getSectorWorldSize() : 128.0f;
-
-        tileManager.prepareTileCache(outputDirectory);
-        tileManager.ensureTiledNavmeshInitialized();
-        // A world bake exists to be streamed — default the toggle on; the user
-        // can still turn it off in the Navigation window afterwards
-        tileManager.getStreamer().setEnabled(true);
 
         if (ops.registerKeepAliveSource)
             keepAliveSourceId = ops.registerKeepAliveSource(sectorCenter(sectorCoords.front()));
@@ -84,8 +91,34 @@ namespace services
         finish(::events::navmesh::WorldNavmeshBakeState::Cancelled, false, "World navmesh bake cancelled");
     }
 
+    void NavmeshWorldBaker::abandon(const std::string& reason, bool sourcesAreGone)
+    {
+        leavingSectors.clear();
+        bakerLoadedSectors.clear();
+        if (sourcesAreGone)
+            keepAliveSourceId = 0; // else finish() unregisters it
+        if (isRunning())
+            finish(::events::navmesh::WorldNavmeshBakeState::Cancelled, false, reason);
+    }
+
+    void NavmeshWorldBaker::releaseLeavingSectors()
+    {
+        std::erase_if(leavingSectors, [this](const ::world::SectorCoord& coord)
+        {
+            const auto readiness = ops.getReadiness(coord);
+            if (readiness.state == ::world::SectorState::Loading || readiness.fileLoadPending ||
+                readiness.entitySpawnsPending)
+                return false; // asked again in the next frame
+            if (readiness.state == ::world::SectorState::Loaded && ops.unloadSector && !ops.unloadSector(coord))
+                vfLogInfo("NavmeshWorldBaker: sector ({}, {}) stays loaded", coord.x, coord.z);
+            return true;
+        });
+    }
+
     void NavmeshWorldBaker::update()
     {
+        releaseLeavingSectors();
+
         switch (state)
         {
         case State::Idle: return;
@@ -94,7 +127,7 @@ namespace services
         case State::BakeTiles: stepBakeTiles(); break;
         case State::WaitTileBakes: stepWaitTileBakes(); break;
         case State::AdvanceSector: stepAdvanceSector(); break;
-        case State::WriteIndex: stepWriteIndex(); break;
+        case State::Commit: stepCommit(); break;
         }
     }
 
@@ -102,7 +135,7 @@ namespace services
     {
         if (cursor >= sectorCoords.size())
         {
-            state = State::WriteIndex;
+            state = State::Commit;
             return;
         }
 
@@ -137,22 +170,17 @@ namespace services
 
         settleFrames = 0;
         waitFrames = 0;
+        readySectors = 0;
+        lastProgress = now();
         state = State::WaitReady;
     }
 
     void NavmeshWorldBaker::stepWaitReady()
     {
-        bool allReady = true;
-        for (const auto& neighbor : currentNeighborhood)
-        {
-            if (!isSectorReady(neighbor))
-            {
-                allReady = false;
-                break;
-            }
-        }
+        const auto isReady = [this](const ::world::SectorCoord& coord) { return isSectorReady(coord); };
+        const auto readyNow = static_cast<size_t>(std::ranges::count_if(currentNeighborhood, isReady));
 
-        if (allReady)
+        if (readyNow == currentNeighborhood.size())
         {
             // Terrain tiles activate off sector notifications a frame later —
             // give them a couple of frames before collecting geometry
@@ -165,11 +193,20 @@ namespace services
         }
 
         settleFrames = 0;
-        if (++waitFrames > MAX_WAIT_FRAMES)
+        ++waitFrames;
+        if (readyNow > readySectors)
         {
-            vfLogWarning("NavmeshWorldBaker: sector ({}, {}) neighborhood never became ready — skipping",
-                         sectorCoords[cursor].x, sectorCoords[cursor].z);
-            state = State::AdvanceSector;
+            waitFrames = 0;
+            lastProgress = now();
+        }
+        readySectors = readyNow;
+
+        if (waitFrames >= MIN_WAIT_FRAMES && now() - lastProgress >= MAX_WAIT)
+        {
+            // Without it the navmesh would have a hole that nothing fills later.
+            const auto missing = *std::ranges::find_if_not(currentNeighborhood, isReady);
+            finish(::events::navmesh::WorldNavmeshBakeState::Failed, false,
+                   std::format("Sector ({}, {}) did not load (see the log)", missing.x, missing.z));
         }
     }
 
@@ -180,7 +217,7 @@ namespace services
         glm::vec3 boundsMax(static_cast<float>(coord.x + 1) * sectorWorldSize, 1000.0f,
                             static_cast<float>(coord.z + 1) * sectorWorldSize);
 
-        for (const auto& tile : tileManager.computeTilesForBounds(boundsMin, boundsMax))
+        for (const auto& tile : tileManager.computeWorldBakeTiles(boundsMin, boundsMax))
         {
             // Border tiles span two sectors — bake each exactly once
             if (submittedTiles.insert(tile).second)
@@ -192,12 +229,12 @@ namespace services
     {
         int submitted = 0;
         while (!tileQueue.empty() && submitted < MAX_BAKE_SUBMITS_PER_FRAME &&
-               tileManager.getPendingBakeCount() < MAX_PENDING_BAKES)
+               tileManager.getPendingWorldBakeCount() < MAX_PENDING_BAKES)
         {
             auto tile = tileQueue.front();
             tileQueue.pop_front();
 
-            // false = no geometry in this tile, nothing to bake (or no readable ground, see stepWriteIndex)
+            // false = no geometry in this tile, nothing to bake (or no readable ground, see stepWaitTileBakes)
             if (tileManager.submitWorldBakeTile(tile))
             {
                 ++tilesBaked;
@@ -212,7 +249,13 @@ namespace services
     void NavmeshWorldBaker::stepWaitTileBakes()
     {
         // Completions are polled by NavmeshServiceImpl::update each frame
-        if (tileManager.getPendingBakeCount() == 0)
+        if (tileManager.getPendingWorldBakeCount() > 0)
+            return;
+
+        // The rest of a navmesh that has a hole is not worth baking.
+        if (const std::string problem = tileManager.getWorldBakeProblem(); !problem.empty())
+            finish(::events::navmesh::WorldNavmeshBakeState::Failed, false, problem);
+        else
             state = State::AdvanceSector;
     }
 
@@ -234,8 +277,7 @@ namespace services
         {
             if (!needed.count(*it))
             {
-                if (ops.unloadSector)
-                    ops.unloadSector(*it);
+                leavingSectors.insert(*it);
                 it = bakerLoadedSectors.erase(it);
             }
             else
@@ -243,25 +285,17 @@ namespace services
                 ++it;
             }
         }
+        releaseLeavingSectors();
 
         state = State::LoadNeighborhood;
     }
 
-    void NavmeshWorldBaker::stepWriteIndex()
+    void NavmeshWorldBaker::stepCommit()
     {
-        // The old index stays: a new one without these tiles would leave a hole that nothing fills later.
-        if (const int missing = tileManager.getWorldBakeTilesWithoutGround(); missing > 0)
-        {
-            finish(::events::navmesh::WorldNavmeshBakeState::Failed, false,
-                   std::format("{} navmesh tile(s) lie on terrain that cannot be read (see the log)", missing));
-            return;
-        }
-
-        bool ok = tileManager.finalizeWorldBakeIndex();
-        if (ok)
-            finish(::events::navmesh::WorldNavmeshBakeState::Complete, true, "World navmesh bake complete");
+        if (const std::string problem = tileManager.commitWorldBake(); !problem.empty())
+            finish(::events::navmesh::WorldNavmeshBakeState::Failed, false, problem);
         else
-            finish(::events::navmesh::WorldNavmeshBakeState::Failed, false, "Failed to write navmesh tile index");
+            finish(::events::navmesh::WorldNavmeshBakeState::Complete, true, "World navmesh bake complete");
     }
 
     void NavmeshWorldBaker::finish(::events::navmesh::WorldNavmeshBakeState result, bool success,
@@ -273,12 +307,9 @@ namespace services
             keepAliveSourceId = 0;
         }
 
-        for (const auto& coord : bakerLoadedSectors)
-        {
-            if (ops.unloadSector)
-                ops.unloadSector(coord);
-        }
+        leavingSectors.merge(bakerLoadedSectors);
         bakerLoadedSectors.clear();
+        releaseLeavingSectors();
         tileQueue.clear();
         currentNeighborhood.clear();
 
@@ -289,8 +320,10 @@ namespace services
             vfLogError("NavmeshWorldBaker: {} ({} tiles)", message, tilesBaked);
         else
             vfLogInfo("NavmeshWorldBaker: {} ({} tiles)", message, tilesBaked);
+        if (!success)
+            tileManager.endWorldBake(); // the old navmesh stays
         if (onComplete)
-            onComplete(success, message);
+            onComplete(success, message, outputDirectory);
     }
 
     ::events::navmesh::WorldNavmeshBakeProgress NavmeshWorldBaker::getProgress() const

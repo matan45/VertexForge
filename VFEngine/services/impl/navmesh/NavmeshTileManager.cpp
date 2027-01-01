@@ -5,7 +5,12 @@
 #include "../../events/terrain/HoleBrushEvents.hpp"
 #include "../../events/navmesh/NavmeshEvents.hpp"
 #include "threading/JobSystem.hpp"
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <utility>
 
 namespace services
 {
@@ -36,6 +41,38 @@ namespace services
                 s.lodDistances[i] = cfg.lodDistances[i];
             return s;
         }
+
+        std::vector<navigation::NavmeshTileCoord> tilesTouching(const glm::vec3& boundsMin, const glm::vec3& boundsMax,
+                                                                const types::NavmeshBakeSettings& settings)
+        {
+            float tileWorldSize = settings.tileSize * settings.cellSize;
+            int minTileX = static_cast<int>(std::floor(boundsMin.x / tileWorldSize));
+            int maxTileX = static_cast<int>(std::floor((boundsMax.x - 0.001f) / tileWorldSize));
+            int minTileZ = static_cast<int>(std::floor(boundsMin.z / tileWorldSize));
+            int maxTileZ = static_cast<int>(std::floor((boundsMax.z - 0.001f) / tileWorldSize));
+
+            std::vector<navigation::NavmeshTileCoord> result;
+            for (int x = minTileX; x <= maxTileX; ++x)
+                for (int z = minTileZ; z <= maxTileZ; ++z)
+                    result.push_back({x, z});
+            return result;
+        }
+
+        bool isSameFolder(const std::string& a, const std::string& b)
+        {
+            std::error_code ec;
+            return a == b || std::filesystem::equivalent(a, b, ec);
+        }
+
+        // After LOD 0, whose write deletes the coarse files of the tile.
+        bool saveCoarseVersions(navigation::NavmeshTileCache& cache, const navigation::NavmeshTileCoord& coord,
+                                const std::vector<navigation::NavmeshTileData>& tiles)
+        {
+            return std::ranges::all_of(tiles, [&](const auto& tile)
+            {
+                return cache.saveTile(navigation::NavmeshTileLodKey{coord.x, coord.z, tile.lod}, tile);
+            });
+        }
     }
 
     NavmeshTileManager::NavmeshTileManager(INavmeshProvider* provider,
@@ -46,6 +83,13 @@ namespace services
     {
     }
 
+    NavmeshTileManager::~NavmeshTileManager()
+    {
+        // They still write their results here.
+        for (auto& pending : pendingTileBakes)
+            pending.handle.wait();
+    }
+
     void NavmeshTileManager::registerEvents()
     {
         auto& dispatcher = ::events::EventDispatcher::instance();
@@ -53,7 +97,7 @@ namespace services
         brushAppliedToken = dispatcher.subscribe<events::brush::BrushAppliedNotification>(
             [this](const events::brush::BrushAppliedNotification& notif)
             {
-                if (!navmeshProvider->hasNavmesh())
+                if (!navmeshProvider->hasNavmesh() && !worldBake)
                     return;
                 auto coord = worldToTileCoord(notif.position);
                 markTileDirty(coord.x, coord.z);
@@ -66,7 +110,7 @@ namespace services
         holeBrushAppliedToken = dispatcher.subscribe<events::holeBrush::HoleBrushAppliedNotification>(
             [this](const events::holeBrush::HoleBrushAppliedNotification& notif)
             {
-                if (!navmeshProvider->hasNavmesh())
+                if (!navmeshProvider->hasNavmesh() && !worldBake)
                     return;
                 auto coord = worldToTileCoord(notif.position);
                 markTileDirty(coord.x, coord.z);
@@ -131,32 +175,105 @@ namespace services
         };
     }
 
+    void NavmeshTileManager::setPlayModeActive(bool active)
+    {
+        if (active == playModeActive)
+            return;
+        playModeActive = active;
+        const std::string directory = tileCache ? tileCache->getDirectory() : std::string{};
+        if (active)
+        {
+            editsBeforePlay = {directory, dirtyTiles};
+            for (const auto& pending : pendingTileBakes) // a load drops their results
+            {
+                if (pending.worldBakeId == 0)
+                    editsBeforePlay.tiles.insert(pending.coord);
+            }
+            return;
+        }
+
+        // Stop has restored the scene by now. When it loaded the navmesh again, no tile of Play is left.
+        markTilesDirty(tilesOfPlay);
+        const EditsBeforePlay edits = std::exchange(editsBeforePlay, {});
+        if (isSameFolder(edits.directory, directory))
+            markTilesDirty(edits.tiles);
+    }
+
     void NavmeshTileManager::markTileDirty(int tileX, int tileZ)
     {
         dirtyTiles.insert({tileX, tileZ});
+        if (!worldBake)
+            return;
+
+        // Its tiles can have another size.
+        const auto bounds = navigation::computeTileBounds({tileX, tileZ}, bakeSettings, -1000.0f, 1000.0f);
+        const auto changed = tilesTouching(bounds.min, bounds.max, worldBake->settings);
+        worldBake->changedTiles.insert(changed.begin(), changed.end());
+    }
+
+    void NavmeshTileManager::markTilesDirty(const TileCoordSet& tiles)
+    {
+        for (const auto& coord : tiles)
+            markTileDirty(coord.x, coord.z);
+    }
+
+    void NavmeshTileManager::markAreaDirty(const glm::vec3& boundsMin, const glm::vec3& boundsMax)
+    {
+        // Such a position has no tile, and its cast to a tile number is undefined.
+        if (!std::isfinite(boundsMin.x) || !std::isfinite(boundsMin.z) || !std::isfinite(boundsMax.x) ||
+            !std::isfinite(boundsMax.z))
+            return;
+
+        const auto mark = [&](const types::NavmeshBakeSettings& settings, TileCoordSet& tiles)
+        {
+            const auto reach = navigation::expandBoundsForOverlap({boundsMin, boundsMax}, settings);
+            const auto touched = tilesTouching(reach.min, reach.max, settings);
+            tiles.insert(touched.begin(), touched.end());
+        };
+        mark(bakeSettings, dirtyTiles);
+        if (worldBake)
+            mark(worldBake->settings, worldBake->changedTiles);
     }
 
     bool NavmeshTileManager::collectWholeTile(const navigation::NavmeshTileBounds& bounds,
                                               navigation::NavmeshInputGeometry& outGeometry) const
     {
+        if (isAreaLoaded && !isAreaLoaded(navigation::expandBoundsForOverlap(bounds, bakeSettings)))
+            return false;
         collectTileGeometry(bounds, bakeSettings, outGeometry);
         return outGeometry.unreadableTerrainTiles == 0;
     }
 
-    bool NavmeshTileManager::isWaitingForGround(const navigation::NavmeshTileCoord& coord)
+    navigation::NavmeshOffMeshConnections NavmeshTileManager::collectLiveLinks(
+        const navigation::NavmeshTileCoord& coord, const navigation::NavmeshTileBounds& bounds) const
     {
-        const auto it = groundRetryAt.find(coord);
-        if (it == groundRetryAt.end())
-            return false;
-        if (std::chrono::steady_clock::now() < it->second)
-            return true;
-        groundRetryAt.erase(it);
-        return false;
+        navigation::NavmeshOffMeshConnections result;
+        if (collectOffMeshLinks)
+            result = collectOffMeshLinks(bounds, bakeSettings);
+        std::ranges::copy_if(generatedLinks, std::back_inserter(result.connections),
+                             [&](const auto& link) { return worldToTileCoord(link.start) == coord; });
+        return result;
     }
 
-    void NavmeshTileManager::waitForGround(const navigation::NavmeshTileCoord& coord)
+    std::optional<navigation::NavmeshTileCoord> NavmeshTileManager::nextDirtyTile() const
     {
-        groundRetryAt[coord] = std::chrono::steady_clock::now() + GROUND_RETRY_DELAY;
+        const auto now = std::chrono::steady_clock::now();
+        std::optional<navigation::NavmeshTileCoord> next;
+        auto nextDue = std::chrono::steady_clock::time_point::max();
+        for (const auto& coord : dirtyTiles)
+        {
+            if (isBeingBuilt(coord))
+                continue;
+            const auto waiting = groundRetryAt.find(coord);
+            if (waiting == groundRetryAt.end())
+                return coord;
+            if (waiting->second <= now && waiting->second < nextDue)
+            {
+                next = coord;
+                nextDue = waiting->second;
+            }
+        }
+        return next;
     }
 
     bool NavmeshTileManager::bakeSingleTile(int tileX, int tileZ)
@@ -169,41 +286,35 @@ namespace services
 
         navigation::NavmeshInputGeometry geometry;
         if (!collectWholeTile(bounds, geometry))
+        {
+            vfLogWarning("NavmeshService: tile ({}, {}) was not baked: some of its ground is not loaded, or cannot be read",
+                         tileX, tileZ);
             return false;
+        }
 
         if (geometry.isEmpty())
         {
-            navmeshProvider->removeNavmeshTile(tileX, tileZ);
+            dirtyTiles.erase(coord);
+            applyLiveTile({.coord = coord, .saveToCache = !playModeActive, .isOfPlay = playModeActive});
             return true;
         }
 
-        navigation::NavmeshOffMeshConnections offMeshLinks;
-        if (collectOffMeshLinks)
-            offMeshLinks = collectOffMeshLinks(bounds, bakeSettings);
+        const auto offMeshLinks = collectLiveLinks(coord, bounds);
 
         std::vector<navigation::NavmeshAreaModifier> areaModifiers;
         if (collectAreaModifiers)
             areaModifiers = collectAreaModifiers(bounds);
 
         auto tileData = navmeshProvider->buildSingleTile(tileX, tileZ, geometry, bakeSettings, offMeshLinks, areaModifiers);
-        if (tileData.data.empty())
+        if (tileData.buildFailed)
             return false;
 
-        navmeshProvider->addNavmeshTile(tileData);
-
-        if (tileCache)
-        {
-            tileCache->saveTile(coord, tileData);
-        }
-
+        CompletedTileBake baked{.coord = coord, .saveToCache = !playModeActive, .isOfPlay = playModeActive,
+                                .tileData = std::move(tileData)};
+        if (baked.saveToCache && !baked.tileData.data.empty())
+            baked.coarseVersions = buildCoarseVersions(coord, geometry, bakeSettings, offMeshLinks, areaModifiers);
         dirtyTiles.erase(coord);
-
-        auto& dispatcher = ::events::EventDispatcher::instance();
-        events::navmesh::NavmeshTileUpdatedNotification notif;
-        notif.tileX = tileX;
-        notif.tileZ = tileZ;
-        dispatcher.publish(notif);
-
+        applyLiveTile(baked);
         return true;
     }
 
@@ -211,80 +322,171 @@ namespace services
     {
         if (!navmeshProvider->hasNavmesh())
             return false;
-
-        tileCache = std::make_unique<navigation::NavmeshTileCache>(directory);
-
-        auto tiles = navmeshProvider->serializeNavmesh();
-
-        navigation::NavmeshTileIndex index;
-        index.settings = bakeSettings;
-        index.streaming = toIndexStreamingSettings(streamer.getConfig(), streamer.isEnabled());
-
-        for (const auto& tile : tiles)
+        if (worldBake)
         {
-            navigation::NavmeshTileCoord coord{tile.x, tile.y};
-            tileCache->saveTile(coord, tile);
-            index.tileCoords.push_back(coord);
+            vfLogWarning("NavmeshService: the navmesh was not saved, a world navmesh bake is running");
+            return false;
         }
 
-        if (!tiles.empty())
+        if (!tileCache && (playModeActive || !tilesOfPlay.empty()))
         {
-            float tileWorldSize = bakeSettings.tileSize * bakeSettings.cellSize;
-            float minX = 1e9f, minZ = 1e9f, maxX = -1e9f, maxZ = -1e9f;
-            for (const auto& coord : index.tileCoords)
-            {
-                minX = std::min(minX, coord.x * tileWorldSize);
-                minZ = std::min(minZ, coord.z * tileWorldSize);
-                maxX = std::max(maxX, (coord.x + 1) * tileWorldSize);
-                maxZ = std::max(maxZ, (coord.z + 1) * tileWorldSize);
-            }
-            index.boundsMin = glm::vec3(minX, -1000.0f, minZ);
-            index.boundsMax = glm::vec3(maxX, 1000.0f, maxZ);
+            vfLogWarning("NavmeshService: the navmesh was not saved: it has no files yet, and Play changes it in memory. Save it "
+                         "after Stop, when its tiles are built again.");
+            return false;
         }
 
-        tileCache->saveIndex(index);
-
-        // Build and save LOD 1/2 variants if multi-LOD is configured
-        if (bakeSettings.lodConfig.lodCount > 1 && collectTileGeometry)
+        const auto residentTiles = navmeshProvider->serializeNavmesh();
+        // As the user baked it: not with less detail because it is far away, and not from the scene of Play.
+        const auto isAuthored = [this](const navigation::NavmeshTileCoord& coord)
         {
-            for (const auto& coord : index.tileCoords)
+            const auto lod = streamer.getLoadedTileLods().find(coord);
+            return (lod == streamer.getLoadedTileLods().end() || lod->second == 0) && !tilesOfPlay.contains(coord);
+        };
+
+        // The files are all of a navmesh that streams, and what is in memory is only a part of it.
+        std::unique_ptr<navigation::NavmeshTileCache> staged;
+        if (!tileCache || !isSameFolder(tileCache->getDirectory(), directory))
+        {
+            staged = navigation::NavmeshTileCache::createStaged(directory);
+            const auto isInMemory = [&](const navigation::NavmeshTileCoord& coord)
             {
-                auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
-
-                navigation::NavmeshInputGeometry geometry;
-                if (!collectWholeTile(bounds, geometry) || geometry.isEmpty())
-                    continue;
-
-                navigation::NavmeshOffMeshConnections offMeshLinks;
-                if (collectOffMeshLinks)
-                    offMeshLinks = collectOffMeshLinks(bounds, bakeSettings);
-
-                std::vector<navigation::NavmeshAreaModifier> areaModifiers;
-                if (collectAreaModifiers)
-                    areaModifiers = collectAreaModifiers(bounds);
-
-                for (uint8_t lod = 1; lod < bakeSettings.lodConfig.lodCount; ++lod)
+                return isAuthored(coord) && std::ranges::any_of(residentTiles, [&](const auto& tile)
                 {
-                    auto lodTileData = navmeshProvider->buildSingleTile(
-                        coord.x, coord.z, geometry, bakeSettings, offMeshLinks, areaModifiers, lod);
-
-                    if (!lodTileData.data.empty())
-                    {
-                        navigation::NavmeshTileLodKey lodKey{coord.x, coord.z, lod};
-                        tileCache->saveTile(lodKey, lodTileData);
-                    }
-                }
-            }
-            vfLogInfo("NavmeshService: Built LOD variants for {} tiles", index.tileCoords.size());
+                    return tile.x == coord.x && tile.y == coord.z;
+                });
+            };
+            if (!staged || (tileCache && !copyTilesInUse(*staged, isInMemory)))
+                return false;
         }
 
+        // Every write swaps one whole file, and a tile that the index does not list yet is not looked at. So a crash here
+        // leaves a complete navmesh, in a new set and in the one in use.
+        navigation::NavmeshTileCache& target = staged ? *staged : *tileCache;
+        for (const auto& tile : residentTiles)
+        {
+            const navigation::NavmeshTileCoord coord{tile.x, tile.y};
+            // Its bytes tell nothing: Detour links a tile in place.
+            const bool isWritten = target.hasTile(coord) && target.hasTileFile(coord) && !outdatedFiles.contains(coord);
+            if (isWritten || !isAuthored(coord))
+                continue;
+            if (!target.saveTile(coord, tile) || !saveLodVariants(target, coord))
+                return false;
+            if (!staged)
+                outdatedFiles.erase(coord);
+        }
+
+        const auto streaming = toIndexStreamingSettings(streamer.getConfig(), streamer.isEnabled());
+        if (staged)
+        {
+            navigation::NavmeshTileIndex index;
+            index.settings = bakeSettings;
+            index.streaming = streaming;
+            index.generatedLinks = generatedLinks;
+            if (!staged->commit(std::move(index)))
+                return false;
+            tileCache = std::move(staged);
+            outdatedFiles.clear();
+        }
+        else
+        {
+            bool isComplete = true;
+            tileCache->forEachTile([&](const navigation::NavmeshTileCoord& coord)
+            {
+                if (tileCache->hasTileFile(coord) && !outdatedFiles.contains(coord))
+                    return;
+                isComplete = false;
+                vfLogError("NavmeshService: the navmesh was not saved: the file of its tile ({}, {}) is gone or out of date. "
+                           "Bake it again.", coord.x, coord.z);
+            });
+            if (!isComplete || !tileCache->saveStreaming(streaming))
+                return false;
+        }
+
+        allTilesResident = false;
         streamer.setTileCache(tileCache.get());
         streamer.setProvider(navmeshProvider);
         streamer.setSettings(bakeSettings);
         streamer.setLodConfig(bakeSettings.lodConfig);
+        // The tiles of a scene bake are new to the streamer. Now that they have files it may unload them.
+        for (const auto& tile : residentTiles)
+        {
+            if (!streamer.isTileLoaded({tile.x, tile.y}))
+                streamer.markTileLoaded({tile.x, tile.y});
+        }
 
-        vfLogInfo("NavmeshService: Saved {} tiles to {}", tiles.size(), directory);
+        vfLogInfo("NavmeshService: Saved {} tiles to {}", tileCache->getTileCount(), directory);
         return true;
+    }
+
+    bool NavmeshTileManager::copyTilesInUse(
+        navigation::NavmeshTileCache& target,
+        const std::function<bool(const navigation::NavmeshTileCoord&)>& isInMemory) const
+    {
+        std::vector<navigation::NavmeshTileCoord> coords;
+        tileCache->forEachTile([&coords](const navigation::NavmeshTileCoord& coord) { coords.push_back(coord); });
+        for (const auto& coord : coords)
+        {
+            navigation::NavmeshTileData tile;
+            if (outdatedFiles.contains(coord) || !tileCache->loadTile(coord, tile))
+            {
+                if (isInMemory(coord))
+                    continue;
+                vfLogError("NavmeshService: the navmesh was not saved: the file of its tile ({}, {}) cannot be read or is out "
+                           "of date. Bake it again.", coord.x, coord.z);
+                return false;
+            }
+            if (!target.saveTile(coord, tile))
+                return false;
+
+            for (uint8_t lod = 1; lod < bakeSettings.lodConfig.lodCount; ++lod)
+            {
+                const navigation::NavmeshTileLodKey lodKey{coord.x, coord.z, lod};
+                navigation::NavmeshTileData lodTile;
+                if (tileCache->loadTile(lodKey, lodTile) && !target.saveTile(lodKey, lodTile))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    std::vector<navigation::NavmeshTileData> NavmeshTileManager::buildCoarseVersions(
+        const navigation::NavmeshTileCoord& coord, const navigation::NavmeshInputGeometry& geometry,
+        const types::NavmeshBakeSettings& settings, const navigation::NavmeshOffMeshConnections& offMeshLinks,
+        const std::vector<navigation::NavmeshAreaModifier>& areaModifiers) const
+    {
+        std::vector<navigation::NavmeshTileData> result;
+        for (uint8_t lod = 1; lod < settings.lodConfig.lodCount; ++lod)
+        {
+            auto tile = navmeshProvider->buildSingleTile(coord.x, coord.z, geometry, settings, offMeshLinks,
+                                                         areaModifiers, lod);
+            if (tile.data.empty())
+                continue; // the streamer uses LOD 0 there
+            tile.lod = lod;
+            result.push_back(std::move(tile));
+        }
+        return result;
+    }
+
+    bool NavmeshTileManager::saveLodVariants(navigation::NavmeshTileCache& cache,
+                                             const navigation::NavmeshTileCoord& coord)
+    {
+        if (bakeSettings.lodConfig.lodCount <= 1 || !collectTileGeometry)
+            return true;
+
+        auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
+
+        navigation::NavmeshInputGeometry geometry;
+        if (!collectWholeTile(bounds, geometry) || geometry.isEmpty())
+            return true;
+
+        const auto offMeshLinks = collectLiveLinks(coord, bounds);
+
+        std::vector<navigation::NavmeshAreaModifier> areaModifiers;
+        if (collectAreaModifiers)
+            areaModifiers = collectAreaModifiers(bounds);
+
+        return saveCoarseVersions(cache, coord,
+                                  buildCoarseVersions(coord, geometry, bakeSettings, offMeshLinks, areaModifiers));
     }
 
     bool NavmeshTileManager::loadNavmeshTiled(const std::string& directory, types::NavmeshBakeSettings& outSettings)
@@ -302,14 +504,16 @@ namespace services
             return false;
         }
 
-        outSettings = index.settings;
-
         if (!navmeshProvider->initTiledNavmesh(index.settings, index.boundsMin, index.boundsMax))
         {
             vfLogError("NavmeshService: Failed to init tiled navmesh");
             return false;
         }
+        outSettings = index.settings;
+        generatedLinks = std::move(index.generatedLinks);
         tiledNavmeshInitialized = true;
+        allTilesResident = false;
+        dropLiveTileWork();
 
         // The navmesh is empty now, also when these tiles were in it a moment ago (Stop loads the scene again).
         streamer.clear();
@@ -396,55 +600,84 @@ namespace services
         invokerSources = std::move(sources);
     }
 
-    void NavmeshTileManager::prepareTileCache(const std::string& directory)
+    void NavmeshTileManager::detachFiles()
     {
-        tileCache = std::make_unique<navigation::NavmeshTileCache>(directory);
-        streamer.setTileCache(tileCache.get());
-        worldBakeTilesWithoutGround = 0;
+        clear();
+        allTilesResident = true;
     }
 
     void NavmeshTileManager::submitTileBake(const navigation::NavmeshTileCoord& coord,
                                             navigation::NavmeshInputGeometry geometry,
                                             navigation::NavmeshOffMeshConnections offMeshLinks,
                                             std::vector<navigation::NavmeshAreaModifier> areaModifiers,
+                                            const types::NavmeshBakeSettings& settings, uint32_t worldBakeId,
                                             bool saveToCache, threading::JobPriority priority)
     {
         // Bake off the main thread; deliver the result to completedBakes so the main thread
         // applies it (navmesh structure + event dispatch are main-thread-only). No future polling.
         auto handle = threading::JobSystem::instance().submitJob(
-            [this, coord, saveToCache, geom = std::move(geometry), settings = bakeSettings,
+            [this, coord, saveToCache, isOfPlay = playModeActive, worldBakeId, geom = std::move(geometry), settings,
              links = std::move(offMeshLinks), mods = std::move(areaModifiers)]()
             {
                 // Must not let an exception escape onto the worker thread (submitJob does not
-                // guard fn, and an unfinished handle would hang clear()). On failure deliver
-                // nothing, matching the old "empty tile -> skipped" outcome.
+                // guard fn, and an unfinished handle would hang clear()).
+                CompletedTileBake baked{.coord = coord, .saveToCache = saveToCache, .isOfPlay = isOfPlay,
+                                        .worldBakeId = worldBakeId};
                 try
                 {
-                    navigation::NavmeshTileData data =
-                        navmeshProvider->buildSingleTile(coord.x, coord.z, geom, settings, links, mods);
-                    std::lock_guard<std::mutex> lock(completedBakesMutex);
-                    completedBakes.push_back({coord, saveToCache, std::move(data)});
+                    baked.tileData = navmeshProvider->buildSingleTile(coord.x, coord.z, geom, settings, links, mods);
+                    if (saveToCache && !baked.tileData.data.empty())
+                        baked.coarseVersions = buildCoarseVersions(coord, geom, settings, links, mods);
                 }
                 catch (const std::exception& e)
                 {
                     vfLogError("NavmeshTileManager: tile bake ({}, {}) failed: {}", coord.x, coord.z, e.what());
+                    baked.tileData.buildFailed = true;
                 }
+                std::lock_guard<std::mutex> lock(completedBakesMutex);
+                completedBakes.push_back(std::move(baked));
             }, priority);
 
-        pendingTileBakes.push_back({coord, std::move(handle)});
+        pendingTileBakes.push_back({coord, std::move(handle), worldBakeId});
+    }
+
+    // === Whole-world bake ===
+
+    bool NavmeshTileManager::beginWorldBake(const types::NavmeshBakeSettings& settings, const std::string& directory)
+    {
+        auto tiles = navigation::NavmeshTileCache::createStaged(directory);
+        if (!tiles)
+            return false;
+
+        worldBake.emplace();
+        worldBake->id = ++lastWorldBakeId;
+        worldBake->settings = settings;
+        worldBake->tiles = std::move(tiles);
+        return true;
+    }
+
+    std::vector<navigation::NavmeshTileCoord> NavmeshTileManager::computeWorldBakeTiles(
+        const glm::vec3& boundsMin, const glm::vec3& boundsMax) const
+    {
+        return worldBake ? tilesTouching(boundsMin, boundsMax, worldBake->settings)
+                         : std::vector<navigation::NavmeshTileCoord>{};
     }
 
     bool NavmeshTileManager::submitWorldBakeTile(const navigation::NavmeshTileCoord& coord)
     {
-        if (!collectTileGeometry)
+        if (!worldBake || !collectTileGeometry)
             return false;
 
-        auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
+        worldBake->changedTiles.erase(coord);
+        const auto& settings = worldBake->settings;
+        auto bounds = navigation::computeTileBounds(coord, settings, -1000.0f, 1000.0f);
 
+        // The baker holds the sectors around it in memory, so only its ground can be missing.
         navigation::NavmeshInputGeometry geometry;
-        if (!collectWholeTile(bounds, geometry))
+        collectTileGeometry(bounds, settings, geometry);
+        if (geometry.unreadableTerrainTiles > 0)
         {
-            ++worldBakeTilesWithoutGround;
+            ++worldBake->tilesWithoutGround;
             return false;
         }
         if (geometry.isEmpty())
@@ -452,47 +685,71 @@ namespace services
 
         navigation::NavmeshOffMeshConnections offMeshLinks;
         if (collectOffMeshLinks)
-            offMeshLinks = collectOffMeshLinks(bounds, bakeSettings);
+            offMeshLinks = collectOffMeshLinks(bounds, settings);
 
         std::vector<navigation::NavmeshAreaModifier> areaModifiers;
         if (collectAreaModifiers)
             areaModifiers = collectAreaModifiers(bounds);
 
-        submitTileBake(coord, std::move(geometry), std::move(offMeshLinks), std::move(areaModifiers),
-                       true, threading::JobPriority::LOW);
+        submitTileBake(coord, std::move(geometry), std::move(offMeshLinks), std::move(areaModifiers), settings,
+                       worldBake->id, true, threading::JobPriority::LOW);
         return true;
     }
 
-    bool NavmeshTileManager::finalizeWorldBakeIndex()
+    int NavmeshTileManager::getPendingWorldBakeCount() const
     {
-        if (!tileCache)
-            return false;
+        return worldBake ? static_cast<int>(std::ranges::count(pendingTileBakes, worldBake->id, &PendingTileBake::worldBakeId))
+                         : 0;
+    }
+
+    void NavmeshTileManager::storeWorldBakeTile(const CompletedTileBake& baked)
+    {
+        if (!worldBake || worldBake->id != baked.worldBakeId)
+            return; // that bake was stopped
+
+        const bool nothingToWalkOn = !baked.tileData.buildFailed && baked.tileData.data.empty();
+        if (baked.tileData.buildFailed ||
+            (!nothingToWalkOn && (!worldBake->tiles->saveTile(baked.coord, baked.tileData) ||
+                                  !saveCoarseVersions(*worldBake->tiles, baked.coord, baked.coarseVersions))))
+            ++worldBake->failedTiles;
+    }
+
+    std::string NavmeshTileManager::getWorldBakeProblem() const
+    {
+        if (!worldBake)
+            return "No world navmesh bake is running";
+        if (worldBake->tilesWithoutGround > 0)
+        {
+            return std::format("{} navmesh tile(s) lie on terrain that cannot be read (see the log)",
+                               worldBake->tilesWithoutGround);
+        }
+        if (worldBake->failedTiles > 0)
+            return std::format("{} navmesh tile(s) could not be baked or saved (see the log)", worldBake->failedTiles);
+        return {};
+    }
+
+    std::string NavmeshTileManager::commitWorldBake()
+    {
+        if (std::string problem = getWorldBakeProblem(); !problem.empty())
+            return problem;
+        if (worldBake->tiles->getTileCount() == 0)
+            return "Nothing in the world can be walked on, so there is no navmesh to save";
 
         navigation::NavmeshTileIndex index;
-        index.settings = bakeSettings;
-        index.streaming = toIndexStreamingSettings(streamer.getConfig(), streamer.isEnabled());
+        index.settings = worldBake->settings;
+        // A world bake exists to be streamed. The user can turn it off in the Navigation window afterwards.
+        index.streaming = toIndexStreamingSettings(streamer.getConfig(), true);
+        return worldBake->tiles->commit(std::move(index)) ? std::string{}
+                                                          : "The new navmesh could not be saved (see the log)";
+    }
 
-        tileCache->forEachTile([&](const navigation::NavmeshTileCoord& coord)
-        {
-            index.tileCoords.push_back(coord);
-        });
-
-        if (!index.tileCoords.empty())
-        {
-            float tileWorldSize = bakeSettings.tileSize * bakeSettings.cellSize;
-            float minX = 1e9f, minZ = 1e9f, maxX = -1e9f, maxZ = -1e9f;
-            for (const auto& coord : index.tileCoords)
-            {
-                minX = std::min(minX, coord.x * tileWorldSize);
-                minZ = std::min(minZ, coord.z * tileWorldSize);
-                maxX = std::max(maxX, (coord.x + 1) * tileWorldSize);
-                maxZ = std::max(maxZ, (coord.z + 1) * tileWorldSize);
-            }
-            index.boundsMin = glm::vec3(minX, -1000.0f, minZ);
-            index.boundsMax = glm::vec3(maxX, 1000.0f, maxZ);
-        }
-
-        return tileCache->saveIndex(index);
+    NavmeshTileManager::TileCoordSet NavmeshTileManager::endWorldBake()
+    {
+        TileCoordSet changedTiles;
+        if (worldBake)
+            changedTiles = std::move(worldBake->changedTiles);
+        worldBake.reset();
+        return changedTiles;
     }
 
     void NavmeshTileManager::ensureTiledNavmeshInitialized()
@@ -520,7 +777,7 @@ namespace services
     {
         StreamingResult result;
 
-        if (!streamer.isEnabled())
+        if (!streamer.isEnabled() || allTilesResident)
             return result;
 
         // Process sector-driven tile requests with priority before normal streaming
@@ -576,46 +833,55 @@ namespace services
         return result;
     }
 
+    bool NavmeshTileManager::canSubmitLiveTile() const
+    {
+        return std::ranges::count(pendingTileBakes, 0u, &PendingTileBake::worldBakeId) < MAX_TILE_BAKES_PER_FRAME;
+    }
+
+    bool NavmeshTileManager::isBeingBuilt(const navigation::NavmeshTileCoord& coord) const
+    {
+        return std::ranges::any_of(pendingTileBakes, [&coord](const PendingTileBake& pending)
+        {
+            return pending.worldBakeId == 0 && pending.coord == coord;
+        });
+    }
+
     void NavmeshTileManager::processOnDemandGeneration()
     {
         if (pendingGenerationTiles.empty() || !collectTileGeometry)
             return;
 
+        const auto now = std::chrono::steady_clock::now();
+        std::erase_if(generationRetryAt, [now](const auto& item) { return item.second <= now; });
+
         int submitted = 0;
         auto it = pendingGenerationTiles.begin();
         while (it != pendingGenerationTiles.end() && submitted < MAX_TILE_BAKES_PER_FRAME)
         {
-            if (static_cast<int>(pendingTileBakes.size()) >= MAX_TILE_BAKES_PER_FRAME)
+            if (!canSubmitLiveTile())
                 break;
 
             navigation::NavmeshTileCoord coord = *it;
-            it = pendingGenerationTiles.erase(it); // the streamer asks for it again in every frame
-            if (isWaitingForGround(coord))
+            it = pendingGenerationTiles.erase(it);
+            // The streamer asks in every frame for a tile that is not there, also for one that has no ground to walk on.
+            if (!generationRetryAt.try_emplace(coord, now + GROUND_RETRY_DELAY).second)
                 continue;
+            ++submitted; // a look costs as much as a bake that starts
 
             auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
             navigation::NavmeshInputGeometry geometry;
-            if (!collectWholeTile(bounds, geometry))
-            {
-                waitForGround(coord);
-                ++submitted; // a look costs as much as a bake that starts
-                continue;
-            }
-            if (geometry.isEmpty())
+            if (!collectWholeTile(bounds, geometry) || geometry.isEmpty())
                 continue;
 
-            navigation::NavmeshOffMeshConnections offMeshLinks;
-            if (collectOffMeshLinks)
-                offMeshLinks = collectOffMeshLinks(bounds, bakeSettings);
+            auto offMeshLinks = collectLiveLinks(coord, bounds);
 
             std::vector<navigation::NavmeshAreaModifier> areaModifiers;
             if (collectAreaModifiers)
                 areaModifiers = collectAreaModifiers(bounds);
 
-            submitTileBake(coord, std::move(geometry), std::move(offMeshLinks), std::move(areaModifiers),
+            submitTileBake(coord, std::move(geometry), std::move(offMeshLinks), std::move(areaModifiers), bakeSettings, 0,
                            saveOnDemandToCache && !playModeActive, threading::JobPriority::LOW);
-            submitted++;
         }
     }
 
@@ -623,44 +889,42 @@ namespace services
     {
         if (dirtyTiles.empty())
             return;
+        // Marked for a world bake, or for a navmesh that is gone.
+        if (!navmeshProvider->hasNavmesh())
+        {
+            dirtyTiles.clear();
+            return;
+        }
 
         pollTileBakeCompletions();
 
         int submitted = 0;
-        auto it = dirtyTiles.begin();
-        while (it != dirtyTiles.end() && submitted < MAX_TILE_BAKES_PER_FRAME)
+        while (submitted < MAX_TILE_BAKES_PER_FRAME && canSubmitLiveTile())
         {
-            if (static_cast<int>(pendingTileBakes.size()) >= MAX_TILE_BAKES_PER_FRAME)
+            const auto next = nextDirtyTile();
+            if (!next)
                 break;
-
-            navigation::NavmeshTileCoord coord = *it;
-            if (isWaitingForGround(coord))
-            {
-                ++it;
-                continue;
-            }
+            const navigation::NavmeshTileCoord coord = *next;
 
             auto bounds = navigation::computeTileBounds(coord, bakeSettings, -1000.0f, 1000.0f);
 
             navigation::NavmeshInputGeometry geometry;
             if (!collectWholeTile(bounds, geometry))
             {
-                waitForGround(coord);
+                groundRetryAt[coord] = std::chrono::steady_clock::now() + GROUND_RETRY_DELAY;
                 ++submitted;
-                ++it; // stays dirty
-                continue;
+                continue; // stays dirty
             }
-            it = dirtyTiles.erase(it);
+            dirtyTiles.erase(coord);
+            groundRetryAt.erase(coord);
 
             if (geometry.isEmpty())
             {
-                navmeshProvider->removeNavmeshTile(coord.x, coord.z);
+                applyLiveTile({.coord = coord, .saveToCache = !playModeActive, .isOfPlay = playModeActive});
                 continue;
             }
 
-            navigation::NavmeshOffMeshConnections offMeshLinks;
-            if (collectOffMeshLinks)
-                offMeshLinks = collectOffMeshLinks(bounds, bakeSettings);
+            auto offMeshLinks = collectLiveLinks(coord, bounds);
 
             std::vector<navigation::NavmeshAreaModifier> areaModifiers;
             if (collectAreaModifiers)
@@ -668,7 +932,7 @@ namespace services
 
             // VK-1422: never persist runtime rebuilds (e.g. obstacle carving) to the authored
             // .vfNavTile assets during play — they live in-memory for the play session only.
-            submitTileBake(coord, std::move(geometry), std::move(offMeshLinks), std::move(areaModifiers),
+            submitTileBake(coord, std::move(geometry), std::move(offMeshLinks), std::move(areaModifiers), bakeSettings, 0,
                            !playModeActive, threading::JobPriority::NORMAL);
             submitted++;
         }
@@ -676,6 +940,10 @@ namespace services
 
     void NavmeshTileManager::pollTileBakeCompletions()
     {
+        // Reap finished jobs so pendingTileBakes reflects only in-flight bakes (drives throttling). Before the results
+        // are taken: whoever sees no bake in flight may rely on having all of them.
+        std::erase_if(pendingTileBakes, [](const PendingTileBake& p) { return p.handle.isComplete(); });
+
         // Drain results produced by bake worker threads and apply them on the main thread
         // (addNavmeshTile / tile cache / event dispatch are all main-thread-only).
         std::vector<CompletedTileBake> drained;
@@ -684,51 +952,100 @@ namespace services
             drained.swap(completedBakes);
         }
 
-        if (!drained.empty())
+        for (const auto& baked : drained)
         {
-            auto& dispatcher = ::events::EventDispatcher::instance();
-            for (auto& cb : drained)
+            if (baked.worldBakeId != 0)
+                storeWorldBakeTile(baked);
+            else
+                applyLiveTile(baked);
+        }
+
+        if (tileCache)
+            tileCache->saveIndexIfChanged();
+    }
+
+    void NavmeshTileManager::applyLiveTile(const CompletedTileBake& baked)
+    {
+        const auto& coord = baked.coord;
+        if (baked.tileData.buildFailed)
+            return;
+        if (baked.isOfPlay)
+        {
+            tilesOfPlay.insert(coord);
+            if (!playModeActive)
+                dirtyTiles.insert(coord); // Stop came before the result
+        }
+        else
+        {
+            tilesOfPlay.erase(coord);
+        }
+
+        if (baked.tileData.data.empty())
+        {
+            // Nothing there can be walked on any more: a wall stands on all of it, or its ground is gone.
+            if (tileCache && baked.saveToCache)
+                tileCache->removeTile(coord);
+            if (!navmeshProvider->removeNavmeshTile(coord.x, coord.z))
+                return;
+        }
+        else
+        {
+            navmeshProvider->addNavmeshTile(baked.tileData);
+
+            // Mark as loaded in streamer (for on-demand generated tiles)
+            if (!streamer.isTileLoaded(coord))
+                streamer.markTileGenerated(coord);
+
+            if (tileCache && baked.saveToCache)
             {
-                if (cb.tileData.data.empty())
-                    continue;
-
-                navmeshProvider->addNavmeshTile(cb.tileData);
-
-                // Mark as loaded in streamer (for on-demand generated tiles)
-                if (!streamer.isTileLoaded(cb.coord))
-                    streamer.markTileGenerated(cb.coord);
-
-                if (tileCache && cb.saveToCache)
-                    tileCache->saveTile(cb.coord, cb.tileData);
-
-                events::navmesh::NavmeshTileUpdatedNotification notif;
-                notif.tileX = cb.coord.x;
-                notif.tileZ = cb.coord.z;
-                dispatcher.publish(notif);
+                if (tileCache->saveTile(coord, baked.tileData))
+                {
+                    outdatedFiles.erase(coord);
+                    saveCoarseVersions(*tileCache, coord, baked.coarseVersions); // LOD 0 stands in for one that fails
+                }
+                else
+                {
+                    outdatedFiles.insert(coord);
+                    dirtyTiles.insert(coord);
+                    groundRetryAt[coord] = std::chrono::steady_clock::now() + WRITE_RETRY_DELAY;
+                }
             }
         }
 
-        // Reap finished jobs so pendingTileBakes reflects only in-flight bakes (drives throttling).
-        std::erase_if(pendingTileBakes, [](const PendingTileBake& p) { return p.handle.isComplete(); });
+        events::navmesh::NavmeshTileUpdatedNotification notif;
+        notif.tileX = coord.x;
+        notif.tileZ = coord.z;
+        ::events::EventDispatcher::instance().publish(notif);
     }
 
-    void NavmeshTileManager::clear()
+    void NavmeshTileManager::dropLiveTileWork()
     {
         for (auto& pending : pendingTileBakes)
             pending.handle.wait();
         {
             std::lock_guard<std::mutex> lock(completedBakesMutex);
-            completedBakes.clear();
+            std::erase_if(completedBakes, [](const CompletedTileBake& baked) { return baked.worldBakeId == 0; });
         }
+        std::erase_if(pendingTileBakes, [](const PendingTileBake& p) { return p.worldBakeId == 0; });
         dirtyTiles.clear();
+        outdatedFiles.clear();
+        tilesOfPlay.clear();
         groundRetryAt.clear();
+        generationRetryAt.clear();
         pendingGenerationTiles.clear();
-        pendingTileBakes.clear();
+    }
+
+    void NavmeshTileManager::clear()
+    {
+        worldBake.reset();
+        dropLiveTileWork();
         pendingSectorTileRequests.clear();
         tileSectors.clear();
         invokerSources.clear();
         initialLoadBurst = 0;
+        generatedLinks.clear();
         tiledNavmeshInitialized = false;
+        allTilesResident = false;
         streamer.clear();
         streamer.setTileCache(nullptr);
         tileCache.reset();
@@ -737,18 +1054,7 @@ namespace services
     std::vector<navigation::NavmeshTileCoord> NavmeshTileManager::computeTilesForBounds(
         const glm::vec3& boundsMin, const glm::vec3& boundsMax) const
     {
-        float tileWorldSize = bakeSettings.tileSize * bakeSettings.cellSize;
-        int minTileX = static_cast<int>(std::floor(boundsMin.x / tileWorldSize));
-        int maxTileX = static_cast<int>(std::floor((boundsMax.x - 0.001f) / tileWorldSize));
-        int minTileZ = static_cast<int>(std::floor(boundsMin.z / tileWorldSize));
-        int maxTileZ = static_cast<int>(std::floor((boundsMax.z - 0.001f) / tileWorldSize));
-
-        std::vector<navigation::NavmeshTileCoord> result;
-        result.reserve((maxTileX - minTileX + 1) * (maxTileZ - minTileZ + 1));
-        for (int x = minTileX; x <= maxTileX; ++x)
-            for (int z = minTileZ; z <= maxTileZ; ++z)
-                result.push_back({x, z});
-        return result;
+        return tilesTouching(boundsMin, boundsMax, bakeSettings);
     }
 
     void NavmeshTileManager::prioritizeTilesForBounds(const world::SectorCoord& sectorCoord,

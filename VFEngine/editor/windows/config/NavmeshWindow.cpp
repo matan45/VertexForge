@@ -1,5 +1,6 @@
 #include "NavmeshWindow.hpp"
 #include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/editor/EditorModeEvents.hpp"
 #include "../../services/events/navmesh/NavmeshEvents.hpp"
 #include "../../services/events/render/RenderEvents.hpp"
 #include "../../services/events/world/WorldSectorEvents.hpp"
@@ -303,12 +304,17 @@ namespace windows
 
             ImGui::BeginDisabled(isBaking);
 
+            const bool isPlayMode = dispatcher.query(events::editor::IsPlayModeQuery{}); // the service refuses it then
+            ImGui::BeginDisabled(isPlayMode);
             if (ImGui::Button("Bake Navmesh", ImVec2(-1, 30)))
             {
                 events::navmesh::BakeNavmeshCommand cmd;
                 cmd.settings = settings;
                 dispatcher.execute(cmd);
             }
+            ImGui::EndDisabled();
+            if (isPlayMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("A scene bake is edit-mode only: stop Play first");
 
             ImGui::BeginDisabled(!hasNavmesh);
 
@@ -394,6 +400,7 @@ namespace windows
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Bakes the whole world sector by sector (streams each sector in,\n"
                               "bakes its navmesh tiles to the chosen folder, releases it).\n"
+                              "The current navmesh stays in use until the bake is complete.\n"
                               "Pick a folder inside the project so the tiles ship with the game.");
     }
 

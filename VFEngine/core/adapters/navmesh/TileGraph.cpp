@@ -43,6 +43,15 @@ namespace core
 
         navigation::NavmeshTileCoord coord{tx, tz};
 
+        // Find the tile in dtNavMesh. A rebuild can leave none, when nothing there can be walked on any more.
+        dtTileRef tileRef = navMesh->getTileRefAt(tx, tz, 0);
+        const dtMeshTile* tile = tileRef ? navMesh->getTileByRef(tileRef) : nullptr;
+        if (!tile || !tile->header)
+        {
+            removeTile(tx, tz);
+            return;
+        }
+
         // Remove old edges pointing TO this tile from neighbors
         removeReverseEdges(coord);
 
@@ -51,15 +60,6 @@ namespace core
         node.coord = coord;
         node.center = glm::vec3((tx + 0.5f) * tileWorldSize, 0.0f, (tz + 0.5f) * tileWorldSize);
         node.edges.clear();
-
-        // Find the tile in dtNavMesh
-        dtTileRef tileRef = navMesh->getTileRefAt(tx, tz, 0);
-        if (!tileRef)
-            return;
-
-        const dtMeshTile* tile = navMesh->getTileByRef(tileRef);
-        if (!tile || !tile->header)
-            return;
 
         // Group portals by neighbor tile coordinate
         std::unordered_map<navigation::NavmeshTileCoord,

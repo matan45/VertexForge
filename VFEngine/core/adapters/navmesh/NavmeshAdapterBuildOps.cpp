@@ -314,6 +314,7 @@ namespace core
 
         rcContext ctx;
 
+        result.buildFailed = true; // until the end of the build
         rcHeightfield* solid = rasterizeGeometry(ctx, cfg, verts, nVerts, tris, nTris);
         if (!solid)
             return result;
@@ -338,6 +339,7 @@ namespace core
         {
             rcFreePolyMesh(pmesh);
             rcFreePolyMeshDetail(dmesh);
+            result.buildFailed = false;
             return result;
         }
 
@@ -348,6 +350,7 @@ namespace core
         if (!detourResult)
             return result;
 
+        result.buildFailed = false;
         result.dataSize = static_cast<uint32_t>(detourResult.navDataSize);
         result.data.resize(detourResult.navDataSize);
         memcpy(result.data.data(), detourResult.navData, detourResult.navDataSize);

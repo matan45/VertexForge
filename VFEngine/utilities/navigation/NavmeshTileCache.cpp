@@ -1,29 +1,119 @@
 #include "NavmeshTileCache.hpp"
 #include "../print/Log.hpp"
+#include "../resource/AtomicFileWriter.hpp"
 #include "../resource/VirtualFileSystem.hpp"
-#include <fstream>
-#include <filesystem>
+#include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <type_traits>
 
 namespace navigation
 {
     namespace
     {
+        namespace fs = std::filesystem;
+
+        constexpr uint8_t LAST_TILE_SET = 2;
+        constexpr uint8_t LAST_TILE_LOD = 2; // NavmeshLodConfig: up to 3 levels
+
+        static_assert(sizeof(NavmeshOffMeshConnection) == 36, "its bytes are written to the index: a new version is needed");
+
         // Sequential reader over a byte buffer (pak entries arrive as whole buffers)
         struct BufferReader
         {
             const std::vector<uint8_t>& buf;
             size_t pos = 0;
 
+            size_t remaining() const { return buf.size() - pos; }
+
             bool read(void* dst, size_t size)
             {
-                if (pos + size > buf.size())
+                if (size > remaining())
                     return false;
                 std::memcpy(dst, buf.data() + pos, size);
                 pos += size;
                 return true;
             }
         };
+
+        template <typename T>
+        void append(std::string& bytes, const T& value)
+        {
+            static_assert(std::is_trivially_copyable_v<T>);
+            bytes.append(reinterpret_cast<const char*>(&value), sizeof(T));
+        }
+
+        void appendTileData(std::string& bytes, const NavmeshTileData& data)
+        {
+            append(bytes, data.dataSize);
+            if (data.dataSize > 0)
+                bytes.append(reinterpret_cast<const char*>(data.data.data()), data.dataSize);
+        }
+
+        bool readTileData(BufferReader& reader, NavmeshTileData& outData)
+        {
+            // A damaged size must not ask for gigabytes.
+            if (!reader.read(&outData.dataSize, sizeof(outData.dataSize)) || outData.dataSize > reader.remaining())
+                return false;
+            outData.data.resize(outData.dataSize);
+            return outData.dataSize == 0 || reader.read(outData.data.data(), outData.dataSize);
+        }
+
+        // Swaps the file in whole, so a reader never sees half of it and a full disk leaves the old one.
+        bool writeFile(const std::string& folder, const std::string& path, const std::string& bytes)
+        {
+            std::error_code ec;
+            fs::create_directories(folder, ec); // when this fails, the write does too and says why
+            std::string error;
+            if (resource::writeFileAtomically(path, bytes, error))
+                return true;
+            vfLogError("NavmeshTileCache: '{}' was not written: {}", path, error);
+            return false;
+        }
+
+        // "tile_3_4.vfNavTile", "tile_3_4_lod1.vfNavTile", and what a crash leaves of a write ("....vfNavTile.tmp").
+        bool isTileFile(const fs::path& path)
+        {
+            const std::wstring name = path.filename().wstring();
+            return name.starts_with(L"tile_") && (name.ends_with(L".vfNavTile") ||
+                                                  (name.ends_with(L".tmp") && name.find(L".vfNavTile.") != std::wstring::npos));
+        }
+
+        // Deletes the tiles in a folder and nothing else: the user chose where the navmesh is saved. False: one is left.
+        bool removeTileFiles(const fs::path& folder)
+        {
+            std::error_code ec;
+            if (fs::status(folder, ec).type() == fs::file_type::not_found)
+                return true;
+
+            std::vector<fs::path> files;
+            ec.clear();
+            for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            {
+                if (isTileFile(it->path()))
+                    files.push_back(it->path());
+            }
+            if (ec)
+                return false;
+
+            bool allRemoved = true;
+            for (const fs::path& file : files)
+            {
+                fs::remove(file, ec);
+                allRemoved = allRemoved && !ec;
+            }
+            return allRemoved;
+        }
+
+        // The folder of a set goes too, when nothing else is in it.
+        bool removeTileSet(const std::string& folder, uint8_t set)
+        {
+            const bool allRemoved = removeTileFiles(folder);
+            std::error_code ec;
+            if (set != 0)
+                fs::remove(folder, ec);
+            return allRemoved;
+        }
     }
 
     NavmeshTileCache::NavmeshTileCache(const std::string& directory)
@@ -39,23 +129,82 @@ namespace navigation
         };
     }
 
+    NavmeshTileCache::~NavmeshTileCache()
+    {
+        if (staged)
+            removeTileSet(getTileFolder(tileSet), tileSet);
+    }
+
+    std::unique_ptr<NavmeshTileCache> NavmeshTileCache::createStaged(const std::string& directory)
+    {
+        if (resource::VirtualFileSystem::instance().isArchiveMode())
+            return nullptr;
+
+        auto result = std::make_unique<NavmeshTileCache>(directory);
+        const std::string indexPath = result->getIndexPath();
+        std::error_code ec;
+        if (fs::status(indexPath, ec).type() != fs::file_type::not_found)
+        {
+            // Never guess which set is in use: the other one is emptied below.
+            NavmeshTileIndex liveIndex;
+            if (!result->loadIndex(liveIndex))
+            {
+                vfLogError("NavmeshTileCache: '{}' cannot be read, so its navmesh is not replaced. Choose another folder, "
+                           "or delete that file.", indexPath);
+                return nullptr;
+            }
+            result = std::make_unique<NavmeshTileCache>(directory);
+            result->tileSet = liveIndex.tileSet == 1 ? 2 : 1;
+        }
+        else
+        {
+            result->tileSet = 1;
+        }
+
+        const std::string folder = result->getTileFolder(result->tileSet);
+        if (!removeTileFiles(folder))
+        {
+            vfLogError("NavmeshTileCache: the old navmesh tiles in '{}' cannot be deleted", folder);
+            return nullptr;
+        }
+        result->staged = true;
+        return result;
+    }
+
+    bool NavmeshTileCache::commit(NavmeshTileIndex index)
+    {
+        if (!staged || !saveIndexOfKnownTiles(std::move(index)))
+            return false;
+
+        staged = false;
+        // A file that stays belongs to no index. The next navmesh saved here empties its folder first.
+        for (uint8_t set = 0; set <= LAST_TILE_SET; ++set)
+        {
+            if (set != tileSet)
+                removeTileSet(getTileFolder(set), set);
+        }
+        return true;
+    }
+
     void NavmeshTileCache::setFileAccess(FileReadFn read, FileExistsFn exists)
     {
         readFileFn = std::move(read);
         fileExistsFn = std::move(exists);
     }
 
+    std::string NavmeshTileCache::getTileFolder(uint8_t set) const
+    {
+        return set == 0 ? directory : directory + "/tiles_" + std::to_string(set);
+    }
+
     std::string NavmeshTileCache::getTilePath(const NavmeshTileCoord& coord) const
     {
-        return directory + "/tile_" + std::to_string(coord.x) + "_" + std::to_string(coord.z) + ".vfNavTile";
+        return getTileFolder(tileSet) + "/tile_" + std::to_string(coord.x) + "_" + std::to_string(coord.z) + ".vfNavTile";
     }
 
     std::string NavmeshTileCache::getTilePath(const NavmeshTileLodKey& key) const
     {
-        if (key.lod == 0)
-            return directory + "/tile_" + std::to_string(key.x) + "_" + std::to_string(key.z) + ".vfNavTile";
-
-        return directory + "/tile_" + std::to_string(key.x) + "_" + std::to_string(key.z)
+        return getTileFolder(tileSet) + "/tile_" + std::to_string(key.x) + "_" + std::to_string(key.z)
                + "_lod" + std::to_string(key.lod) + ".vfNavTile";
     }
 
@@ -69,130 +218,104 @@ namespace navigation
         if (resource::VirtualFileSystem::instance().isArchiveMode())
             return false; // pak is read-only — on-demand tiles stay in-memory in shipped builds
 
-        std::filesystem::create_directories(directory);
-
-        std::string path = getTilePath(coord);
-        std::ofstream file(path, std::ios::binary);
-        if (!file.is_open())
-        {
-            vfLogError("NavmeshTileCache: Failed to write tile ({}, {})", coord.x, coord.z);
+        std::string bytes;
+        append(bytes, data.x);
+        append(bytes, data.y);
+        appendTileData(bytes, data);
+        if (!writeFile(getTileFolder(tileSet), getTilePath(coord), bytes))
             return false;
-        }
 
-        file.write(reinterpret_cast<const char*>(&data.x), sizeof(data.x));
-        file.write(reinterpret_cast<const char*>(&data.y), sizeof(data.y));
-        file.write(reinterpret_cast<const char*>(&data.dataSize), sizeof(data.dataSize));
-        if (data.dataSize > 0)
-        {
-            file.write(reinterpret_cast<const char*>(data.data.data()), data.dataSize);
-        }
-
-        knownTiles.insert(coord);
-        return file.good();
+        if (knownTiles.insert(coord).second)
+            indexChanged = true;
+        std::erase(removedTiles, coord);
+        // They show the ground as it was before. The streamer uses LOD 0 where they are missing.
+        removeLodFiles(coord);
+        return true;
     }
 
     bool NavmeshTileCache::saveTile(const NavmeshTileLodKey& key, const NavmeshTileData& data)
     {
+        if (key.lod == 0)
+            return saveTile(NavmeshTileCoord{key.x, key.z}, data);
         if (resource::VirtualFileSystem::instance().isArchiveMode())
             return false;
 
-        std::filesystem::create_directories(directory);
-
-        std::string path = getTilePath(key);
-        std::ofstream file(path, std::ios::binary);
-        if (!file.is_open())
-        {
-            vfLogError("NavmeshTileCache: Failed to write LOD tile ({}, {}, lod{})", key.x, key.z, key.lod);
+        std::string bytes;
+        append(bytes, data.x);
+        append(bytes, data.y);
+        append(bytes, data.lod);
+        appendTileData(bytes, data);
+        if (!writeFile(getTileFolder(tileSet), getTilePath(key), bytes))
             return false;
-        }
-
-        file.write(reinterpret_cast<const char*>(&data.x), sizeof(data.x));
-        file.write(reinterpret_cast<const char*>(&data.y), sizeof(data.y));
-        file.write(reinterpret_cast<const char*>(&data.lod), sizeof(data.lod));
-        file.write(reinterpret_cast<const char*>(&data.dataSize), sizeof(data.dataSize));
-        if (data.dataSize > 0)
-        {
-            file.write(reinterpret_cast<const char*>(data.data.data()), data.dataSize);
-        }
 
         knownTileLods.insert(key);
-        // Also track in knownTiles for LOD 0 backward compat
-        if (key.lod == 0)
-            knownTiles.insert({key.x, key.z});
-
-        return file.good();
+        missingTileLods.erase(key);
+        return true;
     }
 
     bool NavmeshTileCache::loadTile(const NavmeshTileCoord& coord, NavmeshTileData& outData)
     {
-        auto bytes = readFileFn(getTilePath(coord));
-        if (bytes.empty())
-            return false;
-
+        const auto bytes = readFileFn(getTilePath(coord));
         BufferReader reader{bytes};
-        if (!reader.read(&outData.x, sizeof(outData.x)) ||
-            !reader.read(&outData.y, sizeof(outData.y)) ||
-            !reader.read(&outData.dataSize, sizeof(outData.dataSize)))
-            return false;
-
-        if (outData.dataSize > 0)
-        {
-            outData.data.resize(outData.dataSize);
-            if (!reader.read(outData.data.data(), outData.dataSize))
-                return false;
-        }
-
-        return true;
+        outData.lod = 0;
+        return reader.read(&outData.x, sizeof(outData.x)) && reader.read(&outData.y, sizeof(outData.y)) &&
+               readTileData(reader, outData);
     }
 
     bool NavmeshTileCache::loadTile(const NavmeshTileLodKey& key, NavmeshTileData& outData)
     {
-        auto bytes = readFileFn(getTilePath(key));
-        if (bytes.empty())
+        if (key.lod == 0)
+            return loadTile(NavmeshTileCoord{key.x, key.z}, outData);
+        if (missingTileLods.contains(key))
             return false;
 
+        const auto bytes = readFileFn(getTilePath(key));
         BufferReader reader{bytes};
-        if (!reader.read(&outData.x, sizeof(outData.x)) ||
-            !reader.read(&outData.y, sizeof(outData.y)) ||
-            !reader.read(&outData.lod, sizeof(outData.lod)) ||
-            !reader.read(&outData.dataSize, sizeof(outData.dataSize)))
-            return false;
-
-        if (outData.dataSize > 0)
-        {
-            outData.data.resize(outData.dataSize);
-            if (!reader.read(outData.data.data(), outData.dataSize))
-                return false;
-        }
-
-        return true;
+        if (reader.read(&outData.x, sizeof(outData.x)) && reader.read(&outData.y, sizeof(outData.y)) &&
+            reader.read(&outData.lod, sizeof(outData.lod)) && readTileData(reader, outData))
+            return true;
+        missingTileLods.insert(key);
+        return false;
     }
 
     bool NavmeshTileCache::hasTile(const NavmeshTileCoord& coord) const
     {
-        if (knownTiles.count(coord))
-            return true;
+        // Not by the file: one that no index lists would be neither loaded nor baked again.
+        return knownTiles.contains(coord);
+    }
 
-        return fileExistsFn(getTilePath(coord));
+    bool NavmeshTileCache::hasTileFile(const NavmeshTileCoord& coord) const
+    {
+        std::error_code ec;
+        return fs::is_regular_file(getTilePath(coord), ec);
     }
 
     bool NavmeshTileCache::hasTile(const NavmeshTileLodKey& key) const
     {
-        if (knownTileLods.count(key))
-            return true;
-
-        return fileExistsFn(getTilePath(key));
+        if (key.lod == 0)
+            return hasTile(NavmeshTileCoord{key.x, key.z});
+        return knownTileLods.contains(key) || fileExistsFn(getTilePath(key));
     }
 
-    bool NavmeshTileCache::removeTile(const NavmeshTileCoord& coord)
+    void NavmeshTileCache::removeTile(const NavmeshTileCoord& coord)
     {
-        if (resource::VirtualFileSystem::instance().isArchiveMode())
-            return false;
+        if (knownTiles.erase(coord) == 0)
+            return;
+        removedTiles.push_back(coord);
+        indexChanged = true;
+    }
 
-        knownTiles.erase(coord);
-        std::string path = getTilePath(coord);
-        std::error_code ec;
-        return std::filesystem::remove(path, ec);
+    void NavmeshTileCache::removeLodFiles(const NavmeshTileCoord& coord)
+    {
+        for (uint8_t lod = 1; lod <= LAST_TILE_LOD; ++lod)
+        {
+            const NavmeshTileLodKey key{coord.x, coord.z, lod};
+            knownTileLods.erase(key);
+            std::error_code ec;
+            fs::remove(getTilePath(key), ec);
+            if (ec)
+                vfLogWarning("NavmeshTileCache: the outdated '{}' cannot be deleted: {}", getTilePath(key), ec.message());
+        }
     }
 
     bool NavmeshTileCache::saveIndex(const NavmeshTileIndex& index)
@@ -200,39 +323,90 @@ namespace navigation
         if (resource::VirtualFileSystem::instance().isArchiveMode())
             return false;
 
-        std::filesystem::create_directories(directory);
-
-        std::string path = getIndexPath();
-        std::ofstream file(path, std::ios::binary);
-        if (!file.is_open())
-        {
-            vfLogError("NavmeshTileCache: Failed to write index");
-            return false;
-        }
-
-        file.write(reinterpret_cast<const char*>(&index.magic), sizeof(index.magic));
-        file.write(reinterpret_cast<const char*>(&index.version), sizeof(index.version));
-        file.write(reinterpret_cast<const char*>(&index.settings), sizeof(index.settings));
-        file.write(reinterpret_cast<const char*>(&index.boundsMin), sizeof(index.boundsMin));
-        file.write(reinterpret_cast<const char*>(&index.boundsMax), sizeof(index.boundsMax));
+        std::string bytes;
+        append(bytes, NAVMESH_FILE_MAGIC);
+        append(bytes, NAVMESH_TILE_FILE_VERSION);
+        append(bytes, index.settings);
+        append(bytes, index.boundsMin);
+        append(bytes, index.boundsMax);
 
         // Version 6: streaming block, written field-by-field (no struct padding)
-        file.write(reinterpret_cast<const char*>(&index.streaming.enabled), sizeof(index.streaming.enabled));
-        file.write(reinterpret_cast<const char*>(&index.streaming.loadRadius), sizeof(index.streaming.loadRadius));
-        file.write(reinterpret_cast<const char*>(&index.streaming.unloadRadius), sizeof(index.streaming.unloadRadius));
-        file.write(reinterpret_cast<const char*>(&index.streaming.maxLoadsPerFrame), sizeof(index.streaming.maxLoadsPerFrame));
-        file.write(reinterpret_cast<const char*>(&index.streaming.maxUnloadsPerFrame), sizeof(index.streaming.maxUnloadsPerFrame));
-        file.write(reinterpret_cast<const char*>(index.streaming.lodDistances), sizeof(index.streaming.lodDistances));
+        append(bytes, index.streaming.enabled);
+        append(bytes, index.streaming.loadRadius);
+        append(bytes, index.streaming.unloadRadius);
+        append(bytes, index.streaming.maxLoadsPerFrame);
+        append(bytes, index.streaming.maxUnloadsPerFrame);
+        for (const float distance : index.streaming.lodDistances)
+            append(bytes, distance);
 
-        uint32_t count = static_cast<uint32_t>(index.tileCoords.size());
-        file.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        // Version 7
+        append(bytes, tileSet);
+
+        append(bytes, static_cast<uint32_t>(index.tileCoords.size()));
         for (const auto& coord : index.tileCoords)
         {
-            file.write(reinterpret_cast<const char*>(&coord.x), sizeof(coord.x));
-            file.write(reinterpret_cast<const char*>(&coord.z), sizeof(coord.z));
+            append(bytes, coord.x);
+            append(bytes, coord.z);
         }
 
-        return file.good();
+        // Version 7
+        append(bytes, static_cast<uint32_t>(index.generatedLinks.size()));
+        for (const auto& link : index.generatedLinks)
+            append(bytes, link);
+
+        if (!writeFile(directory, getIndexPath(), bytes))
+            return false;
+
+        savedIndex = index;
+        savedIndex->version = NAVMESH_TILE_FILE_VERSION;
+        savedIndex->tileSet = tileSet;
+        indexChanged = false;
+        return true;
+    }
+
+    bool NavmeshTileCache::saveIndexOfKnownTiles(NavmeshTileIndex index)
+    {
+        index.tileCoords.assign(knownTiles.begin(), knownTiles.end());
+        index.boundsMin = glm::vec3(0.0f);
+        index.boundsMax = glm::vec3(0.0f);
+        for (size_t i = 0; i < index.tileCoords.size(); ++i)
+        {
+            const NavmeshTileBounds tile = computeTileBounds(index.tileCoords[i], index.settings, -1000.0f, 1000.0f);
+            index.boundsMin = i == 0 ? tile.min : glm::min(index.boundsMin, tile.min);
+            index.boundsMax = i == 0 ? tile.max : glm::max(index.boundsMax, tile.max);
+        }
+        return saveIndex(index);
+    }
+
+    void NavmeshTileCache::saveIndexIfChanged()
+    {
+        if (!indexChanged || staged || !savedIndex || std::chrono::steady_clock::now() < indexRetryAt)
+            return;
+
+        if (!saveIndexOfKnownTiles(*savedIndex))
+        {
+            indexRetryAt = std::chrono::steady_clock::now() + INDEX_RETRY_DELAY;
+            return;
+        }
+
+        for (const auto& coord : removedTiles)
+        {
+            std::error_code ec;
+            fs::remove(getTilePath(coord), ec); // one that stays is in no index
+            removeLodFiles(coord);
+        }
+        removedTiles.clear();
+    }
+
+    bool NavmeshTileCache::saveStreaming(const NavmeshIndexStreamingSettings& streaming)
+    {
+        if (staged || !savedIndex)
+            return false;
+        savedIndex->streaming = streaming;
+        indexChanged = true;
+        indexRetryAt = {};
+        saveIndexIfChanged();
+        return !indexChanged;
     }
 
     bool NavmeshTileCache::loadIndex(NavmeshTileIndex& outIndex)
@@ -277,8 +451,16 @@ namespace navigation
             outIndex.streaming = NavmeshIndexStreamingSettings{};
         }
 
+        outIndex.tileSet = 0;
+        if (outIndex.version >= 7 &&
+            (!reader.read(&outIndex.tileSet, sizeof(outIndex.tileSet)) || outIndex.tileSet > LAST_TILE_SET))
+        {
+            vfLogError("NavmeshTileCache: '{}' names no tile set that there is", getIndexPath());
+            return false;
+        }
+
         uint32_t count = 0;
-        if (!reader.read(&count, sizeof(count)))
+        if (!reader.read(&count, sizeof(count)) || count > reader.remaining() / (2 * sizeof(int32_t)))
             return false;
         outIndex.tileCoords.resize(count);
         for (uint32_t i = 0; i < count; ++i)
@@ -288,11 +470,27 @@ namespace navigation
                 return false;
         }
 
+        outIndex.generatedLinks.clear();
+        if (outIndex.version >= 7)
+        {
+            if (!reader.read(&count, sizeof(count)) || count > reader.remaining() / sizeof(NavmeshOffMeshConnection))
+                return false;
+            outIndex.generatedLinks.resize(count);
+            for (auto& link : outIndex.generatedLinks)
+                reader.read(&link, sizeof(link));
+        }
+
         knownTiles.clear();
         for (const auto& coord : outIndex.tileCoords)
         {
             knownTiles.insert(coord);
         }
+        knownTileLods.clear();
+        missingTileLods.clear();
+        removedTiles.clear();
+        tileSet = outIndex.tileSet;
+        savedIndex = outIndex;
+        indexChanged = false;
 
         return true;
     }

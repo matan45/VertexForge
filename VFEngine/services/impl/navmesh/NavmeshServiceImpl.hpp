@@ -99,7 +99,8 @@ namespace services
         void pollBakeCompletion();
         // Records the running bake's outcome (when it has a ticket) and publishes NavmeshBakeCompleteNotification.
         void finishSceneBake(bool success, const std::string& message);
-        // A navmesh clear or load replaces whatever a running scene bake builds: wait for it, report it failed.
+        // A navmesh clear or load replaces whatever a running bake builds: a world bake is cancelled, a scene bake is
+        // waited for and reported as failed.
         void abandonRunningBake();
         // Every load and clear re-creates (or destroys) the detour crowd: drop the crowd agents first so no
         // stale crowd index is read back as a position. Agents re-register on their next destination. (A

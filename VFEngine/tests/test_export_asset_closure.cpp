@@ -106,6 +106,7 @@ TEST_CASE("isAlwaysIncluded: built-in safety rules")
 	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("assets/textures/wood.vfmeta", none));
 	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("navmesh/index.vfNavIndex", none));
 	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("navmesh/tile_0_0.vfNavTile", none));
+	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("navmesh/tiles_1/tile_0_0.vfNavTile", none));
 	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("config/input.vfInputMapping", none));
 	CHECK(gameExport::AssetClosureResolver::isAlwaysIncluded("fonts/Roboto.ttf", none));
 	// VK-1628: a font may be referenced only as a fallback or from a script, which

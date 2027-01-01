@@ -169,7 +169,8 @@ namespace gameExport
 			}
 		}
 
-		// A navmesh index with no sibling tiles ships a navmesh that can never load
+		// A navmesh index with no tiles ships a navmesh that can never load. They lie beside it, or in one of its tile
+		// sets (NavmeshTileIndex::tileSet).
 		std::error_code navEc;
 		for (auto it = fs::recursive_directory_iterator(config.workingDirectory, navEc);
 		     it != fs::recursive_directory_iterator(); it.increment(navEc))
@@ -179,13 +180,16 @@ namespace gameExport
 				continue;
 
 			bool hasTiles = false;
-			std::error_code tileEc;
-			for (const auto& sibling : fs::directory_iterator(it->path().parent_path(), tileEc))
+			for (const char* tileSet : {"", "tiles_1", "tiles_2"})
 			{
-				if (sibling.is_regular_file() && sibling.path().extension() == ".vfNavTile")
+				std::error_code tileEc;
+				for (const auto& file : fs::directory_iterator(it->path().parent_path() / tileSet, tileEc))
 				{
-					hasTiles = true;
-					break;
+					if (file.is_regular_file() && file.path().extension() == ".vfNavTile")
+					{
+						hasTiles = true;
+						break;
+					}
 				}
 			}
 

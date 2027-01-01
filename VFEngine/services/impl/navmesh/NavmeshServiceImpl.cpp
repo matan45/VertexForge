@@ -3,6 +3,7 @@
 #include "../../events/navmesh/NavigationDebugEvents.hpp"
 #include "../../events/navmesh/NavmeshEvents.hpp"
 #include "../../events/world/WorldInspectionEvents.hpp"
+#include "../../events/world/WorldSectorEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
 #include "../../events/terrain/HoleBrushEvents.hpp"
@@ -48,6 +49,51 @@ namespace services
         {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         }
+
+        // World mode: whether every sector on this ground is in memory, with all its entities.
+        bool areSectorsLoaded(const navigation::NavmeshTileBounds& bounds)
+        {
+            auto& dispatcher = ::events::EventDispatcher::instance();
+            try
+            {
+                if (!dispatcher.query(::events::world::IsWorldModeQuery{}))
+                    return true;
+
+                for (const auto& grid : dispatcher.query(::events::world::GetWorldGridsQuery{}))
+                {
+                    const float size = grid.sectorConfig.sectorWorldSize;
+                    if (!(size > 0.0f))
+                        continue;
+
+                    const int maxX = static_cast<int>(std::floor(bounds.max.x / size));
+                    const int maxZ = static_cast<int>(std::floor(bounds.max.z / size));
+                    for (int x = static_cast<int>(std::floor(bounds.min.x / size)); x <= maxX; ++x)
+                    {
+                        for (int z = static_cast<int>(std::floor(bounds.min.z / size)); z <= maxZ; ++z)
+                        {
+                            ::events::world::DoesSectorExistQuery exists;
+                            exists.gridIndex = grid.gridIndex;
+                            exists.coord = {x, z};
+                            if (!dispatcher.query(exists))
+                                continue;
+
+                            ::events::world::GetSectorReadinessQuery query;
+                            query.gridIndex = grid.gridIndex;
+                            query.coord = {x, z};
+                            const ::events::world::SectorReadiness readiness = dispatcher.query(query);
+                            if (readiness.state != ::world::SectorState::Loaded || readiness.fileLoadPending ||
+                                readiness.entitySpawnsPending)
+                                return false;
+                        }
+                    }
+                }
+            }
+            catch (const std::exception&)
+            {
+                // Without a world service (some tests) there is no handler, and no sector either.
+            }
+            return true;
+        }
     }
 
     NavmeshServiceImpl::NavmeshServiceImpl(INavmeshProvider* navmeshProvider)
@@ -82,6 +128,7 @@ namespace services
             {
                 return collectAreaModifiersForTile(bounds);
             });
+        tileManager.setAreaLoadedCheck(areSectorsLoaded);
 
         NavmeshWorldBaker::WorldOps worldOps;
         worldOps.getAllSectorCoords = []()
@@ -147,14 +194,27 @@ namespace services
             ::events::EventDispatcher::instance().execute(cmd);
         };
         worldBaker = std::make_unique<NavmeshWorldBaker>(tileManager, std::move(worldOps));
-        worldBaker->setCompletionCallback([this](bool success, const std::string& message)
+        worldBaker->setCompletionCallback([this](bool success, const std::string& message, const std::string& directory)
         {
-            if (success && tileManager.getTileCache())
-                attachNavmeshAssetToSceneRoot(tileManager.getTileCache()->getDirectory() + "/index.vfNavIndex");
-
             ::events::navmesh::WorldNavmeshBakeCompleteNotification notif;
             notif.success = success;
             notif.message = message;
+
+            if (success)
+                trackSources(); // an edit of this frame, before the load forgets it
+            const auto changedTiles = tileManager.endWorldBake();
+            if (success && loadNavmeshTiled(directory)) // also names it in the scene
+            {
+                tileManager.markTilesDirty(changedTiles);
+            }
+            else if (success)
+            {
+                // The files of the old navmesh may be gone, and its index must not be written over the new one.
+                unloadNavmesh();
+                notif.success = false;
+                notif.message = "The new navmesh is saved, but it could not be loaded (see the log)";
+                vfLogError("NavmeshService: {}", notif.message);
+            }
             ::events::EventDispatcher::instance().publish(notif);
         });
     }
@@ -424,12 +484,8 @@ namespace services
                 if (bakeFuture.valid() || worldBaker->isRunning())
                     return false;
 
-                // Fresh tiled navmesh with the requested settings — tileManager
-                // holds a reference to lastBakeSettings. The scene names its old navmesh
-                // until the new one is complete, so a bake that stops does not lose it.
-                unloadNavmesh();
-                lastBakeSettings = cmd.settings;
-                return worldBaker->start(cmd.outputDirectory);
+                // The old navmesh stays in use until the new one is complete, so a bake that stops loses nothing.
+                return worldBaker->start(cmd.outputDirectory, cmd.settings);
             });
 
         dispatcher.registerCommandHandler<events::navmesh::CancelWorldNavmeshBakeCommand>(
@@ -561,6 +617,9 @@ namespace services
             return reason;
         };
 
+        // It would hold the scene of the game, and after Stop a Save would write it over the navmesh of the scene.
+        if (playModeActive)
+            return refuse("a scene bake is edit-mode only");
         if (bakeFuture.valid())
             return refuse("a navmesh bake is already running");
         if (worldBaker->isRunning())
@@ -728,6 +787,7 @@ namespace services
 
     void NavmeshServiceImpl::abandonRunningBake()
     {
+        worldBaker->cancel();
         if (!bakeFuture.valid())
             return;
 
@@ -858,6 +918,7 @@ namespace services
         abandonRunningBake();
         resetCrowdBookkeeping();
 
+        tileManager.detachFiles();
         lastBakeSettings = header.settings;
         bool success = navmeshProvider->deserializeNavmesh(header, tiles);
 
@@ -1028,9 +1089,9 @@ namespace services
         pollBakeCompletion();
         tileManager.pollTileBakeCompletions();
 
-        // World bake is an edit-mode job — entering play mode aborts it
+        // World bake is an edit-mode job. Play has built its sectors and its streaming sources anew by now.
         if (playMode)
-            worldBaker->cancel();
+            worldBaker->abandon("World navmesh bake cancelled: Play started", true);
         else
             worldBaker->update();
 
@@ -1040,8 +1101,12 @@ namespace services
             agentManager.suspendAgentsOnUnloadedTiles(streamResult.unloaded);
         if (!streamResult.loaded.empty())
             agentManager.resumeAgentsOnLoadedTiles(streamResult.loaded);
-        tileManager.processDirtyTiles();
-        tileManager.processOnDemandGeneration();
+        // A scene bake builds from what it has collected, and would replace a tile that was rebuilt meanwhile.
+        if (!bakeFuture.valid())
+        {
+            tileManager.processDirtyTiles();
+            tileManager.processOnDemandGeneration();
+        }
         if (playMode && gameDelta > 0.0f)
             agentManager.updatePositions(gameDelta);
 
@@ -1179,6 +1244,10 @@ namespace services
             notification.success = true;
             notification.message = "Navmesh loaded from tiled directory";
             ::events::EventDispatcher::instance().publish(notification);
+        }
+        else if (!navmeshProvider->hasNavmesh())
+        {
+            unloadNavmesh(); // the one before it is gone, so its files and its state must go too
         }
         return success;
     }
