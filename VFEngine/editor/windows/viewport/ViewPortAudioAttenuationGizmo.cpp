@@ -2,6 +2,7 @@
 #include "AudioSource3DDistanceUndo.hpp"
 #include "ViewPortPicker.hpp"
 #include "../../camera/EditorCamera.hpp"
+#include "../../selection/SceneSelection.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/editor/SculptModeEvents.hpp"
 #include "events/editor/UndoRedoEvents.hpp"
@@ -59,7 +60,7 @@ namespace windows
             return false;
         }
 
-        const auto selected = dispatcher.query(events::scene::GetSelectedEntitiesQuery{});
+        const auto selected = selection::selectedInScene();
         if (selected.empty() || !sameEntity(selected.front(), dragEntity))
         {
             return false;
@@ -113,7 +114,7 @@ namespace windows
             return;
         }
 
-        const auto selected = dispatcher.query(events::scene::GetSelectedEntitiesQuery{});
+        const auto selected = selection::selectedInScene();
         if (selected.empty())
         {
             return;

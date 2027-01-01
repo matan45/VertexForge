@@ -18,6 +18,7 @@
 // VK-1442 — compound-widget structure validation reads the live registry directly (the editor
 // may; mutations still flow through CQRS). Conversion + the header-only validator come from the
 // utilities include root.
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "data/EntityConversion.hpp"
 #include "ui/UICompoundValidation.hpp"
@@ -349,7 +350,12 @@ namespace windows
     {
         events::scene::GetSelectedEntityQuery q;
         auto sel = Dispatcher::instance().query(q);
-        return sel.value_or(services::EntityHandle::invalid());
+        if (!sel.has_value() || !hasLayer()) return services::EntityHandle::invalid();
+
+        // The whole editor shares one selection. Deleting and adding widgets here is for this layer only.
+        const entt::entity layer = scene::editorSandboxRoot(scene::EntityRegistry::getRegistry(),
+                                                            services::internal::fromHandle(*sel));
+        return layer == services::internal::fromHandle(canvasRoot) ? *sel : services::EntityHandle::invalid();
     }
 
     void UILayerBuilderWindow::selectEntity(services::EntityHandle entity)

@@ -66,7 +66,11 @@ namespace world
                     onEntityPreDestroy(static_cast<uint64_t>(static_cast<uint32_t>(entity)));
                 }
 
-                sceneGraph.removeEntity(sceneEntity);
+                // The callback runs scripts (onDestroy), and one may have deleted the entity itself.
+                if (sceneEntity.isAlive())
+                {
+                    sceneGraph.removeEntity(sceneEntity);
+                }
 
                 if (onEntityUnloaded)
                 {

@@ -12,7 +12,7 @@ namespace windows
     class SceneHierarchyPanel : public controllers::imguiHandler::ImguiWindow
     {
     private:
-        services::EntityHandle selectedHandle; // primary selection (synced with global)
+        services::EntityHandle selectedHandle; // primary selection (synced with global, scene entities only)
         services::EntityHandle lastSelectedHandle;
         std::vector<services::EntityHandle> selectedHandles;
         events::SubscriptionToken sceneClearedToken;

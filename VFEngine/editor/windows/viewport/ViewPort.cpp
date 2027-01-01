@@ -31,6 +31,7 @@
 #include "data/DTOs.hpp"
 #include "data/EntityConversion.hpp"
 #include "../../dragdrop/DragDropManager.hpp"
+#include "../../selection/SceneSelection.hpp"
 #include <imgui.h>
 #include "ImGuizmo.h"
 #include <algorithm>
@@ -513,7 +514,7 @@ namespace windows
         auto& dispatcher = events::EventDispatcher::instance();
         // VK-1490: every selected UI entity keeps its quad outline in a
         // multi-selection (meshes get the silhouette outline instead).
-        auto selectedEntities = dispatcher.query(events::scene::GetSelectedEntitiesQuery{});
+        auto selectedEntities = selection::selectedInScene();
         if (selectedEntities.empty()) return;
 
         glm::mat4 viewProj = editorCamera->getProjectionMatrix() * editorCamera->getViewMatrix();

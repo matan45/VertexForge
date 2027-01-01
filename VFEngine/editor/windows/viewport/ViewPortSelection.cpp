@@ -1,5 +1,6 @@
 #include "ViewPortSelection.hpp"
 #include "../../camera/EditorCamera.hpp"
+#include "../../selection/SceneSelection.hpp"
 #include "../../selection/SelectionPolicy.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/scene/EntityTransformEvents.hpp"
@@ -45,9 +46,8 @@ namespace windows
             mods = {};
         }
 
-        auto current = dispatcher.query(events::scene::GetSelectedEntitiesQuery{});
         events::scene::SelectEntitiesCommand cmd;
-        cmd.entities = selection::computeClickSelection(current, picked, mods);
+        cmd.entities = selection::computeClickSelection(selection::selectedInScene(), picked, mods);
         dispatcher.execute(cmd);
     }
 
@@ -147,7 +147,7 @@ namespace windows
         {
             auto hits = collectRegionHits(picker, camera, marqueeAnchor, mousePos,
                                           viewportPos, viewportSize);
-            cmd.entities = selection::computeMarqueeSelection(current, hits, mods);
+            cmd.entities = selection::computeMarqueeSelection(selection::selectedInScene(), hits, mods);
         }
         else
         {

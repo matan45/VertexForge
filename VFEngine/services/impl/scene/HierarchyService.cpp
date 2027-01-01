@@ -1,4 +1,5 @@
 #include "HierarchyService.hpp"
+#include "../SceneSubtreeUtils.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityReference.hpp"
@@ -113,24 +114,32 @@ namespace services
         }
 
         scene::Entity sceneEntity(internal::fromHandle(entity));
+        // Before a script is detached or a subscriber is told: removeEntity refuses the root only after both.
+        if (sceneEntity == sceneGraph->GetRoot())
+        {
+            vfLogWarning("Cannot delete the scene's root entity");
+            return false;
+        }
 
         std::vector<EntityHandle> entitiesToDelete;
         collectEntityAndDescendants(sceneEntity, entitiesToDelete);
 
         auto& dispatcher = events::EventDispatcher::instance();
-        for (const auto& handle : entitiesToDelete)
+        // An onDestroy may delete the entity, move others out of it, or move some into it that have scripts as well.
+        constexpr int maxPasses = 32;
+        for (int pass = 1; internal::detachScripts(entitiesToDelete); ++pass)
         {
-            auto enttEntity = internal::fromHandle(handle);
-            if (registry.valid(enttEntity) && registry.all_of<components::ScriptComponent>(enttEntity))
+            if (!sceneEntity.isAlive())
             {
-                const auto& scriptComp = registry.get<components::ScriptComponent>(enttEntity);
-                for (const auto& entry : scriptComp.scripts)
-                {
-                    events::scripting::DetachScriptCommand cmd;
-                    cmd.entity = handle;
-                    cmd.scriptPath = entry.scriptRef.resolve();
-                    dispatcher.execute(cmd);
-                }
+                return true;
+            }
+            entitiesToDelete.clear();
+            collectEntityAndDescendants(sceneEntity, entitiesToDelete);
+            if (pass == maxPasses)
+            {
+                vfLogError("Delete entity: every onDestroy brings another script into '{}'. The last ones end without "
+                           "onDestroy.", sceneEntity.getName());
+                break;
             }
         }
 

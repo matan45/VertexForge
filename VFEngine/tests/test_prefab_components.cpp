@@ -371,6 +371,85 @@ TEST_SUITE("PrefabComponents")
     {
         const std::string code = compactSource("services/impl/navigation/SceneGeometryCollector.cpp");
         CHECK(code.find("registry.view<components::MeshComponent,components::TransformComponent>();for(autoentity:view){"
-                        "if(scene::isInEditorSandbox(registry,entity))continue;") != std::string::npos);
+                        "if(!scene::isActiveInScene(registry,entity))continue;") != std::string::npos);
+    }
+
+    // The editor has one selection for the scene and for the layer of the UI Layer Builder. What selectedInScene leaves out
+    // is tested in test_editor_sandbox_play.
+    TEST_CASE("the Scene Graph panel and the viewport act on the scene, the UI Layer Builder on its own layer")
+    {
+        for (const char* file : {"editor/windows/scene/SceneHierarchyPanel.cpp", "editor/windows/viewport/ViewPort.cpp",
+                                 "editor/windows/viewport/ViewPortGizmo.cpp",
+                                 "editor/windows/viewport/ViewPortAudioAttenuationGizmo.cpp"})
+        {
+            CAPTURE(std::string(file)); // a char pointer prints as 1
+            const std::string code = compactSource(file);
+            CHECK(code.find("=selection::selectedInScene();") != std::string::npos);
+            CHECK(code.find("GetSelectedEntit") == std::string::npos);
+        }
+        // A drag ends when nothing is left to drag. ImGuizmo stays in use otherwise, and no click reaches the viewport.
+        CHECK(compactSource("editor/windows/viewport/ViewPortGizmo.cpp").find(
+                  "if(!manipulateSelection(camera,usingGizmo)&&dragActive){ImGuizmo::Enable(false);"
+                  "ImGuizmo::Enable(true);finalizeDrag();}") != std::string::npos);
+        const std::string clicks = compactSource("editor/windows/viewport/ViewPortSelection.cpp");
+        CHECK(clicks.find("computeClickSelection(selection::selectedInScene(),") != std::string::npos);
+        CHECK(clicks.find("computeMarqueeSelection(selection::selectedInScene(),") != std::string::npos);
+
+        const std::string layer = compactSource("editor/windows/uilayer/UILayerBuilderWindow.cpp");
+        CHECK(layer.find("returnlayer==services::internal::fromHandle(canvasRoot)?*sel:") != std::string::npos);
+        for (const char* file : {"editor/windows/uilayer/UILayerCanvasPane.cpp",
+                                 "editor/windows/uilayer/UILayerHierarchyPane.cpp"})
+        {
+            CAPTURE(std::string(file));
+            CHECK(compactSource(file).find("GetSelectedEntit") == std::string::npos);
+        }
+    }
+
+    // VK-1967. These loops need physics, Vulkan, an animator or a window, so their source is read. Those that have a test
+    // that runs: scripts (test_scripting_lifecycle), water (test_ocean_state), lookups and cameras
+    // (test_editor_sandbox_play), behavior trees, vehicles, ragdolls, controllers and sequences (test_play_arrivals).
+    TEST_CASE("what acts on the world skips an open prefab")
+    {
+        struct Loop
+        {
+            const char* file;
+            const char* code; // up to and with the check
+        };
+        const Loop loops[] = {
+            {"services/impl/physics/PhysicsPlayModeEnter.cpp",
+             "registry.view<components::RigidBodyComponent,components::TransformComponent>();for(autoentity:view){"
+             "if(scene::isInEditorSandbox(registry,entity))continue;"},
+            {"services/impl/physics/PhysicsPlayModeEnter.cpp",
+             "for(autoentity:colliderOnlyView){if(scene::isInEditorSandbox(registry,entity))continue;"},
+            {"services/impl/destruction/DamagePropagationManager.cpp",
+             ".isDestroyed||!scene::isActiveInScene(registry,entity)){continue;}"},
+            {"services/impl/foliage/FoliagePhysicsActivator.cpp",
+             "if(scene::isActiveInScene(registry,entity))watcherScratch.push_back"},
+            {"graphics/animation/RuntimeAnimatorSystemEval.cpp",
+             "if(scene::isInEditorSandbox(registry,entity))continue;work.push_back("},
+            {"graphics/controllers/offscreen/UIAnimationSystem.cpp",
+             "for(autoentity:view){if(scene::isInEditorSandbox(registry,entity))continue;"},
+            {"core/adapters/vfx/VFXRuntimeAdapter.cpp", "break;if(!scene::isActiveInScene(registry,entity))continue;"},
+            {"core/adapters/input/RuntimePickerAdapter.cpp",
+             "&&!scene::isInEditorSandbox(registry,e))result.push_back("},
+            {"editor/windows/viewport/ViewPortPicker.cpp",
+             "!billboard.selectable||!scene::isActiveInScene(registry,entity)){continue;}"},
+            {"editor/windows/viewport/ViewPortPicker.cpp",
+             "!meshComp.meshRef.isValid()||!scene::isActiveInScene(registry,entity)){continue;}"},
+        };
+        for (const Loop& loop : loops)
+        {
+            CAPTURE(std::string(loop.file));
+            CAPTURE(std::string(loop.code));
+            CHECK(compactSource(loop.file).find(loop.code) != std::string::npos);
+        }
+
+        // Autoplay at Play start, of a streamed sector, and the one retry each frame.
+        const std::string vfx = compactSource("services/impl/vfx/VFXPlayModeHandler.cpp");
+        size_t skips = 0;
+        for (size_t at = vfx.find("if(scene::isInEditorSandbox(registry,entity))"); at != std::string::npos;
+             at = vfx.find("if(scene::isInEditorSandbox(registry,entity))", at + 1))
+            ++skips;
+        CHECK(skips == 3);
     }
 }

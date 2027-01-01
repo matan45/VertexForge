@@ -2,6 +2,7 @@
 #include "GroupTransformMath.hpp"
 #include "SceneEntityTransformUndo.hpp"
 #include "../../camera/EditorCamera.hpp"
+#include "../../selection/SceneSelection.hpp"
 #include "../../selection/SelectionPolicy.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorModeEvents.hpp"
@@ -44,8 +45,6 @@ namespace windows
 
     void ViewPortGizmo::draw(const editor::EditorCamera& camera)
     {
-        auto& dispatcher = events::EventDispatcher::instance();
-
         // Sampled before Manipulate: reflects the drag state as of last frame.
         const bool usingGizmo = ImGuizmo::IsUsing();
 
@@ -57,13 +56,27 @@ namespace windows
             finalizeDrag();
         }
 
-        // Skip in play mode, sculpt mode, or if no operation selected
-        if (dispatcher.query(events::editor::IsPlayModeQuery{})) return;
-        if (dispatcher.query(events::sculpt::IsSculptModeActiveQuery{})) return;
-        if (currentGizmoOp == GizmoOperation::None) return;
+        if (!manipulateSelection(camera, usingGizmo) && dragActive)
+        {
+            // Nothing is left to drag. Only Manipulate sees the button go up, and until then ImGuizmo counts as in use,
+            // which blocks every click in the viewport. Only for a drag of this gizmo: the previews share that state.
+            ImGuizmo::Enable(false);
+            ImGuizmo::Enable(true);
+            finalizeDrag();
+        }
+    }
 
-        auto selectedEntities = dispatcher.query(events::scene::GetSelectedEntitiesQuery{});
-        if (selectedEntities.empty()) return;
+    bool ViewPortGizmo::manipulateSelection(const editor::EditorCamera& camera, bool usingGizmo)
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+
+        // Skip in play mode, sculpt mode, or if no operation selected
+        if (dispatcher.query(events::editor::IsPlayModeQuery{})) return false;
+        if (dispatcher.query(events::sculpt::IsSculptModeActiveQuery{})) return false;
+        if (currentGizmoOp == GizmoOperation::None) return false;
+
+        const auto selectedEntities = selection::selectedInScene();
+        if (selectedEntities.empty()) return false;
         const services::EntityHandle activeEntity = selectedEntities.front();
         const bool group = selectedEntities.size() > 1;
 
@@ -79,7 +92,7 @@ namespace windows
             events::scene::GetWorldTransformQuery worldQuery;
             worldQuery.entity = activeEntity;
             auto worldOpt = dispatcher.query(worldQuery);
-            if (!worldOpt.has_value()) return;
+            if (!worldOpt.has_value()) return false;
             pristine = *worldOpt;
             objectMatrix = grouptransform::composeWorld(pristine);
         }
@@ -88,12 +101,12 @@ namespace windows
             events::scene::GetTransformQuery transformQuery;
             transformQuery.entity = activeEntity;
             auto transformOpt = dispatcher.query(transformQuery);
-            if (!transformOpt.has_value()) return;
+            if (!transformOpt.has_value()) return false;
             pristine = *transformOpt;
             const glm::mat4 localMatrix = buildTransformMatrix(pristine);
             const glm::mat4 frame = localFrame(activeEntity, localMatrix);
             worldToFrame = glm::inverse(frame);
-            if (!math::isFinite(worldToFrame)) return; // a parent is scaled to zero: no edit has a local form
+            if (!math::isFinite(worldToFrame)) return false; // a parent is scaled to zero: no edit has a local form
             objectMatrix = frame * localMatrix;
         }
         const glm::mat4 pristineMatrix = objectMatrix;
@@ -124,7 +137,7 @@ namespace windows
             break;
         case GizmoOperation::Scale: op = ImGuizmo::SCALE;
             break;
-        default: return;
+        default: return false;
         }
 
         if (usingGizmo && !dragActive)
@@ -160,6 +173,7 @@ namespace windows
                 dispatcher.execute(cmd);
             }
         }
+        return true;
     }
 
     void ViewPortGizmo::beginDrag(const std::vector<services::EntityHandle>& selectedEntities,

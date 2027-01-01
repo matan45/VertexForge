@@ -60,6 +60,9 @@ namespace windows
         }
 
     private:
+        // False when there is nothing to drag, so that ImGuizmo did not run.
+        bool manipulateSelection(const editor::EditorCamera& camera, bool usingGizmo);
+
         glm::mat4 buildTransformMatrix(const services::TransformData& transform) const;
         services::TransformData decomposeTransformMatrix(const glm::mat4& matrix,
                                                          const services::TransformData& previous) const;

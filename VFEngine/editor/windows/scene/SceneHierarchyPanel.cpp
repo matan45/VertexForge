@@ -9,6 +9,7 @@
 #include "events/scripting/ScriptingEvents.hpp"
 #include "asset/AssetRef.hpp"
 #include "../../dragdrop/DragDropManager.hpp"
+#include "../../selection/SceneSelection.hpp"
 #include "../../selection/SelectionPolicy.hpp"
 #include <IconsFontAwesome6.h>
 #include <imgui.h>
@@ -122,7 +123,7 @@ namespace windows
         auto& dispatcher = events::EventDispatcher::instance();
 
         // Sync local selection with global selection (e.g., from viewport picking)
-        selectedHandles = dispatcher.query(events::scene::GetSelectedEntitiesQuery{});
+        selectedHandles = selection::selectedInScene();
         selectedHandle = selectedHandles.empty() ? services::EntityHandle::invalid() : selectedHandles.front();
 
         // Detect selection change and auto-expand to show selected entity
