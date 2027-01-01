@@ -17,22 +17,28 @@
 #include "events/render/CloudEvents.hpp"
 #include "events/physics/PhysicsSettingsEvents.hpp"
 #include "events/audio/AudioSettingsEvents.hpp"
+#include "events/terrain/BrushEvents.hpp"
 #include "events/terrain/OceanEvents.hpp"
 #include "events/terrain/TerrainEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "components/Components.hpp"
+#include "threading/JobSystem.hpp"
 #include "types/NavmeshTypes.hpp"
 #include "navigation/NavmeshTileCache.hpp"
 #include <entt/entt.hpp>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -66,6 +72,23 @@ namespace
         return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
     }
 
+    using Tile = std::pair<int, int>;
+    using Tiles = std::set<Tile>;
+
+    // With the default settings a tile is 32 units wide. kSite is 8 units from the +X and +Z edges of its tile.
+    Tile tileAt(const glm::vec3& position)
+    {
+        return {static_cast<int>(std::floor(position.x / 32.0f)), static_cast<int>(std::floor(position.z / 32.0f))};
+    }
+
+    // What one tile was built from
+    struct TileBuild
+    {
+        int triangles = 0;
+        std::vector<navigation::NavmeshOffMeshConnection> links;
+        std::vector<navigation::NavmeshAreaModifier> volumes;
+    };
+
     // Records what the service asks of Detour. A bake may run on a JobSystem worker, so the state it
     // writes is guarded (the test reads it only after the bake was harvested).
     class FakeNavmeshProvider : public services::INavmeshProvider
@@ -76,11 +99,15 @@ namespace
         std::atomic<bool> mesh{false};
         int clearCalls = 0;
         std::atomic<bool> buildsTiles{false};
+        std::atomic<bool> holdBake{false}; // a scene bake does not end while this is set
+        // The navmesh is a square of 4 x 4 around kSite at this height, with ground at y = 0 on all sides of it.
+        std::optional<float> ledgeHeight;
         int addedTiles = 0;
         int tiledInits = 0;
 
         int nextAgent = 0;
         std::unordered_map<int, glm::vec3> agentPositions;
+        std::unordered_map<int, float> agentRadii;
         std::vector<int> removedAgents;
         std::vector<int> stoppedAgents;
         std::vector<std::pair<int, glm::vec3>> targets;
@@ -116,6 +143,19 @@ namespace
             return false;
         }
 
+        // The tiles that were built one by one since the last call
+        std::map<Tile, TileBuild> takeBuiltTiles()
+        {
+            std::lock_guard lock(mutex);
+            return std::exchange(builtTiles, {});
+        }
+
+        size_t tileBuildCount() const
+        {
+            std::lock_guard lock(mutex);
+            return tileBuilds;
+        }
+
         bool init() override { return true; }
         void cleanUp() override {}
         bool isInitialized() const override { return true; }
@@ -124,6 +164,8 @@ namespace
                           const navigation::OffMeshConnectionsMap& offMeshLinks,
                           const navigation::AreaModifiersMap& areaModifiers) override
         {
+            while (holdBake)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             std::lock_guard lock(mutex);
             ++builds;
             geometry = input;
@@ -147,12 +189,17 @@ namespace
             ++tiledInits;
             return true;
         }
-        navigation::NavmeshTileData buildSingleTile(int x, int z, const navigation::NavmeshInputGeometry&,
+        navigation::NavmeshTileData buildSingleTile(int x, int z, const navigation::NavmeshInputGeometry& input,
                                                     const types::NavmeshBakeSettings&,
-                                                    const navigation::NavmeshOffMeshConnections&,
-                                                    const std::vector<navigation::NavmeshAreaModifier>&,
+                                                    const navigation::NavmeshOffMeshConnections& tileLinks,
+                                                    const std::vector<navigation::NavmeshAreaModifier>& tileVolumes,
                                                     uint8_t) override
         {
+            {
+                std::lock_guard lock(mutex);
+                ++tileBuilds;
+                builtTiles[{x, z}] = {input.getTriangleCount(), tileLinks.connections, tileVolumes};
+            }
             navigation::NavmeshTileData tile;
             if (!buildsTiles)
                 return tile;
@@ -185,13 +232,38 @@ namespace
 
         navigation::NavPath findPath(const glm::vec3&, const glm::vec3&, float, float) override { return {}; }
         navigation::NavmeshRaycastResult navmeshRaycast(const glm::vec3&, const glm::vec3&) override { return {}; }
-        glm::vec3 getClosestPoint(const glm::vec3& point, float) override { return point; }
-        bool isPointOnNavmesh(const glm::vec3&, float) override { return mesh; }
+        glm::vec3 getClosestPoint(const glm::vec3& point, float searchRadius) override
+        {
+            return ledgeHeight ? findGround(point, searchRadius).value_or(point) : point;
+        }
+        bool isPointOnNavmesh(const glm::vec3& point, float tolerance) override
+        {
+            return ledgeHeight ? findGround(point, tolerance).has_value() : mesh.load();
+        }
 
-        int addCrowdAgent(const glm::vec3& position, float, float, float, float) override
+        // As Detour does it: the nearest ground, also when it is up to two cells farther away than was asked for.
+        std::optional<glm::vec3> findGround(const glm::vec3& point, float reach) const
+        {
+            const glm::vec3 onLedge(std::clamp(point.x, kSite.x - 2.0f, kSite.x + 2.0f), *ledgeHeight,
+                                    std::clamp(point.z, kSite.z - 2.0f, kSite.z + 2.0f));
+            const glm::vec3 away = glm::abs(onLedge - point);
+            std::optional<glm::vec3> result;
+            if (away.y <= reach && std::max(away.x, away.z) <= reach + 0.5f)
+                result = onLedge;
+
+            const glm::vec3 below(point.x, 0.0f, point.z);
+            const bool isUnderLedge = away.x == 0.0f && away.z == 0.0f;
+            if (!isUnderLedge && std::abs(point.y) <= reach &&
+                (!result || glm::length(below - point) < glm::length(*result - point)))
+                result = below;
+            return result;
+        }
+
+        int addCrowdAgent(const glm::vec3& position, float radius, float, float, float) override
         {
             const int index = nextAgent++;
             agentPositions[index] = position;
+            agentRadii[index] = radius;
             return index;
         }
         void removeCrowdAgent(int index) override
@@ -225,6 +297,11 @@ namespace
         {
             vertices.clear();
             indices.clear();
+            if (!ledgeHeight)
+                return;
+            for (const auto& [x, z] : {std::pair{-2.0f, -2.0f}, {2.0f, -2.0f}, {2.0f, 2.0f}, {-2.0f, 2.0f}})
+                vertices.push_back(kSite + glm::vec3(x, *ledgeHeight, z));
+            indices = {0, 1, 2, 0, 2, 3};
         }
 
     private:
@@ -234,12 +311,40 @@ namespace
         navigation::OffMeshConnectionsMap links;
         navigation::AreaModifiersMap volumes;
         types::NavmeshBakeProgress progress;
+        size_t tileBuilds = 0;
+        std::map<Tile, TileBuild> builtTiles;
     };
 
     struct DispatcherScope
     {
         DispatcherScope() { events::EventDispatcher::instance().clear(); }
         ~DispatcherScope() { events::EventDispatcher::instance().clear(); }
+    };
+
+    struct JobSystemScope
+    {
+        JobSystemScope() { threading::JobSystem::instance().init(4); }
+        ~JobSystemScope() { threading::JobSystem::instance().shutdown(); }
+    };
+
+    // Leaves nothing of a scene in the registry.
+    struct ClosedScene
+    {
+        scene::SceneGraphSystem& sceneGraph;
+        ~ClosedScene()
+        {
+            sceneGraph.clearScene();
+            const entt::entity root = sceneGraph.GetRoot().getHandle();
+            if (auto& entities = scene::EntityRegistry::getRegistry(); entities.valid(root))
+                entities.destroy(root);
+        }
+    };
+
+    // Ends a bake that is held, also when a test stops halfway.
+    struct ReleasedBake
+    {
+        std::atomic<bool>& hold;
+        ~ReleasedBake() { hold = false; }
     };
 
     types::NavmeshBakeSettings collidersOnly()
@@ -326,6 +431,75 @@ namespace
             return agent;
         }
 
+        // Ground around `center` that is part of its tile and of the next ones in +X and +Z.
+        void makeFloor(const glm::vec3& center)
+        {
+            auto& collider = scene::EntityRegistry::getRegistry().emplace<components::ColliderComponent>(make(center));
+            collider.shape = components::ColliderShape::Box;
+            collider.size = glm::vec3(40.0f, 1.0f, 40.0f);
+        }
+
+        // An entity with a link, an area volume and a carving obstacle, below `parent` when there is one
+        entt::entity makeSources(const glm::vec3& position, entt::entity parent = entt::null)
+        {
+            auto& registry = scene::EntityRegistry::getRegistry();
+            const entt::entity entity = make(position);
+            if (parent != entt::null)
+                registry.emplace<components::ParentComponent>(entity).parent = parent;
+            registry.emplace<components::OffMeshLinkComponent>(entity);
+            registry.emplace<components::NavmeshModifierVolumeComponent>(entity);
+            registry.emplace<components::NavmeshObstacleComponent>(entity);
+            return entity;
+        }
+
+        // Bakes the scene as it is, so that its tiles are built one by one from here on.
+        void bakeScene(const types::NavmeshBakeSettings& settings = collidersOnly())
+        {
+            provider.buildsTiles = true;
+            const auto ticket = requestBake(std::nullopt, settings);
+            REQUIRE(ticket.accepted);
+            REQUIRE(pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        }
+
+        // Edit-mode frames until no tile is built any more: the tiles that were, and what each was built from.
+        std::map<Tile, TileBuild> rebuild()
+        {
+            const auto here = std::this_thread::get_id();
+            const bool jobsRunInline =
+                threading::JobSystem::instance().submit([] { return std::this_thread::get_id(); }).get() == here;
+
+            const int quietFrames = jobsRunInline ? 10 : 200; // a busy machine starts a job late
+            size_t seen = provider.tileBuildCount();
+            for (int quiet = 0; quiet < quietFrames; ++quiet)
+            {
+                service.update(false, 0.0f);
+                if (!jobsRunInline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (const size_t now = provider.tileBuildCount(); now != seen)
+                {
+                    seen = now;
+                    quiet = 0;
+                }
+            }
+            return provider.takeBuiltTiles();
+        }
+
+        Tiles rebuiltTiles()
+        {
+            Tiles result;
+            for (const auto& [tile, build] : rebuild())
+                result.insert(tile);
+            return result;
+        }
+
+        void switchObstacle(entt::entity entity, bool active)
+        {
+            events::navmesh::SetNavmeshObstacleActiveCommand command;
+            command.entity = handle(entity);
+            command.active = active;
+            events::EventDispatcher::instance().execute(command);
+        }
+
         // An obstacle that the crowd walks around, by an agent that never moves.
         entt::entity makePost(const glm::vec3& position)
         {
@@ -382,7 +556,7 @@ namespace
                 const auto current = outcome(ticket);
                 if (current.state != NavmeshBakeState::Running)
                     return current;
-                std::this_thread::yield();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             return outcome(ticket);
         }
@@ -976,6 +1150,744 @@ TEST_SUITE("NavmeshAuthoringEvents")
         fs::remove_all(directory, ignored);
     }
 
+    TEST_CASE("VK-1979: a navmesh without tile files does not write into the folder of the one before it")
+    {
+        const fs::path directory = fs::temp_directory_path() / "vf_test_nav_old_folder";
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+        fs::create_directories(directory);
+        {
+            NavmeshFixture f;
+            f.provider.mesh = true;
+            f.provider.buildsTiles = true;
+            // No scene root, so the load does not register the temporary index as an asset.
+            events::EventDispatcher::instance().registerQueryHandler<events::scene::GetRootEntityQuery>(
+                [](const events::scene::GetRootEntityQuery&) { return services::EntityHandle::invalid(); });
+            navigation::NavmeshTileIndex index;
+            index.settings = collidersOnly();
+            REQUIRE(navigation::NavmeshTileCache(directory.string()).saveIndex(index));
+            REQUIRE(f.service.loadNavmeshTiled(directory.string()));
+            f.makeGround();
+
+            SUBCASE("a scene bake")
+            {
+                const auto ticket = f.requestBake();
+                REQUIRE(ticket.accepted);
+                REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+            }
+            SUBCASE("a navmesh in one file")
+            {
+                const std::string file = (directory / "old.vfNavmesh").string();
+                REQUIRE(f.service.saveNavmesh(file));
+                REQUIRE(f.service.loadNavmesh(file));
+            }
+
+            events::brush::BrushAppliedNotification brush; // changes a tile and the four around it
+            brush.position = kSite;
+            events::EventDispatcher::instance().publish(brush);
+            const int before = f.provider.addedTiles;
+            for (int frame = 0; frame < kMaxPumpFrames && f.provider.addedTiles < before + 5; ++frame)
+            {
+                f.service.update(false, 0.0f);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(f.provider.addedTiles == before + 5);
+            for (const auto& entry : fs::recursive_directory_iterator(directory))
+                CHECK(entry.path().extension() != ".vfNavTile");
+            f.service.clearNavmesh();
+        }
+        fs::remove_all(directory, ignored);
+    }
+
+    TEST_CASE("VK-1979: Stop builds the tiles of Play again when the navmesh was not saved")
+    {
+        NavmeshFixture f;
+        stubSceneLoadCommands();
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        ClosedScene closedScene{*sceneGraph};
+        services::ScenePersistenceService persistence(sceneGraph, nullptr);
+        auto& dispatcher = events::EventDispatcher::instance();
+        auto& registry = scene::EntityRegistry::getRegistry();
+        dispatcher.registerQueryHandler<events::scene::GetRootEntityQuery>(
+            [&](const events::scene::GetRootEntityQuery&)
+            { return services::internal::toHandle(sceneGraph->GetRoot().getHandle()); });
+
+        f.makeFloor(kSite); // not in the scene graph, so Stop leaves it
+        scene::Entity wall("Wall");
+        sceneGraph->addChild(sceneGraph->GetRoot(), wall);
+        const entt::entity wallId = wall.getHandle();
+        registry.get<components::TransformComponent>(wallId).position = kSite;
+        registry.emplace_or_replace<components::NavmeshObstacleComponent>(wallId);
+        f.bakeScene();
+        CHECK(f.rebuild().empty());
+        REQUIRE(f.status().unsavedChanges);
+        REQUIRE(persistence.captureSnapshot());
+
+        f.service.update(true, 0.016f);
+        events::scene::EntityDeletedNotification gone;
+        gone.entity = NavmeshFixture::handle(wallId);
+        dispatcher.publish(gone);
+        sceneGraph->removeEntity(wall);
+        for (int frame = 0; frame < 200; ++frame)
+        {
+            f.service.update(true, 0.016f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        auto built = f.provider.takeBuiltTiles();
+        REQUIRE(built.contains(tileAt(kSite)));
+        const int floorTriangles = built[tileAt(kSite)].triangles;
+
+        REQUIRE(persistence.restoreSnapshot());
+        persistence.update();
+        CHECK(registry.view<components::NavmeshObstacleComponent>().size() == 1);
+        built = f.rebuild();
+        REQUIRE(built.contains(tileAt(kSite)));
+        CHECK(built[tileAt(kSite)].triangles == floorTriangles + 12); // the wall is back
+        CHECK(f.rebuild().empty());
+    }
+
+    TEST_CASE("VK-1979: an edit that is not built when Play starts reaches the files after Stop")
+    {
+        const fs::path directory = fs::temp_directory_path() / "vf_test_nav_edit_then_play";
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+        {
+            NavmeshFixture f;
+            // No scene root, so the save does not register the temporary index as an asset.
+            events::EventDispatcher::instance().registerQueryHandler<events::scene::GetRootEntityQuery>(
+                [](const events::scene::GetRootEntityQuery&) { return services::EntityHandle::invalid(); });
+            f.makeFloor(kSite);
+            f.bakeScene();
+            REQUIRE(f.service.saveNavmeshTiled(directory.string()));
+
+            events::scene::AddNavmeshObstacleComponentCommand obstacle;
+            obstacle.entity = NavmeshFixture::handle(f.make(kSite));
+            REQUIRE(events::EventDispatcher::instance().execute(obstacle));
+            SUBCASE("its tile is known") { f.service.update(false, 0.0f); }
+            SUBCASE("it is from the last frame before Play") {}
+
+            for (int frame = 0; frame < 200; ++frame)
+            {
+                f.service.update(true, 0.016f);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(f.provider.takeBuiltTiles().contains(tileAt(kSite)));
+            const auto writtenTiles = [&directory]
+            {
+                int count = 0;
+                for (const auto& entry : fs::recursive_directory_iterator(directory))
+                    count += entry.path().extension() == ".vfNavTile" ? 1 : 0;
+                return count;
+            };
+            CHECK(writtenTiles() == 0);
+
+            REQUIRE(f.service.loadNavmeshTiled(directory.string())); // Stop loads the scene again
+            CHECK((f.rebuiltTiles() == Tiles{tileAt(kSite)}));
+            CHECK(writtenTiles() == 1);
+            f.service.clearNavmesh();
+        }
+        fs::remove_all(directory, ignored);
+    }
+
+    TEST_CASE("VK-1979: a navmesh whose index cannot be read leaves the one in use as it is")
+    {
+        NavmeshFixture f;
+        f.makeFloor(kSite);
+        auto settings = collidersOnly();
+        settings.agentRadius = 0.77f;
+        f.bakeScene(settings);
+        CHECK_FALSE(f.service.loadNavmeshTiled((fs::temp_directory_path() / "vf_test_nav_no_such_folder").string()));
+        CHECK(f.provider.hasNavmesh());
+        CHECK(f.status().settings.agentRadius == 0.77f);
+        CHECK(f.status().unsavedChanges);
+    }
+
+    TEST_CASE("VK-1979: a tile that changes during a scene bake is rebuilt after it")
+    {
+        NavmeshFixture f;
+        f.provider.mesh = true;
+        f.provider.buildsTiles = true;
+        f.makeGround();
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+
+        events::brush::BrushAppliedNotification brush;
+        brush.position = kSite;
+        events::EventDispatcher::instance().publish(brush);
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        const int before = f.provider.addedTiles;
+        for (int frame = 0; frame < kMaxPumpFrames && f.provider.addedTiles < before + 5; ++frame)
+        {
+            f.service.update(false, 0.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(f.provider.addedTiles == before + 5);
+        f.service.clearNavmesh();
+    }
+
+    // Its navmesh would be the one of the game, and after Stop a Save would write it over the scene's own.
+    TEST_CASE("VK-1979: a scene bake is refused in Play")
+    {
+        NavmeshFixture f;
+        f.makeFloor(kSite);
+        f.provider.mesh = true;
+        const entt::entity unit = f.makeAgent(kSite);
+        f.service.update(true, 0.016f);
+        f.registerAgent(unit);
+
+        auto& dispatcher = events::EventDispatcher::instance();
+        SUBCASE("from the Navigation window")
+        {
+            events::navmesh::BakeNavmeshCommand bake;
+            bake.settings = collidersOnly();
+            dispatcher.execute(bake);
+        }
+        SUBCASE("of all tiles")
+        {
+            events::navmesh::BakeAllTilesCommand bake;
+            bake.settings = collidersOnly();
+            dispatcher.execute(bake);
+        }
+        SUBCASE("with a ticket")
+        {
+            const auto ticket = f.requestBake();
+            CHECK_FALSE(ticket.accepted);
+            CHECK(ticket.error.find("edit-mode only") != std::string::npos);
+        }
+        CHECK_FALSE(f.status().bakeRunning);
+        for (int frame = 0; frame < 50; ++frame)
+        {
+            f.service.update(true, 0.0f); // also while paused
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(f.provider.buildCalls() == 0);
+        CHECK(f.provider.removedAgents.empty());
+        CHECK_FALSE(f.status().unsavedChanges);
+
+        f.service.update(false, 0.0f);
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+        CHECK(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+    }
+
+    TEST_CASE("VK-1979: no tile is rebuilt while a scene bake runs")
+    {
+        JobSystemScope jobSystem;
+        NavmeshFixture f;
+        ReleasedBake released{f.provider.holdBake};
+
+        f.provider.mesh = true;
+        f.provider.buildsTiles = true;
+        f.makeFloor(kSite);
+        f.provider.holdBake = true;
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+
+        events::brush::BrushAppliedNotification brush; // changes a tile and the four around it
+        brush.position = kSite;
+        events::EventDispatcher::instance().publish(brush);
+        CHECK(f.rebuild().empty()); // the bake would put its own older tile over a new one
+        REQUIRE(f.outcome(ticket.ticket).state == NavmeshBakeState::Running);
+
+        f.provider.holdBake = false;
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        CHECK(f.rebuiltTiles().contains(tileAt(kSite)));
+    }
+
+    TEST_CASE("VK-1969: a link, area volume or obstacle that an edit brings is built into the navmesh")
+    {
+        NavmeshFixture f;
+        auto& dispatcher = events::EventDispatcher::instance();
+        const Tile tile = tileAt(kSite);
+        f.makeFloor(kSite);
+        const entt::entity holder = f.make(kSite);
+        f.bakeScene();
+        CHECK(f.rebuild().empty());
+
+        SUBCASE("as a component of an entity that is there")
+        {
+            events::scene::AddOffMeshLinkComponentCommand link;
+            link.entity = NavmeshFixture::handle(holder);
+            REQUIRE(dispatcher.execute(link));
+            auto built = f.rebuild();
+            REQUIRE(built.size() == 1);
+            REQUIRE(built.contains(tile));
+            CHECK(built[tile].links.size() == 1);
+            const int floorTriangles = built[tile].triangles;
+
+            events::scene::AddNavmeshModifierVolumeComponentCommand volume;
+            volume.entity = NavmeshFixture::handle(holder);
+            REQUIRE(dispatcher.execute(volume));
+            built = f.rebuild();
+            REQUIRE(built.size() == 1);
+            REQUIRE(built.contains(tile));
+            CHECK(built[tile].volumes.size() == 1);
+
+            events::scene::AddNavmeshObstacleComponentCommand obstacle;
+            obstacle.entity = NavmeshFixture::handle(holder);
+            REQUIRE(dispatcher.execute(obstacle));
+            built = f.rebuild();
+            REQUIRE(built.size() == 1);
+            REQUIRE(built.contains(tile));
+            CHECK(built[tile].triangles == floorTriangles + 12); // the box of the obstacle
+        }
+        SUBCASE("below the root of a paste, or of a delete that is undone")
+        {
+            const entt::entity pasted = f.make(kSite);
+            f.makeSources(glm::vec3(0.0f), f.make(glm::vec3(0.0f)));
+            f.makeSources(glm::vec3(1.0f, 0.0f, 1.0f), pasted);
+            events::scene::EntityCreatedNotification created;
+            created.entity = NavmeshFixture::handle(pasted);
+            dispatcher.publish(created);
+            auto built = f.rebuild();
+            REQUIRE(built.size() == 1); // not the tile of the other parent at the origin
+            REQUIRE(built.contains(tile));
+            CHECK(built[tile].links.size() == 1);
+            CHECK(built[tile].volumes.size() == 1);
+        }
+        SUBCASE("below the root of a prefab")
+        {
+            const entt::entity prefab = f.make(kSite);
+            f.makeSources(glm::vec3(1.0f, 0.0f, 1.0f), prefab);
+            events::scene::PrefabInstantiatedNotification placed;
+            placed.rootEntity = NavmeshFixture::handle(prefab);
+            dispatcher.publish(placed);
+            CHECK((f.rebuiltTiles() == Tiles{tile}));
+        }
+        CHECK(f.rebuild().empty());
+    }
+
+    TEST_CASE("a ledge gets its drop links for every agent radius")
+    {
+        for (const float radius : {0.2f, 0.25f, 0.4f, 0.6f, 0.8f})
+        {
+            CAPTURE(radius);
+            NavmeshFixture f;
+            f.makeFloor(kSite);
+            auto settings = collidersOnly();
+            settings.autoGenerateDropLinks = true;
+            settings.agentRadius = radius;
+            f.bakeScene(settings);
+            f.provider.ledgeHeight = 3.0f;
+            f.bakeScene(settings); // finds the ledge on the navmesh of the first one
+            for (const glm::vec2 side : {glm::vec2(2.0f, 0.0f), {-2.0f, 0.0f}, {0.0f, 2.0f}, {0.0f, -2.0f}})
+                CHECK(f.provider.lastBuildHasLinkFrom(kSite + glm::vec3(side.x, 3.0f, side.y)));
+        }
+    }
+
+    TEST_CASE("VK-1969: a tile that is built again keeps its generated drop links")
+    {
+        const fs::path directory = fs::temp_directory_path() / "vf_test_nav_drop_links";
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+        {
+            NavmeshFixture f;
+            // No scene root, so the save does not register the temporary index as an asset.
+            events::EventDispatcher::instance().registerQueryHandler<events::scene::GetRootEntityQuery>(
+                [](const events::scene::GetRootEntityQuery&) { return services::EntityHandle::invalid(); });
+            f.makeFloor(kSite);
+            const entt::entity holder = f.make(kSite);
+            auto settings = collidersOnly();
+            settings.autoGenerateDropLinks = true;
+            f.bakeScene(settings);
+            f.provider.ledgeHeight = 3.0f;
+            f.bakeScene(settings); // finds the ledge on the navmesh of the first one
+            const glm::vec3 edge = kSite + glm::vec3(2.0f, 3.0f, 0.0f);
+            REQUIRE(f.provider.lastBuildHasLinkFrom(edge));
+
+            // The drop links that the tile of the ledge is built with after an edit there
+            const auto dropLinks = [&f]
+            {
+                events::brush::BrushAppliedNotification brush; // changes a tile and the four around it
+                brush.position = kSite;
+                events::EventDispatcher::instance().publish(brush);
+                const auto built = f.rebuild();
+                REQUIRE(built.contains(tileAt(kSite)));
+                std::vector<navigation::NavmeshOffMeshConnection> found;
+                for (const auto& [tile, build] : built)
+                {
+                    for (const auto& link : build.links)
+                    {
+                        CHECK((tile == tileAt(link.start)));
+                        if (link.areaType == types::NAVMESH_AREA_DROP)
+                            found.push_back(link);
+                    }
+                }
+                return found;
+            };
+
+            const auto links = dropLinks();
+            REQUIRE(links.size() == 4); // one for each edge of the ledge
+            const auto link = std::ranges::find_if(links, [&](const auto& item) { return vecApprox(item.start, edge); });
+            REQUIRE((link != links.end()));
+            CHECK(vecApprox(link->end, kSite + glm::vec3(2.5f, 0.0f, 0.0f)));
+
+            events::scene::AddOffMeshLinkComponentCommand add;
+            add.entity = NavmeshFixture::handle(holder);
+            REQUIRE(events::EventDispatcher::instance().execute(add));
+            const auto built = f.rebuild();
+            REQUIRE(built.contains(tileAt(kSite)));
+            CHECK(built.at(tileAt(kSite)).links.size() == 5);
+
+            f.provider.buildsTiles = false; // an obstacle covers all of the tile
+            (void)dropLinks();
+            f.provider.buildsTiles = true; // and leaves
+            CHECK(dropLinks().size() == 4);
+
+            REQUIRE(f.service.saveNavmeshTiled(directory.string()));
+            CHECK(dropLinks().size() == 4);
+            f.service.clearNavmesh();
+            f.provider.mesh = true; // the load brings it
+            REQUIRE(f.service.loadNavmeshTiled(directory.string()));
+            CHECK(dropLinks().size() == 4);
+
+            SUBCASE("a bake without the option has none") { f.bakeScene(); }
+            SUBCASE("a navmesh in one file does not get those of the one before it")
+            {
+                const std::string file = (directory / "single.vfNavmesh").string();
+                REQUIRE(f.service.saveNavmesh(file));
+                REQUIRE(f.service.loadNavmesh(file));
+            }
+            CHECK(dropLinks().empty());
+        }
+        fs::remove_all(directory, ignored);
+    }
+
+    TEST_CASE("VK-1969: what came with a loaded scene or sector is in the navmesh already")
+    {
+        const fs::path directory = fs::temp_directory_path() / "vf_test_nav_loaded_sources";
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+        fs::create_directories(directory);
+        {
+            NavmeshFixture f;
+            f.provider.mesh = true;
+            f.provider.buildsTiles = true;
+            // No scene root, so the load does not register the temporary index as an asset.
+            events::EventDispatcher::instance().registerQueryHandler<events::scene::GetRootEntityQuery>(
+                [](const events::scene::GetRootEntityQuery&) { return services::EntityHandle::invalid(); });
+            f.makeFloor(kSite);
+            const entt::entity inScene = f.makeSources(kSite);
+            events::scene::EntityCreatedNotification created; // an edit of the scene that these files are of
+            created.entity = NavmeshFixture::handle(inScene);
+            events::EventDispatcher::instance().publish(created);
+
+            navigation::NavmeshTileIndex index;
+            index.settings = collidersOnly();
+            REQUIRE(navigation::NavmeshTileCache(directory.string()).saveIndex(index));
+            REQUIRE(f.service.loadNavmeshTiled(directory.string()));
+            CHECK(f.rebuild().empty());
+
+            const entt::entity inSector = f.makeSources(kSite - glm::vec3(6.0f, 0.0f, 6.0f));
+            CHECK(f.rebuild().empty());
+
+            scene::EntityRegistry::getRegistry().get<components::TransformComponent>(inSector).position.x += 2.0f;
+            CHECK((f.rebuiltTiles() == Tiles{tileAt(kSite)}));
+            f.service.clearNavmesh();
+        }
+        fs::remove_all(directory, ignored);
+    }
+
+    TEST_CASE("VK-1969: what an edit takes away leaves the navmesh, a sector that streams out does not")
+    {
+        NavmeshFixture f;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        auto& dispatcher = events::EventDispatcher::instance();
+        const Tile tile = tileAt(kSite);
+        f.makeFloor(kSite);
+        const entt::entity group = f.makeSources(kSite);
+        const entt::entity part = f.makeSources(glm::vec3(1.0f, 0.0f, 1.0f), group);
+        f.bakeScene();
+        REQUIRE(f.rebuild().empty());
+
+        const auto announce = [&dispatcher](entt::entity entity, bool streamedOut)
+        {
+            events::scene::EntityDeletedNotification deleted;
+            deleted.entity = NavmeshFixture::handle(entity);
+            deleted.streamedOut = streamedOut;
+            dispatcher.publish(deleted);
+        };
+        const auto destroyBoth = [&]
+        {
+            registry.destroy(part);
+            registry.destroy(group);
+        };
+
+        SUBCASE("its entities are deleted")
+        {
+            announce(group, false);
+            announce(part, false);
+            destroyBoth();
+            auto built = f.rebuild();
+            REQUIRE(built.size() == 1);
+            REQUIRE(built.contains(tile));
+            CHECK(built[tile].links.empty());
+            CHECK(built[tile].volumes.empty());
+            CHECK(built[tile].triangles == 12); // the floor
+        }
+        SUBCASE("its components are removed")
+        {
+            registry.remove<components::OffMeshLinkComponent>(part);
+            CHECK((f.rebuiltTiles() == Tiles{tile}));
+            registry.remove<components::NavmeshModifierVolumeComponent>(part);
+            CHECK((f.rebuiltTiles() == Tiles{tile}));
+            registry.remove<components::NavmeshObstacleComponent>(part);
+            CHECK((f.rebuiltTiles() == Tiles{tile}));
+        }
+        SUBCASE("its sector streams out")
+        {
+            announce(group, true); // the loader names the root only
+            destroyBoth();
+        }
+        SUBCASE("its scene is closed") { destroyBoth(); }
+        CHECK(f.rebuild().empty());
+    }
+
+    TEST_CASE("VK-1969: an edited link, area volume or obstacle is built again where it was and where it is")
+    {
+        NavmeshFixture f;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const glm::vec3 apart(96.0f, 0.0f, 0.0f); // three tiles further
+        const Tile here = tileAt(kSite);
+        const Tile there = tileAt(kSite + apart);
+        f.makeFloor(kSite);
+        f.makeFloor(kSite + apart);
+        const entt::entity entity = f.make(kSite);
+
+        SUBCASE("a link")
+        {
+            auto& link = registry.emplace<components::OffMeshLinkComponent>(entity);
+            f.bakeScene();
+            const std::vector<std::pair<std::string, std::function<void()>>> edits{
+                {"end", [&] { link.endOffset = apart; }},
+                {"radius", [&] { link.radius = 0.5f; }},
+                {"type", [&] { link.linkType = components::OffMeshLinkType::Climb; }},
+                {"direction", [&] { link.direction = components::OffMeshLinkDirection::Bidirectional; }},
+                {"area", [&] { link.areaType = 3; }},
+                {"flags", [&] { link.polyFlags = 2; }},
+            };
+            for (const auto& [name, edit] : edits)
+            {
+                CAPTURE(name);
+                edit();
+                CHECK((f.rebuiltTiles() == Tiles{here}));
+            }
+            link.startOffset = apart;
+            auto built = f.rebuild();
+            CHECK(built.size() == 2);
+            CHECK(built[here].links.empty());
+            REQUIRE(built[there].links.size() == 1);
+            CHECK(built[there].links[0].radius == 0.5f);
+        }
+        SUBCASE("a volume")
+        {
+            auto& volume = registry.emplace<components::NavmeshModifierVolumeComponent>(entity);
+            f.bakeScene();
+            volume.areaType = 2;
+            CHECK((f.rebuiltTiles() == Tiles{here}));
+            volume.shape = components::NavmeshModifierVolumeShape::Cylinder;
+            CHECK((f.rebuiltTiles() == Tiles{here}));
+            volume.offset = apart;
+            CHECK((f.rebuiltTiles() == Tiles{here, there}));
+            volume.size = glm::vec3(10.0f, 4.0f, 4.0f); // 2 units over the edges at 8
+            CHECK((f.rebuiltTiles() == Tiles{there, {there.first + 1, there.second}, {there.first, there.second + 1},
+                                             {there.first + 1, there.second + 1}}));
+        }
+        SUBCASE("an obstacle")
+        {
+            auto& wall = registry.emplace<components::NavmeshObstacleComponent>(entity);
+            auto& transform = registry.get<components::TransformComponent>(entity);
+            wall.size = glm::vec3(8.0f, 2.0f, 1.0f);
+            transform.rotation.y = 45.0f;
+            f.bakeScene();
+
+            transform.rotation.y = -45.0f; // the box around it stays the same
+            CHECK((f.rebuiltTiles() == Tiles{here}));
+            transform.scale.x = 1.5f;
+            CHECK((f.rebuiltTiles() == Tiles{here}));
+            wall.size.y = 2.1f; // less than its movement threshold of 0.5
+            CHECK((f.rebuiltTiles() == Tiles{here}));
+
+            transform.position.z -= 0.4f;
+            CHECK(f.rebuild().empty());
+            transform.position.z -= 0.4f;
+            CHECK((f.rebuiltTiles() == Tiles{here}));
+            transform.position += apart;
+            CHECK((f.rebuiltTiles() == Tiles{here, there}));
+        }
+        CHECK(f.rebuild().empty());
+    }
+
+    TEST_CASE("VK-1969: an obstacle beside the edge of its tile is built into the next tile too")
+    {
+        NavmeshFixture f;
+        f.makeFloor(kSite);
+        const glm::vec3 beside = kSite + glm::vec3(7.0f, 0.0f, 0.0f); // half a unit to the edge
+        const entt::entity crate = f.make(beside);
+        auto& obstacle = scene::EntityRegistry::getRegistry().emplace<components::NavmeshObstacleComponent>(crate);
+        f.bakeScene();
+
+        const Tile tile = tileAt(kSite);
+        const Tile next{tile.first + 1, tile.second};
+        obstacle.size.y = 3.0f;
+        auto built = f.rebuild();
+        REQUIRE(built.size() == 2);
+        CHECK(built[tile].triangles == 24); // floor and crate
+        CHECK(built[next].triangles == 24);
+    }
+
+    TEST_CASE("VK-1969: an obstacle that switches between Carve and AvoidanceOnly changes the ground and the crowd")
+    {
+        NavmeshFixture f;
+        const Tile tile = tileAt(kSite);
+        f.makeFloor(kSite);
+        const entt::entity post = f.makePost(kSite);
+        f.bakeScene();
+        const int agent = f.obstacleOf(post).phantomAgentIndex;
+        REQUIRE(agent >= 0);
+        CHECK(f.provider.agentRadii[agent] == 0.5f);
+
+        f.obstacleOf(post).size = glm::vec3(3.0f, 2.0f, 1.0f);
+        CHECK(f.rebuild().empty()); // it carves nothing
+        CHECK(f.timesRemoved(agent) == 1);
+        const int larger = f.obstacleOf(post).phantomAgentIndex;
+        REQUIRE(larger != agent);
+        CHECK(f.provider.agentRadii[larger] == 1.5f);
+
+        f.obstacleOf(post).mode = components::NavmeshObstacleMode::Carve;
+        auto built = f.rebuild();
+        REQUIRE(built.size() == 1);
+        CHECK(built[tile].triangles == 24); // floor and post
+        CHECK(f.timesRemoved(larger) == 1);
+        CHECK(f.obstacleOf(post).phantomAgentIndex == -1);
+        CHECK_FALSE(f.obstacleOf(post).isRegistered);
+
+        f.obstacleOf(post).mode = components::NavmeshObstacleMode::AvoidanceOnly;
+        built = f.rebuild();
+        REQUIRE(built.size() == 1);
+        CHECK(built[tile].triangles == 12);
+        CHECK(f.provider.agentPositions.contains(f.obstacleOf(post).phantomAgentIndex));
+    }
+
+    TEST_CASE("VK-1969: a placement ghost carves nothing until it is switched on; switched off it frees its ground")
+    {
+        NavmeshFixture f;
+        const Tile tile = tileAt(kSite);
+        f.makeFloor(kSite);
+        f.bakeScene();
+
+        const entt::entity ghost = f.make(kSite);
+        scene::EntityRegistry::getRegistry().emplace<components::NavmeshObstacleComponent>(ghost);
+        events::scene::PrefabInstantiatedNotification placed;
+        placed.rootEntity = NavmeshFixture::handle(ghost);
+        events::EventDispatcher::instance().publish(placed);
+        f.switchObstacle(ghost, false);
+        CHECK(f.rebuild().empty());
+        scene::EntityRegistry::getRegistry().get<components::TransformComponent>(ghost).position.x -= 5.0f;
+        CHECK(f.rebuild().empty());
+
+        f.switchObstacle(ghost, true);
+        auto built = f.rebuild();
+        REQUIRE(built.size() == 1);
+        CHECK(built[tile].triangles == 24);
+        CHECK(f.rebuild().empty());
+
+        f.switchObstacle(ghost, false);
+        built = f.rebuild();
+        REQUIRE(built.size() == 1);
+        CHECK(built[tile].triangles == 12);
+    }
+
+    TEST_CASE("VK-1968: switching a link, volume or obstacle off and on, or its parent, builds its tile again")
+    {
+        NavmeshFixture f;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const glm::vec3 apart(96.0f, 0.0f, 0.0f);
+        const Tile here = tileAt(kSite);
+        f.makeFloor(kSite);
+        f.makeFloor(kSite + apart);
+        const entt::entity group = f.make(kSite);
+        registry.emplace<components::NameComponent>(group);
+        const entt::entity part = f.makeSources(glm::vec3(1.0f, 0.0f, 1.0f), group);
+        registry.emplace<components::NameComponent>(part);
+        const entt::entity post = f.makePost(glm::vec3(3.0f, 0.0f, 3.0f));
+        registry.emplace<components::ParentComponent>(post).parent = group;
+        f.bakeScene();
+        REQUIRE(f.rebuild().empty());
+        const int agent = f.obstacleOf(post).phantomAgentIndex;
+        REQUIRE(agent >= 0);
+
+        entt::entity switched = group;
+        SUBCASE("the parent") { switched = group; }
+        SUBCASE("the entity") { switched = part; }
+        const auto setActive = [&](bool active) { registry.get<components::NameComponent>(switched).isActive = active; };
+
+        setActive(false);
+        auto built = f.rebuild();
+        REQUIRE(built.size() == 1);
+        CHECK(built[here].links.empty());
+        CHECK(built[here].volumes.empty());
+        CHECK(built[here].triangles == 12);
+        CHECK(f.timesRemoved(agent) == (switched == group ? 1 : 0));
+
+        registry.get<components::TransformComponent>(part).position += apart;
+        CHECK(f.rebuild().empty());
+
+        setActive(true);
+        built = f.rebuild();
+        REQUIRE(built.size() == 1);
+        const Tile there = tileAt(kSite + apart);
+        REQUIRE(built.contains(there));
+        CHECK(built[there].links.size() == 1);
+        CHECK(built[there].volumes.size() == 1);
+        CHECK(built[there].triangles == 24);
+        CHECK(f.provider.agentPositions.contains(f.obstacleOf(post).phantomAgentIndex));
+        CHECK(f.provider.agentPositions.size() == 1);
+        CHECK(f.rebuild().empty());
+    }
+
+    TEST_CASE("VK-1969: what moves during the first bake is built again after it")
+    {
+        NavmeshFixture f;
+        f.provider.buildsTiles = true;
+        const glm::vec3 apart(96.0f, 0.0f, 0.0f);
+        f.makeFloor(kSite);
+        f.makeFloor(kSite + apart);
+        const entt::entity part = f.makeSources(kSite);
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+        scene::EntityRegistry::getRegistry().get<components::TransformComponent>(part).position += apart;
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        CHECK((f.rebuiltTiles() == Tiles{tileAt(kSite), tileAt(kSite + apart)}));
+    }
+
+    TEST_CASE("VK-1969: an open prefab window changes no tile")
+    {
+        NavmeshFixture f;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        auto& dispatcher = events::EventDispatcher::instance();
+        f.makeFloor(kSite);
+        f.bakeScene();
+
+        const entt::entity window = f.make(kSite);
+        registry.emplace<components::PreviewSandboxTagComponent>(window);
+        const entt::entity part = f.makeSources(glm::vec3(1.0f, 0.0f, 1.0f), window);
+        events::scene::PrefabInstantiatedNotification opened;
+        opened.rootEntity = NavmeshFixture::handle(window);
+        dispatcher.publish(opened);
+        CHECK(f.rebuild().empty());
+
+        registry.get<components::OffMeshLinkComponent>(part).radius = 2.0f;
+        registry.get<components::TransformComponent>(part).position.x += 3.0f;
+        CHECK(f.rebuild().empty());
+
+        events::scene::EntityDeletedNotification closed;
+        closed.entity = NavmeshFixture::handle(part);
+        dispatcher.publish(closed);
+        registry.destroy(part);
+        CHECK(f.rebuild().empty());
+    }
+
     TEST_CASE("stoppingDistance stops the crowd agent short of its destination")
     {
         NavmeshFixture f;
@@ -1061,6 +1973,392 @@ TEST_SUITE("NavmeshAuthoringEvents")
         REQUIRE(f.provider.removedAgents.size() == 1);
         CHECK(f.provider.removedAgents[0] == index);
         CHECK_FALSE(scene::EntityRegistry::getRegistry().all_of<components::NavmeshAgentComponent>(unit));
+    }
+
+    TEST_CASE("VK-1950: a unit that is deleted or streamed out leaves the crowd")
+    {
+        NavmeshFixture f;
+        const entt::entity unit = f.makeAgent(kSite);
+        f.registerAgent(unit);
+        const int index = f.agentOf(unit).crowdAgentIndex;
+        REQUIRE(index >= 0);
+
+        events::scene::EntityDeletedNotification gone;
+        gone.entity = NavmeshFixture::handle(unit);
+        SUBCASE("deleted") {}
+        SUBCASE("streamed out") { gone.streamedOut = true; }
+        events::EventDispatcher::instance().publish(gone);
+        CHECK(f.timesRemoved(index) == 1);
+    }
+
+    TEST_CASE("a unit that arrives may be destroyed in the callback, with its squad or with another unit")
+    {
+        const glm::vec3 target = kSite + glm::vec3(10.0f, 0.0f, 0.0f);
+        const glm::vec3 halfway = kSite + glm::vec3(5.0f, 0.0f, 0.0f);
+
+        for (const std::string doomed : {"nobody", "itself", "the squad", "the one that arrived before"})
+        {
+            for (size_t at = 0; at < 3; ++at)
+            {
+                INFO("destroyed: ", doomed, " in callback ", at);
+                NavmeshFixture f;
+                f.provider.mesh = true;
+                auto& registry = scene::EntityRegistry::getRegistry();
+                auto& dispatcher = events::EventDispatcher::instance();
+
+                const entt::entity squad = f.make(kSite);
+                std::vector<entt::entity> units;
+                for (int i = 0; i < 3; ++i)
+                {
+                    units.push_back(f.makeAgent(kSite));
+                    registry.emplace<components::ParentComponent>(units.back()).parent = squad;
+                }
+                const entt::entity walking = f.makeAgent(kSite);
+                for (const entt::entity unit : units)
+                {
+                    f.setDestination(unit, target);
+                    f.provider.agentPositions[f.agentOf(unit).crowdAgentIndex] = target;
+                }
+                f.setDestination(walking, target);
+                f.provider.agentPositions[f.agentOf(walking).crowdAgentIndex] = halfway;
+
+                const auto destroy = [&](entt::entity entity)
+                {
+                    if (!registry.valid(entity))
+                        return;
+                    events::scene::EntityDeletedNotification gone;
+                    gone.entity = NavmeshFixture::handle(entity);
+                    dispatcher.publish(gone);
+                    registry.destroy(entity);
+                };
+
+                std::vector<entt::entity> arrived;
+                const events::ScopedSubscription listener(
+                    dispatcher.subscribe<events::navmesh::AgentReachedDestinationNotification>(
+                        [&](const events::navmesh::AgentReachedDestinationNotification& n)
+                        {
+                            arrived.push_back(services::internal::fromHandle(n.entity));
+                            if (arrived.size() != at + 1)
+                                return;
+                            if (doomed == "itself")
+                                destroy(arrived.back());
+                            else if (doomed == "the one that arrived before")
+                                destroy(arrived.front());
+                            else if (doomed == "the squad")
+                            {
+                                for (const entt::entity unit : units)
+                                    destroy(unit);
+                                destroy(squad);
+                            }
+                            // Reinforcements, so many that they take the memory of the ones that are gone.
+                            for (int i = 0; i < 200; ++i)
+                                f.setDestination(f.makeAgent(kSite), target);
+                        }));
+
+                f.service.update(true, 0.016f);
+
+                // Each arrives once, except those that were gone before their turn; the one that walks goes on.
+                std::vector<entt::entity> heard = arrived;
+                std::ranges::sort(heard);
+                CHECK(std::ranges::adjacent_find(heard) == heard.end());
+                CHECK(arrived.size() == (doomed == "the squad" ? at + 1 : 3));
+                CHECK(std::ranges::all_of(units, [&](entt::entity unit)
+                    { return !registry.valid(unit) || std::ranges::binary_search(heard, unit); }));
+                CHECK(registry.get<components::TransformComponent>(walking).position == halfway);
+
+                size_t left = 0;
+                for (const entt::entity unit : units)
+                {
+                    if (!registry.valid(unit))
+                        continue;
+                    ++left;
+                    CHECK(registry.get<components::TransformComponent>(unit).position == target);
+                }
+                CHECK(left == (doomed == "nobody" ? 3 : doomed == "the squad" ? 0 : 2));
+                CHECK(f.provider.removedAgents.size() == 3 - left);
+
+                const size_t before = arrived.size();
+                f.service.update(true, 0.016f);
+                CHECK(arrived.size() == before);
+            }
+        }
+    }
+
+    TEST_CASE("a group that is sent on in the callback of its arrival arrives again")
+    {
+        NavmeshFixture f;
+        f.provider.mesh = true;
+        auto& dispatcher = events::EventDispatcher::instance();
+
+        events::navmesh::SetGroupDestinationCommand move;
+        move.spacing = 0.1f; // all slots are within reach of the destination
+        move.destination = kSite + glm::vec3(10.0f, 0.0f, 0.0f);
+        const auto sendTo = [&](const glm::vec3& destination)
+        {
+            move.destination = destination;
+            return dispatcher.execute(move);
+        };
+        const auto putAt = [&](const glm::vec3& position)
+        {
+            for (const services::EntityHandle unit : move.entities)
+            {
+                const int index = f.agentOf(services::internal::fromHandle(unit)).crowdAgentIndex;
+                f.provider.agentPositions[index] = position;
+            }
+        };
+        for (int i = 0; i < 2; ++i)
+            move.entities.push_back(NavmeshFixture::handle(f.makeAgent(kSite)));
+
+        const glm::vec3 first = kSite + glm::vec3(10.0f, 0.0f, 0.0f);
+        const glm::vec3 second = kSite + glm::vec3(0.0f, 0.0f, 10.0f);
+        std::vector<uint64_t> reached;
+        uint64_t secondMove = 0;
+        const events::ScopedSubscription listener(
+            dispatcher.subscribe<events::navmesh::GroupReachedDestinationNotification>(
+                [&](const events::navmesh::GroupReachedDestinationNotification& n)
+                {
+                    CHECK(n.entities.size() == 2);
+                    reached.push_back(n.groupId);
+                    if (reached.size() == 1)
+                        secondMove = sendTo(second);
+                }));
+
+        const uint64_t firstMove = sendTo(first);
+        REQUIRE(firstMove != 0);
+        putAt(first);
+        f.service.update(true, 0.016f);
+        REQUIRE(reached == std::vector<uint64_t>{firstMove});
+        REQUIRE(secondMove != 0);
+        CHECK(f.arrivals == 2);
+
+        f.service.update(true, 0.016f);
+        CHECK(reached.size() == 1); // on its way
+
+        // The units of the second move arrive one by one as well, not only as a group.
+        putAt(second);
+        f.service.update(true, 0.016f);
+        CHECK(reached == std::vector<uint64_t>{firstMove, secondMove});
+        CHECK(f.arrivals == 4);
+    }
+
+    TEST_CASE("a group arrives without the units that the callback of another group destroyed or sent on")
+    {
+        const glm::vec3 first = kSite + glm::vec3(10.0f, 0.0f, 0.0f);
+        const glm::vec3 second = kSite + glm::vec3(0.0f, 0.0f, 10.0f);
+
+        for (const std::string what : {"sent on", "destroyed"})
+        {
+            for (size_t gone = 0; gone <= 3; ++gone)
+            {
+                INFO(what, ": ", gone, " of 3");
+                NavmeshFixture f;
+                f.provider.mesh = true;
+                auto& registry = scene::EntityRegistry::getRegistry();
+                auto& dispatcher = events::EventDispatcher::instance();
+
+                std::vector<services::EntityHandle> groups[2];
+                for (auto& units : groups)
+                {
+                    events::navmesh::SetGroupDestinationCommand move;
+                    move.spacing = 0.1f; // all slots are within reach of the destination
+                    move.destination = first;
+                    for (int i = 0; i < 3; ++i)
+                        move.entities.push_back(NavmeshFixture::handle(f.makeAgent(kSite)));
+                    REQUIRE(dispatcher.execute(move) != 0);
+                    for (const services::EntityHandle unit : move.entities)
+                        f.provider.agentPositions[f.agentOf(services::internal::fromHandle(unit)).crowdAgentIndex] = first;
+                    units = move.entities;
+                }
+
+                // Which group is told first is up to a hash map.
+                std::vector<std::vector<services::EntityHandle>> told;
+                const events::ScopedSubscription listener(
+                    dispatcher.subscribe<events::navmesh::GroupReachedDestinationNotification>(
+                        [&](const events::navmesh::GroupReachedDestinationNotification& n)
+                        {
+                            told.push_back(n.entities);
+                            if (told.size() > 1)
+                                return;
+                            const auto& other = n.entities == groups[0] ? groups[1] : groups[0];
+                            for (size_t i = 0; i < gone; ++i)
+                            {
+                                const entt::entity unit = services::internal::fromHandle(other[i]);
+                                if (what == "sent on")
+                                {
+                                    f.setDestination(unit, second);
+                                    continue;
+                                }
+                                events::scene::EntityDeletedNotification deleted;
+                                deleted.entity = other[i];
+                                dispatcher.publish(deleted);
+                                registry.destroy(unit);
+                            }
+                        }));
+                f.service.update(true, 0.016f);
+
+                REQUIRE(told.size() == (gone < 3 ? 2 : 1));
+                CHECK(told[0].size() == 3);
+                if (told.size() < 2)
+                    continue;
+                const auto& other = told[0] == groups[0] ? groups[1] : groups[0];
+                CHECK(told[1] == std::vector<services::EntityHandle>(other.begin() + gone, other.end()));
+            }
+        }
+    }
+
+    TEST_CASE("an agent that the callback of another one sends on does not hear of its old destination")
+    {
+        const glm::vec3 first = kSite + glm::vec3(10.0f, 0.0f, 0.0f);
+        const glm::vec3 second = kSite + glm::vec3(0.0f, 0.0f, 10.0f);
+
+        for (const bool asGroups : {false, true})
+        {
+            INFO("as groups: ", asGroups);
+            NavmeshFixture f;
+            f.provider.mesh = true;
+            auto& dispatcher = events::EventDispatcher::instance();
+
+            const entt::entity units[2] = {f.makeAgent(kSite), f.makeAgent(kSite)};
+            const auto send = [&](entt::entity unit, const glm::vec3& destination)
+            {
+                if (!asGroups)
+                {
+                    f.setDestination(unit, destination);
+                    return;
+                }
+                events::navmesh::SetGroupDestinationCommand move;
+                move.entities = {NavmeshFixture::handle(unit)};
+                move.destination = destination;
+                REQUIRE(dispatcher.execute(move) != 0);
+            };
+            const auto putAt = [&](entt::entity unit, const glm::vec3& position)
+            { f.provider.agentPositions[f.agentOf(unit).crowdAgentIndex] = position; };
+
+            // Who hears it first sends the other one on, as a squad leader does.
+            std::vector<entt::entity> reached;
+            entt::entity sentOn = entt::null;
+            const auto onReached = [&](services::EntityHandle entity)
+            {
+                reached.push_back(services::internal::fromHandle(entity));
+                if (reached.size() > 1)
+                    return;
+                sentOn = reached.front() == units[0] ? units[1] : units[0];
+                send(sentOn, second);
+            };
+            events::ScopedSubscription listener;
+            if (asGroups)
+                listener = events::ScopedSubscription(
+                    dispatcher.subscribe<events::navmesh::GroupReachedDestinationNotification>(
+                        [&](const events::navmesh::GroupReachedDestinationNotification& n)
+                        {
+                            REQUIRE(n.entities.size() == 1);
+                            onReached(n.entities.front());
+                        }));
+            else
+                listener = events::ScopedSubscription(
+                    dispatcher.subscribe<events::navmesh::AgentReachedDestinationNotification>(
+                        [&](const events::navmesh::AgentReachedDestinationNotification& n) { onReached(n.entity); }));
+
+            for (const entt::entity unit : units)
+            {
+                send(unit, first);
+                putAt(unit, first);
+            }
+            f.service.update(true, 0.016f);
+            REQUIRE(reached.size() == 1);
+
+            f.service.update(true, 0.016f);
+            CHECK(reached.size() == 1); // on its way
+
+            putAt(sentOn, second);
+            f.service.update(true, 0.016f);
+            REQUIRE(reached.size() == 2);
+            CHECK(reached.back() == sentOn);
+        }
+    }
+
+    TEST_CASE("VK-1969: Stop takes the agents out of the crowd, also when the navmesh was never saved")
+    {
+        NavmeshFixture f;
+        stubSceneLoadCommands();
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        ClosedScene closedScene{*sceneGraph};
+        services::ScenePersistenceService persistence(sceneGraph, nullptr);
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const auto units = registry.view<components::NavmeshAgentComponent>();
+        const std::vector<entt::entity> others(units.begin(), units.end()); // left by test cases before this one
+
+        scene::Entity unit("Unit");
+        sceneGraph->addChild(sceneGraph->GetRoot(), unit);
+        const entt::entity unitId = unit.getHandle();
+        registry.get<components::TransformComponent>(unitId).position = kSite;
+        registry.emplace_or_replace<components::NavmeshAgentComponent>(unitId);
+        f.provider.mesh = true; // baked, and the scene names no file
+        REQUIRE(persistence.captureSnapshot());
+
+        const glm::vec3 target = kSite + glm::vec3(6.0f, 0.0f, 2.0f);
+        f.service.update(true, 0.016f);
+        f.setDestination(unitId, target);
+        const int index = f.agentOf(unitId).crowdAgentIndex;
+        REQUIRE(index >= 0);
+        f.service.update(true, 0.016f);
+        f.provider.agentPositions[index] = target; // one more frame of Play, and it arrives
+
+        const auto restoreScene = [&]
+        {
+            REQUIRE(persistence.restoreSnapshot());
+            persistence.update();
+        };
+        SUBCASE("the scene is back first") { restoreScene(); }
+        SUBCASE("the scene comes back a frame later")
+        {
+            f.service.update(false, 0.0f);
+            restoreScene();
+        }
+        SUBCASE("the scene has released them already, as with a navmesh of its own")
+        {
+            restoreScene();
+            events::EventDispatcher::instance().execute(events::navmesh::ClearNavmeshCommand{});
+        }
+        f.service.update(false, 0.0f);
+        CHECK(f.provider.agentPositions.empty());
+        CHECK(f.provider.removedAgents == std::vector<int>{index});
+
+        f.provider.mesh = true;
+        for (int frame = 0; frame < 3; ++frame)
+            f.service.update(true, 0.016f);
+        CHECK(f.arrivals == 0);
+        std::vector<entt::entity> restored(units.begin(), units.end());
+        std::erase_if(restored, [&others](entt::entity agent) { return std::ranges::find(others, agent) != others.end(); });
+        REQUIRE(restored.size() == 1);
+        f.setDestination(restored.front(), target);
+        CHECK(f.provider.agentPositions.size() == 1); // nobody of the last Play stands in its way
+    }
+
+    TEST_CASE("VK-1969: a scene bake that runs across Stop keeps the agents out of the crowd until it ends")
+    {
+        JobSystemScope jobSystem;
+        NavmeshFixture f;
+        ReleasedBake released{f.provider.holdBake};
+        f.provider.mesh = true;
+        f.makeFloor(kSite);
+        const entt::entity unit = f.makeAgent(kSite);
+        const glm::vec3 target = kSite + glm::vec3(6.0f, 0.0f, 2.0f);
+        f.provider.holdBake = true;
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+
+        for (int play = 0; play < 2; ++play)
+        {
+            f.service.update(true, 0.016f);
+            f.setDestination(unit, target); // waits for the new crowd
+            CHECK(f.provider.nextAgent == 0);
+            f.service.update(false, 0.0f);
+        }
+
+        f.provider.holdBake = false;
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        CHECK(f.provider.nextAgent == 0); // the moves of Play ended with it
     }
 
     TEST_CASE("a clear releases every crowd agent and resets its crowd state")

@@ -594,7 +594,6 @@ namespace serialization
             obstacle.movementThreshold = it->get<float>();
         // Reset runtime state
         obstacle.isRegistered = false;
-        obstacle.lastBakedPosition = glm::vec3{0.0f};
         obstacle.phantomAgentIndex = -1;
     }
 

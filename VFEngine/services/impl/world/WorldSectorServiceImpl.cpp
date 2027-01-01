@@ -1,6 +1,8 @@
 #include "WorldSectorServiceImpl.hpp"
 #include "SectorAnimationSubtree.hpp"
 #include "SectorPhysicsSubtree.hpp"
+#include "../SceneSubtreeUtils.hpp"
+#include "../physics/PhysicsBodyBuilder.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -179,8 +181,7 @@ namespace services
                 scene::Entity sceneEntity(entity);
                 auto& lifecycle = resource::AssetLifecycleManager::instance();
 
-                resource::acquireEntityAssets(sceneEntity, lifecycle);
-
+                // The assets of the whole subtree: each entity releases its own when it goes.
                 // VK-1590: register this entity's outgoing cross-sector references. The subtree
                 // walk is required because sector payloads nest their children in the entity
                 // JSON, while this callback fires only for the payload root.
@@ -189,6 +190,8 @@ namespace services
                     auto registerSubtree = [&](auto&& self, entt::entity ent) -> void
                     {
                         if (ent == entt::null || !registry.valid(ent)) return;
+
+                        resource::acquireEntityAssets(scene::Entity(ent), lifecycle);
 
                         if (const auto* uuidComp = registry.try_get<components::UUIDComponent>(ent))
                         {
@@ -514,9 +517,12 @@ namespace services
                 }
             }
 
-            // Capture audio state and fade-out before entity destruction
+            // Capture audio state and fade-out before entity destruction, of every entity of the subtree
+            const std::vector<EntityHandle> leavingEntities =
+                internal::collectSubtreeHandles(scene::Entity(internal::fromHandle(handle)));
+            for (const EntityHandle source : leavingEntities)
             {
-                auto ent4 = static_cast<entt::entity>(static_cast<uint32_t>(entityHandleId));
+                const entt::entity ent4 = internal::fromHandle(source);
                 auto& reg4 = scene::EntityRegistry::getRegistry();
 
                 auto captureAudio = [&](auto& audioComp, bool is3D)
@@ -571,13 +577,18 @@ namespace services
                 }
             }
 
+            // For every entity below the root too, as HierarchyService does for a delete.
             // VK-1846: a streamed-out entity is still part of its sector - only a user's delete is
-            // an edit of the file. publish() swallows std::exception, so no guard object is needed.
-            ::events::scene::EntityDeletedNotification notif;
-            notif.entity = handle;
-            streamingOutEntity = true;
-            dispatcher.publish(notif);
-            streamingOutEntity = false;
+            // an edit of the file.
+            for (const EntityHandle leaving : leavingEntities)
+            {
+                if (!internal::isValidHandle(leaving, scene::EntityRegistry::getRegistry()))
+                    continue;
+                ::events::scene::EntityDeletedNotification notif;
+                notif.entity = leaving;
+                notif.streamedOut = true;
+                dispatcher.publish(notif);
+            }
         });
     }
 
@@ -1823,7 +1834,7 @@ namespace services
                 uint64_t uuid = uuidComp->id.getValue();
 
                 // VK-1846: gameplay deletes never reach a file, and an unload is not a delete.
-                if (!gameplaySession && !streamingOutEntity)
+                if (!gameplaySession && !notif.streamedOut)
                     onRootEntityDeleted(uuid, entity);
 
                 std::lock_guard lock(streamingSourcesMutex);

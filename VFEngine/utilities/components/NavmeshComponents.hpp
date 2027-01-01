@@ -143,7 +143,6 @@ namespace components
 
         // Runtime (not serialized)
         bool isRegistered = false;
-        glm::vec3 lastBakedPosition{0.0f};
         int phantomAgentIndex = -1;           // For AvoidanceOnly mode
     };
 

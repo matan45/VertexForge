@@ -1,10 +1,17 @@
 #include <doctest.h>
 #include <impl/navigation/SceneGeometryCollector.hpp>
+#include <events/EventDispatcher.hpp>
+#include <events/render/RenderEvents.hpp>
 #include <scene/EntityRegistry.hpp>
 #include <components/Components.hpp>
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include <cmath>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 // ============================================================

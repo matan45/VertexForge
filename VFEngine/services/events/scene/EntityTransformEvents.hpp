@@ -234,6 +234,8 @@ namespace events::scene {
 
     struct EntityDeletedNotification : INotification {
         services::EntityHandle entity;
+        // It only leaves the memory with its world sector: it is still part of the world, and of what was baked from it.
+        bool streamedOut = false;
 
         std::string_view getName() const override { return "EntityDeleted"; }
     };

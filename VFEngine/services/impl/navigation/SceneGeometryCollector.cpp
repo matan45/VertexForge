@@ -1,7 +1,9 @@
 #include "SceneGeometryCollector.hpp"
 #include "MeshNavGeometry.hpp"
+#include "ObstaclePlacement.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/foliage/FoliageEvents.hpp"
+#include "../../events/render/RenderEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -11,10 +13,13 @@
 #include "resource/Types.hpp"
 #include "asset/AssetRef.hpp"
 #include "foliage/FoliageNavGeometry.hpp"
+#include "math/Frustum.hpp"
 #include "print/Log.hpp"
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
+#include <exception>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,7 +28,8 @@ namespace services
 {
     namespace
     {
-        // Meshes and colliders are matched to bounds by their world origin, with this margin for their extent.
+        // A mesh or collider belongs to the bounds when its world origin is this near to them, or when its box reaches
+        // them: the floor of a whole level can be one box.
         constexpr float ENTITY_BOUNDS_MARGIN = 50.0f;
 
         bool overlaps2D(const navigation::NavmeshTileBounds& a, const glm::vec3& bmin, const glm::vec3& bmax)
@@ -37,6 +43,48 @@ namespace services
             return origin.x >= bounds.min.x - margin && origin.x <= bounds.max.x + margin &&
                    origin.z >= bounds.min.z - margin && origin.z <= bounds.max.z + margin;
         }
+
+        bool boxReaches2D(const navigation::NavmeshTileBounds& bounds, const math::AABB& localBox,
+                          const glm::mat4& modelMatrix)
+        {
+            const math::AABB box = localBox.getTransformed(modelMatrix);
+            return overlaps2D(bounds, box.min, box.max);
+        }
+
+        // The boxes of meshes for one collect, asked from the renderer: to read every far mesh of the scene for one tile
+        // would stop the frame.
+        class MeshBoxes
+        {
+        public:
+            // False also for a mesh that the renderer does not have (yet).
+            bool reach(const navigation::NavmeshTileBounds& bounds, const asset::AssetRef& meshRef,
+                       const glm::mat4& modelMatrix)
+            {
+                const auto [it, isNew] = boxes.try_emplace(meshRef.getGUID());
+                if (isNew)
+                    it->second = askRenderer(meshRef);
+                return it->second && boxReaches2D(bounds, *it->second, modelMatrix);
+            }
+
+        private:
+            static std::optional<math::AABB> askRenderer(const asset::AssetRef& meshRef)
+            {
+                ::events::render::GetMeshBoundingBoxQuery query;
+                query.meshPath = meshRef.resolve();
+                try
+                {
+                    if (const auto box = ::events::EventDispatcher::instance().query(query))
+                        return math::AABB(box->min, box->max);
+                }
+                catch (const std::exception&)
+                {
+                    // Without a renderer (tests) there is no handler.
+                }
+                return std::nullopt;
+            }
+
+            std::unordered_map<asset::AssetGUID, std::optional<math::AABB>, asset::AssetGUID::Hash> boxes;
+        };
 
         // A moving entity is never baked into the navigation data it moves through - that would put solid
         // geometry under it and trap it.
@@ -187,6 +235,7 @@ namespace services
                                  navigation::NavmeshInputGeometry& outGeometry)
         {
             auto& registry = scene::EntityRegistry::getRegistry();
+            MeshBoxes meshBoxes;
             int totalVerts = 0;
             int totalTris = 0;
 
@@ -197,13 +246,16 @@ namespace services
                     continue;
                 if (isMover(registry, entity))
                     continue;
-
-                const glm::mat4 modelMatrix = scene::composeWorldMatrix(registry, entity);
-                if (bounds && !originNear2D(*bounds, glm::vec3(modelMatrix[3]), ENTITY_BOUNDS_MARGIN))
+                if (registry.all_of<components::HLODProxyComponent>(entity)) // the far view of an unloaded sector
                     continue;
 
                 const auto& mesh = view.get<components::MeshComponent>(entity);
                 if (!mesh.meshRef.isValid())
+                    continue;
+
+                const glm::mat4 modelMatrix = scene::composeWorldMatrix(registry, entity);
+                if (bounds && !originNear2D(*bounds, glm::vec3(modelMatrix[3]), ENTITY_BOUNDS_MARGIN) &&
+                    !meshBoxes.reach(*bounds, mesh.meshRef, modelMatrix))
                     continue;
 
                 appendMeshLod0(mesh.meshRef, mesh.submeshIndex, modelMatrix, outGeometry, totalVerts, totalTris);
@@ -219,6 +271,7 @@ namespace services
         void collectColliders(const navigation::NavmeshTileBounds* bounds, navigation::NavmeshInputGeometry& outGeometry)
         {
             auto& registry = scene::EntityRegistry::getRegistry();
+            MeshBoxes meshBoxes;
             int totalVerts = 0;
             int totalTris = 0;
 
@@ -239,10 +292,15 @@ namespace services
                     continue;
 
                 const glm::mat4 entityMatrix = scene::composeWorldMatrix(registry, entity);
-                if (bounds && !originNear2D(*bounds, glm::vec3(entityMatrix[3]), ENTITY_BOUNDS_MARGIN))
-                    continue;
-
                 const glm::mat4 modelMatrix = glm::translate(entityMatrix, collider.offset);
+                if (bounds && !originNear2D(*bounds, glm::vec3(entityMatrix[3]), ENTITY_BOUNDS_MARGIN))
+                {
+                    const bool reaches = collider.shape == components::ColliderShape::Box
+                        ? boxReaches2D(*bounds, {collider.size * -0.5f, collider.size * 0.5f}, modelMatrix)
+                        : collider.meshRef.isValid() && meshBoxes.reach(*bounds, collider.meshRef, modelMatrix);
+                    if (!reaches)
+                        continue;
+                }
 
                 if (collider.shape == components::ColliderShape::Box)
                 {
@@ -471,7 +529,7 @@ namespace services
                 if (!scene::isActiveInScene(registry, entity))
                     continue;
                 const auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
-                if (obstacle.mode != components::NavmeshObstacleMode::Carve)
+                if (!obstacle.enabled || obstacle.mode != components::NavmeshObstacleMode::Carve)
                     continue;
 
                 const glm::mat4 entityMatrix = scene::composeWorldMatrix(registry, entity);

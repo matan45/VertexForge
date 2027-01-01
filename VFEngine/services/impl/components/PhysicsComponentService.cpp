@@ -14,6 +14,17 @@
 
 namespace services
 {
+    namespace
+    {
+        // The navmesh takes what it sees for the first time as baked, unless an edit says so (VK-1969).
+        void announceNavmeshSource(EntityHandle entity)
+        {
+            events::navmesh::NavmeshSourceAddedNotification notification;
+            notification.entity = entity;
+            events::EventDispatcher::instance().publish(notification);
+        }
+    }
+
     PhysicsComponentService::PhysicsComponentService(std::shared_ptr<scene::SceneGraphSystem> sceneGraph)
         : sceneGraph(std::move(sceneGraph))
     {
@@ -1101,6 +1112,7 @@ namespace services
         if (!sceneEntity.hasComponent<components::OffMeshLinkComponent>())
         {
             sceneEntity.addComponent<components::OffMeshLinkComponent>();
+            announceNavmeshSource(entity);
             return true;
         }
         return false;
@@ -1147,6 +1159,7 @@ namespace services
         if (!sceneEntity.hasComponent<components::NavmeshObstacleComponent>())
         {
             sceneEntity.addComponent<components::NavmeshObstacleComponent>();
+            announceNavmeshSource(entity);
             return true;
         }
         return false;
@@ -1189,6 +1202,7 @@ namespace services
         if (!sceneEntity.hasComponent<components::NavmeshModifierVolumeComponent>())
         {
             sceneEntity.addComponent<components::NavmeshModifierVolumeComponent>();
+            announceNavmeshSource(entity);
             return true;
         }
         return false;

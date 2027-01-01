@@ -320,9 +320,6 @@ namespace services
         std::atomic<bool> gameplaySession = false;
         // Set on every Stop, consumed by the loadWorld the snapshot restore ends in.
         bool playRestorePending = false;
-        // True while the sector loader announces an entity it is about to destroy (sector unload).
-        // Main-thread only; the entity-deleted handler reads it after gameplaySession.
-        bool streamingOutEntity = false;
         bool debugDrawSectors = false;
         std::string currentWorldPath;
 

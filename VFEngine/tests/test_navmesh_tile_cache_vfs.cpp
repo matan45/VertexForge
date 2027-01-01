@@ -213,6 +213,56 @@ TEST_SUITE("NavmeshTileCacheVFS")
         REQUIRE(loaded.tileCoords.size() == 3);
         CHECK(loaded.tileCoords[2].x == -2);
         CHECK(loaded.tileCoords[2].z == 3);
+        CHECK(loaded.generatedLinks.empty());
+    }
+
+    TEST_CASE("VK-1969: the index keeps the generated drop links, also when its tiles change")
+    {
+        TempDir dir("vf_test_navcache_links");
+        {
+            auto staged = navigation::NavmeshTileCache::createStaged(dir.str());
+            REQUIRE(staged);
+            REQUIRE(staged->saveTile(navigation::NavmeshTileCoord{0, 0}, makeTile(0, 0, 0xA1)));
+            navigation::NavmeshTileIndex index;
+            index.generatedLinks = {makeDropLink({1.0f, 3.0f, 2.0f}), makeDropLink({-5.0f, 4.0f, 6.0f})};
+            REQUIRE(staged->commit(index));
+        }
+
+        const auto checkLinks = [&dir]
+        {
+            navigation::NavmeshTileCache cache(dir.str());
+            navigation::NavmeshTileIndex loaded;
+            REQUIRE(cache.loadIndex(loaded));
+            REQUIRE(loaded.generatedLinks.size() == 2);
+            CHECK((loaded.generatedLinks[0].start == glm::vec3(1.0f, 3.0f, 2.0f)));
+            const auto& link = loaded.generatedLinks[1];
+            CHECK((link.start == glm::vec3(-5.0f, 4.0f, 6.0f)));
+            CHECK((link.end == glm::vec3(-4.5f, 1.0f, 6.0f)));
+            CHECK(link.radius == 0.4f);
+            CHECK(link.direction == 1);
+            CHECK(link.areaType == types::NAVMESH_AREA_DROP);
+            CHECK(link.flags == 0x0102);
+            CHECK(link.userID == 100001);
+        };
+        checkLinks();
+
+        navigation::NavmeshTileCache cache(dir.str());
+        navigation::NavmeshTileIndex index;
+        REQUIRE(cache.loadIndex(index));
+        REQUIRE(cache.saveTile(navigation::NavmeshTileCoord{1, 0}, makeTile(1, 0, 0xB2)));
+        cache.saveIndexIfChanged();
+        checkLinks();
+
+        std::unordered_map<std::string, std::vector<uint8_t>> files;
+        for (const auto& [path, bytes] : slurpDirectory(dir.path))
+            files["damaged/" + fs::path(path).filename().string()] = bytes;
+        auto& bytes = files["damaged/index.vfNavIndex"];
+        const size_t countAt = bytes.size() - 2 * sizeof(navigation::NavmeshOffMeshConnection) - sizeof(uint32_t);
+        SUBCASE("the count is too large") { bytes[countAt] = 3; }
+        SUBCASE("the end is missing") { bytes.pop_back(); }
+        navigation::NavmeshTileCache damaged("damaged");
+        useInMemoryFiles(damaged, files);
+        CHECK_FALSE(damaged.loadIndex(index));
     }
 
     TEST_CASE("tiles and index resolve through an injected reader (pak-style)")

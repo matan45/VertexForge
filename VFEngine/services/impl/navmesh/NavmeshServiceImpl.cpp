@@ -11,6 +11,7 @@
 #include "../../events/project/ResourceEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
+#include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/ComponentPhysicsLightEvents.hpp"
 #include "../../events/render/DebugDrawEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
@@ -535,29 +536,61 @@ namespace services
             });
 
         // Camera position tracking for streaming
-        dispatcher.subscribe<events::render::CameraPositionUpdatedNotification>(
+        subscriptions.emplace_back(dispatcher.subscribe<events::render::CameraPositionUpdatedNotification>(
             [this](const events::render::CameraPositionUpdatedNotification& notif)
             {
                 tileManager.setLastCameraPos(notif.position);
-            });
+            }));
+
+        // The sectors that a world bake loaded belong to a world that is gone.
+        subscriptions.emplace_back(dispatcher.subscribe<::events::world::WorldClosedNotification>(
+            [this](const ::events::world::WorldClosedNotification&)
+            {
+                worldBaker->abandon("World navmesh bake cancelled: the world was closed", true);
+            }));
+        subscriptions.emplace_back(dispatcher.subscribe<::events::world::WorldLoadedNotification>(
+            [this](const ::events::world::WorldLoadedNotification&)
+            {
+                worldBaker->abandon("World navmesh bake cancelled: a world was opened", false);
+            }));
+
+        // Links, area volumes and obstacles that an edit or gameplay brings or takes away. A scene and a sector load and
+        // leave without these, or with `streamedOut`: what they hold is in the navmesh.
+        const auto sourceAdded = [this](EntityHandle entity)
+        {
+            addedSources.insert(static_cast<uint64_t>(internal::fromHandle(entity)));
+        };
+        subscriptions.emplace_back(dispatcher.subscribe<::events::scene::EntityCreatedNotification>(
+            [sourceAdded](const ::events::scene::EntityCreatedNotification& notif) { sourceAdded(notif.entity); }));
+        subscriptions.emplace_back(dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(
+            [sourceAdded](const ::events::scene::PrefabInstantiatedNotification& notif) { sourceAdded(notif.rootEntity); }));
+        subscriptions.emplace_back(dispatcher.subscribe<events::navmesh::NavmeshSourceAddedNotification>(
+            [sourceAdded](const events::navmesh::NavmeshSourceAddedNotification& notif) { sourceAdded(notif.entity); }));
+        subscriptions.emplace_back(dispatcher.subscribe<::events::scene::EntityDeletedNotification>(
+            [this](const ::events::scene::EntityDeletedNotification& notif)
+            {
+                agentManager.removeAgent(notif.entity);
+                if (!notif.streamedOut)
+                    deletedSources.insert(static_cast<uint64_t>(internal::fromHandle(notif.entity)));
+            }));
 
         // Tile graph updates for hierarchical pathfinding (+ version bump for
         // script-side stale-path detection)
-        dispatcher.subscribe<events::navmesh::NavmeshTileLoadedNotification>(
+        subscriptions.emplace_back(dispatcher.subscribe<events::navmesh::NavmeshTileLoadedNotification>(
             [this](const events::navmesh::NavmeshTileLoadedNotification& notif)
             {
                 ++tileVersion;
                 navmeshProvider->onTileAdded(notif.tileX, notif.tileZ);
-            });
+            }));
 
-        dispatcher.subscribe<events::navmesh::NavmeshTileUnloadedNotification>(
+        subscriptions.emplace_back(dispatcher.subscribe<events::navmesh::NavmeshTileUnloadedNotification>(
             [this](const events::navmesh::NavmeshTileUnloadedNotification& notif)
             {
                 ++tileVersion;
                 navmeshProvider->onTileRemoved(notif.tileX, notif.tileZ);
-            });
+            }));
 
-        dispatcher.subscribe<events::navmesh::NavmeshTileUpdatedNotification>(
+        subscriptions.emplace_back(dispatcher.subscribe<events::navmesh::NavmeshTileUpdatedNotification>(
             [this](const events::navmesh::NavmeshTileUpdatedNotification& notif)
             {
                 ++tileVersion;
@@ -574,7 +607,7 @@ namespace services
                 std::vector<navigation::NavmeshTileCoord> rebaked{ {notif.tileX, notif.tileZ} };
                 agentManager.suspendAgentsOnUnloadedTiles(rebaked);
                 agentManager.resumeAgentsOnLoadedTiles(rebaked);
-            });
+            }));
 
         dispatcher.registerQueryHandler<events::navmesh::GetNavmeshTileVersionQuery>(
             [this](const events::navmesh::GetNavmeshTileVersionQuery&)
@@ -691,10 +724,15 @@ namespace services
                   geometry.getVertexCount(), geometry.getTriangleCount());
 
         auto offMeshLinks = collectAllOffMeshLinks(settings);
+        std::vector<navigation::NavmeshOffMeshConnection> generatedLinks;
         if (settings.autoGenerateDropLinks)
-            autoGenerateDropLinks(settings, offMeshLinks);
+            generatedLinks = autoGenerateDropLinks(settings, offMeshLinks);
 
         auto areaModifiers = collectAllAreaModifiers(settings);
+
+        // The navmesh will hold the links, volumes and obstacles as they are now.
+        forgetSources();
+        (void)collectSourceChanges();
 
         // The bake re-creates the crowd on a worker: release the agents (and the obstacles' phantom agents)
         // from the current crowd now and keep new ones out until the bake is harvested (pollBakeCompletion),
@@ -702,6 +740,9 @@ namespace services
         cleanupPhantomAgents();
         agentManager.beginCrowdRebuild();
 
+        // The files and the streaming of the old navmesh must not mix with the new one.
+        tileManager.detachFiles();
+        tileManager.setGeneratedLinks(std::move(generatedLinks));
         lastBakeSettings = settings;
         runningBakeTicket = ticket;
         bakeFuture = threading::JobSystem::instance().submit(
@@ -925,6 +966,7 @@ namespace services
         if (success)
         {
             unsavedBake = false;
+            forgetSources();
             auto& dispatcher = ::events::EventDispatcher::instance();
             events::navmesh::NavmeshBakeCompleteNotification notification;
             notification.success = true;
@@ -959,8 +1001,7 @@ namespace services
         navmeshProvider->clearNavmesh();
         tileManager.clear();
         unsavedBake = false;
-        lastObstaclePositions.clear();
-        lastModifierVolumePositions.clear();
+        forgetSources();
 
         // The debug mesh lives in the editor viewport: the Runtime registers no handler.
         events::render::ClearNavmeshDebugMeshCommand clearCmd;
@@ -1026,62 +1067,19 @@ namespace services
         agentManager.stopAgent(entity);
     }
 
-    void NavmeshServiceImpl::setObstacleActive(EntityHandle entity, bool active)
-    {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto e = internal::fromHandle(entity);
-        if (!registry.valid(e) || !registry.all_of<components::NavmeshObstacleComponent>(e))
-            return;
-
-        auto& obstacle = registry.get<components::NavmeshObstacleComponent>(e);
-        if (obstacle.enabled == active)
-            return;
-        obstacle.enabled = active;
-
-        uint64_t id = static_cast<uint64_t>(e);
-
-        if (!active)
-        {
-            // Going inert: drop position tracking so it cannot dirty tiles and
-            // release any avoidance phantom it had registered. Carve obstacles
-            // leave their previously-baked footprint in place (a ghost never
-            // carved, so there is nothing to undo).
-            if (const auto it = lastObstaclePositions.find(id); it != lastObstaclePositions.end())
-            {
-                releaseObstacleAgent(it->second);
-                lastObstaclePositions.erase(it);
-            }
-            obstacle.phantomAgentIndex = -1;
-            obstacle.isRegistered = false;
-            return;
-        }
-
-        // Becoming active: carve the footprint once at the current pose, then
-        // seed the tracked position so a stationary obstacle does not re-dirty.
-        // trackObstacleTransforms() only dirties on movement and treats a
-        // first-seen obstacle as a no-op, so an explicit carve here is required.
-        if (!registry.all_of<components::TransformComponent>(e))
-            return;
-        glm::vec3 worldPos = scene::composeWorldPosition(registry, e) + obstacle.offset;
-
-        if (obstacle.mode == components::NavmeshObstacleMode::Carve && navmeshProvider->hasNavmesh())
-        {
-            glm::vec3 half = (obstacle.shape == components::NavmeshObstacleShape::Box)
-                ? obstacle.size * 0.5f
-                : glm::vec3(obstacle.size.x, obstacle.size.y * 0.5f, obstacle.size.x);
-            auto coordMin = tileManager.worldToTileCoord(worldPos - half);
-            auto coordMax = tileManager.worldToTileCoord(worldPos + half);
-            for (int tx = coordMin.x; tx <= coordMax.x; ++tx)
-                for (int tz = coordMin.z; tz <= coordMax.z; ++tz)
-                    tileManager.markTileDirty(tx, tz);
-        }
-
-        obstacle.lastBakedPosition = worldPos;
-        lastObstaclePositions[id].position = worldPos;
-    }
-
     void NavmeshServiceImpl::update(bool playMode, float gameDelta)
     {
+        if (playMode && !playModeActive)
+            trackSources(); // an edit of the last frame is still one of the editor
+        if (!playMode && playModeActive)
+        {
+            // The scene that comes back releases the agents only when it loads a navmesh file. A scene bake that still
+            // runs has released them: it forgets their moves, and nobody joins the crowd before it ends.
+            if (bakeFuture.valid())
+                agentManager.beginCrowdRebuild();
+            else
+                agentManager.releaseAllAgents();
+        }
         playModeActive = playMode;
         // VK-1422: keep runtime navmesh tile rebuilds in-memory during play (no disk writes).
         tileManager.setPlayModeActive(playMode);
@@ -1110,16 +1108,13 @@ namespace services
         if (playMode && gameDelta > 0.0f)
             agentManager.updatePositions(gameDelta);
 
-        const bool debugVisible = navmeshDebugVisible();
-        if (debugVisible)
-            drawOffMeshLinkDebug();
-        trackOffMeshLinkTransforms();
-        trackObstacleTransforms();
-        if (debugVisible)
-            drawObstacleDebug();
-        trackModifierVolumeTransforms();
-        if (debugVisible)
+        trackSources();
+        trackObstacleAgents();
+
+        if (navmeshDebugVisible())
         {
+            drawOffMeshLinkDebug();
+            drawObstacleDebug();
             drawModifierVolumeDebug();
             drawInvokerDebug();
             drawRouteDebug();
@@ -1236,6 +1231,7 @@ namespace services
         if (success)
         {
             unsavedBake = false;
+            forgetSources();
             // Re-attach the asset ref so a manual load also links the navmesh
             // to the scene (e.g. after the scene was saved without it)
             attachNavmeshAssetToSceneRoot(directory + "/index.vfNavIndex");
@@ -1316,197 +1312,7 @@ namespace services
         }
     }
 
-    void NavmeshServiceImpl::trackOffMeshLinkTransforms()
-    {
-        if (!navmeshProvider->hasNavmesh())
-            return;
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::OffMeshLinkComponent, components::TransformComponent>();
-
-        // Track live entity IDs
-        std::unordered_set<uint64_t> liveIds;
-
-        for (auto entity : view)
-        {
-            if (scene::isInEditorSandbox(registry, entity))
-                continue;
-            const glm::vec3 origin = scene::composeWorldPosition(registry, entity);
-            uint64_t id = static_cast<uint64_t>(entity);
-            liveIds.insert(id);
-
-            auto it = lastOffMeshLinkPositions.find(id);
-            if (it == lastOffMeshLinkPositions.end())
-            {
-                lastOffMeshLinkPositions[id] = origin;
-            }
-            else if (it->second != origin)
-            {
-                const auto& link = view.get<components::OffMeshLinkComponent>(entity);
-                glm::vec3 oldStart = it->second + link.startOffset;
-                glm::vec3 newStart = origin + link.startOffset;
-
-                auto oldCoord = tileManager.worldToTileCoord(oldStart);
-                auto newCoord = tileManager.worldToTileCoord(newStart);
-
-                tileManager.markTileDirty(oldCoord.x, oldCoord.z);
-                if (oldCoord != newCoord)
-                    tileManager.markTileDirty(newCoord.x, newCoord.z);
-
-                it->second = origin;
-            }
-        }
-
-        // Remove stale entries for destroyed entities
-        for (auto it = lastOffMeshLinkPositions.begin(); it != lastOffMeshLinkPositions.end(); )
-        {
-            if (liveIds.find(it->first) == liveIds.end())
-                it = lastOffMeshLinkPositions.erase(it);
-            else
-                ++it;
-        }
-    }
-
     // === Dynamic Obstacle Support ===
-
-    void NavmeshServiceImpl::trackObstacleTransforms()
-    {
-        if (!navmeshProvider->hasNavmesh())
-            return;
-        // A scene bake is re-creating the crowd on a worker (VK-1660): a phantom agent added now would land
-        // in the old crowd and keep a stale index. startSceneBake released them; they re-register, and moved
-        // obstacles are caught, on the first pass after the bake is harvested.
-        if (bakeFuture.valid())
-            return;
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::NavmeshObstacleComponent, components::TransformComponent>();
-
-        float tileWorldSize = lastBakeSettings.tileSize * lastBakeSettings.cellSize;
-
-        std::unordered_set<uint64_t> liveIds;
-
-        for (auto entity : view)
-        {
-            if (scene::isInEditorSandbox(registry, entity))
-                continue;
-            auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
-            // Inert obstacles (e.g. a placement ghost) neither carve nor avoid.
-            // Skip before tracking so they never dirty tiles; the stale-entry
-            // sweep below drops any position recorded before they were disabled.
-            if (!obstacle.enabled)
-                continue;
-            uint64_t id = static_cast<uint64_t>(entity);
-            liveIds.insert(id);
-
-            glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + obstacle.offset;
-
-            const auto [it, firstSeen] = lastObstaclePositions.try_emplace(id, TrackedObstacle{worldPos});
-            TrackedObstacle& tracked = it->second;
-
-            // Register avoidance-only phantom agents on first sight. A duplicated entity comes with the
-            // isRegistered of its source, but without an agent of its own.
-            if (obstacle.mode == components::NavmeshObstacleMode::AvoidanceOnly && (firstSeen || !obstacle.isRegistered))
-            {
-                placeObstacleAgent(obstacle, tracked, worldPos);
-                obstacle.isRegistered = true;
-                obstacle.lastBakedPosition = worldPos;
-                tracked.position = worldPos;
-                continue;
-            }
-
-            if (firstSeen)
-            {
-                obstacle.lastBakedPosition = worldPos;
-                continue;
-            }
-
-            float dist = glm::distance(worldPos, obstacle.lastBakedPosition);
-            if (dist < obstacle.movementThreshold)
-                continue;
-
-            if (obstacle.mode == components::NavmeshObstacleMode::Carve)
-            {
-                glm::vec3 half = (obstacle.shape == components::NavmeshObstacleShape::Box)
-                    ? obstacle.size * 0.5f
-                    : glm::vec3(obstacle.size.x, obstacle.size.y * 0.5f, obstacle.size.x);
-
-                auto dirtyRange = [&](const glm::vec3& pos)
-                {
-                    auto coordMin = tileManager.worldToTileCoord(pos - half);
-                    auto coordMax = tileManager.worldToTileCoord(pos + half);
-                    for (int tx = coordMin.x; tx <= coordMax.x; ++tx)
-                        for (int tz = coordMin.z; tz <= coordMax.z; ++tz)
-                            tileManager.markTileDirty(tx, tz);
-                };
-
-                dirtyRange(obstacle.lastBakedPosition);
-                dirtyRange(worldPos);
-            }
-            else if (obstacle.mode == components::NavmeshObstacleMode::AvoidanceOnly)
-            {
-                placeObstacleAgent(obstacle, tracked, worldPos);
-            }
-
-            obstacle.lastBakedPosition = worldPos;
-            tracked.position = worldPos;
-        }
-
-        // Clean up stale entries and phantom agents: the entity or its component is gone, or it does not count now
-        for (auto it = lastObstaclePositions.begin(); it != lastObstaclePositions.end(); )
-        {
-            if (liveIds.find(it->first) == liveIds.end())
-            {
-                releaseObstacleAgent(it->second);
-                auto enttEntity = static_cast<entt::entity>(it->first);
-                if (registry.valid(enttEntity) && registry.all_of<components::NavmeshObstacleComponent>(enttEntity))
-                {
-                    auto& obs = registry.get<components::NavmeshObstacleComponent>(enttEntity);
-                    obs.phantomAgentIndex = -1;
-                    obs.isRegistered = false;
-                }
-                it = lastObstaclePositions.erase(it);
-            }
-            else
-                ++it;
-        }
-    }
-
-    void NavmeshServiceImpl::placeObstacleAgent(components::NavmeshObstacleComponent& obstacle,
-                                                TrackedObstacle& tracked, const glm::vec3& worldPos)
-    {
-        releaseObstacleAgent(tracked);
-
-        const float radius = (obstacle.shape == components::NavmeshObstacleShape::Box)
-            ? glm::max(obstacle.size.x, obstacle.size.z) * 0.5f
-            : obstacle.size.x;
-        tracked.agentIndex = navmeshProvider->addCrowdAgent(worldPos, radius, obstacle.size.y, 0.0f, 0.0f);
-        obstacle.phantomAgentIndex = tracked.agentIndex;
-    }
-
-    void NavmeshServiceImpl::releaseObstacleAgent(TrackedObstacle& tracked)
-    {
-        if (tracked.agentIndex >= 0)
-            navmeshProvider->removeCrowdAgent(tracked.agentIndex);
-        tracked.agentIndex = -1;
-    }
-
-    void NavmeshServiceImpl::cleanupPhantomAgents()
-    {
-        // The next crowd gives the same indices to other agents, so none may stay behind here.
-        for (auto& [id, tracked] : lastObstaclePositions)
-            releaseObstacleAgent(tracked);
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::NavmeshObstacleComponent>();
-
-        for (auto entity : view)
-        {
-            auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
-            obstacle.phantomAgentIndex = -1;
-            obstacle.isRegistered = false;
-        }
-    }
 
     void NavmeshServiceImpl::drawObstacleDebug()
     {
@@ -1547,63 +1353,6 @@ namespace services
     }
 
     // === Modifier Volume Support ===
-
-    void NavmeshServiceImpl::trackModifierVolumeTransforms()
-    {
-        if (!navmeshProvider->hasNavmesh())
-            return;
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::NavmeshModifierVolumeComponent, components::TransformComponent>();
-
-        std::unordered_set<uint64_t> liveIds;
-
-        for (auto entity : view)
-        {
-            if (scene::isInEditorSandbox(registry, entity))
-                continue;
-            const auto& volume = view.get<components::NavmeshModifierVolumeComponent>(entity);
-            uint64_t id = static_cast<uint64_t>(entity);
-            liveIds.insert(id);
-
-            glm::vec3 worldPos = scene::composeWorldPosition(registry, entity) + volume.offset;
-
-            auto it = lastModifierVolumePositions.find(id);
-            if (it == lastModifierVolumePositions.end())
-            {
-                lastModifierVolumePositions[id] = worldPos;
-            }
-            else if (it->second != worldPos)
-            {
-                glm::vec3 half = (volume.shape == components::NavmeshModifierVolumeShape::Box)
-                    ? volume.size * 0.5f
-                    : glm::vec3(volume.size.x, volume.size.y * 0.5f, volume.size.x);
-
-                auto dirtyRange = [&](const glm::vec3& pos)
-                {
-                    auto coordMin = tileManager.worldToTileCoord(pos - half);
-                    auto coordMax = tileManager.worldToTileCoord(pos + half);
-                    for (int tx = coordMin.x; tx <= coordMax.x; ++tx)
-                        for (int tz = coordMin.z; tz <= coordMax.z; ++tz)
-                            tileManager.markTileDirty(tx, tz);
-                };
-
-                dirtyRange(it->second);
-                dirtyRange(worldPos);
-
-                it->second = worldPos;
-            }
-        }
-
-        // Remove stale entries for destroyed entities
-        for (auto it = lastModifierVolumePositions.begin(); it != lastModifierVolumePositions.end(); )
-        {
-            if (liveIds.find(it->first) == liveIds.end())
-                it = lastModifierVolumePositions.erase(it);
-            else
-                ++it;
-        }
-    }
 
     void NavmeshServiceImpl::drawModifierVolumeDebug()
     {
