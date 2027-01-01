@@ -299,38 +299,29 @@ namespace services {
         float newValue = std::max(comp.minValue, std::min(value, comp.maxValue));
         comp.value = newValue;
 
-        // Publish value changed notification if value actually changed
-        if (newValue != previousValue) {
-            std::string entityName;
-            if (sceneEntity.hasComponent<components::NameComponent>()) {
-                entityName = sceneEntity.getComponent<components::NameComponent>().name;
-            }
+        const bool completed = newValue >= comp.maxValue && !comp.completedFired;
+        comp.completedFired = newValue >= comp.maxValue;
 
-            auto& dispatcher = events::EventDispatcher::instance();
+        std::string entityName;
+        if (sceneEntity.hasComponent<components::NameComponent>()) {
+            entityName = sceneEntity.getComponent<components::NameComponent>().name;
+        }
+
+        // `comp` is not used from here on: a script may destroy the bar in these callbacks.
+        auto& dispatcher = events::EventDispatcher::instance();
+        if (newValue != previousValue) {
             events::ui::UIProgressBarValueChangedNotification notif;
             notif.entity = entity;
-            notif.entityName = std::move(entityName);
+            notif.entityName = entityName;
             notif.newValue = newValue;
             notif.previousValue = previousValue;
             dispatcher.publish(notif);
         }
-
-        // Completion notification logic
-        if (newValue >= comp.maxValue && !comp.completedFired) {
-            comp.completedFired = true;
-
-            std::string entityName;
-            if (sceneEntity.hasComponent<components::NameComponent>()) {
-                entityName = sceneEntity.getComponent<components::NameComponent>().name;
-            }
-
-            auto& dispatcher = events::EventDispatcher::instance();
+        if (completed) {
             events::ui::UIProgressBarCompletedNotification notif;
             notif.entity = entity;
             notif.entityName = std::move(entityName);
             dispatcher.publish(notif);
-        } else if (newValue < comp.maxValue) {
-            comp.completedFired = false;
         }
 
         return true;

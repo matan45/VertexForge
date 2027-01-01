@@ -4,6 +4,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "../../../services/events/PendingNotifications.hpp"
 #include "../../../services/events/ui/UIEvents.hpp"
 #include "../../../services/data/EntityConversion.hpp"
 #include <algorithm>
@@ -142,7 +143,7 @@ namespace controllers::offscreen
     void UIInteractionSystem::textInputFocusManagement(const FrameContext& ctx, entt::entity hoveredTextInput)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto& dispatcher = events::EventDispatcher::instance();
+        events::PendingNotifications notifications;
 
         auto unfocusCurrent = [&]() {
             if (focusedTextInput != entt::null && registry.valid(focusedTextInput)
@@ -155,7 +156,7 @@ namespace controllers::offscreen
                 auto [handle, name] = ui_common::makeEntityPayload(registry, focusedTextInput);
                 events::ui::UITextInputUnfocusedNotification notif;
                 notif.entity = handle; notif.entityName = std::move(name);
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
             }
         };
 
@@ -176,7 +177,7 @@ namespace controllers::offscreen
                     auto [handle, name] = ui_common::makeEntityPayload(registry, focusedTextInput);
                     events::ui::UITextInputFocusedNotification notif;
                     notif.entity = handle; notif.entityName = std::move(name);
-                    dispatcher.publish(notif);
+                    notifications.add(std::move(notif));
                 }
             }
             else
@@ -205,5 +206,7 @@ namespace controllers::offscreen
             unfocusCurrent();
             focusedTextInput = entt::null;
         }
+
+        notifications.publishAll();
     }
 }

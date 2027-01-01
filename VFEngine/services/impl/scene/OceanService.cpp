@@ -19,6 +19,7 @@
 #include "../../../utilities/water/WakeMath.hpp"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace services
 {
@@ -2024,7 +2025,8 @@ namespace services
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();
-        for (const auto& transition : pendingWaterTransitions)
+        // Taken out first: a script that loads a scene in its callback clears the list.
+        for (const auto& transition : std::exchange(pendingWaterTransitions, {}))
         {
             if (transition.entered)
             {
@@ -2043,7 +2045,6 @@ namespace services
                 dispatcher.publish(notification);
             }
         }
-        pendingWaterTransitions.clear();
     }
 
     void OceanService::clearBuoyancyTracking()

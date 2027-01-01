@@ -118,6 +118,11 @@ namespace core
             bool enabled = true;
             std::optional<behaviortree::BTNodeStatus> lastTickStatus;
             uint64_t tickCount = 0; // ticks since attach or the last stopAll (getRuntimeState)
+
+            // A script of the tree may attach another tree to its entity, or detach this one, while the tree runs. That
+            // waits in requestedTree ("" = detach) until finishRun.
+            bool running = false;
+            std::optional<std::string> requestedTree;
         };
 
         // Per-(entity, node) task state. Keyed by the node's ADDRESS like the service EQS keys: a parent tree
@@ -238,6 +243,8 @@ namespace core
         // Tick the debug target and apply post-tick breakpoint rising-edge detection (may set debugPaused).
         void tickDebugTarget(RuntimeInstance& instance, float deltaTime);
         void cleanupScriptInstances(uint64_t entityId);
+        // Ends a stretch in which scripts of the tree could run, and does what they asked for meanwhile.
+        void finishRun(uint64_t entityId);
         void cancelPendingEQSQueriesForEntity(uint64_t entityId);
         // Drops the entity's MoveTo / FollowRoute progress.
         void clearMovementState(uint64_t entityId);

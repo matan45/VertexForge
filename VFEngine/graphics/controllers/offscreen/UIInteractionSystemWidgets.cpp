@@ -4,6 +4,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "../../../services/events/PendingNotifications.hpp"
 #include "../../../services/events/ui/UIEvents.hpp"
 #include "../../../services/data/EntityConversion.hpp"
 #include <algorithm>
@@ -47,7 +48,6 @@ namespace controllers::offscreen
         }
 
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto& dispatcher = events::EventDispatcher::instance();
 
         float vw = static_cast<float>(ctx.viewportWidth);
         float vh = static_cast<float>(ctx.viewportHeight);
@@ -170,6 +170,7 @@ namespace controllers::offscreen
                 }
 
                 bool wasDropped = (dropTarget != entt::null);
+                events::PendingNotifications notifications;
 
                 if (wasDropped)
                 {
@@ -181,7 +182,7 @@ namespace controllers::offscreen
                     dropNotif.targetEntity = tgtHandle;
                     dropNotif.targetEntityName = std::move(tgtName);
                     dropNotif.dragTag = dragComp.dragTag;
-                    dispatcher.publish(dropNotif);
+                    notifications.add(std::move(dropNotif));
                 }
 
                 {
@@ -190,7 +191,7 @@ namespace controllers::offscreen
                     endNotif.entity = handle;
                     endNotif.entityName = std::move(name);
                     endNotif.wasDropped = wasDropped;
-                    dispatcher.publish(endNotif);
+                    notifications.add(std::move(endNotif));
                 }
 
                 dragComp.isDragging = false;
@@ -205,6 +206,8 @@ namespace controllers::offscreen
                         tc.isRejected = false;
                     }
                 }
+
+                notifications.publishAll();
             }
             return;
         }
@@ -273,6 +276,6 @@ namespace controllers::offscreen
         notif.entity = handle;
         notif.entityName = std::move(name);
         notif.dragTag = dragComp.dragTag;
-        dispatcher.publish(notif);
+        events::EventDispatcher::instance().publish(notif);
     }
 }

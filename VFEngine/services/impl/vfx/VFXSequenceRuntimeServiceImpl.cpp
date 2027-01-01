@@ -1412,8 +1412,20 @@ namespace services
                 try { drainPendingComboTeardowns(); } catch (...) {}
             }
         });
-        for (auto it = combos.begin(); it != combos.end();)
+        // An onComboCue may spawn combos, and that reorders the map. A new one starts with the next tick.
+        std::vector<VFXComboInstanceId> comboIds;
+        comboIds.reserve(combos.size());
+        for (const auto& [id, combo] : combos)
         {
+            comboIds.push_back(id);
+        }
+
+        for (const VFXComboInstanceId id : comboIds)
+        {
+            const auto it = combos.find(id);
+            if (it == combos.end())
+                continue;
+
             ComboInstance& combo = it->second;
             combo.cachedCull = tickCull;
             combo.cachedTier = tickTier;
@@ -1432,7 +1444,6 @@ namespace services
             }
             if (combo.comboCulled)
             {
-                ++it;
                 continue;
             }
 
@@ -1546,10 +1557,8 @@ namespace services
             if (!combo.playing && allSpawned && !anyLive && combo.autoDestroyOnFinish &&
                 combo.timeline.elapsed() > 0.0f)
             {
-                it = combos.erase(it);
-                continue;
+                combos.erase(id);
             }
-            ++it;
         }
 
         // comboTeardownGuard is released (and pending teardowns drained) by teardownGuard's

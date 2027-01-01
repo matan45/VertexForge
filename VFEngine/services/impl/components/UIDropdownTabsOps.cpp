@@ -4,6 +4,7 @@
 #include "components/Components.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/PendingNotifications.hpp"
 #include "../../events/ui/UIEvents.hpp"
 
 namespace services {
@@ -207,6 +208,8 @@ namespace services {
             return false;
         }
 
+        ::events::PendingNotifications notifications;
+
         // Close any currently active dropdown
         auto activeEntity = components::UIDropdownComponent::activeDropdownEntity;
         if (activeEntity != entt::null && registry.valid(activeEntity)) {
@@ -218,13 +221,12 @@ namespace services {
                     : components::UIDropdownState::Disabled;
 
                 // Publish closed notification for the old dropdown
-                auto& dispatcher = events::EventDispatcher::instance();
                 events::ui::UIDropdownClosedNotification closedNotif;
                 closedNotif.entity = internal::toHandle(activeEntity);
                 if (registry.all_of<components::NameComponent>(activeEntity)) {
                     closedNotif.entityName = registry.get<components::NameComponent>(activeEntity).name;
                 }
-                dispatcher.publish(closedNotif);
+                notifications.add(std::move(closedNotif));
             }
         }
 
@@ -233,7 +235,6 @@ namespace services {
         components::UIDropdownComponent::activeDropdownEntity = internal::fromHandle(entity);
 
         // Publish opened notification
-        auto& dispatcher = events::EventDispatcher::instance();
         std::string entityName;
         if (sceneEntity.hasComponent<components::NameComponent>()) {
             entityName = sceneEntity.getComponent<components::NameComponent>().name;
@@ -241,7 +242,8 @@ namespace services {
         events::ui::UIDropdownOpenedNotification notif;
         notif.entity = entity;
         notif.entityName = entityName;
-        dispatcher.publish(notif);
+        notifications.add(std::move(notif));
+        notifications.publishAll();
 
         return true;
     }

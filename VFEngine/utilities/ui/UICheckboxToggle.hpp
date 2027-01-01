@@ -1,7 +1,7 @@
 #pragma once
 #include "../components/UIComponents.hpp"
 #include <entt/entt.hpp>
-#include <string>
+#include <vector>
 
 // VK-1659: the checkbox click rule, shared by the runtime pointer path (UIInteractionSystem's
 // processCheckboxInteraction) and SimulateUIClickCommand (the MCP ui_click tool), so a simulated click
@@ -13,15 +13,16 @@ namespace utilities::ui
     //   - radio box, unchecked: checks it, then unchecks every OTHER checked box with the same groupName
     //     (every UICheckbox + UIRect entity in the registry, active or not);
     //   - radio box, checked: unchecks it when allowUncheck, otherwise changes nothing.
-    // onToggle(entity, newChecked, previousChecked) runs exactly where the runtime publishes
-    // UICheckboxToggledNotification: for each peer right after it is unchecked, then for the clicked box
-    // last (not at all when nothing changed). Gating (interactable, active, modal, hover) is the caller's.
+    // onToggle(entity, newChecked, previousChecked) runs when the whole click is applied: for each unchecked peer, then
+    // for the clicked box last (not at all when nothing changed). It may destroy any of them; a box that is gone by its
+    // turn is left out. Gating (interactable, active, modal, hover) is the caller's.
     template <typename OnToggle>
     void applyCheckboxClick(entt::registry& registry, entt::entity checkbox, OnToggle&& onToggle)
     {
         auto& comp = registry.get<components::UICheckboxComponent>(checkbox);
         const bool previousChecked = comp.isChecked;
         bool toggled = false;
+        std::vector<entt::entity> uncheckedPeers;
 
         if (comp.groupName.empty())
         {
@@ -39,18 +40,16 @@ namespace utilities::ui
             comp.isChecked = true;
             toggled = true;
 
-            // Copied: a listener may touch the registry while the peers are notified.
-            const std::string groupName = comp.groupName;
             auto checkboxView = registry.view<components::UICheckboxComponent, components::UIRectComponent>();
             for (auto otherEntity : checkboxView)
             {
                 if (otherEntity == checkbox)
                     continue;
                 auto& otherComp = registry.get<components::UICheckboxComponent>(otherEntity);
-                if (otherComp.groupName == groupName && otherComp.isChecked)
+                if (otherComp.groupName == comp.groupName && otherComp.isChecked)
                 {
                     otherComp.isChecked = false;
-                    onToggle(otherEntity, false, true);
+                    uncheckedPeers.push_back(otherEntity);
                 }
             }
         }
@@ -61,9 +60,14 @@ namespace utilities::ui
             toggled = true;
         }
 
-        if (toggled)
+        for (const entt::entity peer : uncheckedPeers)
         {
-            // Re-fetched: the peer notifications above may have reallocated the component storage.
+            if (registry.valid(peer)) onToggle(peer, false, true);
+        }
+
+        if (toggled && registry.valid(checkbox))
+        {
+            // Looked up again: the callbacks for the peers may have moved or removed it.
             if (const auto* now = registry.try_get<components::UICheckboxComponent>(checkbox))
                 onToggle(checkbox, now->isChecked, previousChecked);
         }

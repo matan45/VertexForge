@@ -8,6 +8,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "../../../services/events/PendingNotifications.hpp"
 #include "../../../services/events/ui/UIEvents.hpp"
 #include "../../../services/data/EntityConversion.hpp"
 #include <algorithm>
@@ -177,7 +178,7 @@ namespace controllers::offscreen
                 registry, buttonView, ctx, vw, vh, scrollContainers,
                 [](entt::entity, float, entt::entity, const glm::vec4&) { return false; });
 
-            auto& dispatcher = events::EventDispatcher::instance();
+            events::PendingNotifications notifications;
 
             // PHASE 2: State machine transitions
             for (auto buttonEntity : buttonView)
@@ -203,7 +204,7 @@ namespace controllers::offscreen
                         events::ui::UIButtonPressedNotification notif;
                         notif.entity = handle;
                         notif.entityName = std::move(name);
-                        dispatcher.publish(notif);
+                        notifications.add(std::move(notif));
                     }
                     else if (previousState == components::UIButtonState::Pressed && ctx.leftMouseDown)
                     {
@@ -217,12 +218,12 @@ namespace controllers::offscreen
                         events::ui::UIButtonReleasedNotification relNotif;
                         relNotif.entity = handle;
                         relNotif.entityName = name;
-                        dispatcher.publish(relNotif);
+                        notifications.add(std::move(relNotif));
 
                         events::ui::UIButtonClickedNotification clickNotif;
                         clickNotif.entity = handle;
                         clickNotif.entityName = std::move(name);
-                        dispatcher.publish(clickNotif);
+                        notifications.add(std::move(clickNotif));
                     }
                     else
                     {
@@ -238,7 +239,7 @@ namespace controllers::offscreen
                         events::ui::UIButtonReleasedNotification relNotif;
                         relNotif.entity = handle;
                         relNotif.entityName = std::move(name);
-                        dispatcher.publish(relNotif);
+                        notifications.add(std::move(relNotif));
                     }
                     else
                     {
@@ -258,7 +259,7 @@ namespace controllers::offscreen
                     events::ui::UIButtonHoverEnterNotification notif;
                     notif.entity = handle;
                     notif.entityName = std::move(name);
-                    dispatcher.publish(notif);
+                    notifications.add(std::move(notif));
                 }
                 else if (wasHovered && !isHovered)
                 {
@@ -266,11 +267,12 @@ namespace controllers::offscreen
                     events::ui::UIButtonHoverExitNotification notif;
                     notif.entity = handle;
                     notif.entityName = std::move(name);
-                    dispatcher.publish(notif);
+                    notifications.add(std::move(notif));
                 }
 
                 comp.currentState = newState;
             }
+            notifications.publishAll();
         }
         else
         {
@@ -433,7 +435,7 @@ namespace controllers::offscreen
                 return false;
             });
 
-        auto& dispatcher = events::EventDispatcher::instance();
+        events::PendingNotifications notifications;
 
         // PHASE 2: State machine transitions + toggle logic
         for (auto checkboxEntity : checkboxView)
@@ -455,7 +457,7 @@ namespace controllers::offscreen
                 newState = components::UICheckboxState::Hovered;
 
                 // Toggle on click release. VK-1659: the rule (radio groups included) is shared with
-                // SimulateUIClickCommand; the callback publishes at the same points it always did.
+                // SimulateUIClickCommand.
                 if (ctx.leftMouseReleased)
                 {
                     utilities::ui::applyCheckboxClick(registry, checkboxEntity,
@@ -467,7 +469,7 @@ namespace controllers::offscreen
                             notif.entityName = std::move(name);
                             notif.newCheckedState = newChecked;
                             notif.previousCheckedState = previousChecked;
-                            dispatcher.publish(notif);
+                            notifications.add(std::move(notif));
                         });
                 }
             }
@@ -482,7 +484,7 @@ namespace controllers::offscreen
                 events::ui::UICheckboxHoverEnterNotification notif;
                 notif.entity = handle;
                 notif.entityName = std::move(name);
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
             }
             else if (wasHovered && !isHovered)
             {
@@ -490,11 +492,12 @@ namespace controllers::offscreen
                 events::ui::UICheckboxHoverExitNotification notif;
                 notif.entity = handle;
                 notif.entityName = std::move(name);
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
             }
 
             comp.currentState = newState;
         }
+        notifications.publishAll();
         }
         else
         {

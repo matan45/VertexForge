@@ -61,9 +61,9 @@ namespace services
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
 
-        // Delete all active fragments
+        // Delete all active fragments. Listed first: a script below one may delete others in its onDestroy.
         auto view = registry.view<components::FragmentComponent>();
-        for (auto entity : view)
+        for (auto entity : std::vector<entt::entity>(view.begin(), view.end()))
         {
             EntityHandle handle;
             handle.id = static_cast<uint64_t>(static_cast<uint32_t>(entity));
@@ -431,6 +431,11 @@ namespace services
         for (const auto& candidate : candidates)
         {
             if (removed >= toEvict) break;
+            if (!registry.valid(candidate.entity)) // gone with one before it, by a script's onDestroy
+            {
+                ++removed;
+                continue;
+            }
 
             auto& fragment = registry.get<components::FragmentComponent>(candidate.entity);
 
@@ -493,6 +498,7 @@ namespace services
 
         for (auto entity : toRemove)
         {
+            if (!registry.valid(entity)) continue;
             EntityHandle handle = toHandle(entity);
 
             // Try to pool the entity for reuse

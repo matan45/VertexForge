@@ -5,6 +5,7 @@
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "../../../services/events/PendingNotifications.hpp"
 #include "../../../services/events/ui/UIWindowEvents.hpp"
 #include <algorithm>
 
@@ -55,7 +56,7 @@ namespace controllers::offscreen
         float vw = static_cast<float>(ctx.viewportWidth);
         float vh = static_cast<float>(ctx.viewportHeight);
         const glm::vec4 noScissor{0.0f, 0.0f, 0.0f, 0.0f};
-        auto& dispatcher = events::EventDispatcher::instance();
+        events::PendingNotifications notifications;
 
         for (auto entity : view)
         {
@@ -130,7 +131,7 @@ namespace controllers::offscreen
                 events::ui::UIWindowClosedNotification notif;
                 notif.entity = handle;
                 notif.entityName = std::move(entityName);
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
                 continue;
             }
 
@@ -141,5 +142,7 @@ namespace controllers::offscreen
                 window.dragStartAnchoredPos = rectComp.anchoredPosition;
             }
         }
+
+        notifications.publishAll();
     }
 }

@@ -1062,6 +1062,64 @@ TEST_SUITE("VFXSequenceForwarding")
         CHECK_FALSE(svc.isComboPlaying(comboA));
     }
 
+    // -------- re-entrancy: combos spawned from onComboCue wait for the next tick --------
+    TEST_CASE("combos that a cue spawns start with the next tick, each once")
+    {
+        asset::AssetDatabase::instance().clear();
+        MockVFXRuntime mock;
+        mock.install();
+
+        vfx::VFXSequenceData spawner;
+        spawner.name = "spawner";
+        {
+            vfx::VFXSequenceStep s;
+            s.kind = vfx::VFXStepKind::ScriptCue;
+            s.startTime = 0.0f;
+            s.emitCueName = "Spawn";
+            spawner.steps.push_back(s);
+        }
+        const std::string spawnerPath = saveSequence("Combo_Spawner.vfVFXSequence", spawner);
+
+        vfx::VFXSequenceData spawned;
+        spawned.name = "spawned";
+        {
+            vfx::VFXSequenceStep s;
+            s.vfxRef = makeResolvingRef(0xB002, "assets/vfx/spawned.vfVFX");
+            s.startTime = 0.0f;
+            s.loop = true;
+            spawned.steps.push_back(s);
+        }
+        const std::string spawnedPath = saveSequence("Combo_Spawned.vfVFXSequence", spawned);
+
+        constexpr size_t kSpawned = 100; // enough to make the map of combos grow several times
+        VFXSequenceRuntimeServiceImpl svc;
+        size_t cues = 0;
+        ::events::ScopedSubscription sub(::events::EventDispatcher::instance().subscribe<
+            services::events::vfxsequence::VFXComboCueFiredNotification>(
+            [&](const auto&)
+            {
+                ++cues;
+                for (size_t i = 0; i < kSpawned; ++i)
+                    svc.playCombo(svc.createCombo(spawnedPath, glm::mat4(1.0f), 0, false));
+            }));
+
+        // Ends in the pass in which its cue spawns the others, so it is erased from the grown map.
+        const auto first = svc.createCombo(spawnerPath, glm::mat4(1.0f), 0, /*autoDestroyOnFinish*/ true);
+        const auto second = svc.createCombo(spawnerPath, glm::mat4(1.0f), 0, /*autoDestroyOnFinish*/ true);
+        svc.playCombo(first);
+        svc.playCombo(second);
+
+        svc.update(0.1f);
+        CHECK(cues == 2);
+        CHECK(mock.creates.empty());
+
+        svc.update(0.1f);
+        CHECK(cues == 2);
+        CHECK(mock.creates.size() == 2 * kSpawned);
+        CHECK_FALSE(svc.isComboPlaying(first));
+        CHECK_FALSE(svc.isComboPlaying(second));
+    }
+
     // -------- prewarm at create fast-forwards the schedule before the first frame --------
     TEST_CASE("a combo created with prewarm spawns due steps immediately on play")
     {

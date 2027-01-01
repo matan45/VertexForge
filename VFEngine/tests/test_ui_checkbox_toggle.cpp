@@ -3,6 +3,7 @@
 #include <ui/UICheckboxToggle.hpp>
 #include <entt/entt.hpp>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -122,6 +123,75 @@ TEST_SUITE("UICheckboxToggle")
                     clickedWasCheckedAtPeerCallback = isChecked(registry, a);
             });
         CHECK(clickedWasCheckedAtPeerCallback);
+    }
+
+    TEST_CASE("a callback may destroy any box of the click")
+    {
+        // The clicked box, its two checked peers and a box of another group, which is last in the pool: it is what moves
+        // into the place of a destroyed one.
+        enum class Doomed { Clicked, Peer, AllOfThem };
+        for (const Doomed doomed : {Doomed::Clicked, Doomed::Peer, Doomed::AllOfThem})
+        {
+            for (size_t at = 0; at < 3; ++at)
+            {
+                CAPTURE(static_cast<int>(doomed));
+                CAPTURE(at);
+                entt::registry registry;
+                const entt::entity peer = makeBox(registry, "g", true);
+                const entt::entity clicked = makeBox(registry, "g", false);
+                const entt::entity otherPeer = makeBox(registry, "g", true);
+                const entt::entity bystander = makeBox(registry, "h", true);
+
+                std::vector<entt::entity> seen;
+                utilities::ui::applyCheckboxClick(registry, clicked,
+                    [&](entt::entity entity, bool newChecked, bool previousChecked)
+                    {
+                        CHECK(registry.valid(entity));
+                        CHECK(newChecked == (entity == clicked));
+                        CHECK(previousChecked != newChecked);
+                        seen.push_back(entity);
+                        if (seen.size() != at + 1)
+                            return;
+                        if (doomed != Doomed::Peer)
+                            registry.destroy(clicked);
+                        if (doomed != Doomed::Clicked)
+                            registry.destroy(peer);
+                        if (doomed == Doomed::AllOfThem)
+                            registry.destroy(otherPeer);
+                    });
+
+                // Every box that is still there is reported once, the clicked one last.
+                CHECK(std::ranges::count(seen, bystander) == 0);
+                CHECK(std::ranges::count(seen, clicked) == (doomed == Doomed::Peer || at == 2 ? 1 : 0));
+                CHECK(std::ranges::count(seen, otherPeer) <= 1);
+                CHECK(std::ranges::count(seen, peer) <= 1);
+                if (doomed == Doomed::Clicked)
+                    CHECK(seen.size() == (at == 2 ? 3 : 2));
+                if (std::ranges::count(seen, clicked) == 1)
+                    CHECK(seen.back() == clicked);
+                CHECK(isChecked(registry, bystander));
+            }
+        }
+    }
+
+    TEST_CASE("a callback that sets the clicked box back is reported as it is then")
+    {
+        entt::registry registry;
+        const entt::entity peer = makeBox(registry, "g", true);
+        const entt::entity clicked = makeBox(registry, "g", false);
+
+        std::vector<Toggle> toggles;
+        utilities::ui::applyCheckboxClick(registry, clicked,
+            [&](entt::entity entity, bool newChecked, bool previousChecked)
+            {
+                toggles.push_back({entity, newChecked, previousChecked});
+                if (entity == peer)
+                    registry.get<components::UICheckboxComponent>(clicked).isChecked = false;
+            });
+        REQUIRE(toggles.size() == 2);
+        CHECK(toggles[1].entity == clicked);
+        CHECK_FALSE(toggles[1].newChecked);
+        CHECK_FALSE(isChecked(registry, clicked));
     }
 
     TEST_CASE("a strict radio box stays checked and reports nothing")

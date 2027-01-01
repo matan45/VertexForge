@@ -67,54 +67,51 @@ namespace core
         scaledElapsed += scaledDelta;
         unscaledElapsed += unscaledDelta;
 
-        auto it = pendingWaits.begin();
-        while (it != pendingWaits.end())
+        std::vector<uint64_t> due;
+        for (PendingWait& wait : pendingWaits)
         {
-            bool resolve = false;
-
-            switch (it->type)
+            bool isDue = false;
+            switch (wait.type)
             {
             case WaitType::Seconds:
-                resolve = (scaledElapsed >= it->resolveTime);
+                isDue = (scaledElapsed >= wait.resolveTime);
                 break;
             case WaitType::RealSeconds:
-                resolve = (unscaledElapsed >= it->resolveTime);
+                isDue = (unscaledElapsed >= wait.resolveTime);
                 break;
             case WaitType::Frames:
-                it->framesRemaining--;
-                resolve = (it->framesRemaining <= 0);
+                wait.framesRemaining--;
+                isDue = (wait.framesRemaining <= 0);
                 break;
             case WaitType::FixedUpdate:
                 // Resolved only in tickFixedUpdate
                 break;
             }
-
-            if (resolve)
-            {
-                it->promise->resolve(value::Value(std::monostate{}));
-                it = pendingWaits.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
+            if (isDue) due.push_back(wait.id);
         }
+        resolveWaits(due);
     }
 
     void CoroutineManager::tickFixedUpdate()
     {
-        auto it = pendingWaits.begin();
-        while (it != pendingWaits.end())
+        std::vector<uint64_t> due;
+        for (const PendingWait& wait : pendingWaits)
         {
-            if (it->type == WaitType::FixedUpdate)
-            {
-                it->promise->resolve(value::Value(std::monostate{}));
-                it = pendingWaits.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
+            if (wait.type == WaitType::FixedUpdate) due.push_back(wait.id);
+        }
+        resolveWaits(due);
+    }
+
+    void CoroutineManager::resolveWaits(const std::vector<uint64_t>& waitIds)
+    {
+        for (const uint64_t waitId : waitIds)
+        {
+            const auto it = std::ranges::lower_bound(pendingWaits, waitId, {}, &PendingWait::id);
+            if (it == pendingWaits.end() || it->id != waitId) continue;
+
+            const auto promise = std::move(it->promise);
+            pendingWaits.erase(it);
+            promise->resolve(value::Value(std::monostate{}));
         }
     }
 

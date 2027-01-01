@@ -233,25 +233,31 @@ namespace controllers::offscreen
             comp.caretBlinkTimer = 0.0f; comp.caretVisible = true;
         }
 
+        // A script may change the text in these callbacks or destroy the input: `comp` is not used after the first one.
+        const entt::entity input = focusedTextInput;
+        auto currentInput = [&registry, input]() -> components::UITextInputComponent*
+        {
+            return registry.valid(input) ? registry.try_get<components::UITextInputComponent>(input) : nullptr;
+        };
+
         if (ctx.isKeyPressed && ctx.isKeyPressed(keycode::Enter))
         {
-            auto& dispatcher = events::EventDispatcher::instance();
-            auto [handle, name] = ui_common::makeEntityPayload(registry, focusedTextInput);
+            auto [handle, name] = ui_common::makeEntityPayload(registry, input);
             events::ui::UITextInputSubmitNotification notif;
             notif.entity = handle; notif.entityName = std::move(name); notif.text = comp.text;
-            dispatcher.publish(notif);
+            events::EventDispatcher::instance().publish(notif);
         }
 
-        if (textChanged)
+        if (const auto* changed = textChanged ? currentInput() : nullptr)
         {
-            auto& dispatcher = events::EventDispatcher::instance();
-            auto [handle, name] = ui_common::makeEntityPayload(registry, focusedTextInput);
+            auto [handle, name] = ui_common::makeEntityPayload(registry, input);
             events::ui::UITextInputChangedNotification notif;
-            notif.entity = handle; notif.entityName = std::move(name); notif.text = comp.text;
-            dispatcher.publish(notif);
+            notif.entity = handle; notif.entityName = std::move(name); notif.text = changed->text;
+            events::EventDispatcher::instance().publish(notif);
         }
 
-        comp.cursorPosition = std::max(0, std::min(comp.cursorPosition, static_cast<int>(comp.text.size())));
+        if (auto* edited = currentInput())
+            edited->cursorPosition = std::max(0, std::min(edited->cursorPosition, static_cast<int>(edited->text.size())));
     }
 
     void UIInteractionSystem::textInputStateAndVisuals(const FrameContext& ctx, entt::entity hoveredTextInput)

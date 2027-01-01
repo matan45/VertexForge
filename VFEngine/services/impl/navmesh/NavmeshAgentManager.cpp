@@ -12,8 +12,10 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace services
 {
@@ -747,7 +749,7 @@ namespace services
             return;
 
         auto& registry = scene::EntityRegistry::getRegistry();
-        std::vector<uint64_t> completed;
+        std::vector<events::navmesh::GroupReachedDestinationNotification> completed;
 
         for (auto& [groupId, group] : groups)
         {
@@ -776,30 +778,29 @@ namespace services
                 events::navmesh::GroupReachedDestinationNotification notif;
                 notif.groupId = groupId;
                 for (const GroupMember& member : group.members)
-                {
-                    EntityHandle handle{member.entityId};
-                    auto enttEntity = internal::fromHandle(handle);
-                    if (registry.valid(enttEntity))
-                        notif.entities.push_back(handle);
-                }
-                ::events::EventDispatcher::instance().publish(notif);
-                completed.push_back(groupId);
+                    notif.entities.push_back(EntityHandle{member.entityId});
+                completed.push_back(std::move(notif));
             }
         }
 
-        for (uint64_t groupId : completed)
+        for (const auto& group : completed)
         {
-            auto it = groups.find(groupId);
-            if (it == groups.end())
-                continue;
-
-            for (const GroupMember& member : it->second.members)
+            for (const EntityHandle unit : group.entities)
             {
-                entityToGroup.erase(member.entityId);
-                entityToTarget.erase(member.entityId);
-                entityStuckTimer.erase(member.entityId);
+                entityToGroup.erase(unit.id);
+                entityToTarget.erase(unit.id);
+                entityStuckTimer.erase(unit.id);
             }
-            groups.erase(it);
+            groups.erase(group.groupId);
+        }
+
+        // As in updatePositions: after the walk, and without the units that a callback destroyed or sent on.
+        for (auto& group : completed)
+        {
+            std::erase_if(group.entities, [this, &registry](EntityHandle unit)
+                { return !registry.valid(internal::fromHandle(unit)) || entityToTarget.contains(unit.id); });
+            if (!group.entities.empty())
+                ::events::EventDispatcher::instance().publish(group);
         }
     }
 
@@ -874,6 +875,20 @@ namespace services
         }
 
         auto& registry = scene::EntityRegistry::getRegistry();
+
+        const auto targetOf = [this](uint64_t entityId) -> std::optional<glm::vec3>
+        {
+            const auto it = entityToTarget.find(entityId);
+            return it == entityToTarget.end() ? std::nullopt : std::optional(it->second);
+        };
+        struct AgentEvent
+        {
+            EntityHandle entity;
+            bool reached; // else blocked
+            std::optional<glm::vec3> target;
+        };
+        std::vector<AgentEvent> agentEvents;
+
         for (const auto& [entityId, agentIdx] : entityToAgentIndex)
         {
             EntityHandle handle{entityId};
@@ -883,7 +898,7 @@ namespace services
                 continue;
             }
 
-            // The agent's tuning, copied before anything below publishes (a subscriber may edit the entity).
+            // The agent's tuning
             float baseOffset = 0.0f;
             float turnSpeed = 0.0f;
             float arrivalDist = ARRIVAL_DISTANCE;
@@ -956,9 +971,7 @@ namespace services
                     entityToTarget.erase(targetIt);
                     entityStuckTimer.erase(entityId);
 
-                    events::navmesh::AgentReachedDestinationNotification notif;
-                    notif.entity = handle;
-                    ::events::EventDispatcher::instance().publish(notif);
+                    agentEvents.push_back({handle, true, targetOf(entityId)});
                 }
                 else
                 {
@@ -976,9 +989,7 @@ namespace services
                                 entityToTarget.erase(targetIt);
                             entityStuckTimer.erase(entityId);
 
-                            events::navmesh::AgentPathBlockedNotification notif;
-                            notif.entity = handle;
-                            ::events::EventDispatcher::instance().publish(notif);
+                            agentEvents.push_back({handle, false, targetOf(entityId)});
                         }
                     }
                     else
@@ -999,6 +1010,25 @@ namespace services
             }
         }
 
+        // After the walk, and each only if it is still true: a callback may destroy agents or send them elsewhere.
+        for (const AgentEvent& event : agentEvents)
+        {
+            if (!registry.valid(internal::fromHandle(event.entity)) || targetOf(event.entity.id) != event.target)
+                continue;
+
+            if (event.reached)
+            {
+                events::navmesh::AgentReachedDestinationNotification notif;
+                notif.entity = event.entity;
+                ::events::EventDispatcher::instance().publish(notif);
+            }
+            else
+            {
+                events::navmesh::AgentPathBlockedNotification notif;
+                notif.entity = event.entity;
+                ::events::EventDispatcher::instance().publish(notif);
+            }
+        }
         finishCompletedGroups();
     }
 

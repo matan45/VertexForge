@@ -158,21 +158,27 @@ namespace services
 
         auto& dispatcher = ::events::EventDispatcher::instance();
 
-        // Clean up expired decals
+        // Clean up expired decals. Taken out first: a script below one may load a scene in its onDestroy, which clears
+        // the list.
+        std::vector<EntityHandle> expired;
         for (auto it = timedDecals.begin(); it != timedDecals.end();)
         {
             it->remaining -= deltaTime;
             if (it->remaining <= 0.0f)
             {
-                ::events::scene::DeleteEntityCommand deleteCmd;
-                deleteCmd.entity = it->entity;
-                dispatcher.execute(deleteCmd);
+                expired.push_back(it->entity);
                 it = timedDecals.erase(it);
             }
             else
             {
                 ++it;
             }
+        }
+        for (const EntityHandle decal : expired)
+        {
+            ::events::scene::DeleteEntityCommand deleteCmd;
+            deleteCmd.entity = decal;
+            dispatcher.execute(deleteCmd);
         }
 
         // Clean up expired VFX instances
@@ -197,13 +203,12 @@ namespace services
     {
         auto& dispatcher = ::events::EventDispatcher::instance();
 
-        for (const auto& decal : timedDecals)
+        for (const auto& decal : std::exchange(timedDecals, {}))
         {
             ::events::scene::DeleteEntityCommand deleteCmd;
             deleteCmd.entity = decal.entity;
             dispatcher.execute(deleteCmd);
         }
-        timedDecals.clear();
 
         destroyTimedVFX();
 

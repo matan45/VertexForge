@@ -17,6 +17,7 @@
 #include <entt/entt.hpp>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -71,6 +72,13 @@ namespace
             children = &registry.emplace<components::ChildrenComponent>(parent);
         }
         children->children.push_back(child);
+    }
+
+    // What the scripts do in onDestroy: runs for an entity that the fake DeleteEntity is about to delete.
+    std::function<void(entt::entity)>& onDestroyOfDeleted()
+    {
+        static std::function<void(entt::entity)> hook;
+        return hook;
     }
 
     void destroySubtree(entt::registry& registry, entt::entity entity)
@@ -153,6 +161,8 @@ namespace
                     auto& registry = scene::EntityRegistry::getRegistry();
                     entt::entity entity = services::internal::fromHandle(cmd.entity);
                     if (!registry.valid(entity)) return false;
+                    if (const auto hook = std::exchange(onDestroyOfDeleted(), nullptr)) // once
+                        hook(entity);
                     destroySubtree(registry, entity);
                     return true;
                 });
@@ -260,6 +270,82 @@ TEST_SUITE("UIListView")
 
         destroySubtree(registry, list);
         fs::remove_all(dir);
+    }
+
+    TEST_CASE("a script of an item may delete its list, or fill it again, while the list lets its items go")
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        auto& service = testService();
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "vf_listview_destroy_test";
+        const auto oldTemplate = registerTemplate(dir / "Old.vfPrefab");
+        const auto newTemplate = registerTemplate(dir / "New.vfPrefab");
+
+        const auto fill = [&](entt::entity list, int items)
+        {
+            REQUIRE(service.setUIListItemTemplate(services::internal::toHandle(list), oldTemplate.second));
+            REQUIRE(service.setUIListItemCount(services::internal::toHandle(list), items));
+        };
+
+        enum class Then { DeleteList, FillAgain };
+        for (const Then then : {Then::DeleteList, Then::FillAgain})
+        {
+            for (const bool removeComponent : {false, true})
+            {
+                CAPTURE(static_cast<int>(then));
+                CAPTURE(removeComponent);
+                const entt::entity list = makeListEntity(registry, service);
+                const services::EntityHandle listHandle = services::internal::toHandle(list);
+                fill(list, 6);
+                REQUIRE(service.setUIListItemCount(listHandle, 4)); // and two in the pool
+                std::vector<entt::entity> oldItems = registry.get<components::UIListViewComponent>(list).itemInstances;
+                for (const entt::entity item : registry.get<components::UIListViewComponent>(list).pool)
+                    oldItems.push_back(item);
+                REQUIRE(oldItems.size() == 6);
+
+                // The last list in the pool: its component moves into the place of a deleted one.
+                const entt::entity bystander = makeListEntity(registry, service);
+                fill(bystander, 3);
+
+                bool ran = false;
+                onDestroyOfDeleted() = [&](entt::entity)
+                {
+                    ran = true;
+                    if (then == Then::DeleteList)
+                        destroySubtree(registry, list);
+                    else
+                        CHECK(service.setUIListItemCount(listHandle, 20));
+                };
+                if (removeComponent)
+                    CHECK(service.removeUIListViewComponent(listHandle));
+                else
+                    CHECK(service.setUIListItemTemplate(listHandle, newTemplate.second) == (then == Then::FillAgain));
+                CHECK(ran);
+
+                for (const entt::entity item : oldItems)
+                    CHECK_FALSE(registry.valid(item));
+                CHECK(registry.valid(list) == (then == Then::FillAgain));
+                if (registry.valid(list))
+                {
+                    const auto* left = registry.try_get<components::UIListViewComponent>(list);
+                    REQUIRE((left == nullptr) == removeComponent);
+                    if (left)
+                    {
+                        CHECK(left->itemInstances.size() == 20);
+                        CHECK(left->pool.empty());
+                        for (const entt::entity item : left->itemInstances)
+                            CHECK(registry.valid(item));
+                    }
+                }
+                const auto& others = registry.get<components::UIListViewComponent>(bystander).itemInstances;
+                REQUIRE(others.size() == 3);
+                for (const entt::entity item : others)
+                    CHECK(registry.valid(item));
+
+                if (registry.valid(list)) destroySubtree(registry, list);
+                destroySubtree(registry, bystander);
+            }
+        }
+        std::filesystem::remove_all(dir);
     }
 
     TEST_CASE("serializeEntityTree skips engine-managed item instances")

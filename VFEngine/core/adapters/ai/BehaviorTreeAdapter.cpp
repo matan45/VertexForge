@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <exception>
 #include <unordered_set>
+#include <utility>
 
 namespace core
 {
@@ -188,6 +189,11 @@ namespace core
             return false;
         }
 
+        if (const auto it = runtimes.find(entity.id); it != runtimes.end() && it->second.running)
+        {
+            it->second.requestedTree = treePath;
+            return true;
+        }
         detachTree(entity);
 
         RuntimeInstance instance;
@@ -217,20 +223,34 @@ namespace core
     {
         if (!scriptingProvider) return;
 
-        for (auto sit = scriptInstances.begin(); sit != scriptInstances.end(); )
+        std::vector<uint64_t> owned;
+        std::erase_if(scriptInstances, [entityId, &owned](const auto& entry)
         {
-            if (sit->first.entityId != entityId)
-            {
-                ++sit;
-                continue;
-            }
-            if (scriptingProvider->isScriptLoaded(sit->second))
-            {
-                scriptingProvider->callOnDestroy(sit->second);
-                scriptingProvider->unloadScript(sit->second);
-            }
-            sit = scriptInstances.erase(sit);
+            if (entry.first.entityId != entityId) return false;
+            owned.push_back(entry.second);
+            return true;
+        });
+
+        for (const uint64_t instanceId : owned)
+        {
+            if (!scriptingProvider->isScriptLoaded(instanceId)) continue;
+            scriptingProvider->callOnDestroy(instanceId);
+            scriptingProvider->unloadScript(instanceId);
         }
+    }
+
+    void BehaviorTreeAdapter::finishRun(uint64_t entityId)
+    {
+        RuntimeInstance& instance = runtimes.at(entityId);
+        instance.running = false;
+        const auto requestedTree = std::exchange(instance.requestedTree, std::nullopt);
+        if (!requestedTree) return;
+
+        const services::EntityHandle entity{entityId};
+        if (requestedTree->empty())
+            detachTree(entity);
+        else
+            attachTree(entity, *requestedTree);
     }
 
     void BehaviorTreeAdapter::cancelPendingEQSQueriesForEntity(uint64_t entityId)
@@ -253,17 +273,27 @@ namespace core
         auto it = runtimes.find(entity.id);
         if (it == runtimes.end()) return;
 
+        RuntimeInstance& instance = it->second;
+        if (instance.running)
+        {
+            instance.requestedTree = "";
+            return;
+        }
+        instance.running = true;
+
         // Abort in-flight work first (fires onAbort for running tasks incl. scripts + flushes services,
         // recursing into nested dynamic subtrees), THEN destroy the scripts, THEN sweep service EQS.
-        if (it->second.runtime)
+        if (instance.runtime)
         {
-            it->second.runtime->abortAll(this);
+            instance.runtime->abortAll(this);
         }
         cleanupScriptInstances(entity.id);
         cancelPendingEQSQueriesForEntity(entity.id);
         clearEntityTaskState(entity.id);
 
-        runtimes.erase(it);
+        const std::string requestedTree = instance.requestedTree.value_or("");
+        runtimes.erase(entity.id); // not `it`: the scripts may have attached trees to other entities
+        if (!requestedTree.empty()) attachTree(entity, requestedTree);
     }
 
     void BehaviorTreeAdapter::setEnabled(services::EntityHandle entity, bool enabled)
@@ -394,9 +424,15 @@ namespace core
             subtreeEntryMaps[treePath] = std::move(subtreeEntryMap);
 
             int rebound = 0;
-            for (auto& [entityId, instance] : runtimes)
+            for (const services::EntityHandle entity : getAttachedEntities())
             {
+                const uint64_t entityId = entity.id;
+                const auto it = runtimes.find(entityId);
+                if (it == runtimes.end()) continue;
+
+                RuntimeInstance& instance = it->second;
                 if (instance.treePath != treePath || !instance.runtime) continue;
+                instance.running = true;
 
                 // Old node ids/scripts/nested subtrees are invalid against the new graph
                 cleanupScriptInstances(entityId);
@@ -431,6 +467,7 @@ namespace core
                         blackboard.set(key, value);
                     }
                 }
+                finishRun(entityId);
                 ++rebound;
             }
 
@@ -517,21 +554,20 @@ namespace core
         applyPendingReloads();
         ++tickCounter;
 
-        std::vector<uint64_t> entityIds;
-        entityIds.reserve(runtimes.size());
-        for (const auto& [entityId, _] : runtimes)
-            entityIds.push_back(entityId);
-
         uint64_t debugId = debugTargetEntityId.load(std::memory_order_relaxed);
         const bool paused = debugPaused.load(std::memory_order_relaxed);
 
-        for (uint64_t entityId : entityIds)
+        for (const services::EntityHandle entity : getAttachedEntities())
         {
+            const uint64_t entityId = entity.id;
             auto it = runtimes.find(entityId);
             if (it == runtimes.end()) continue;
+            // Destroyed by a tree before it in this pass: BehaviorTreePlayModeHandler detaches it at its next update.
+            if (!services::internal::isValidHandle(entity, scene::EntityRegistry::getRegistry())) continue;
 
             auto& instance = it->second;
             if (!instance.enabled || !instance.runtime) continue;
+            instance.running = true;
 
             const bool isTarget = (entityId == debugId);
             instance.runtime->setDebugRecording(isTarget); // only the target records history (worker-side)
@@ -540,6 +576,7 @@ namespace core
             {
                 instance.lastTickStatus = instance.runtime->tick(deltaTime, this);
                 ++instance.tickCount;
+                finishRun(entityId);
                 continue;
             }
 
@@ -555,6 +592,7 @@ namespace core
                 tickDebugTarget(instance, deltaTime); // may trip a breakpoint and set debugPaused
             }
             captureDebugSnapshot(*instance.runtime, instance.treePath);
+            finishRun(entityId);
         }
     }
 
@@ -652,16 +690,23 @@ namespace core
 
     void BehaviorTreeAdapter::stopAll()
     {
-        for (auto& [entityId, instance] : runtimes)
+        for (const services::EntityHandle entity : getAttachedEntities())
         {
+            const auto it = runtimes.find(entity.id);
+            if (it == runtimes.end()) continue;
+
+            RuntimeInstance& instance = it->second;
             if (instance.runtime)
             {
                 // Abort in-flight work (cancels nav/EQS/scripts + flushes nested services), destroy the
                 // entity's scripts, then reset the tree for a clean next play session.
+                instance.running = true;
                 instance.runtime->abortAll(this);
-                cleanupScriptInstances(entityId);
-                cancelPendingEQSQueriesForEntity(entityId);
+                cleanupScriptInstances(entity.id);
+                cancelPendingEQSQueriesForEntity(entity.id);
                 instance.runtime->reset();
+                instance.running = false;
+                instance.requestedTree.reset(); // Play is over
             }
             instance.tickCount = 0;
         }
@@ -886,20 +931,20 @@ namespace core
                 failedScriptLoads.insert(scriptKey);
                 return BTNodeStatus::Failure;
             }
-            scriptInstances[scriptKey] = info->instanceId;
+            it = scriptInstances.emplace(scriptKey, info->instanceId).first;
             scriptingProvider->callOnStart(info->instanceId);
-            it = scriptInstances.find(scriptKey);
         }
+        const uint64_t instanceId = it->second; // `it` is not used across the calls below
 
         std::string result = scriptingProvider->callMethodWithReturn(
-            it->second, "tick", {std::any(deltaTime)});
+            instanceId, "tick", {std::any(deltaTime)});
 
         // VK-1457: fire the optional onEnd(success) completion hook when the task returns a terminal
         // status. onAbort covers the preempted path; onEnd covers natural success/failure completion.
         const bool running = (result == "running");
         if (!running && scriptingProvider->hasMethod(it->second, "onEnd"))
         {
-            scriptingProvider->callMethodWithReturn(it->second, "onEnd", {std::any(result == "success")});
+            scriptingProvider->callMethodWithReturn(instanceId, "onEnd", {std::any(result == "success")});
         }
 
         if (result == "success") return BTNodeStatus::Success;

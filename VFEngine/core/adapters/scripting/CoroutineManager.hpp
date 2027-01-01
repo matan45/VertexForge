@@ -38,7 +38,11 @@ namespace core
         void clear();
 
     private:
-        std::vector<PendingWait> pendingWaits;
+        // Resolving can run the waiting script at once, which adds and removes waits. So the ids of the waits that are
+        // due are listed first, and each wait is looked up again. A wait added meanwhile starts with the next tick.
+        void resolveWaits(const std::vector<uint64_t>& waitIds);
+
+        std::vector<PendingWait> pendingWaits; // in the order of their ids
         double scaledElapsed = 0.0;
         double unscaledElapsed = 0.0;
         uint64_t nextWaitId = 1;

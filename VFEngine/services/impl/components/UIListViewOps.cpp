@@ -76,7 +76,8 @@ namespace services {
         auto* comp = registry.try_get<components::UIListViewComponent>(handle);
         if (!comp) return false;
         destroyUIListInstances(handle);
-        registry.remove<components::UIListViewComponent>(handle);
+        if (registry.valid(handle)) // a script of an item may have deleted the list in its onDestroy
+            registry.remove<components::UIListViewComponent>(handle);
         return true;
     }
 
@@ -124,21 +125,21 @@ namespace services {
         auto* comp = registry.try_get<components::UIListViewComponent>(listEntity);
         if (!comp) return;
 
-        auto& dispatcher = events::EventDispatcher::instance();
-        auto destroyAll = [&](std::vector<entt::entity>& entities) {
-            for (entt::entity e : entities)
-            {
-                if (!registry.valid(e)) continue;
-                events::scene::DeleteEntityCommand cmd;
-                cmd.entity = internal::toHandle(e);
-                dispatcher.execute(cmd);
-            }
-            entities.clear();
-        };
-        destroyAll(comp->itemInstances);
-        destroyAll(comp->pool);
+        // Taken out first: onDestroy of an item's script may delete this list or fill it again.
+        std::vector<entt::entity> items = std::exchange(comp->itemInstances, {});
+        items.insert(items.end(), comp->pool.begin(), comp->pool.end());
+        comp->pool.clear();
         comp->selectedIndex = -1;
         comp->needsReconcile = true;
+
+        auto& dispatcher = events::EventDispatcher::instance();
+        for (entt::entity item : items)
+        {
+            if (!registry.valid(item)) continue;
+            events::scene::DeleteEntityCommand cmd;
+            cmd.entity = internal::toHandle(item);
+            dispatcher.execute(cmd);
+        }
     }
 
     // Brings the instance set in line with itemCount: shrink deactivates into

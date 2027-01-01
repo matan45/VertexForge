@@ -5,6 +5,7 @@
 #include "../../graphics/animation/AnimatorStateMachine.hpp"
 #include "../../services/events/physics/PhysicsAnimationEvents.hpp"
 #include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/PendingNotifications.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "components/Components.hpp"
 #include "math/TransformUtils.hpp"
@@ -408,6 +409,7 @@ namespace core
 
         auto& registry = scene::EntityRegistry::getRegistry();
 
+        ::events::PendingNotifications notifications;
         for (auto& [entityId, state] : physicsAnimationEntities)
         {
             auto entity = static_cast<entt::entity>(static_cast<uint32_t>(entityId));
@@ -435,7 +437,7 @@ namespace core
                             scene::composeWorldMatrix(registry, entity));
                 }
 
-                updateSettleDetection(entityId, state, physAnimComp);
+                updateSettleDetection(entityId, state, physAnimComp, notifications);
             }
             else if (physAnimComp.currentMode == types::PhysicsAnimationMode::PoweredRagdoll)
             {
@@ -489,7 +491,7 @@ namespace core
                     }
                 }
 
-                updateSettleDetection(entityId, state, physAnimComp);
+                updateSettleDetection(entityId, state, physAnimComp, notifications);
             }
             else if (physAnimComp.blendOutProgress < 1.0f)
             {
@@ -514,10 +516,13 @@ namespace core
                 }
             }
         }
+
+        notifications.publishAll();
     }
 
     void PhysicsAdapter::updateSettleDetection(uint64_t entityId, PhysicsAnimationState& state,
-                                                components::PhysicsAnimationComponent& physAnimComp)
+                                                components::PhysicsAnimationComponent& physAnimComp,
+                                                ::events::PendingNotifications& notifications)
     {
         const auto& config = physAnimComp.config;
         if (physicsWorld->isRagdollBelowVelocityThreshold(entityId,
@@ -532,7 +537,7 @@ namespace core
 
                 events::physicsAnimation::RagdollSettledNotification notification;
                 notification.entity = services::EntityHandle{entityId};
-                ::events::EventDispatcher::instance().publish(notification);
+                notifications.add(std::move(notification));
             }
         }
         else

@@ -4,6 +4,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "../../../services/events/PendingNotifications.hpp"
 #include "../../../services/events/ui/UIEvents.hpp"
 #include "../../../services/data/EntityConversion.hpp"
 #include <algorithm>
@@ -70,6 +71,8 @@ namespace controllers::offscreen
         float vw = static_cast<float>(ctx.viewportWidth);
         float vh = static_cast<float>(ctx.viewportHeight);
 
+        events::PendingNotifications notifications;
+
         for (auto tabsEntity : tabsView)
         {
             if (!scene::Entity::isEffectivelyActive(registry, tabsEntity))
@@ -135,14 +138,13 @@ namespace controllers::offscreen
 
                     applyTabsPaneVisibility(registry, tabsEntity, i);
 
-                    auto& dispatcher = events::EventDispatcher::instance();
                     auto [handle, entityName] = ui_common::makeEntityPayload(registry, tabsEntity);
 
                     events::ui::UITabSelectedNotification selectedNotif;
                     selectedNotif.entity = handle;
                     selectedNotif.entityName = entityName;
                     selectedNotif.tabIndex = i;
-                    dispatcher.publish(selectedNotif);
+                    notifications.add(std::move(selectedNotif));
 
                     if (previousTabIndex != i)
                     {
@@ -151,13 +153,15 @@ namespace controllers::offscreen
                         changedNotif.entityName = entityName;
                         changedNotif.newTabIndex = i;
                         changedNotif.previousTabIndex = previousTabIndex;
-                        dispatcher.publish(changedNotif);
+                        notifications.add(std::move(changedNotif));
                     }
 
                     break;
                 }
             }
         }
+
+        notifications.publishAll();
     }
 
     // VK-1442 — display-only tabs pass for the UI Layer Builder's scoped offscreen preview. For each
@@ -197,7 +201,7 @@ namespace controllers::offscreen
         float vw = static_cast<float>(ctx.viewportWidth);
         float vh = static_cast<float>(ctx.viewportHeight);
 
-        auto& dispatcher = events::EventDispatcher::instance();
+        events::PendingNotifications notifications;
 
         auto snapToStep = [](float value, float minVal, float maxVal, float stepSize) -> float
         {
@@ -263,7 +267,7 @@ namespace controllers::offscreen
                     notif.entityName = std::move(name);
                     notif.newValue = newValue;
                     notif.previousValue = previousValue;
-                    dispatcher.publish(notif);
+                    notifications.add(std::move(notif));
                 }
             }
             else
@@ -276,7 +280,7 @@ namespace controllers::offscreen
                 notif.entity = handle;
                 notif.entityName = std::move(name);
                 notif.finalValue = comp.value;
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
             }
             break;
         }
@@ -423,7 +427,7 @@ namespace controllers::offscreen
                                 valNotif.entityName = std::move(name);
                                 valNotif.newValue = newValue;
                                 valNotif.previousValue = previousValue;
-                                dispatcher.publish(valNotif);
+                                notifications.add(std::move(valNotif));
                             }
                         }
 
@@ -433,7 +437,7 @@ namespace controllers::offscreen
                             events::ui::UISliderDragStartNotification dragNotif;
                             dragNotif.entity = handle;
                             dragNotif.entityName = std::move(name);
-                            dispatcher.publish(dragNotif);
+                            notifications.add(std::move(dragNotif));
                         }
                     }
                 }
@@ -454,7 +458,7 @@ namespace controllers::offscreen
                 events::ui::UISliderHoverEnterNotification notif;
                 notif.entity = handle;
                 notif.entityName = std::move(name);
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
             }
             else if (wasHovered && !isHovered)
             {
@@ -462,11 +466,13 @@ namespace controllers::offscreen
                 events::ui::UISliderHoverExitNotification notif;
                 notif.entity = handle;
                 notif.entityName = std::move(name);
-                dispatcher.publish(notif);
+                notifications.add(std::move(notif));
             }
 
             comp.currentState = newState;
         }
+
+        notifications.publishAll();
 
         // Phase 3: Color lerp
         for (auto sliderEntity : sliderView)

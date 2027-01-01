@@ -12,6 +12,11 @@
 #include <unordered_map>
 #include <unordered_set>
 
+namespace events
+{
+    class PendingNotifications;
+}
+
 namespace components { struct PhysicsAnimationComponent; }
 
 namespace core
@@ -206,7 +211,8 @@ namespace core
         // VK-1851: moves the entity's kinematic bone bodies onto its drawn pose (the bind pose without one).
         void followDrawnPose(uint64_t entityId, const PhysicsAnimationState& state);
         void updateSettleDetection(uint64_t entityId, PhysicsAnimationState& state,
-                                    components::PhysicsAnimationComponent& physAnimComp);
+                                    components::PhysicsAnimationComponent& physAnimComp,
+                                    ::events::PendingNotifications& notifications);
 
         void onContactAdded(const physics::ContactEvent& event);
         void onContactRemoved(const physics::ContactEvent& event);

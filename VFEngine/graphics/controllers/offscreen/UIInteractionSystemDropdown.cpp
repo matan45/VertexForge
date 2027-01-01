@@ -4,6 +4,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../../services/events/EventDispatcher.hpp"
+#include "../../../services/events/PendingNotifications.hpp"
 #include "../../../services/events/ui/UIEvents.hpp"
 #include "../../../services/data/EntityConversion.hpp"
 #include <algorithm>
@@ -95,7 +96,7 @@ namespace controllers::offscreen
             }
         }
 
-        auto& dispatcher = events::EventDispatcher::instance();
+        events::PendingNotifications notifications;
 
         for (auto dropdownEntity : dropdownView)
         {
@@ -122,7 +123,7 @@ namespace controllers::offscreen
                     events::ui::UIDropdownClosedNotification notif;
                     notif.entity = handle;
                     notif.entityName = std::move(name);
-                    dispatcher.publish(notif);
+                    notifications.add(std::move(notif));
                 }
             }
             else if (comp.isOpen)
@@ -179,13 +180,13 @@ namespace controllers::offscreen
                             selNotif.previousIndex = previousIndex;
                             selNotif.newIndex = newIndex;
                             selNotif.selectedValue = comp.options[newIndex].text;
-                            dispatcher.publish(selNotif);
+                            notifications.add(std::move(selNotif));
                         }
 
                         events::ui::UIDropdownClosedNotification closeNotif;
                         closeNotif.entity = handle;
                         closeNotif.entityName = std::move(name);
-                        dispatcher.publish(closeNotif);
+                        notifications.add(std::move(closeNotif));
                     }
                     else if (dropdownEntity == hoveredDropdown)
                     {
@@ -199,7 +200,7 @@ namespace controllers::offscreen
                         events::ui::UIDropdownClosedNotification notif;
                         notif.entity = handle;
                         notif.entityName = std::move(name);
-                        dispatcher.publish(notif);
+                        notifications.add(std::move(notif));
                     }
                     else
                     {
@@ -213,7 +214,7 @@ namespace controllers::offscreen
                         events::ui::UIDropdownClosedNotification notif;
                         notif.entity = handle;
                         notif.entityName = std::move(name);
-                        dispatcher.publish(notif);
+                        notifications.add(std::move(notif));
                     }
                 }
             }
@@ -238,7 +239,7 @@ namespace controllers::offscreen
                         events::ui::UIDropdownClosedNotification closeNotif;
                         closeNotif.entity = otherHandle;
                         closeNotif.entityName = std::move(otherName);
-                        dispatcher.publish(closeNotif);
+                        notifications.add(std::move(closeNotif));
                     }
 
                     comp.isOpen = true;
@@ -250,7 +251,7 @@ namespace controllers::offscreen
                     events::ui::UIDropdownOpenedNotification notif;
                     notif.entity = handle;
                     notif.entityName = std::move(name);
-                    dispatcher.publish(notif);
+                    notifications.add(std::move(notif));
                 }
             }
 
@@ -286,6 +287,8 @@ namespace controllers::offscreen
                 }
             }
         }
+
+        notifications.publishAll();
 
         // Color lerp and visual override
         for (auto dropdownEntity : dropdownView)
