@@ -4,7 +4,6 @@
 #include "components/Components.hpp"
 #include "terrain/TerrainGrid.hpp"
 #include "terrain/TerrainTypes.hpp"
-#include "resource/AssetLifecycleManager.hpp"
 #include <asset/AssetRef.hpp>
 #include <asset/PathMoveRules.hpp>
 #include "../common/EditorPlayMode.hpp"
@@ -1903,27 +1902,13 @@ namespace services
                 entt::entity ent = internal::fromHandle(cmd.terrainEntity);
                 if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
                 {
-                    auto& comp = registry.get<components::TerrainComponent>(ent);
-                    auto& lifecycle = resource::AssetLifecycleManager::instance();
-
-                    // Release old terrain material
-                    auto newRef = asset::AssetRef::fromPath(cmd.materialPath);
-                    if (comp.terrainMaterialRef.isValid() && comp.terrainMaterialRef != newRef)
+                    const auto newRef = asset::AssetRef::fromPath(cmd.materialPath);
+                    if (registry.get<components::TerrainComponent>(ent).terrainMaterialRef != newRef)
                     {
-                        lifecycle.release(comp.terrainMaterialRef.getGUID());
-                    }
-
-                    // VK-1653: the material reference is persisted in the .vfTerrain HEADER, so a
-                    // change no save hears about is silently reverted on the next reload.
-                    if (comp.terrainMaterialRef != newRef)
-                        comp.saveDirty = true;
-
-                    comp.terrainMaterialRef = newRef;
-
-                    // Acquire new terrain material
-                    if (newRef.isValid())
-                    {
-                        lifecycle.acquire(newRef.getGUID(), resource::AssetType::Material);
+                        // VK-1653: the material reference is persisted in the .vfTerrain HEADER, so a
+                        // change no save hears about is silently reverted on the next reload.
+                        markUnsaved(cmd.terrainEntity.id);
+                        setTerrainMaterial(cmd.terrainEntity, newRef);
                     }
 
                     syncWeightMapLayerCount(cmd.terrainEntity.id, cmd.materialPath);

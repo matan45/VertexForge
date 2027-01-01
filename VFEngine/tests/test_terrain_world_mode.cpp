@@ -24,6 +24,8 @@
 #include "impl/scene/TerrainService.hpp"
 #include <asset/AssetDatabase.hpp>
 #include <math/Frustum.hpp>
+#include <resource/AssetLifecycleManager.hpp>
+#include <scene/EntityRegistry.hpp>
 #include <scene/SceneGraphSystem.hpp>
 #include <terrain/TerrainFileAccess.hpp>
 #include <terrain/TerrainFileCache.hpp>
@@ -332,6 +334,124 @@ TEST_SUITE("TerrainWorldMode")
             CHECK(fixture.trySaveTerrain(terrain));
             CHECK_FALSE(fixture.service.getTerrainData(terrain)->saveDirty);
         }
+    }
+
+    // VK-1962: the terrain's billboard palette keeps its textures loaded, and gives them back.
+    TEST_CASE("terrain_world_mode: a loaded terrain counts the textures of its palette once")
+    {
+        TerrainWorldFixture fixture;
+        const asset::AssetGUID guid = asset::AssetGUID::generate();
+        vegetation::BillboardPaletteEntry entry;
+        entry.texturePath = "C:/vf-terrain-palette-test/grass.vfImage";
+        asset::AssetDatabase::instance().registerAssetWithGUID(guid, entry.texturePath, resource::AssetType::Texture);
+        events::EventDispatcher::instance().registerQueryHandler<events::vegetation::GetBillboardPaletteQuery>(
+            [entry](const events::vegetation::GetBillboardPaletteQuery&) { return std::vector{entry}; });
+        const services::EntityHandle written = fixture.createTerrain();
+        fixture.saveTerrain(written);
+        REQUIRE(fixture.service.deleteTerrain(written));
+
+        auto& lifecycle = resource::AssetLifecycleManager::instance();
+        const auto count = [&] { return lifecycle.getAssetEntry(guid).refCount; };
+        REQUIRE(count() == 0);
+
+        // From the editor.
+        const services::EntityHandle opened = fixture.loadTerrain();
+        CHECK(count() == 1);
+        REQUIRE(fixture.service.deleteTerrain(opened));
+        CHECK(count() == 0);
+
+        // With a scene: SceneLoadedNotification counts every entity afterwards.
+        lifecycle.acquire(guid, resource::AssetType::Texture); // the resource cache's own reference
+        scene::EntityRegistry::setSceneTransitioning(true);
+        const services::EntityHandle inScene = fixture.loadTerrain();
+        const uint32_t whileLoading = count();
+        REQUIRE(fixture.service.deleteTerrain(inScene));
+        const uint32_t afterClear = count();
+        scene::EntityRegistry::setSceneTransitioning(false);
+        CHECK(whileLoading == 1);
+        CHECK(afterClear == 1);
+        lifecycle.release(guid);
+    }
+
+    TEST_CASE("terrain_world_mode: a terrain counts its material once, whatever way it got it")
+    {
+        TerrainWorldFixture fixture;
+        auto& dispatcher = events::EventDispatcher::instance();
+        auto& lifecycle = resource::AssetLifecycleManager::instance();
+        const std::string rock = fixture.fileBesideTerrain("rock.vfTerrainMat").generic_string();
+        const std::string sand = fixture.fileBesideTerrain("sand.vfTerrainMat").generic_string();
+        for (const std::string& path : {rock, sand})
+            asset::AssetDatabase::instance().registerAsset(path, resource::AssetType::TerrainMaterial);
+        const auto count = [&](const std::string& path)
+        { return lifecycle.getAssetEntry(asset::AssetRef::fromPath(path).getGUID()).refCount; };
+        const auto setMaterial = [&](services::EntityHandle terrain, const std::string& path)
+        {
+            events::terrain::SetTerrainMaterialPathCommand material;
+            material.terrainEntity = terrain;
+            material.materialPath = path;
+            dispatcher.execute(material);
+        };
+
+        // Edits.
+        const services::EntityHandle written = fixture.createTerrain();
+        setMaterial(written, rock);
+        setMaterial(written, rock);
+        CHECK(count(rock) == 1);
+        setMaterial(written, sand);
+        CHECK(count(rock) == 0);
+        CHECK(count(sand) == 1);
+        setMaterial(written, rock);
+
+        // The weight maps bring their material along.
+        events::terrain::SaveWeightMapsCommand saveWeights;
+        saveWeights.terrainEntity = written;
+        saveWeights.path = fixture.fileBesideTerrain("hills.vfWeights").generic_string();
+        REQUIRE(dispatcher.execute(saveWeights));
+        setMaterial(written, sand);
+        events::terrain::LoadWeightMapsCommand loadWeights;
+        loadWeights.terrainEntity = written;
+        loadWeights.path = saveWeights.path;
+        REQUIRE(dispatcher.execute(loadWeights));
+        CHECK(count(rock) == 1);
+        CHECK(count(sand) == 0);
+
+        fixture.saveTerrain(written);
+        REQUIRE(fixture.service.deleteTerrain(written));
+        CHECK(count(rock) == 0);
+
+        // Created with a material, then changed twice. Another user keeps its own reference.
+        lifecycle.acquire(asset::AssetRef::fromPath(rock).getGUID(), resource::AssetType::TerrainMaterial);
+        services::TerrainCreationData creation;
+        creation.tilesX = 1;
+        creation.tilesZ = 1;
+        creation.worldTileSize = 32.0f;
+        creation.terrainMaterialPath = rock;
+        const services::EntityHandle created = fixture.service.createTerrain(creation);
+        CHECK(count(rock) == 2);
+        setMaterial(created, sand);
+        CHECK(count(rock) == 1);
+        setMaterial(created, "");
+        CHECK(count(sand) == 0);
+        REQUIRE(fixture.service.deleteTerrain(created));
+
+        // Loaded from the editor. The first edit took the reference of the other user.
+        const services::EntityHandle opened = fixture.loadTerrain();
+        CHECK(count(rock) == 2);
+        setMaterial(opened, sand);
+        CHECK(count(rock) == 1);
+        CHECK(count(sand) == 1);
+        REQUIRE(fixture.service.deleteTerrain(opened));
+        CHECK(count(sand) == 0);
+
+        // With a scene: SceneLoadedNotification counts every entity afterwards.
+        scene::EntityRegistry::setSceneTransitioning(true);
+        const services::EntityHandle inScene = fixture.loadTerrain();
+        const uint32_t whileLoading = count(rock);
+        REQUIRE(fixture.service.deleteTerrain(inScene));
+        scene::EntityRegistry::setSceneTransitioning(false);
+        CHECK(whileLoading == 1);
+        CHECK(count(rock) == 1);
+        lifecycle.release(asset::AssetRef::fromPath(rock).getGUID());
     }
 
     TEST_CASE("terrain_world_mode: a save keeps plant files that were locked when their tile was loaded")

@@ -109,7 +109,6 @@ namespace services
         terrainComp.gridMaxZ = maxZ;
         terrainComp.heightmapPath = config.heightmapPath;
         terrainComp.heightmapRegions = config.heightmapRegions;
-        terrainComp.terrainMaterialRef = asset::AssetRef::fromPath(config.terrainMaterialPath);
         terrainComp.weightMapPath = config.weightMapPath;
         terrainComp.isActive = true;
         terrainComp.isDirty = false;
@@ -117,6 +116,7 @@ namespace services
         terrainComp.visibleTileCount = 0;
 
         EntityHandle parentHandle = internal::toHandle(parentEntity.getHandle());
+        setTerrainMaterial(parentHandle, asset::AssetRef::fromPath(config.terrainMaterialPath));
 
         createTileEntities(parentHandle, *grid);
 
@@ -150,6 +150,18 @@ namespace services
         {
             createTileEntity(parentHandle, tile, tile->coord.x, tile->coord.z);
         }
+    }
+
+    void TerrainService::setTerrainMaterial(EntityHandle terrainEntity, const asset::AssetRef& material)
+    {
+        const scene::Entity entity(internal::fromHandle(terrainEntity));
+        auto& materialRef = scene::EntityRegistry::getRegistry()
+            .get<components::TerrainComponent>(entity.getHandle()).terrainMaterialRef;
+        if (scene::EntityRegistry::isSceneTransitioning())
+            materialRef = material; // SceneLoadedNotification counts the whole scene
+        else
+            resource::editEntityAssets(entity, resource::AssetLifecycleManager::instance(),
+                                       [&] { materialRef = material; });
     }
 
     bool TerrainService::deleteTerrain(EntityHandle terrainEntity)
@@ -410,7 +422,6 @@ namespace services
         terrainComp.gridMaxZ = maxZ;
         terrainComp.heightmapPath = config.heightmapPath;
         terrainComp.heightmapRegions = config.heightmapRegions;
-        terrainComp.terrainMaterialRef = asset::AssetRef::fromPath(config.terrainMaterialPath);
         terrainComp.weightMapPath = config.weightMapPath;
         terrainComp.isActive = true;
         terrainComp.isDirty = false;
@@ -418,6 +429,7 @@ namespace services
         terrainComp.visibleTileCount = 0;
 
         EntityHandle parentHandle = internal::toHandle(parentEntity.getHandle());
+        setTerrainMaterial(parentHandle, asset::AssetRef::fromPath(config.terrainMaterialPath));
         createTileEntities(parentHandle, *grid);
 
         terrainGrids[parentHandle.id] = std::move(grid);

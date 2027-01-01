@@ -576,6 +576,8 @@ namespace services
         // never needs the main thread, so this ends.
         void waitForSaveWriter() const { saveWriteOwed.wait(true, std::memory_order_acquire); }
         void syncWeightMapLayerCount(uint64_t terrainEntityId, const std::string& materialPath);
+        // The only writer of TerrainComponent::terrainMaterialRef here: the asset's reference count goes along.
+        static void setTerrainMaterial(EntityHandle terrainEntity, const asset::AssetRef& material);
         EntityHandle finishLoadTerrain(terrain::TerrainFileHeader& header,
                                        std::vector<terrain::TileIndexEntry>& index,
                                        const std::string& path,

@@ -1124,7 +1124,6 @@ namespace services
         comp.gridMinZ = header.gridMinZ;
         comp.gridMaxX = header.gridMaxX;
         comp.gridMaxZ = header.gridMaxZ;
-        comp.terrainMaterialRef = asset::AssetRef::fromPath(header.materialPath);
         comp.isActive = true;
         comp.isDirty = false;
         comp.activeTileCount = activeTileCount;
@@ -1181,6 +1180,7 @@ namespace services
                              terrainRef);
 
         EntityHandle parentHandle = internal::toHandle(parentEntity.getHandle());
+        setTerrainMaterial(parentHandle, asset::AssetRef::fromPath(header.materialPath));
         createTileEntities(parentHandle, *grid);
 
         terrainGrids[parentHandle.id] = std::move(grid);

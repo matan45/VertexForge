@@ -89,7 +89,9 @@ namespace services
             entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
             if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
             {
-                registry.get<components::TerrainComponent>(ent).terrainMaterialRef = asset::AssetRef::fromPath(materialPath);
+                const auto newRef = asset::AssetRef::fromPath(materialPath);
+                changed = registry.get<components::TerrainComponent>(ent).terrainMaterialRef != newRef;
+                setTerrainMaterial(EntityHandle{terrainEntityId}, newRef);
                 syncWeightMapLayerCount(terrainEntityId, materialPath);
             }
         }
