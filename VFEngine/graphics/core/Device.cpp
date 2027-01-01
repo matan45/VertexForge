@@ -540,6 +540,9 @@ namespace core
         vulkan13Features.dynamicRendering = VK_TRUE; // Required for vkCmdBeginRendering (render graph migration)
         vulkan13Features.shaderDemoteToHelperInvocation = VK_TRUE;
         vulkan13Features.maintenance4 = VK_TRUE; // Required for mesh shader LocalSizeId
+        // Streamline keeps its swapchain data in a private data slot and does not ask for the feature itself (VK-1990).
+        // Every Vulkan 1.3 device has it.
+        vulkan13Features.privateData = VK_TRUE;
         vulkan13Features.pNext = &vulkan12Features;
 
         // Ray query features (VK_KHR_ray_query)

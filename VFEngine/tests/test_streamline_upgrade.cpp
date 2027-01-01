@@ -196,6 +196,24 @@ TEST_SUITE("StreamlineUpgrade")
         CHECK(countOccurrences(code, "prefs.logLevel=") == 1);
     }
 
+    TEST_CASE("VK-1990: the device enables privateData for Streamline's private data slot")
+    {
+        const std::string code = compactSource(fs::path("VFEngine") / "graphics" / "core" / "Device.cpp");
+        const std::string device =
+            bodyOf(code, "voidDevice::createLogicalDevice()", "voidDevice::createStagingCommandPool()");
+
+        const size_t features = device.find("vk::PhysicalDeviceVulkan13Featuresvulkan13Features{};");
+        const size_t privateData = device.find("vulkan13Features.privateData=VK_TRUE;");
+        const size_t create = device.find("logicalDevice=physicalDevice.createDeviceUnique(createInfo);");
+        REQUIRE(features != std::string::npos);
+        REQUIRE(privateData != std::string::npos);
+        REQUIRE(create != std::string::npos);
+        CHECK(features < privateData);
+        CHECK(privateData < create);
+        // Beside the Vulkan 1.3 struct this one is an error of its own (VUID-VkDeviceCreateInfo-pNext-06532).
+        CHECK(code.find("PhysicalDevicePrivateDataFeatures") == std::string::npos);
+    }
+
     TEST_CASE("Device::createLogicalDevice enables VK_KHR_present_id for Streamline's VK_NV_low_latency2")
     {
         const std::string code = compactSource(fs::path("VFEngine") / "graphics" / "core" / "Device.cpp");
