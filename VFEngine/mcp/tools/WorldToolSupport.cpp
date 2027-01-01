@@ -851,7 +851,7 @@ namespace mcp::tools::worldtool
         }
         if (!failure.empty())
         {
-            report.error = engineFailure("Saving the world failed: " + failure);
+            report.error = engineFailure("The save failed: " + failure);
             if (!incomplete.empty())
             {
                 report.error += ". These sectors cannot be saved, because an entity in their file could not be read and a "

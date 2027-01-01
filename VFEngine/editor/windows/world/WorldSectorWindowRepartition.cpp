@@ -393,7 +393,7 @@ namespace windows
                     events::scene::SaveSceneCommand saveCmd;
                     saveCmd.filePath = path;
                     const bool saved = dispatcher.execute(saveCmd);
-                    repartitionStatus = saved ? "Scene saved." : "The scene was NOT saved (see the log).";
+                    repartitionStatus = saved ? "Scene saved." : "The scene was not saved completely (see the log).";
                     repartitionStatusIsError = !saved;
                     ImGui::CloseCurrentPopup();
                 }

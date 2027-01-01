@@ -810,7 +810,7 @@ TEST_CASE("mcp world tools: a sector that was read only in part says why it cann
     f.callOk("scene_save", save); // nothing was edited
     f.callOk("entity_set_transform", {{"entity", f.liveId(rock)}, {"position", {220, 0, 110}}});
     const std::string notSaved = f.failure("scene_save", save);
-    CHECK(contains(notSaved, "Scene NOT saved"));
+    CHECK(contains(notSaved, "the save did not finish. The save failed: ")); // the scene file is written and has the rock
     CHECK(contains(notSaved, "could not be read and a save would drop it: [2, 1]. Repair the file"));
     CHECK(contains(notSaved, "world_sector_unload {discardChanges:true}"));
 

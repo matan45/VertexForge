@@ -582,24 +582,49 @@ namespace serialization
     {
         try
         {
-            std::filesystem::path settingsPath = getSettingsPathForScene(filename);
-            if (!saveSceneSettings(sceneGraph, settingsPath))
+            const std::filesystem::path scenePath{std::string{filename}};
+            const std::filesystem::path settingsPath = getSettingsPathForScene(filename);
+            if (scenePath.has_parent_path())
             {
-                return false;
+                std::filesystem::create_directories(scenePath.parent_path());
             }
 
+            const SettingsMetadata settingsMetadata = planSettingsMetadata(settingsPath);
             json sceneJson;
             sceneJson["version"] = "1.0";
-            if (!writeSceneSettingsRef(sceneJson, filename, settingsPath))
+            sceneJson["settingsRef"] = settingsMetadata.guid.toString();
+            sceneJson["settingsRefPath"] = makeSettingsRefPath(filename, settingsPath);
+            sceneJson["root"] = serializeRootEntity(sceneGraph.GetRoot(), filename, leftOutRoots);
+
+            // VK-1991: the two files belong together, so nothing is replaced until both can be.
+            resource::AtomicFileWriter sceneFile(scenePath);
+            sceneFile.writeText(sceneJson.dump(2));
+            resource::AtomicFileWriter settingsFile(settingsPath);
+            settingsFile.writeText(serializeSceneSettings(sceneGraph).dump(2));
+            for (resource::AtomicFileWriter* file : {&sceneFile, &settingsFile})
             {
+                if (!file->prepareCommit())
+                {
+                    vfLogError("Scene not saved, its files on disk stay as they are: {}", file->error());
+                    return false;
+                }
+            }
+
+            if (!saveSettingsMetadata(settingsMetadata, settingsPath))
+            {
+                vfLogError("Scene not saved, its files on disk stay as they are: the .vfmeta of '{}' cannot be written",
+                           settingsPath.string());
                 return false;
             }
-            sceneJson["root"] = serializeRootEntity(sceneGraph.GetRoot(), filename);
-
-            std::string error;
-            if (!resource::writeTextFileAtomically(std::string{filename}, sceneJson.dump(2), error))
+            if (!settingsFile.commit())
             {
-                vfLogError("Failed to save scene: {}", error);
+                vfLogError("Scene not saved: {}", settingsFile.error());
+                return false;
+            }
+            if (!sceneFile.commit())
+            {
+                vfLogError("Scene not saved: {}. Its settings '{}' were already replaced", sceneFile.error(),
+                           settingsPath.string());
                 return false;
             }
 
@@ -629,33 +654,6 @@ namespace serialization
             {
                 snapshot["inputMapping"] = *inputMappingPath;
             }
-
-            return snapshot;
-        }
-        catch (const std::exception& e)
-        {
-            vfLogError("Failed to create scene snapshot: {}", e.what());
-            return json();
-        }
-    }
-
-    json SceneSerialization::createSnapshot(scene::SceneGraphSystem& sceneGraph, std::string_view filename)
-    {
-        try
-        {
-            std::filesystem::path settingsPath = getSettingsPathForScene(filename);
-            if (!saveSceneSettings(sceneGraph, settingsPath))
-            {
-                return json();
-            }
-
-            json snapshot;
-            snapshot["version"] = "1.0";
-            if (!writeSceneSettingsRef(snapshot, filename, settingsPath))
-            {
-                return json();
-            }
-            snapshot["root"] = serializeRootEntity(sceneGraph.GetRoot(), filename);
 
             return snapshot;
         }

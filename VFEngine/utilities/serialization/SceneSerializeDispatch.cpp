@@ -6,12 +6,8 @@
 #include "../asset/AssetRef.hpp"
 #include "../asset/AssetMetadataRecovery.hpp"
 #include "../asset/AssetMetadataSerializer.hpp"
-#include "../resource/AtomicFileWriter.hpp"
 #include "../print/Log.hpp"
 #include "SerializationFileAccess.hpp"
-#include <chrono>
-#include <iomanip>
-#include <sstream>
 
 namespace serialization
 {
@@ -330,87 +326,44 @@ namespace serialization
         return settingsJson;
     }
 
-    bool SceneSerialization::saveSceneSettings(scene::SceneGraphSystem& sceneGraph,
-                                               const std::filesystem::path& settingsPath)
-    {
-        try
-        {
-            auto parentPath = settingsPath.parent_path();
-            if (!parentPath.empty())
-            {
-                std::filesystem::create_directories(parentPath);
-            }
-
-            std::string error;
-            if (!resource::writeTextFileAtomically(settingsPath, serializeSceneSettings(sceneGraph).dump(2), error))
-            {
-                vfLogError("Failed to save scene settings: {}", error);
-                return false;
-            }
-
-            return saveSceneSettingsMetadata(settingsPath).has_value();
-        }
-        catch (const std::exception& e)
-        {
-            vfLogError("Failed to save scene settings {}: {}", settingsPath.string(), e.what());
-            return false;
-        }
-    }
-
-    std::optional<asset::AssetGUID> SceneSerialization::saveSceneSettingsMetadata(
+    SceneSerialization::SettingsMetadata SceneSerialization::planSettingsMetadata(
         const std::filesystem::path& settingsPath)
     {
         auto metaPath = asset::AssetMetadataSerializer::getMetaPath(settingsPath);
         auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
         if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
         {
-            return asset::AssetDatabase::instance().getGUID(settingsPath.string()).value_or(asset::AssetGUID::invalid());
+            return {asset::AssetDatabase::instance().getGUID(settingsPath.string()).value_or(asset::AssetGUID::invalid()),
+                    std::nullopt};
         }
 
-        asset::AssetMetadata metadata;
-        metadata.guid = existingMeta.has_value()
-                            ? existingMeta->guid
-                            : asset::AssetDatabase::instance().guidForNewMeta(settingsPath.string());
+        // Everything else that an existing .vfmeta holds stays (VK-1976).
+        asset::AssetMetadata metadata = existingMeta.value_or(asset::AssetMetadata{});
+        if (!existingMeta)
+        {
+            metadata.guid = asset::AssetDatabase::instance().guidForNewMeta(settingsPath.string());
+        }
         metadata.type = resource::AssetType::Scene;
         metadata.importSourcePath = settingsPath.string();
-
-        {
-            auto now = std::chrono::system_clock::now();
-            auto time = std::chrono::system_clock::to_time_t(now);
-            std::tm tm{};
-            localtime_s(&tm, &time);
-            std::ostringstream oss;
-            oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
-            metadata.importTimestamp = oss.str();
-        }
-
-        if (!asset::AssetMetadataSerializer::save(metadata, metaPath))
-        {
-            return std::nullopt;
-        }
-
-        auto& db = asset::AssetDatabase::instance();
-        auto pathString = settingsPath.string();
-        if (!db.getGUID(pathString).has_value())
-        {
-            db.registerAssetWithGUID(metadata.guid, pathString, resource::AssetType::Scene);
-        }
-
-        return metadata.guid;
+        metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
+        asset::stampImportTimestamp(metadata);
+        return {metadata.guid, metadata};
     }
 
-    bool SceneSerialization::writeSceneSettingsRef(json& sceneJson, std::string_view sceneFilename,
-                                                   const std::filesystem::path& settingsPath)
+    bool SceneSerialization::saveSettingsMetadata(const SettingsMetadata& plan,
+                                                  const std::filesystem::path& settingsPath)
     {
-        const std::optional<asset::AssetGUID> guid = saveSceneSettingsMetadata(settingsPath);
-        if (!guid)
+        if (!plan.metadata)
         {
-            vfLogError("Failed to write scene settings metadata: {}", settingsPath.string());
+            return true;
+        }
+        if (!asset::AssetMetadataSerializer::save(*plan.metadata,
+                                                  asset::AssetMetadataSerializer::getMetaPath(settingsPath)))
+        {
             return false;
         }
-
-        sceneJson["settingsRef"] = guid->toString();
-        sceneJson["settingsRefPath"] = makeSettingsRefPath(sceneFilename, settingsPath);
+        asset::registerFromMeta(plan.guid, settingsPath.string(), plan.metadata->type, plan.metadata->importSourcePath,
+                                plan.metadata->pluginTypeId);
         return true;
     }
 

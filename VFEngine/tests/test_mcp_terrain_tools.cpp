@@ -1697,6 +1697,25 @@ TEST_SUITE("McpTerrainTools")
             CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveScene"});
         }
 
+        SUBCASE("VK-1991: a scene file that cannot be replaced stops it before anything is written")
+        {
+            fixture.engine.worldMode = true;
+            const fs::path scene = fixture.engine.assets / "scenes" / "Level.vfScene";
+            fs::create_directories(scene.parent_path());
+            std::ofstream(scene, std::ios::binary) << "the old scene";
+            constexpr auto allWrite = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+            fs::permissions(scene, allWrite, fs::perm_options::remove);
+            const mcp::ToolResult result = fixture.call("scene_save", args);
+            fs::permissions(scene, allWrite, fs::perm_options::add);
+            CHECK(result.isError);
+            CHECK(contains(result.text, "Scene NOT saved, nothing was written"));
+            CHECK(contains(result.text, "Level.vfScene"));
+            CHECK(fixture.engine.log.empty());
+            CHECK(std::distance(fs::directory_iterator(scene.parent_path()), fs::directory_iterator()) == 1);
+
+            REQUIRE_FALSE(fixture.call("scene_save", args).isError);
+        }
+
         SUBCASE("saveWorld:false skips the world")
         {
             fixture.engine.worldMode = true;

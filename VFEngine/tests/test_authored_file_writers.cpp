@@ -156,7 +156,6 @@ TEST_SUITE("AuthoredFileWriters")
         const auto root = repo_scan::findRepoRoot();
         REQUIRE(root.has_value());
         for (const char* file : {"utilities/serialization/SceneSerialization.cpp",
-                                 "utilities/serialization/SceneSerializeDispatch.cpp",
                                  "utilities/serialization/BinarySceneSerialization.cpp",
                                  "utilities/serialization/PrefabSerializationIO.cpp",
                                  "utilities/serialization/ProjectSerialization.cpp",

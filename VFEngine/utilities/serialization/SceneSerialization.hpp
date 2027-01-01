@@ -22,6 +22,7 @@
 #include "../weather/WeatherSerialization.hpp"
 #include "../weather/WeatherAudioController.hpp"
 #include "../asset/AssetGUID.hpp"
+#include "../asset/AssetMetadata.hpp"
 
 namespace scene
 {
@@ -131,7 +132,6 @@ namespace serialization
                               const std::unordered_set<uint64_t>& leftOutRoots = {});
 
         static json createSnapshot(scene::SceneGraphSystem& sceneGraph);
-        static json createSnapshot(scene::SceneGraphSystem& sceneGraph, std::string_view filename);
         static bool restoreFromSnapshot(const json& snapshot, scene::SceneGraphSystem& sceneGraph,
                                         SceneLoadProgressCallback progressCallback = nullptr);
         static bool restoreFromSnapshot(const json& snapshot, scene::SceneGraphSystem& sceneGraph,
@@ -203,13 +203,16 @@ namespace serialization
 
         static std::filesystem::path getSettingsPathForScene(std::string_view sceneFilename);
         static json serializeSceneSettings(scene::SceneGraphSystem& sceneGraph);
-        static bool saveSceneSettings(scene::SceneGraphSystem& sceneGraph,
-                                      const std::filesystem::path& settingsPath);
-        // Nothing: the .vfmeta could not be written. An invalid GUID: an unreadable .vfmeta was left alone and the
-        // asset database does not know its GUID either, so the scene finds its settings by path.
-        static std::optional<asset::AssetGUID> saveSceneSettingsMetadata(const std::filesystem::path& settingsPath);
-        static bool writeSceneSettingsRef(json& sceneJson, std::string_view sceneFilename,
-                                          const std::filesystem::path& settingsPath);
+        // The .vfmeta of a scene's settings, decided before anything is written.
+        struct SettingsMetadata
+        {
+            // Invalid when an unreadable .vfmeta is left alone and the asset database does not know its GUID either:
+            // the scene then finds its settings by path.
+            asset::AssetGUID guid;
+            std::optional<asset::AssetMetadata> metadata; // nothing: leave the .vfmeta alone
+        };
+        static SettingsMetadata planSettingsMetadata(const std::filesystem::path& settingsPath);
+        static bool saveSettingsMetadata(const SettingsMetadata& plan, const std::filesystem::path& settingsPath);
         static bool readLinkedSceneSettings(const json& sceneJson, std::string_view sceneFilename,
                                             json& outSettingsJson);
         static bool deserializeSceneSettings(const json& settingsJson, scene::SceneGraphSystem& sceneGraph);

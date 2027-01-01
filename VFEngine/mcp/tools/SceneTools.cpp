@@ -15,6 +15,7 @@
 #include "events/scene/EntityTransformEvents.hpp"
 #include "events/scene/ScenePersistenceEvents.hpp"
 #include "events/volumetric/VolumetricNavEvents.hpp"
+#include "resource/AtomicFileWriter.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -433,6 +434,12 @@ namespace mcp::tools
                         return ToolResult::error("Cannot create directory '" + pathToUtf8(target.parent_path()) +
                                                  "': " + ec.message());
                     }
+                }
+
+                // VK-1991: a scene file that cannot be replaced is known before the terrains are written.
+                if (resource::AtomicFileWriter probe(target); !probe.prepareCommit())
+                {
+                    return ToolResult::error("Scene NOT saved, nothing was written: " + probe.error());
                 }
 
                 // VK-1653: SaveSceneCommand only records where each terrain lives; its heights, layers and

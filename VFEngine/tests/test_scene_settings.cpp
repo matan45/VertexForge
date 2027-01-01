@@ -3,10 +3,23 @@
 #include <scene/SceneGraphSystem.hpp>
 #include <asset/AssetDatabase.hpp>
 #include <asset/AssetMetadataSerializer.hpp>
+#include <events/EventDispatcher.hpp>
+#include <events/world/WorldSectorEvents.hpp>
+#include <impl/scene/ScenePersistenceService.hpp>
+#include <print/Log.hpp>
 #include <nlohmann/json.hpp>
 
+#include "test_repo_scan_helpers.hpp"
+
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace
 {
@@ -33,6 +46,28 @@ namespace
         fs::remove_all(testRoot(), ec);
         fs::create_directories(testRoot(), ec);
         asset::AssetDatabase::instance().clear();
+    }
+
+    std::map<std::string, std::string> filesInTestRoot()
+    {
+        std::map<std::string, std::string> files;
+        for (const auto& entry : fs::directory_iterator(testRoot()))
+            files[entry.path().filename().string()] = repo_scan::readFile(entry.path());
+        return files;
+    }
+
+    constexpr auto allWrite = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+
+    std::vector<std::string> errorsSince(uint64_t since)
+    {
+        std::vector<std::string> errors;
+        std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+        for (const util::LogEntry& entry : util::imguiConsoleBuffer)
+        {
+            if (entry.sequenceNumber >= since && entry.level == util::LogLevel::Error)
+                errors.push_back(entry.message);
+        }
+        return errors;
     }
 }
 
@@ -88,6 +123,128 @@ TEST_SUITE("SceneSettingsSerialization")
         REQUIRE(meta.has_value());
         CHECK(meta->guid.toString() == sceneJson["settingsRef"].get<std::string>());
         CHECK(meta->type == resource::AssetType::Scene);
+    }
+
+    TEST_CASE("VK-1991: a scene and its settings are replaced together or not at all")
+    {
+        resetTestRoot();
+        const fs::path scenePath = testRoot() / "Level.vfScene";
+        const auto save = [&scenePath](float gravityScale)
+        {
+            scene::SceneGraphSystem sceneGraph;
+            auto physics = types::PhysicsSettings::createDefault();
+            physics.gravityScale = gravityScale;
+            sceneGraph.setPhysicsSettings(physics);
+            scene::Entity entity("gravity " + std::to_string(gravityScale));
+            sceneGraph.addChild(sceneGraph.GetRoot(), entity);
+            return serialization::SceneSerialization::saveScene(sceneGraph, scenePath.string());
+        };
+
+        const char* blocked = nullptr;
+        bool savedBefore = true;
+        SUBCASE("a read-only scene") { blocked = "Level.vfScene"; }
+        SUBCASE("read-only settings") { blocked = "Level.vfSettings"; }
+        SUBCASE("a new scene beside read-only settings")
+        {
+            blocked = "Level.vfSettings";
+            savedBefore = false;
+        }
+
+        if (savedBefore)
+            REQUIRE(save(2.0f));
+        else
+            std::ofstream(testRoot() / blocked, std::ios::binary) << "{}";
+        const auto before = filesInTestRoot();
+
+        fs::permissions(testRoot() / blocked, allWrite, fs::perm_options::remove);
+        const uint64_t since = util::logSequenceCounter.load();
+        const bool saved = save(3.0f);
+        fs::permissions(testRoot() / blocked, allWrite, fs::perm_options::add);
+
+        CHECK_FALSE(saved);
+        CHECK(filesInTestRoot() == before); // no temporary file either
+        const std::vector<std::string> errors = errorsSince(since);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].find("its files on disk stay as they are") != std::string::npos);
+        CHECK(errors[0].find(blocked) != std::string::npos);
+
+        CHECK(save(3.0f));
+        const auto after = filesInTestRoot();
+        CHECK(after.size() == 3);
+        CHECK(after.at("Level.vfScene").find("gravity 3") != std::string::npos);
+        CHECK(readJson(testRoot() / "Level.vfSettings")["physicsSettings"]["gravityScale"].get<float>() ==
+              doctest::Approx(3.0f));
+    }
+
+    // VK-1950: in World mode the scene file is written before the world files, and again after them.
+    TEST_CASE("VK-1991: a scene file that cannot be written again after the world does not hide that the world is saved")
+    {
+        namespace world = events::world;
+        resetTestRoot();
+        const fs::path scenePath = testRoot() / "Level.vfScene";
+        bool worldSaved = true;
+        SUBCASE("the world is saved") {}
+        SUBCASE("the world is not saved either") { worldSaved = false; }
+
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        dispatcher.registerCommandHandler<world::PrepareSceneFileCommand>(
+            [](const world::PrepareSceneFileCommand&) { return std::unordered_set<uint64_t>{}; });
+        dispatcher.registerCommandHandler<world::WriteWorldFilesCommand>(
+            [&](const world::WriteWorldFilesCommand&)
+            {
+                fs::permissions(scenePath, allWrite, fs::perm_options::remove);
+                return world::WorldFilesResult{worldSaved, {17}};
+            });
+        services::ScenePersistenceService persistence(std::make_shared<scene::SceneGraphSystem>(), nullptr);
+
+        const uint64_t since = util::logSequenceCounter.load();
+        const bool saved = persistence.saveScene(scenePath.string(), true);
+        fs::permissions(scenePath, allWrite, fs::perm_options::add);
+        dispatcher.clear();
+
+        CHECK_FALSE(saved);
+        const std::vector<std::string> errors = errorsSince(since);
+        REQUIRE(errors.size() == (worldSaved ? 2 : 1));
+        CHECK(errors[0].find("its files on disk stay as they are") != std::string::npos);
+        CHECK(errors[0].find("Level.vfScene") != std::string::npos);
+        if (worldSaved)
+        {
+            CHECK(errors[1].find("The world is saved, but the scene file") != std::string::npos);
+            CHECK(errors[1].find("Level.vfScene") != std::string::npos);
+        }
+    }
+
+    TEST_CASE("VK-1976: a scene save keeps what the .vfmeta of its settings holds, and a copy takes no GUID")
+    {
+        resetTestRoot();
+        auto& db = asset::AssetDatabase::instance();
+        scene::SceneGraphSystem sceneGraph;
+        const fs::path scenePath = testRoot() / "First.vfScene";
+        const fs::path settingsPath = testRoot() / "First.vfSettings";
+        const fs::path metaPath = asset::AssetMetadataSerializer::getMetaPath(settingsPath);
+        REQUIRE(serialization::SceneSerialization::saveScene(sceneGraph, scenePath.string()));
+
+        auto metadata = asset::AssetMetadataSerializer::load(metaPath);
+        REQUIRE(metadata.has_value());
+        const asset::AssetGUID dependency = asset::AssetGUID::generate();
+        metadata->dependencies = {dependency};
+        REQUIRE(asset::AssetMetadataSerializer::save(*metadata, metaPath));
+        REQUIRE(serialization::SceneSerialization::saveScene(sceneGraph, scenePath.string()));
+        const auto kept = asset::AssetMetadataSerializer::load(metaPath);
+        REQUIRE(kept.has_value());
+        CHECK((kept->guid == metadata->guid));
+        REQUIRE(kept->dependencies.size() == 1);
+        CHECK((kept->dependencies[0] == dependency));
+
+        // Copied outside the editor, with the GUID of the original.
+        const fs::path copy = testRoot() / "Copy.vfSettings";
+        fs::copy_file(settingsPath, copy);
+        fs::copy_file(metaPath, asset::AssetMetadataSerializer::getMetaPath(copy));
+        REQUIRE(serialization::SceneSerialization::saveScene(sceneGraph, (testRoot() / "Copy.vfScene").string()));
+        const auto owner = db.getPath(metadata->guid);
+        REQUIRE(owner.has_value());
+        CHECK(fs::path(*owner).filename() == "First.vfSettings");
     }
 
     TEST_CASE("loadScene reads settings through asset ref path fallback")
