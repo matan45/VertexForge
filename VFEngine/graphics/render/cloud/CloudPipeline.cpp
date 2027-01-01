@@ -197,7 +197,7 @@ namespace render::cloud
                                 (windClock.advance(shaderTime) * settings.windSpeed);
         if (std::isfinite(step.x) && std::isfinite(step.z))
         {
-            windOffset += step;
+            windOffset -= step; // the sample position moves upwind, so the clouds move downwind
         }
     }
 

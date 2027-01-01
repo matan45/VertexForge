@@ -118,6 +118,7 @@ TEST_SUITE("ShaderClock")
         const std::string cloud = compactEngineSource("graphics/render/cloud/CloudPipeline.cpp");
         CHECK(occurrences(cloud, "(windClock.advance(shaderTime)*settings.windSpeed);") == 1);
         CHECK(occurrences(cloud, "shaderTime") == 2);
+        CHECK(occurrences(cloud, "windOffset-=step;") == 1); // the noise is sampled at position + offset
         CHECK(occurrences(cloud, "params.windParams=glm::vec4(glm::vec3(windOffset),0.0f);") == 1);
 
         // The noise of the VFX forces moves with the tick deltas, not with the number of ticks.
@@ -148,10 +149,14 @@ TEST_SUITE("ShaderClock")
             const std::string code = compactEngineSource("../resources/shaders/" + name);
             CHECK(occurrences(code, "{vec4windDirectionAndSpeed;vec4windGustParams;vec4windPhases;};") == 1);
             CHECK(occurrences(code, "windGustParams.w") == 0);
+            CHECK(occurrences(code, "#include\"wind_common.glsl\"") +
+                  occurrences(code, "#include\"../vegetation/wind_common.glsl\"") == 1);
+            CHECK(occurrences(code, "dot(worldPos.xz,windDir.xz)") == 0); // VK-1961
         }
         const std::string common = compactEngineSource("../resources/shaders/vegetation/wind_common.glsl");
-        CHECK(occurrences(common, "constfloatWIND_NOISE_CELLS=256.0;") == 1); // render::windTurbulencePeriod
+        CHECK(occurrences(common, "constfloatWIND_NOISE_CELLS=256.0f;") == 1); // render::windTurbulencePeriod
         CHECK(occurrences(common, "gustParams.w") == 0);
+        CHECK(occurrences(common, "windSway(position,vec2(windDir.x,windDir.z),phases.x);") == 1);
     }
 
     TEST_CASE("VK-1935: the phase offset of a plant does not depend on the wind")
@@ -162,7 +167,7 @@ TEST_SUITE("ShaderClock")
         CHECK(occurrences(foliage, "vec3phases=windPhases.xyz+windSeed*vec3(1.0,0.5,0.3);") == 1);
         CHECK(occurrences(foliage, "windSeed") == 2);
         const std::string grass = compactEngineSource("../resources/shaders/vegetation/mesh_grass.glsl");
-        CHECK(occurrences(grass, "*0.5+windPhases.x+windPhase;") == 1);
+        CHECK(occurrences(grass, "windSway(worldPos.xz,windDir.xz,windPhases.x+windPhase);") == 1);
         CHECK(occurrences(grass, "sin((windPhases.y+windPhase*0.5)*6.28318+") == 1);
         CHECK(occurrences(grass, "windPhase*") == 1);
     }

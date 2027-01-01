@@ -48,9 +48,7 @@ layout(location = 4) flat out uint outVegType[];
 layout(location = 5) flat out uint outTexIndex[];
 layout(location = 6) flat out float outTint[];
 
-float windHash(vec2 p) {
-    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-}
+#include "wind_common.glsl"
 
 vec3 calcWind(vec3 worldPos, float vertH, float windPhase) {
     float windSpeed = windDirectionAndSpeed.w;
@@ -58,15 +56,15 @@ vec3 calcWind(vec3 worldPos, float vertH, float windPhase) {
     float gustStr = windGustParams.x;
 
     // windPhase is a constant offset per blade, so a change of the wind does not move it.
-    float phase = dot(worldPos.xz, windDir.xz) * 0.5 + windPhases.x + windPhase;
-    float baseSway = sin(phase) * 0.5 + 0.5;
+    vec2 sway = windSway(worldPos.xz, windDir.xz, windPhases.x + windPhase);
+    float baseSway = sway.x * 0.5 + 0.5;
     float gust = sin((windPhases.y + windPhase * 0.5) * 6.28318 + windHash(worldPos.xz * 0.01) * 6.28318) * 0.5 + 0.5;
     float strength = (baseSway + gust * gustStr) * windSpeed;
     float hFactor = vertH * vertH;
 
     vec3 disp = windDir * strength * hFactor;
     vec3 perpDir = vec3(-windDir.z, 0.0, windDir.x);
-    disp += perpDir * sin(phase * 1.3 + 0.7) * 0.3 * hFactor * windSpeed;
+    disp += perpDir * sway.y * 0.3 * hFactor * windSpeed;
     return disp;
 }
 
