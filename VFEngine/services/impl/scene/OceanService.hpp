@@ -90,7 +90,7 @@ namespace services
         // Sector-driven water tile streaming (world mode)
         bool worldModeActive = false;
         world::SectorConfig cachedSectorConfig;
-        std::unique_ptr<water::WaterTileGrid> waterTileGrid;
+        std::unique_ptr<water::WaterTileGrid> waterTileGrid; // changed only by processPendingSectorTileActions (render thread)
         std::unique_ptr<::events::SubscriptionToken> sectorActivatedSub;
         std::unique_ptr<::events::SubscriptionToken> sectorDeactivatedSub;
         std::unique_ptr<::events::SubscriptionToken> worldLoadedSub;
@@ -101,8 +101,9 @@ namespace services
             terrain::TileCoord coord;
             bool isLoad;
         };
-        std::mutex pendingActionsMutex;
+        std::mutex pendingActionsMutex; // also held while waterTileGrid changes, and to read it on the main thread
         std::vector<PendingWaterTileAction> pendingSectorTileActions;
+        bool clearTiles = false; // before the pending actions run
 
         // VK-1605: shore depth field. The terrain snapshot is a full copy of every loaded tile's
         // height data, so it is taken ONCE per rebake and released the moment the bake completes -
@@ -299,6 +300,8 @@ namespace services
         // Sector-driven water tile streaming
         void onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config);
         void onSectorDeactivated(const world::SectorCoord& coord, const world::SectorConfig& config);
+        // A later (de)activation of a sector replaces what still waits for its tiles. Call with pendingActionsMutex held.
+        void dropPendingTileActions(const world::SectorCoord& coord, int32_t tilesPerSector);
         void activateWaterTilesForLoadedSectors();
         void leaveWorldMode();
     };

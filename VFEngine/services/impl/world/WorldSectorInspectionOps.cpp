@@ -289,9 +289,10 @@ namespace services
         if (!status.worldMode)
             return status;
 
-        status.settled = quietStreamingPasses >= kSettledPasses;
         status.streamingActive = isStreamingActive();
         status.paused = primaryRuntime().streamer.isPaused(); // SetStreamingPausedCommand pauses every grid
+        status.settled = quietStreamingPasses >= kSettledPasses &&
+            (!status.streamingActive || status.paused || !streamingOriginMoved());
         status.testCentre = testStreamingCentre.has_value();
         status.centre = testStreamingCentre.value_or(lastStreamingOrigin);
         {

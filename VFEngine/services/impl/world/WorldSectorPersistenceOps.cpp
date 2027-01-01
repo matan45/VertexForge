@@ -109,6 +109,16 @@ namespace services
         }
         std::error_code existsError;
         const bool replacesFile = std::filesystem::exists(worldPath, existsError);
+        const std::vector<uint8_t> replacedFile =
+            replacesFile ? resource::readFileBytes(worldPath) : std::vector<uint8_t>{};
+        if (replacesFile && replacedFile.empty() && std::filesystem::file_size(worldPath, existsError) != 0)
+        {
+            vfLogError("Cannot create the world '{}': the file that it would replace cannot be read, so it could not be "
+                       "written back after a failure.", worldPath);
+            return false;
+        }
+
+        writeRebakes(); // of the world before this one
 
         // VK-1591: same coord-collision hazard as loadWorld — never carry blobs across worlds
         // VK-1592: drainSectorLoads, not a bare AsyncLoadQueue::drain — a request still queued in
@@ -183,15 +193,28 @@ namespace services
         if (!saveWorld())
         {
             // VK-1845: saveWorld logged why. Do not leave a world that has no files. The folder held no sector files
-            // before (createWorldRefusal), so all of these are from this call.
+            // before (createWorldRefusal), so all of these are from this call, also when there was a .vfworld.
             std::error_code ec;
-            if (!replacesFile)
+            // The new .vfworld may be written although a sector was not. It names the sector files, so it goes first.
+            std::string error;
+            const bool worldFileUndone = replacesFile
+                ? resource::readFileBytes(worldPath) == replacedFile ||
+                      resource::writeFileAtomically(
+                          worldPath, {reinterpret_cast<const char*>(replacedFile.data()), replacedFile.size()}, error)
+                : std::filesystem::remove(worldPath, ec) || !ec;
+            if (worldFileUndone)
             {
                 for (const auto& [coord, storedPath] : worldDefinition.primaryGrid().sectorFilePaths)
                     std::filesystem::remove(resolveProjectPath(storedPath), ec);
-                std::filesystem::remove(worldPath, ec);
             }
+            else
+            {
+                vfLogError("The world file '{}' could not be put back as it was before: {}. The new sector files beside it "
+                           "stay.", worldPath, replacesFile ? error : ec.message());
+            }
+            const std::string closedBefore = closedWorldPath;
             clearWorld();
+            closedWorldPath = closedBefore; // the scene still has its entities
             return false;
         }
 

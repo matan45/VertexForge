@@ -245,6 +245,72 @@ TEST_SUITE("WorldInspection")
         CHECK(bytesOf(file) == before);
     }
 
+    TEST_CASE("VK-1953: a create that fails leaves the folder as it was")
+    {
+        InspectionFixture f("VertexForge_VK1953_FailedCreate");
+        f.createEntity("Rock", homePosition);
+        f.createEntity("Stone", originPosition);
+        const fs::path sectors = f.project / "sectors";
+        const fs::path blocked = sectors / world::sectorFileName(0, home);
+        fs::create_directories(blocked / "in the way");
+
+        std::string before;
+        SUBCASE("there was no world") {}
+        SUBCASE("there was one without sector files")
+        {
+            world::WorldDefinition old;
+            old.name = "Old";
+            REQUIRE(world::WorldDefinitionSerialization::save(old, f.worldPath()));
+            before = bytesOf(f.worldPath());
+            REQUIRE_FALSE(before.empty());
+        }
+
+        world::SectorConfig config;
+        config.sectorWorldSize = 100.0f;
+        const auto create = [&]
+        { return f.worldService.createWorld("New", f.worldPath(), config, world::SectorStreamingConfig{}); };
+        CHECK_FALSE(create());
+        CHECK_FALSE(f.worldService.isWorldMode());
+        CHECK_FALSE(fs::exists(sectors / world::sectorFileName(0, origin)));
+        CHECK(fs::exists(f.worldPath()) == !before.empty());
+        CHECK(bytesOf(f.worldPath()) == before);
+
+        fs::remove_all(blocked);
+        CHECK(create()); // no file of the failed one is in the way
+    }
+
+    TEST_CASE("VK-1950: a create keeps the world file that it would replace when it cannot do so")
+    {
+        InspectionFixture f("VertexForge_VK1950_CreateBlocked");
+        f.createEntity("Rock", homePosition);
+        world::WorldDefinition old;
+        old.name = "Old";
+        REQUIRE(world::WorldDefinitionSerialization::save(old, f.worldPath()));
+        const std::string before = bytesOf(f.worldPath());
+        world::SectorConfig config;
+        config.sectorWorldSize = 100.0f;
+
+        const LoggedErrors log;
+        const char* why = "";
+        int sharing = 0;
+        SUBCASE("nobody can replace it") { sharing = _SH_DENYWR; }
+        SUBCASE("nobody can read it")
+        {
+            sharing = _SH_DENYRW;
+            why = "cannot be read";
+        }
+        std::FILE* held = _fsopen(f.worldPath().c_str(), "rb", sharing);
+        REQUIRE(held != nullptr);
+        CHECK_FALSE(f.worldService.createWorld("New", f.worldPath(), config, world::SectorStreamingConfig{}));
+        std::fclose(held);
+        CHECK(log.count(why) > 0);
+        CHECK(log.count("could not be put back") == 0); // it was never replaced
+        CHECK_FALSE(f.worldService.isWorldMode());
+        CHECK(bytesOf(f.worldPath()) == before);
+        CHECK_FALSE(fs::exists(f.project / "sectors" / world::sectorFileName(0, home)));
+        CHECK(f.worldService.createWorld("New", f.worldPath(), config, world::SectorStreamingConfig{}));
+    }
+
     TEST_CASE("VK-1845: another world in the folder is found whatever the case of its extension")
     {
         InspectionFixture f("VertexForge_VK1845_FolderCase");

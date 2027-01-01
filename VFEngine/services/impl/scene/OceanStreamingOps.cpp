@@ -1,12 +1,22 @@
 #include "OceanService.hpp"
 #include "../../../utilities/water/WaterTileGrid.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
+#include <utility>
 
 namespace services
 {
     const water::WaterTileGrid* OceanService::getWaterTileGrid() const
     {
         return waterTileGrid.get();
+    }
+
+    void OceanService::dropPendingTileActions(const world::SectorCoord& coord, int32_t tilesPerSector)
+    {
+        std::erase_if(pendingSectorTileActions, [&](const PendingWaterTileAction& action)
+        {
+            return action.coord.x >= coord.x * tilesPerSector && action.coord.x < (coord.x + 1) * tilesPerSector &&
+                   action.coord.z >= coord.z * tilesPerSector && action.coord.z < (coord.z + 1) * tilesPerSector;
+        });
     }
 
     void OceanService::onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config)
@@ -16,13 +26,14 @@ namespace services
 
         int32_t tps = config.tilesPerSector;
         std::lock_guard<std::mutex> lock(pendingActionsMutex);
+        dropPendingTileActions(coord, tps);
 
         for (int32_t tx = coord.x * tps; tx < (coord.x + 1) * tps; ++tx)
         {
             for (int32_t tz = coord.z * tps; tz < (coord.z + 1) * tps; ++tz)
             {
                 terrain::TileCoord tileCoord{tx, tz};
-                if (!waterTileGrid || !waterTileGrid->hasTile(tileCoord))
+                if (clearTiles || !waterTileGrid->hasTile(tileCoord))
                 {
                     pendingSectorTileActions.push_back({tileCoord, true});
                 }
@@ -37,13 +48,14 @@ namespace services
 
         int32_t tps = config.tilesPerSector;
         std::lock_guard<std::mutex> lock(pendingActionsMutex);
+        dropPendingTileActions(coord, tps);
 
         for (int32_t tx = coord.x * tps; tx < (coord.x + 1) * tps; ++tx)
         {
             for (int32_t tz = coord.z * tps; tz < (coord.z + 1) * tps; ++tz)
             {
                 terrain::TileCoord tileCoord{tx, tz};
-                if (waterTileGrid && waterTileGrid->hasTile(tileCoord))
+                if (waterTileGrid->hasTile(tileCoord))
                 {
                     pendingSectorTileActions.push_back({tileCoord, false});
                 }
@@ -53,67 +65,35 @@ namespace services
 
     void OceanService::processPendingSectorTileActions()
     {
-        if (!waterTileGrid)
-            return;
-
-        // Swap pending actions under lock to minimize lock duration
-        std::vector<PendingWaterTileAction> actions;
-        {
-            std::lock_guard<std::mutex> lock(pendingActionsMutex);
-            if (pendingSectorTileActions.empty())
-                return;
-            actions.swap(pendingSectorTileActions);
-        }
-
+        const float waterHeight = getBaseWaterHeight();
         int loadsRemaining = 16;
         int unloadsRemaining = 16;
 
-        float waterHeight = getBaseWaterHeight();
+        // Under the lock to the end: the main thread reads the tiles, and drops actions that no longer hold.
+        std::lock_guard<std::mutex> lock(pendingActionsMutex);
+        if (std::exchange(clearTiles, false))
+            waterTileGrid->clear();
 
-        auto it = actions.begin();
-        while (it != actions.end())
+        std::erase_if(pendingSectorTileActions, [&](const PendingWaterTileAction& action)
         {
-            if (it->isLoad && loadsRemaining <= 0)
-            {
-                ++it;
-                continue;
-            }
-            if (!it->isLoad && unloadsRemaining <= 0)
-            {
-                ++it;
-                continue;
-            }
-
-            if (it->isLoad)
-            {
-                waterTileGrid->addTile(it->coord, waterHeight);
-                --loadsRemaining;
-            }
+            int& remaining = action.isLoad ? loadsRemaining : unloadsRemaining;
+            if (remaining == 0)
+                return false;
+            --remaining;
+            if (action.isLoad)
+                waterTileGrid->addTile(action.coord, waterHeight);
             else
-            {
-                waterTileGrid->removeTile(it->coord);
-                --unloadsRemaining;
-            }
-
-            it = actions.erase(it);
-        }
-
-        // Put unprocessed actions back
-        if (!actions.empty())
-        {
-            std::lock_guard<std::mutex> lock(pendingActionsMutex);
-            pendingSectorTileActions.insert(pendingSectorTileActions.begin(),
-                                            actions.begin(), actions.end());
-        }
+                waterTileGrid->removeTile(action.coord);
+            return true;
+        });
     }
 
     void OceanService::leaveWorldMode()
     {
         worldModeActive = false;
-        if (waterTileGrid)
-            waterTileGrid->clear();
         std::lock_guard<std::mutex> lock(pendingActionsMutex);
         pendingSectorTileActions.clear();
+        clearTiles = true; // the render thread may be reading them
     }
 
     void OceanService::activateWaterTilesForLoadedSectors()
@@ -126,9 +106,6 @@ namespace services
             return;
         }
         worldModeActive = true;
-
-        if (!waterTileGrid)
-            waterTileGrid = std::make_unique<water::WaterTileGrid>();
 
         cachedSectorConfig = dispatcher.query(::events::world::GetSectorConfigQuery{});
 

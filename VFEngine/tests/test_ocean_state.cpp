@@ -13,6 +13,8 @@
 #include <events/EventDispatcher.hpp>
 #include <events/terrain/OceanEvents.hpp>
 #include <events/scene/EntityTransformEvents.hpp>
+#include <events/world/WorldInspectionEvents.hpp>
+#include <events/world/WorldSectorEvents.hpp>
 #include <data/EntityConversion.hpp>
 #include <data/OceanData.hpp>
 #include <scene/SceneGraphSystem.hpp>
@@ -20,11 +22,13 @@
 #include <components/Components.hpp>
 #include <serialization/SceneSerialization.hpp>
 #include <asset/AssetDatabase.hpp>
+#include <water/WaterTileGrid.hpp>
 
 #include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace
 {
@@ -783,6 +787,131 @@ TEST_SUITE("OceanState")
         CHECK(component.weatherDriven == state.weatherDriven);
         CHECK(component.weatherResponse == state.weatherResponse);
         CHECK(component.currentBeaufort == state.currentBeaufort);
+    }
+
+    TEST_CASE("VK-1953: what a sector did last decides about its water tiles, however long the queue waits")
+    {
+        OceanFixture fixture;
+        REQUIRE(fixture.createOcean().isValid());
+
+        const auto announce = [](auto notification, int32_t sectorX)
+        {
+            notification.coord = {sectorX, 0};
+            notification.sectorConfig.tilesPerSector = 2;
+            events::EventDispatcher::instance().publish(notification);
+        };
+        const auto activate = [&](int32_t x) { announce(events::world::SectorActivatedNotification{}, x); };
+        const auto deactivate = [&](int32_t x) { announce(events::world::SectorDeactivatedNotification{}, x); };
+        const auto runQueue = [&] { fixture.service.processPendingSectorTileActions(); };
+        const auto tilesOf = [&](int32_t x)
+        {
+            int count = 0;
+            for (const terrain::TileCoord tile : {terrain::TileCoord{2 * x, 0}, terrain::TileCoord{2 * x, 1},
+                                                  terrain::TileCoord{2 * x + 1, 0}, terrain::TileCoord{2 * x + 1, 1}})
+                count += fixture.service.getWaterTileGrid()->hasTile(tile) ? 1 : 0;
+            return count;
+        };
+
+        activate(0);
+        activate(-1);
+        runQueue();
+        REQUIRE(tilesOf(0) == 4);
+        REQUIRE(tilesOf(-1) == 4);
+
+        SUBCASE("it unloads and comes back before the queue ran")
+        {
+            deactivate(0);
+            activate(0);
+            runQueue();
+            CHECK(tilesOf(0) == 4);
+        }
+        SUBCASE("it comes and goes before the queue ran")
+        {
+            activate(1);
+            deactivate(1);
+            runQueue();
+            CHECK(tilesOf(1) == 0);
+        }
+        SUBCASE("its neighbour's actions stay")
+        {
+            deactivate(-1);
+            deactivate(0);
+            activate(0);
+            runQueue();
+            CHECK(tilesOf(0) == 4);
+            CHECK(tilesOf(-1) == 0);
+        }
+        SUBCASE("the world closes and another one opens before the queue ran")
+        {
+            events::EventDispatcher::instance().publish(events::world::WorldClosedNotification{});
+            CHECK(tilesOf(0) == 4); // the render thread may be reading them
+            activate(0);
+            runQueue();
+            CHECK(tilesOf(0) == 4);
+            CHECK(tilesOf(-1) == 0);
+            runQueue(); // clears once
+            CHECK(tilesOf(0) == 4);
+        }
+    }
+
+    TEST_CASE("VK-1953: an ocean made in an open world gets the tiles of the loaded sectors")
+    {
+        OceanFixture fixture;
+        auto& dispatcher = events::EventDispatcher::instance();
+        std::vector<world::SectorCoord> loaded{{0, 0}, {-1, 0}};
+        dispatcher.registerQueryHandler<events::world::IsWorldModeQuery>(
+            [](const events::world::IsWorldModeQuery&) { return true; });
+        dispatcher.registerQueryHandler<events::world::GetSectorConfigQuery>(
+            [](const events::world::GetSectorConfigQuery&)
+            {
+                world::SectorConfig config;
+                config.tilesPerSector = 2;
+                return config;
+            });
+        dispatcher.registerQueryHandler<events::world::GetLoadedSectorCoordsQuery>(
+            [&loaded](const events::world::GetLoadedSectorCoordsQuery&) { return loaded; });
+        const water::WaterTileGrid& tiles = *fixture.service.getWaterTileGrid();
+        const auto runQueue = [&] { fixture.service.processPendingSectorTileActions(); };
+        const auto remove = [&](services::EntityHandle ocean)
+        {
+            events::ocean::DeleteOceanCommand command;
+            command.oceanEntity = ocean;
+            REQUIRE(dispatcher.execute(command));
+        };
+
+        dispatcher.publish(events::world::WorldLoadedNotification{});
+        runQueue();
+        REQUIRE(tiles.tileCount() == 0);
+
+        const services::EntityHandle ocean = fixture.createOcean();
+        REQUIRE(ocean.isValid());
+        runQueue();
+        CHECK(tiles.tileCount() == 8);
+        CHECK(tiles.hasTile({1, 1}));
+        CHECK(tiles.hasTile({-2, 0}));
+
+        SUBCASE("made again after a sector unloaded without an ocean")
+        {
+            remove(ocean);
+            loaded = {{0, 0}};
+            events::world::SectorDeactivatedNotification gone;
+            gone.coord = {-1, 0};
+            gone.sectorConfig.tilesPerSector = 2;
+            dispatcher.publish(gone);
+
+            REQUIRE(fixture.createOcean().isValid());
+            runQueue();
+            CHECK(tiles.tileCount() == 4);
+            CHECK_FALSE(tiles.hasTile({-2, 0}));
+        }
+        SUBCASE("made after the world closed")
+        {
+            remove(ocean);
+            dispatcher.publish(events::world::WorldClosedNotification{});
+            REQUIRE(fixture.createOcean().isValid());
+            runQueue();
+            CHECK(tiles.tileCount() == 0);
+        }
     }
 
     TEST_CASE("SetOceanVisualSettings still writes every visual field")

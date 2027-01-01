@@ -168,27 +168,11 @@ namespace services
         frameStreamingSources.clear();
         auto& sources = frameStreamingSources;
         {
-            // Camera is always source[0]. The editor camera isn't an ECS entity - use the cached
-            // viewport position.
+            // Camera is always source[0].
+            const CameraPose origin = streamingOrigin();
             world::StreamingSource cameraSrc;
-            if (gameplaySession)
-            {
-                // VK-1593: only the play camera has a look direction to offer. The editor
-                // viewport reaches us through CameraPositionUpdatedNotification, which carries
-                // position only, so edit-mode streaming stays omni (viewDir zero).
-                const CameraPose pose = getPrimaryCameraPose();
-                cameraSrc.position = pose.position;
-                cameraSrc.viewDir = pose.forward;
-            }
-            else
-            {
-                cameraSrc.position = cachedCameraPos;
-            }
-            if (testStreamingCentre)
-            {
-                cameraSrc.position = *testStreamingCentre;
-                cameraSrc.viewDir = glm::vec3(0.0f); // the camera looks from somewhere else
-            }
+            cameraSrc.position = origin.position;
+            cameraSrc.viewDir = origin.forward;
             cameraSrc.radiusMultiplier = 1.0f;
             cameraSrc.priority = 0;
             cameraSrc.id = 0;
@@ -619,7 +603,7 @@ namespace services
         runtime.unreadableSectors.erase(coord);
         restartSettling();
         handleSectorLoad(gridIndex, coord);
-        return true;
+        return sector->state == world::SectorState::Loading || sector->state == world::SectorState::Loaded;
     }
 
     bool WorldSectorServiceImpl::unloadSector(uint8_t gridIndex, const world::SectorCoord& coord)
@@ -989,7 +973,8 @@ namespace services
         if (!registry.valid(entity))
             return;
 
-        auto* uuidComp = registry.try_get<components::UUIDComponent>(entity);
+        // Only roots are listed in a sector. A child goes with its root.
+        auto* uuidComp = registry.try_get<components::UUIDComponent>(rootEntityOf(entity));
         if (!uuidComp)
             return;
 

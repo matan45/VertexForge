@@ -1503,4 +1503,32 @@ TEST_SUITE("TerrainWorldMode")
         TerrainWorldFixture::setStreaming(terrain); // refused while the service believes a world is open
         TerrainWorldFixture::checkStreamingSettings(terrain);
     }
+
+    TEST_CASE("terrain_world_mode: a destroyed service hears nothing of the world (VK-1953)")
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        int asked = 0;
+        dispatcher.registerQueryHandler<events::world::IsWorldModeQuery>(
+            [&asked](const events::world::IsWorldModeQuery&)
+            {
+                ++asked;
+                return false;
+            });
+        {
+            services::TerrainService service{std::make_shared<scene::SceneGraphSystem>()};
+            service.registerEventHandlers();
+            dispatcher.publish(events::world::WorldLoadedNotification{});
+            REQUIRE(asked > 0);
+        }
+
+        // A subscription left behind would write into the destroyed service. Only the first one shows here.
+        asked = 0;
+        dispatcher.publish(events::world::WorldLoadedNotification{});
+        dispatcher.publish(events::world::WorldClosedNotification{});
+        dispatcher.publish(events::world::SectorActivatedNotification{});
+        dispatcher.publish(events::world::SectorDeactivatedNotification{});
+        CHECK(asked == 0);
+        dispatcher.clear();
+    }
 }

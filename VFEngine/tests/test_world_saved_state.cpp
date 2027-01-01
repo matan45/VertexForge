@@ -774,6 +774,90 @@ TEST_SUITE("WorldSavedState")
         CHECK(bytesOf(f.project / "sectors.bak" / fileName) == broken);
     }
 
+    // ---- Small streaming gaps (VK-1953) ----
+
+    TEST_CASE("VK-1953: a sector whose read was cancelled loads on the next request")
+    {
+        std::optional<HeldReads> held(std::in_place);
+        SavedStateFixture f("VertexForge_VK1953_Cancelled");
+        f.createWorld();
+        const auto rock = f.createSaved("Rock", homePosition);
+        const uint64_t uuid = f.uuidOf(rock);
+        f.reopenWorld({rock});
+        f.updateFrames(2);
+        REQUIRE_FALSE(f.alive(uuid));
+
+        we::SetStreamingConfigOverrideCommand command;
+        command.config = f.dispatcher().query(we::GetPersistedStreamingConfigQuery{});
+        command.config.editModeStreaming = true;
+        command.config.loadRadius = 1.0f; // home is 2.2 sectors away: it is only prefetched
+        command.config.prefetchRadius = 4.0f;
+        command.config.unloadRadius = 6.0f;
+        f.dispatcher().execute(command);
+        REQUIRE(f.setCentre(originPosition));
+        REQUIRE(f.updateUntil([&] { return f.stateOf(home) == SectorState::Prefetching; }));
+
+        REQUIRE(f.worldService.unloadSector(0, home));
+        REQUIRE(f.stateOf(home) == SectorState::Unloaded);
+        CHECK(f.streaming().pendingFileLoads == 0);
+        CHECK(f.worldService.loadSector(0, home));
+        CHECK(f.stateOf(home) == SectorState::Loading);
+        CHECK(f.streaming().pendingFileLoads == 1);
+
+        held.reset();
+        REQUIRE(f.updateUntil([&] { return f.isLoaded(home) && f.alive(uuid); }));
+        REQUIRE(f.settle());
+        CHECK(f.contents(home).entities.size() == 1);
+    }
+
+    TEST_CASE("VK-1953: a selected child keeps the sector of its root loaded")
+    {
+        SavedStateFixture f("VertexForge_VK1953_SelectedChild");
+        f.createWorld();
+        const auto house = f.createEntity("House", homePosition);
+        const auto door = f.createEntity("Door", glm::vec3(1.0f, 0.0f, 0.0f), house);
+        const uint64_t uuid = f.uuidOf(door);
+        f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld());
+
+        events::scene::SelectEntityCommand select;
+        select.entity = door;
+        f.dispatcher().execute(select);
+        f.setEditModeStreaming();
+        REQUIRE(f.setCentre(glm::vec3(5000.0f, 0.0f, 5000.0f)));
+        REQUIRE(f.settle());
+        CHECK(f.isLoaded(home));
+        CHECK(f.alive(uuid));
+
+        select.entity.reset();
+        f.dispatcher().execute(select);
+        CHECK(f.updateUntil([&] { return !f.alive(uuid); }));
+    }
+
+    TEST_CASE("VK-1953: a camera in another sector ends 'settled' before the next frame")
+    {
+        SavedStateFixture f("VertexForge_VK1953_CameraJump");
+        f.createWorld();
+        const uint64_t uuid = f.uuidOf(f.createSaved("Rock", homePosition));
+        const glm::vec3 away(2000.0f, 0.0f, 2000.0f);
+
+        REQUIRE(f.settle());
+        f.lookFrom(away);
+        CHECK(f.streaming().settled); // nothing streams in Edit
+        f.lookFrom(originPosition);
+
+        f.play();
+        REQUIRE(f.settle());
+        REQUIRE(f.alive(uuid));
+        f.lookFrom(originPosition + glm::vec3(10.0f, 0.0f, 10.0f));
+        CHECK(f.streaming().settled); // the same sector
+
+        f.lookFrom(away);
+        CHECK_FALSE(f.streaming().settled);
+        REQUIRE(f.settle());
+        CHECK_FALSE(f.alive(uuid));
+    }
+
     // ---- HLOD reads ----
 
     TEST_CASE("VK-1845: HLOD reads end with the streaming that asked for them")

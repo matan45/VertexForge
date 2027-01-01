@@ -24,7 +24,8 @@
 namespace services
 {
     OceanService::OceanService(std::shared_ptr<scene::SceneGraphSystem> sceneGraph)
-        : sceneGraph(sceneGraph)
+        : sceneGraph(sceneGraph),
+          waterTileGrid(std::make_unique<water::WaterTileGrid>())
     {
     }
 
@@ -512,6 +513,14 @@ namespace services
         seaStateTransitionActive = false;
         lastAppliedBeaufort = -1.0f;
         lastAppliedWindDirection = -10000.0f;
+
+        // The sectors that are loaded announced themselves before this ocean was there. Tiles of a deleted ocean may be
+        // left: no sector took them away since.
+        if (worldModeActive)
+        {
+            leaveWorldMode();
+            activateWaterTilesForLoadedSectors();
+        }
 
         events::ocean::OceanCreatedNotification notification;
         notification.oceanEntity = oceanEntity;

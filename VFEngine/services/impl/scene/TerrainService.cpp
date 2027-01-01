@@ -143,6 +143,12 @@ namespace services
             dispatcher.unsubscribe(*sceneClearedSubscription);
         }
 
+        for (const auto* subscription : {&sectorActivatedSub, &sectorDeactivatedSub, &worldLoadedSub, &worldClosedSub})
+        {
+            if (*subscription && (*subscription)->isValid())
+                dispatcher.unsubscribe(**subscription);
+        }
+
         terrainGrids.clear();
     }
 
