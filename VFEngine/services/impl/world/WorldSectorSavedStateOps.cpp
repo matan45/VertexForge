@@ -195,33 +195,50 @@ namespace services
         }
     }
 
-    void WorldSectorServiceImpl::dropLivingChildren(uint8_t gridIndex, const world::SectorCoord& coord,
-                                                    nlohmann::json& rootJson)
+    void WorldSectorServiceImpl::dropOldCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                                               nlohmann::json& rootJson)
     {
-        const auto children = rootJson.find("children");
-        if (children == rootJson.end() || !children->is_array())
+        auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
+        if (!sector || !rootJson.is_object())
             return;
 
-        std::unordered_set<uint64_t> living;
-        for (const auto& child : *children)
+        std::unordered_set<uint64_t> oldCopies = staleCopiesOf(gridIndex, coord);
+        forEachEntityJson(rootJson, [&](const nlohmann::json& entityJson)
         {
-            if (!child.is_object())
-                continue;
-            forEachEntityJson(child, [&](const nlohmann::json& entityJson)
-            {
-                const auto uuid = uuidOf(entityJson);
-                const entt::entity entity = uuid ? scene::EntityRegistry::findByUUID(*uuid) : entt::null;
-                // One that the file has twice was made from it a moment ago.
-                if (entity != entt::null && isInScene(entity) && !repeatedFileEntities.contains(*uuid))
-                    living.insert(*uuid);
-            });
-        }
-        if (living.empty())
+            const auto uuid = uuidOf(entityJson);
+            const entt::entity entity = uuid ? scene::EntityRegistry::findByUUID(*uuid) : entt::null;
+            // One that the file has twice was made from it a moment ago.
+            if (entity == entt::null || !isInScene(entity) || repeatedFileEntities.contains(*uuid))
+                return;
+            oldCopies.insert(*uuid);
+            sector->dirty = true; // its file still has them
+        });
+        if (oldCopies.empty())
             return;
 
-        eraseEntities(*children, living);
-        if (auto* sector = gridRuntime(gridIndex).manager.getSector(coord))
-            sector->dirty = true; // its file still has them
+        const auto rootUuid = uuidOf(rootJson);
+        std::vector<nlohmann::json> entities;
+        entities.push_back(std::move(rootJson));
+        eraseEntities(entities, oldCopies);
+        if (!rootUuid || !oldCopies.contains(*rootUuid))
+        {
+            rootJson = std::move(entities.front());
+            return;
+        }
+
+        // What was below it comes as roots of its own.
+        rootJson = nullptr;
+        std::erase(sector->entityUUIDs, *rootUuid);
+        rememberFileEntities(gridIndex, coord, entities);
+        std::vector<std::pair<std::string, nlohmann::json>> queued;
+        for (auto& entity : entities)
+        {
+            if (const auto uuid = uuidOf(entity))
+                sector->entityUUIDs.push_back(*uuid);
+            std::string name = fileEntityName(entity);
+            queued.emplace_back(std::move(name), std::move(entity));
+        }
+        entityLoader.queueSectorLoadFromData(gridIndex, coord, queued);
     }
 
     void WorldSectorServiceImpl::rememberSavedEntity(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid)

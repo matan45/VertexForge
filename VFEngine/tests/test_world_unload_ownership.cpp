@@ -834,6 +834,73 @@ TEST_SUITE("WorldUnloadOwnership")
         CHECK(f.liveRoots().size() == 41);
     }
 
+    TEST_CASE("VK-1950: a copy that gets old while its sector fills does not come")
+    {
+        BusyFixture f("VertexForge_VK1950_OldWhileItFills");
+        const uint64_t parent = f.crowd.back();
+        const uint64_t child = f.createChild(parent);
+        REQUIRE(f.startUnload(home) == parent);
+        REQUIRE(f.reparent(f.live(child), f.live(f.pebble)));
+        REQUIRE(f.worldService.loadSector(0, home));
+        REQUIRE(f.updateUntil([&] { return f.alive(f.crowd.front()); }));
+        REQUIRE_FALSE(f.alive(parent)); // its turn comes later, and its file was read before what follows
+        bool isDeleted = false;
+        SUBCASE("the child is deleted") { isDeleted = true; }
+        SUBCASE("the child is saved in another sector, which unloads") {}
+        if (isDeleted)
+        {
+            REQUIRE(f.deleteEntity(f.live(child)));
+        }
+        else
+        {
+            f.moveTo(f.live(child), glm::vec3(7.0f, 0.0f, 0.0f));
+            REQUIRE(f.save());
+            REQUIRE(f.worldService.unloadSector(0, origin));
+        }
+        REQUIRE(f.settle());
+        REQUIRE(f.alive(parent));
+        CHECK(f.copiesOf(child) == 0);
+        REQUIRE(f.save());
+        CHECK(f.copiesAfterRestart(child) == (isDeleted ? 0 : 1));
+        CHECK(f.liveRoots().size() == 41);
+        if (!isDeleted)
+            CHECK(f.registry().get<components::TransformComponent>(f.raw(f.live(child))).position.x == doctest::Approx(7.0f));
+    }
+
+    TEST_CASE("VK-1950: nor does a root, but what the file has below it")
+    {
+        BusyFixture f("VertexForge_VK1950_OldRootWhileItFills");
+        for (int i = 0; i < 60; ++i)
+            f.createEntity("Crowd", homePosition);
+        const uint64_t walker = f.uuidOf(f.createEntity("Walker", homePosition));
+        const uint64_t child = f.createChild(walker);
+        f.setSpatiallyLoaded(f.live(walker), false);
+        REQUIRE(f.deleteEntity(f.live(child))); // never saved, so the unload gives it up
+        f.updateFrames(2);
+        f.unload(home);
+        REQUIRE(f.alive(walker));
+        REQUIRE(f.worldService.loadSector(0, home));
+        REQUIRE(f.updateUntil([&] { return f.alive(f.crowd.front()); }));
+        // It goes into another sector, is saved there, and streams out with it.
+        f.setSpatiallyLoaded(f.live(walker), true);
+        f.moveTo(f.live(walker), originPosition);
+        REQUIRE(f.updateUntil([&] { return f.assigned(walker); }));
+        REQUIRE(f.save());
+        REQUIRE(f.worldService.unloadSector(0, origin));
+        f.updateFrames(1);
+        REQUIRE_FALSE(f.alive(walker));
+        REQUIRE(f.stateOf(home) == SectorState::Loading);
+        REQUIRE(f.settle());
+        CHECK_FALSE(f.alive(walker));
+        CHECK(f.copiesOf(child) == 1);
+        CHECK(f.assigned(child));
+        REQUIRE(f.save());
+        CHECK(f.copiesAfterRestart(walker) == 1);
+        CHECK(f.copiesOf(child) == 1);
+        CHECK(f.registry().get<components::TransformComponent>(f.raw(f.live(walker))).position.x ==
+              doctest::Approx(originPosition.x));
+    }
+
     TEST_CASE("VK-1950: a sector does not unload a child that a root which stays has given away")
     {
         BusyFixture f("VertexForge_VK1950_GivenAway");

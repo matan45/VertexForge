@@ -153,7 +153,7 @@ namespace services
         entityLoader.setOnBeforeSpawn([this](uint8_t gridIndex, const world::SectorCoord& coord, nlohmann::json& rootJson)
         {
             if (!gameplaySession && !playRestorePending)
-                dropLivingChildren(gridIndex, coord, rootJson);
+                dropOldCopies(gridIndex, coord, rootJson);
         });
 
         // VK-1866: the loader skips a root that is already alive, but the sector lists it by now.

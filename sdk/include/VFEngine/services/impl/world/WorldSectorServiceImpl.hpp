@@ -771,8 +771,9 @@ namespace services
         void rememberFileEntities(uint8_t gridIndex, const world::SectorCoord& coord,
                                   const std::vector<nlohmann::json>& entityData);
         // A root of the sector's file is about to be created. A child that is alive under another entity by now must not
-        // come a second time with its old parent: the living one wins, as for a root (adoptLiveEntity).
-        void dropLivingChildren(uint8_t gridIndex, const world::SectorCoord& coord, nlohmann::json& rootJson);
+        // come a second time with its old parent: the living one wins, as for a root (adoptLiveEntity). Nor must a copy that a
+        // delete or a save has marked since the file was read. Null: the root itself is such a copy.
+        void dropOldCopies(uint8_t gridIndex, const world::SectorCoord& coord, nlohmann::json& rootJson);
         // The root entity as it is now is what the sector's file holds.
         void rememberSavedEntity(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
         // The same for a root that was alive before its sector loaded: the file decides, not the entity.

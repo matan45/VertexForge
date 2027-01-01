@@ -27,8 +27,8 @@ namespace world
     using EntityUnloadedCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord)>;
     using EntityPostLoadCallback = std::function<void(uint64_t uuid, const std::string& meshPath, const std::string& animatorPath)>;
     using EntityPreDestroyCallback = std::function<void(uint64_t entityHandleId)>;
-    // A queued root is about to be created. The callback may change what it is created from. Nothing waits for its unload
-    // any more at this point, so an entity that is alive stays alive.
+    // A queued root is about to be created. The callback may change what it is created from; null: it is not created. Nothing
+    // waits for its unload any more at this point, so an entity that is alive stays alive.
     using EntityBeforeSpawnCallback = std::function<void(uint8_t gridIndex, const SectorCoord& coord,
                                                          nlohmann::json& entityJson)>;
     // VK-1866: a queued root was skipped because an entity with its UUID is already alive. `fileContent` is what the

@@ -144,6 +144,8 @@ namespace world
         }
 
         notify(onBeforeSpawn, pending.gridIndex, pending.coord, pending.entityJson);
+        if (entityJson.is_null())
+            return;
 
         scene::Entity newEntity;
         try

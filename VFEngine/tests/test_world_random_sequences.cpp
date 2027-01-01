@@ -262,6 +262,23 @@ namespace
             }
         }
 
+        // What is streamed out is in the file of a sector that is not loaded: the next save writes a loaded one without it.
+        void checkStreamedOutIsInFiles()
+        {
+            if (isLoading())
+                return;
+            const auto& manager = worldService.getSectorManager();
+            for (const auto& [uuid, tracked] : model)
+            {
+                if (!tracked.now.must || alive(uuid))
+                    continue;
+                const auto coords = manager.getAllSectorCoords();
+                if (std::ranges::none_of(coords, [&](const auto& coord)
+                                         { return stateOf(coord) != SectorState::Loaded && fileHas(coord, uuid); }))
+                    fail(nameOf(uuid) + " is not in memory, and no sector that is not loaded has it");
+            }
+        }
+
         // Each living entity is as it is in the file of its sector, or that sector counts as edited. Otherwise the next unload
         // takes something that no file has. The scene file gets those that no loaded sector has.
         void checkNothingUnsavedIsHidden()
@@ -691,6 +708,7 @@ namespace
             }
             look("now");
             checkNothingUnsavedIsHidden();
+            checkStreamedOutIsInFiles();
         }
 
         // What the files have in the end, with every sector loaded, in two sessions.
