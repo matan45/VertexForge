@@ -541,7 +541,15 @@ namespace windows
                     fs::path newPath = selectedFile.parent_path() / (renameFileName + selectedFile.extension().
                         string());
 
-                    if (!fs::exists(newPath) || launch::renamesCaseOnly(selectedFile, newPath))
+                    events::fileops::GetMoveRefusalQuery refusalQuery;
+                    refusalQuery.paths = {StringUtil::wstringToUtf8(selectedFile.wstring())};
+                    const std::string refusal = events::EventDispatcher::instance().query(refusalQuery);
+
+                    if (!refusal.empty())
+                    {
+                        showError("Cannot rename", refusal, {});
+                    }
+                    else if (!fs::exists(newPath) || launch::renamesCaseOnly(selectedFile, newPath))
                     {
                         events::fileops::MoveFileCommand cmd;
                         cmd.sourcePath = StringUtil::wstringToUtf8(selectedFile.wstring());

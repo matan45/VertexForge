@@ -191,7 +191,7 @@ namespace services
 
     void DebrisManager::spawnSingleFragment(const FragmentSpawnRequest& request, uint32_t frameNumber)
     {
-        uint64_t assetKey = std::hash<std::string>{}(request.fractureAssetRef.resolve());
+        const uint64_t assetKey = request.fractureAssetRef.getGUID().getValue();
         uint64_t pooledId = pool.acquire(assetKey);
 
         // VK-1828: a pooled id outlives its entity when something else destroys it (a sector unload). Skip such ids,
@@ -499,7 +499,7 @@ namespace services
             auto* meshComp = registry.try_get<components::MeshComponent>(entity);
             if (meshComp && meshComp->meshRef.isValid())
             {
-                uint64_t assetKey = std::hash<std::string>{}(meshComp->meshRef.resolve());
+                const uint64_t assetKey = meshComp->meshRef.getGUID().getValue();
 
                 ::events::physics::RemoveRigidBodyCommand removeRbCmd;
                 removeRbCmd.entity = handle;

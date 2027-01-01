@@ -231,6 +231,11 @@ namespace render::mesh
         vfLogInfo("Unloaded mesh: {}", meshId);
     }
 
+    void MeshGPUCache::renameMeshes(std::span<const asset::AssetPathChange> changes)
+    {
+        asset::renameKeys(loadedMeshes, changes, [this](const std::string& meshId) { unloadMesh(meshId); });
+    }
+
     void MeshGPUCache::unloadAllMeshes()
     {
         if (loadedMeshes.empty())

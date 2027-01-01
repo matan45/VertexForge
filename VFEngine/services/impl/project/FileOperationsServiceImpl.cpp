@@ -1,5 +1,7 @@
 #include "FileOperationsServiceImpl.hpp"
 #include "AssetSidecars.hpp"
+#include "MoveRefusal.hpp"
+#include "../common/ProjectPaths.hpp"
 #include "../../data/UndoTypes.hpp"
 #include "asset/AssetReferenceScanner.hpp"
 #include "asset/AssetGUID.hpp"
@@ -11,15 +13,21 @@
 #include "resource/ConvexDecompositionSidecar.hpp"
 #include "resource/PathKey.hpp"
 #include "resource/ResourceManager.hpp"
+#include "scene/EditorSandbox.hpp"
+#include "scene/EntityRegistry.hpp"
 #include "terrain/TerrainLayerSidecar.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/FileOperationsEvents.hpp"
 #include "../../events/project/ProjectEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <iomanip>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -33,7 +41,7 @@ namespace
     // Re-scan dependencies of files whose contents were rewritten by a
     // reference update, so the GUID graph and .vfmeta sidecars stay in
     // sync. Must run AFTER the AssetDatabase path entry is up to date
-    // (i.e. after FileMovedNotification), otherwise path-based references
+    // (i.e. after FilesMovedNotification), otherwise path-based references
     // fail to resolve and valid edges get dropped.
     void rescanDependencies(const std::vector<std::string>& files, const std::string& projectRoot)
     {
@@ -70,19 +78,33 @@ namespace
     // road corridor) is unrecoverable. Undo used to move only the main file, so Ctrl+Z after a
     // move was itself the data loss.
     //
-    // Best-effort per sidecar: the asset itself has already moved by the time this runs, and
-    // failing the whole operation over a sidecar would leave a worse mess than warning about it.
-    void moveAssetSidecars(const fs::path& from, const fs::path& to)
+    // Best-effort per sidecar: failing the whole operation over a sidecar would leave a worse mess
+    // than warning about it.
+    //
+    // VK-1976: the .vfmeta goes first, and back when the asset cannot move. A worker thread that finds
+    // the asset without one writes one with a new GUID.
+    std::error_code moveAssetWithSidecars(const fs::path& from, const fs::path& to)
     {
+        const fs::path metaFrom = asset::AssetMetadataSerializer::getMetaPath(from);
+        const fs::path metaTo = asset::AssetMetadataSerializer::getMetaPath(to);
+        std::error_code ec;
+        const bool metaMoved = fs::exists(metaFrom, ec) && renameSidecar(metaFrom, metaTo);
+
+        fs::rename(from, to, ec);
+        if (ec)
+        {
+            if (metaMoved)
+                renameSidecar(metaTo, metaFrom);
+            return ec;
+        }
+
         const auto sidecarsFrom = services::assetSidecars(from);
         const auto sidecarsTo = services::assetSidecars(to);
-
         for (size_t i = 0; i < sidecarsFrom.size(); ++i)
         {
             const fs::path& sidecarFrom = sidecarsFrom[i];
             const fs::path& sidecarTo = sidecarsTo[i];
-            std::error_code ec;
-            if (!fs::exists(sidecarFrom, ec) || ec)
+            if (sidecarFrom == metaFrom || !fs::exists(sidecarFrom, ec) || ec)
                 continue;
 
             fs::rename(sidecarFrom, sidecarTo, ec);
@@ -91,6 +113,7 @@ namespace
                              "sidecar are now split; move it by hand.",
                              from.string(), sidecarFrom.string(), ec.message());
         }
+        return {};
     }
 
     // A copied edit-layer sidecar still names the original terrain: re-stamps it with the copy's GUID.
@@ -321,6 +344,119 @@ namespace
         notification.path = path.string();
         events::EventDispatcher::instance().publish(notification);
     }
+
+    // Held from the first rename of an operation to the end of its scan: the scan has a list of the files, so one that
+    // moves away meanwhile would keep its old paths. An undo or a rename on the main thread waits for a running paste.
+    // Recursive, because the scan may run another waiting job on its thread, also one that moves files.
+    std::recursive_mutex moveMutex;
+
+    // What follows the renames of one operation, once for all of them. The asset files that got the new paths. Does not
+    // throw: the files have moved, and the caller still has to say so.
+    std::vector<std::string> finishMoves(const std::vector<asset::PathMove>& moves, const std::string& projectRoot)
+    {
+        if (moves.empty())
+            return {};
+
+        const auto movedAt = fs::file_time_type::clock::now();
+        // Before the scan, which may take seconds: what the user saves meanwhile must have the new paths and go to the
+        // new place.
+        try
+        {
+            events::fileops::FilesMovedNotification notification;
+            notification.moves = moves;
+            events::EventDispatcher::instance().publish(notification);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("The editor may still show the old place of the moved files: {}", e.what());
+        }
+
+        events::fileops::ReferencesUpdatedNotification updated;
+        updated.moves = moves;
+        try
+        {
+            if (!projectRoot.empty())
+            {
+                const asset::ReferenceSearch search{projectRoot, {services::projectWorkingDirectory(), projectRoot},
+                                                    services::projectScriptsFolder(), movedAt};
+                updated.files = asset::AssetReferenceScanner::updateReferences(moves, search).updatedFiles;
+                rescanDependencies(updated.files, projectRoot);
+            }
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("The references to the moved files are not updated: {}", e.what());
+        }
+
+        try
+        {
+            events::EventDispatcher::instance().publish(updated);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("The editor may still have the old text of files that name the moved ones: {}", e.what());
+        }
+        return std::move(updated.files);
+    }
+
+    // Asks a service that a host without an editor or a scene does not have.
+    template <typename Query, typename Result>
+    Result queryOr(const Query& query, Result fallback)
+    {
+        try
+        {
+            return events::EventDispatcher::instance().query(query);
+        }
+        catch (const std::exception&)
+        {
+            return fallback;
+        }
+    }
+
+    // The files that the open scene holds in memory: its world with the sectors and HLODs, and its terrains.
+    std::vector<std::string> filesOfOpenScene()
+    {
+        std::vector<std::string> files;
+        const auto world = queryOr(events::world::GetWorldFileStatusQuery{}, services::WorldFileStatus{});
+        if (world.worldMode && !world.filePath.empty())
+        {
+            files.push_back(world.filePath);
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(fs::path(world.filePath).parent_path(), ec), end;
+                 !ec && it != end; it.increment(ec))
+            {
+                const std::string extension = resource::foldedPathKey(it->path().extension().string());
+                if (extension == ".vfsector" || extension == ".vfhlod")
+                    files.push_back(it->path().string());
+            }
+        }
+
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        for (const auto& [entity, terrain] : registry.view<const components::TerrainComponent>().each())
+        {
+            if (!terrain.savePath.empty() && !scene::isInEditorSandbox(registry, entity))
+                files.push_back(services::resolveProjectPath(terrain.savePath));
+        }
+        return files;
+    }
+
+    // For the undo and the redo. Throws, and UndoRedoServiceImpl keeps the entry.
+    void requireMovable(std::vector<std::string> paths)
+    {
+        events::fileops::GetMoveRefusalQuery query;
+        query.paths = std::move(paths);
+        const std::string refusal = queryOr(query, std::string{});
+        if (!refusal.empty())
+            throw std::runtime_error(refusal);
+    }
+
+    void moveAgain(const asset::PathMove& move)
+    {
+        if (!launch::renamesCaseOnly(move.from, move.to))
+            requireFreePath(move.to, asset::AssetMetadataSerializer::getMetaPath(move.from), arrivalOfMoved(move.from));
+        if (const std::error_code ec = moveAssetWithSidecars(move.from, move.to))
+            throw std::runtime_error("'" + move.from + "' cannot be moved to '" + move.to + "': " + ec.message());
+    }
 }
 
 namespace services
@@ -350,6 +486,19 @@ namespace services
             [this](const events::fileops::MoveFileCommand& cmd)
             {
                 return moveFile(cmd.sourcePath, cmd.destPath);
+            });
+
+        dispatcher.registerCommandHandler<events::fileops::MoveFilesCommand>(
+            [this](const events::fileops::MoveFilesCommand& cmd)
+            {
+                return moveFiles(cmd.sourcePaths, cmd.targetFolder);
+            });
+
+        dispatcher.registerQueryHandler<events::fileops::GetMoveRefusalQuery>(
+            [](const events::fileops::GetMoveRefusalQuery& query)
+            {
+                const bool playing = queryOr(events::editor::GetEditorModeQuery{}, EditorMode::Edit) != EditorMode::Edit;
+                return moveRefusal(query.paths, filesOfOpenScene(), playing);
             });
 
         dispatcher.registerCommandHandler<events::fileops::CopyFileCommand>(
@@ -434,18 +583,106 @@ namespace services
         return firstComponent != ".." && firstComponent != ".";
     }
 
+    std::string FileOperationsServiceImpl::inProjectSpelling(const std::string& path) const
+    {
+        const fs::path root(getProjectRoot());
+        if (root.empty() || launch::lexicallyRelativeInside(root, path))
+            return path;
+        const auto inside = launch::relativeInside(root, path);
+        return inside ? (root / *inside).string() : path;
+    }
+
     FileOperationResult FileOperationsServiceImpl::moveFile(const std::string& sourcePath, const std::string& destPath)
     {
+        const std::scoped_lock lock(moveMutex);
         FileOperationResult result;
+        if (const auto move = moveOne(sourcePath, destPath, result))
+        {
+            completeMoves({*move}, result);
+            result.success = true;
+        }
+        return result;
+    }
 
-        fs::path source(sourcePath);
-        fs::path dest(destPath);
+    FileOperationResult FileOperationsServiceImpl::moveFiles(const std::vector<std::string>& sourcePaths,
+                                                             const std::string& targetFolder)
+    {
+        const std::scoped_lock lock(moveMutex);
+        FileOperationResult result;
+        result.success = true;
+
+        std::vector<asset::PathMove> moves;
+        for (size_t i = 0; i < sourcePaths.size(); ++i)
+        {
+            const fs::path name = fs::path(sourcePaths[i]).filename();
+            FileOperationResult item;
+            std::optional<asset::PathMove> move;
+            try
+            {
+                move = moveOne(sourcePaths[i], (fs::path(targetFolder) / name).string(), item);
+            }
+            catch (const std::exception& e)
+            {
+                item.errorMessage = e.what(); // the ones before it have moved and are completed below
+            }
+
+            if (move)
+            {
+                moves.push_back(std::move(*move));
+            }
+            else
+            {
+                result.success = false;
+                result.errorMessage += item.errorMessage + "\n";
+                result.conflicts.insert(result.conflicts.end(), item.conflicts.begin(), item.conflicts.end());
+            }
+
+            events::fileops::FileOpBatchProgressNotification progress;
+            progress.currentFile = name.string();
+            progress.completed = static_cast<uint32_t>(i + 1);
+            progress.total = static_cast<uint32_t>(sourcePaths.size());
+            events::EventDispatcher::instance().publish(progress);
+        }
+
+        completeMoves(std::move(moves), result);
+        return result;
+    }
+
+    void FileOperationsServiceImpl::completeMoves(std::vector<asset::PathMove> moves, FileOperationResult& result) const
+    {
+        if (moves.empty())
+            return;
+
+        const std::string projectRoot = getProjectRoot();
+        result.updatedReferences = finishMoves(moves, projectRoot);
+        for (const asset::PathMove& move : moves)
+            vfLogInfo("Moved {} to {}", move.from, move.to);
+
+        // Last: an undo on the main thread must not run while this thread still changes files.
+        if (!undoRedoService)
+            return;
+        try
+        {
+            undoRedoService->pushCommand(std::make_unique<MoveFilesUndoCommand>(std::move(moves), projectRoot));
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("Move succeeded but undo registration failed: {}. Undo may not be available.", e.what());
+        }
+    }
+
+    std::optional<asset::PathMove> FileOperationsServiceImpl::moveOne(const std::string& sourcePath,
+                                                                      const std::string& destPath,
+                                                                      FileOperationResult& result) const
+    {
+        const fs::path source(inProjectSpelling(sourcePath));
+        fs::path dest(inProjectSpelling(destPath));
 
         if (!fs::exists(source))
         {
             result.success = false;
             result.errorMessage = "Source file does not exist: " + sourcePath;
-            return result;
+            return std::nullopt;
         }
 
         // The target is the source itself then: no folder to move into, and no file or sidecar of another asset.
@@ -461,88 +698,37 @@ namespace services
             result.success = false;
             result.errorMessage = "Destination already exists: " + dest.string();
             result.conflicts.push_back(dest.string());
-            return result;
+            return std::nullopt;
         }
 
         if (!caseOnly && fs::is_directory(source) && isSubPath(dest, source))
         {
             result.success = false;
             result.errorMessage = "Cannot move a folder into itself";
-            return result;
+            return std::nullopt;
         }
 
         if (!caseOnly && refuseLeftover(source, dest, arrivalOfMoved(source), result))
-            return result;
-
-        std::string projRoot = getProjectRoot();
-
-        std::error_code ec;
-        fs::rename(source, dest, ec);
-
-        if (ec)
-        {
-            result.success = false;
-            result.errorMessage = "Failed to move file: " + ec.message();
-            return result;
-        }
+            return std::nullopt;
 
         // The `.vfmeta` and (VK-1646) the terrain's `.vfterrainlayers` follow the asset. Nothing
         // inside either needs rewriting — the GUID and the generation id both still describe the
         // same asset and the same bytes; only the name they hang off changed.
-        moveAssetSidecars(source, dest);
-
-        if (!projRoot.empty())
+        if (const std::error_code ec = moveAssetWithSidecars(source, dest))
         {
-            auto updateResult = asset::AssetReferenceScanner::updateReferences(sourcePath, dest.string(), projRoot);
-            result.updatedReferences = updateResult.updatedFiles;
+            result.success = false;
+            result.errorMessage = "Failed to move file: " + ec.message();
+            return std::nullopt;
         }
-
-        // With GUID-keyed caches, file renames don't invalidate cache entries
-
-        if (undoRedoService)
-        {
-            try
-            {
-                undoRedoService->pushCommand(std::make_unique<MoveFileUndoCommand>(
-                    sourcePath, dest.string(), result.updatedReferences, projRoot));
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("Move succeeded but undo registration failed: {}. Undo may not be available.", e.what());
-            }
-        }
-
-        try
-        {
-            events::fileops::FileMovedNotification notification;
-            notification.oldPath = sourcePath;
-            notification.newPath = dest.string();
-            notification.updatedReferences = result.updatedReferences;
-            events::EventDispatcher::instance().publish(notification);
-        }
-        catch (const std::exception& e)
-        {
-            vfLogWarning("Failed to publish file moved notification: {}", e.what());
-        }
-
-        // After the notification the AssetDatabase maps the new path, so the
-        // rewritten referencing files re-scan to the same GUIDs
-        if (!projRoot.empty() && !result.updatedReferences.empty())
-        {
-            rescanDependencies(result.updatedReferences, projRoot);
-        }
-
-        result.success = true;
-        vfLogInfo("Moved {} to {}", sourcePath, dest.string());
-        return result;
+        return asset::PathMove{source.string(), dest.string()};
     }
 
     FileOperationResult FileOperationsServiceImpl::copyFile(const std::string& sourcePath, const std::string& destPath)
     {
         FileOperationResult result;
 
-        fs::path source(sourcePath);
-        fs::path dest(destPath);
+        fs::path source(inProjectSpelling(sourcePath));
+        fs::path dest(inProjectSpelling(destPath));
 
         if (!fs::exists(source))
         {
@@ -595,7 +781,7 @@ namespace services
         {
             try
             {
-                auto undoCmd = std::make_unique<CopyFileUndoCommand>(sourcePath, dest.string());
+                auto undoCmd = std::make_unique<CopyFileUndoCommand>(source.string(), dest.string());
                 undoCmd->copyGuid = copyGuid.getValue();
                 undoCmd->createdSidecars = std::move(createdSidecars);
                 undoCmd->folderGuids = std::move(folderGuids);
@@ -621,10 +807,11 @@ namespace services
         return result;
     }
 
-    FileOperationResult FileOperationsServiceImpl::deleteFile(const std::string& path)
+    FileOperationResult FileOperationsServiceImpl::deleteFile(const std::string& requestedPath)
     {
         FileOperationResult result;
 
+        const std::string path = inProjectSpelling(requestedPath);
         fs::path filePath(path);
 
         if (!fs::exists(filePath))
@@ -771,86 +958,64 @@ namespace services
     // Undo Command Implementations
     // ============================================
 
-    void MoveFileUndoCommand::execute()
+    void MoveFilesUndoCommand::execute()
     {
-        if (!launch::renamesCaseOnly(sourcePath, destPath))
-            requireFreePath(destPath, asset::AssetMetadataSerializer::getMetaPath(sourcePath),
-                            arrivalOfMoved(sourcePath));
+        std::vector<std::string> paths;
+        for (size_t i = applied; i < moves.size(); ++i)
+            paths.push_back(moves[i].from);
+        requireMovable(std::move(paths));
 
-        std::error_code ec;
-        fs::rename(sourcePath, destPath, ec);
-        if (ec)
+        const std::scoped_lock lock(moveMutex);
+        std::vector<asset::PathMove> made;
+        std::exception_ptr failure;
+        try
         {
-            throw std::runtime_error("Failed to redo move: " + ec.message());
+            for (; applied < moves.size(); ++applied)
+            {
+                moveAgain(moves[applied]);
+                made.push_back(moves[applied]);
+            }
         }
-
-        // Same sidecar contract as moveFile() — see moveAssetSidecars().
-        moveAssetSidecars(sourcePath, destPath);
-
-        if (!projectRoot.empty())
+        catch (...)
         {
-            updatedReferences =
-                asset::AssetReferenceScanner::updateReferences(sourcePath, destPath, projectRoot).updatedFiles;
+            failure = std::current_exception();
         }
-
-        // With GUID-keyed caches, no migration needed
-
-        // Keep the AssetDatabase path entry in sync on redo (and refresh UI)
-        events::fileops::FileMovedNotification notification;
-        notification.oldPath = sourcePath;
-        notification.newPath = destPath;
-        notification.updatedReferences = updatedReferences;
-        events::EventDispatcher::instance().publish(notification);
-
-        if (!projectRoot.empty())
-        {
-            rescanDependencies(updatedReferences, projectRoot);
-        }
+        finishMoves(made, projectRoot);
+        if (failure)
+            std::rethrow_exception(failure);
     }
 
-    void MoveFileUndoCommand::undo()
+    void MoveFilesUndoCommand::undo()
     {
-        std::error_code ec;
+        std::vector<std::string> paths;
+        for (size_t i = 0; i < applied; ++i)
+            paths.push_back(moves[i].to);
+        requireMovable(std::move(paths));
 
-        // A sidecar that was moved before its asset: undoing the asset's move has already brought it back.
-        if (isAssetSidecar(destPath) && !fs::exists(destPath, ec) && fs::exists(sourcePath, ec))
-            return;
-
-        if (!launch::renamesCaseOnly(destPath, sourcePath))
-            requireFreePath(sourcePath, asset::AssetMetadataSerializer::getMetaPath(destPath), arrivalOfMoved(destPath));
-
-        fs::rename(destPath, sourcePath, ec);
-        if (ec)
+        const std::scoped_lock lock(moveMutex);
+        std::vector<asset::PathMove> made;
+        std::exception_ptr failure;
+        try
         {
-            throw std::runtime_error("Failed to undo move: " + ec.message());
+            for (; applied > 0; --applied)
+            {
+                const asset::PathMove back{moves[applied - 1].to, moves[applied - 1].from};
+                std::error_code ec;
+                // A sidecar that was moved before its asset: undoing the asset's move has already brought it back.
+                if (isAssetSidecar(back.from) && !fs::exists(back.from, ec) && fs::exists(back.to, ec))
+                    continue;
+                moveAgain(back);
+                made.push_back(back);
+            }
         }
-
-        // The sidecars come back too. Without this, Ctrl+Z after moving a .vfTerrain left the
-        // layer sidecar at the destination and the terrain opened flattened — see
-        // moveAssetSidecars().
-        moveAssetSidecars(destPath, sourcePath);
-
+        catch (...)
+        {
+            failure = std::current_exception();
+        }
         // Only the references: the files may hold edits that were saved after the move.
-        if (!projectRoot.empty())
-        {
-            updatedReferences =
-                asset::AssetReferenceScanner::updateReferences(destPath, sourcePath, projectRoot).updatedFiles;
-        }
-
-        // With GUID-keyed caches, no migration needed
-
-        // Notify UI to refresh
-        events::fileops::FileMovedNotification notification;
-        notification.oldPath = destPath;
-        notification.newPath = sourcePath;
-        events::EventDispatcher::instance().publish(notification);
-
-        // Database maps the original path again — re-scan the rewritten
-        // referencing files so graph and .vfmeta deps stay in sync
-        if (!projectRoot.empty())
-        {
-            rescanDependencies(updatedReferences, projectRoot);
-        }
+        finishMoves(made, projectRoot);
+        if (failure)
+            std::rethrow_exception(failure);
     }
 
     void CopyFileUndoCommand::execute()
@@ -1043,11 +1208,5 @@ namespace services
         {
             rescanDependencies(dependentPaths, projectRoot);
         }
-
-        // Notify UI to refresh
-        events::fileops::FileMovedNotification notification;
-        notification.oldPath = backupPath;
-        notification.newPath = originalPath;
-        events::EventDispatcher::instance().publish(notification);
     }
 }

@@ -37,8 +37,8 @@ namespace windows::details
         "Text falls back to the built-in default font.";
 
     // Takes the two observable facts about an asset::AssetRef as plain values on
-    // purpose: resolve() on a Missing ref is an uncached recursive .vfmeta scan
-    // (AssetDatabase::tryResolveByMetaScan), so callers must resolve ONCE and
+    // purpose: resolve() on a Missing ref may scan the .vfmeta files
+    // (AssetDatabase::tryResolveByMetaScan), so callers resolve ONCE and
     // hand the result in rather than letting this call resolve() a second time.
     [[nodiscard]] constexpr FontSlotState fontSlotState(bool refIsValid,
                                                         std::string_view resolvedPath) noexcept

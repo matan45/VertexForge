@@ -213,6 +213,19 @@ namespace resource
         return *this;
     }
 
+    void AtomicFileWriter::writeText(std::string_view text)
+    {
+        std::string bytes;
+        bytes.reserve(text.size() + text.size() / 16);
+        for (const char c : text)
+        {
+            if (c == '\n')
+                bytes += '\r';
+            bytes += c;
+        }
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+
     bool AtomicFileWriter::finish()
     {
         if (finished)
@@ -301,14 +314,11 @@ namespace resource
 
     bool writeTextFileAtomically(const fs::path& target, std::string_view text, std::string& error)
     {
-        std::string bytes;
-        bytes.reserve(text.size() + text.size() / 16);
-        for (const char c : text)
-        {
-            if (c == '\n')
-                bytes += '\r';
-            bytes += c;
-        }
-        return writeFileAtomically(target, bytes, error);
+        AtomicFileWriter writer(target);
+        writer.writeText(text);
+        if (writer.commit())
+            return true;
+        error = writer.error();
+        return false;
     }
 }

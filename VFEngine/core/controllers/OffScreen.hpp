@@ -10,6 +10,7 @@
 #include <span>
 #include <utility>
 #include <entt/entt.hpp>
+#include "asset/PathMove.hpp"
 #include "providers/render/IOffScreenProvider.hpp"
 #include "types/CameraTypes.hpp"
 #include "terrain/TerrainHitResult.hpp"
@@ -92,6 +93,7 @@ namespace controllers
         void textureReload(const std::string& texturePath);
         void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
+        void assetsMoved(std::span<const asset::AssetPathChange> changes);
         void meshUpdateCamera(CameraId cameraId, const glm::mat4& view, const glm::mat4& projection,
                               const glm::vec3& cameraPos, float time = 0.0f);
         bool isMeshLoaded(const std::string& meshPath) const;

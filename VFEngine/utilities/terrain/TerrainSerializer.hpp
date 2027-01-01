@@ -144,7 +144,7 @@ namespace terrain
         // A NONCE, not a content hash. Two existing paths rewrite a terrain's bytes without
         // changing a single height — compaction relocates every record
         // (TerrainSerializerCompact.cpp) and a terrain-material rename splices a new path into the
-        // header and shifts every offset (AssetReferenceScanner::updateTerrainFile). A hash over
+        // header and shifts every offset (rewriteMaterialPath). A hash over
         // file bytes would call both of those "stale" and cost the artist their entire layer stack
         // for renaming a material. Both copy the header through verbatim, so an id survives them
         // for free — which is the whole reason it lives here rather than being derived.

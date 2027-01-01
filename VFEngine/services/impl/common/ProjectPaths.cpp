@@ -5,23 +5,31 @@
 
 namespace services
 {
-    namespace
+    // EventDispatcher::query throws when nothing has registered the handler — the normal
+    // state in the unit-test runner, not an error worth propagating into a save.
+    std::string projectWorkingDirectory()
     {
-        // EventDispatcher::query throws when nothing has registered the handler — the normal
-        // state in the unit-test runner, not an error worth propagating into a save.
-        std::string projectWorkingDirectory()
+        try
         {
-            try
-            {
-                const auto project = ::events::EventDispatcher::instance()
-                    .query(::events::project::GetCurrentProjectQuery{});
-                return project ? project->workingDirectory : std::string{};
-            }
-            catch (const std::exception&)
-            {
-                return {};
-            }
+            const auto project = ::events::EventDispatcher::instance()
+                .query(::events::project::GetCurrentProjectQuery{});
+            return project ? project->workingDirectory : std::string{};
         }
+        catch (const std::exception&)
+        {
+            return {};
+        }
+    }
+
+    std::string projectScriptsFolder()
+    {
+        const std::string workingDirectory = projectWorkingDirectory();
+        if (workingDirectory.empty())
+            return {};
+        // ScriptingAdapter builds from the manifest there.
+        std::error_code ec;
+        const std::filesystem::path absolute = std::filesystem::absolute(workingDirectory, ec);
+        return ((ec ? std::filesystem::path(workingDirectory) : absolute) / "scripts").string();
     }
 
     std::string toProjectRelativePath(const std::string& path)

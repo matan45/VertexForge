@@ -26,6 +26,80 @@ namespace
             return failed;
         }
     }
+
+    std::string moveRefusal(const std::vector<std::string>& paths)
+    {
+        try
+        {
+            events::fileops::GetMoveRefusalQuery query;
+            query.paths = paths;
+            return events::EventDispatcher::instance().query(query);
+        }
+        catch (const std::exception& e)
+        {
+            return e.what();
+        }
+    }
+
+    void publishCompleted(const services::FileOperationResult& result)
+    {
+        events::fileops::FileOpBatchCompletedNotification notification;
+        notification.success = result.success;
+        notification.errorMessage = result.errorMessage;
+        notification.conflicts = result.conflicts;
+        events::EventDispatcher::instance().publish(notification);
+    }
+
+    services::FileOperationResult copyAll(const std::vector<std::string>& sourcePaths, const std::string& targetFolder)
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+        const uint32_t total = static_cast<uint32_t>(sourcePaths.size());
+
+        // The undo service keeps a batch opened on a job apart from the main thread's edits.
+        if (total > 1)
+        {
+            events::undoredo::BeginBatchCommand batchCmd;
+            batchCmd.description = "Copy " + std::to_string(total) + " items";
+            dispatcher.execute(batchCmd);
+        }
+
+        services::FileOperationResult result;
+        result.success = true;
+        for (uint32_t i = 0; i < total; ++i)
+        {
+            events::fileops::CopyFileCommand cmd;
+            cmd.sourcePath = sourcePaths[i];
+            cmd.destPath = targetFolder;
+            const services::FileOperationResult item = run(cmd);
+            if (!item.success)
+            {
+                result.success = false;
+                result.errorMessage += item.errorMessage + "\n";
+                result.conflicts.insert(result.conflicts.end(), item.conflicts.begin(), item.conflicts.end());
+            }
+
+            events::fileops::FileOpBatchProgressNotification progress;
+            progress.currentFile = fs::path(sourcePaths[i]).filename().string();
+            progress.completed = i + 1;
+            progress.total = total;
+            dispatcher.publish(progress);
+        }
+
+        if (total > 1)
+        {
+            dispatcher.execute(events::undoredo::EndBatchCommand{});
+        }
+        return result;
+    }
+
+    // One operation with one undo entry; it publishes the progress itself.
+    services::FileOperationResult moveAll(const std::vector<std::string>& sourcePaths, const std::string& targetFolder)
+    {
+        events::fileops::MoveFilesCommand cmd;
+        cmd.sourcePaths = sourcePaths;
+        cmd.targetFolder = targetFolder;
+        return run(cmd);
+    }
 }
 
 namespace windows
@@ -55,75 +129,27 @@ namespace windows
         startNotif.operationType = isMove ? "Moving" : "Copying";
         dispatcher.publish(startNotif);
 
+        // Here and not on the job: it reads the scene.
+        services::FileOperationResult refused;
+        refused.errorMessage = isMove ? moveRefusal(sourcePaths) : std::string();
+        if (!refused.errorMessage.empty())
+        {
+            publishCompleted(refused);
+            busy.store(false);
+            return;
+        }
+
         threading::JobSystem::instance().submit(
             [sourcePaths = std::move(sourcePaths), isMove, targetFolder,
              onComplete = std::move(onComplete)]()
             {
-                auto& dispatcher = events::EventDispatcher::instance();
-                uint32_t total = static_cast<uint32_t>(sourcePaths.size());
-
-                // The undo service keeps a batch opened on a job apart from the main thread's edits.
-                if (total > 1)
-                {
-                    events::undoredo::BeginBatchCommand batchCmd;
-                    batchCmd.description = (isMove ? "Move " : "Copy ") +
-                                           std::to_string(total) + " items";
-                    dispatcher.execute(batchCmd);
-                }
-
-                bool allSuccess = true;
-                std::string errors;
-                std::vector<std::string> conflicts;
-
-                for (uint32_t i = 0; i < total; ++i)
-                {
-                    services::FileOperationResult opResult;
-                    if (isMove)
-                    {
-                        events::fileops::MoveFileCommand cmd;
-                        cmd.sourcePath = sourcePaths[i];
-                        cmd.destPath = targetFolder;
-                        opResult = run(cmd);
-                    }
-                    else
-                    {
-                        events::fileops::CopyFileCommand cmd;
-                        cmd.sourcePath = sourcePaths[i];
-                        cmd.destPath = targetFolder;
-                        opResult = run(cmd);
-                    }
-
-                    if (!opResult.success)
-                    {
-                        allSuccess = false;
-                        errors += opResult.errorMessage + "\n";
-                        conflicts.insert(conflicts.end(),
-                            opResult.conflicts.begin(), opResult.conflicts.end());
-                    }
-
-                    events::fileops::FileOpBatchProgressNotification progressNotif;
-                    progressNotif.currentFile = fs::path(sourcePaths[i]).filename().string();
-                    progressNotif.completed = i + 1;
-                    progressNotif.total = total;
-                    dispatcher.publish(progressNotif);
-                }
-
-                if (total > 1)
-                {
-                    dispatcher.execute(events::undoredo::EndBatchCommand{});
-                }
-
-                if (allSuccess && onComplete)
+                const services::FileOperationResult result =
+                    isMove ? moveAll(sourcePaths, targetFolder) : copyAll(sourcePaths, targetFolder);
+                if (result.success && onComplete)
                 {
                     onComplete();
                 }
-
-                events::fileops::FileOpBatchCompletedNotification completeNotif;
-                completeNotif.success = allSuccess;
-                completeNotif.errorMessage = errors;
-                completeNotif.conflicts = std::move(conflicts);
-                dispatcher.publish(completeNotif);
-
+                publishCompleted(result);
                 busy.store(false);
             },
             threading::JobPriority::LOW

@@ -147,11 +147,8 @@ TEST_SUITE("VfxMeshReload")
         CHECK(asset::isSameAsset(newPath, "Assets/Ice_Shard.vfMesh"));
         CHECK_FALSE(asset::isSameAsset("Assets/Ice_Shard2.vfMesh", newPath));
 
-        // The database keeps the spelling it was given: only this lookup ignores the case.
-        const std::string otherCase = project.absolute("Assets/Ice_Shard.vfMesh");
-        CHECK((database.getGUIDIgnoringCase(otherCase) == guid));
-        CHECK_FALSE(database.getGUID(otherCase).has_value());
-        CHECK_FALSE(database.getGUIDIgnoringCase(project.absolute("Assets/Rock_Shard.vfMesh")).has_value());
+        CHECK((database.getGUID(project.absolute("Assets/Ice_Shard.vfMesh")) == guid));
+        CHECK_FALSE(database.getGUID(project.absolute("Assets/Rock_Shard.vfMesh")).has_value());
         CHECK(database.getAssetCount() == 1);
     }
 

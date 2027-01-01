@@ -113,11 +113,12 @@ namespace windows
                 fileChanges.fileSaved(notification.filePath);
             });
 
-        fileMovedToken = dispatcher.subscribe<events::fileops::FileMovedNotification>(
-            [this](const events::fileops::FileMovedNotification& notification)
+        fileMovedToken = dispatcher.subscribe<events::fileops::FilesMovedNotification>(
+            [this](const events::fileops::FilesMovedNotification& notification)
             {
                 projectResultsStale.store(true);
-                fileChanges.fileGone(notification.oldPath);
+                for (const asset::PathMove& move : notification.moves)
+                    fileChanges.fileGone(move.from);
             });
 
         fileDeletedToken = dispatcher.subscribe<events::fileops::FileDeletedNotification>(

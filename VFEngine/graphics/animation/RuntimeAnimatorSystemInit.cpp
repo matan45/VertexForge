@@ -9,12 +9,10 @@ namespace animation
 {
     namespace
     {
-        // VK-1838: AssetRef::resolve() caches the path in mutable members without a lock. Every entity that plays one
-        // .vfAnimator shares its AnimatorData, and a state's clips are first resolved when a machine enters the state,
-        // inside the frame's parallel animator pass, where instance-group followers that take the same transition
-        // together now run side by side. Resolving every clip reference here, on the main thread, leaves those calls
-        // read-only. A reference whose asset is missing stays unresolved (failed lookups are not cached) and writes
-        // nothing when it is looked up again.
+        // VK-1838: every entity that plays one .vfAnimator shares its AnimatorData, and a state's clips are looked up
+        // when a machine enters the state, inside the frame's parallel animator pass. The first AssetRef::resolve() of
+        // a reference writes to it and locks the asset database. Done here, on the main thread, it leaves the later
+        // calls read-only. A clip that is missing is still searched for on disk with each call.
         void resolveClipRefs(const animator::AnimatorGraph& graph)
         {
             for (const animator::AnimatorState& state : graph.states)

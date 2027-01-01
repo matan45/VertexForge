@@ -579,9 +579,9 @@ TEST_SUITE("AnimationFollowerAdvance")
 
     TEST_CASE("VK-1838 every clip reference of an animator is resolved on the main thread before its stack is built")
     {
-        // AssetRef::resolve() caches its path without a lock, and one AnimatorData is shared by every entity that plays
-        // it. A state's clips are first resolved when a machine enters the state, inside the parallel animator pass,
-        // so the init resolves them all first (review finding on VK-1838).
+        // One AnimatorData is shared by every entity that plays it. A state's clips are looked up when a machine enters
+        // the state, inside the parallel animator pass. The first resolve() of a reference writes to it and locks the
+        // asset database, so the init resolves them all first (review finding on VK-1838).
         const std::string init = compactSource("VFEngine/graphics/animation/RuntimeAnimatorSystemInit.cpp");
         CHECK(countOf(init, "resolveClipRefs(*animatorData);") == 1u);
         CHECK(init.find("resolveClipRefs(*animatorData);autolayerStack=std::make_unique<AnimationLayerStack>();"
@@ -593,8 +593,13 @@ TEST_SUITE("AnimationFollowerAdvance")
         CHECK(init.find("for(constanimator::BlendTreeEntry&entry:state.blendTree->entries){"
                         "if(entry.animationRef.isValid())static_cast<void>(entry.animationRef.resolve());}") != std::string::npos);
 
-        // A failed lookup writes nothing (the cache is already empty), so concurrent lookups of a missing clip do not race.
+        // Why a lookup in that pass is safe, also of a missing clip: resolve() writes one atomic pointer, once, and what
+        // it points to is atomic and never freed. test_asset_ref_paths runs both ("VK-1838: ...").
         const std::string assetRef = compactSource("VFEngine/utilities/asset/AssetRef.cpp");
-        CHECK(assetRef.find("if(!cachedPath.empty())cachedPath.clear();") != std::string::npos);
+        CHECK(assetRef.find("conststd::atomic_ref<constAssetPathSlot*>found(slot);"
+                            "constAssetPathSlot*known=found.load(std::memory_order_acquire);if(!known){") != std::string::npos);
+        CHECK(countOf(assetRef, "found.store(known,std::memory_order_release);") == 1u);
+        const std::string database = compactSource("VFEngine/utilities/asset/AssetDatabase.hpp");
+        CHECK(database.find("structAssetPathSlot{std::atomic<conststd::string*>path{nullptr};};") != std::string::npos);
     }
 }

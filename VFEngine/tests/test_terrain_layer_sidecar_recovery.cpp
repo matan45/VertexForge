@@ -434,7 +434,7 @@ TEST_CASE("Gaining a first layer costs one full save; keeping it stays increment
 
 TEST_CASE("A terrain-material rename does not invalidate the layer sidecar")
 {
-    // The case that killed the content-hash design: AssetReferenceScanner::updateTerrainFile
+    // The case that killed the content-hash design: AssetReferenceScanner::updateReferences
     // rewrites the whole .vfterrain to splice in a renamed material path, shifting every payload
     // offset. Not one height changes, so the layer stack is still perfectly valid — but any binding
     // derived from the file's bytes would call it stale and cost the artist the entire stack.
@@ -455,9 +455,11 @@ TEST_CASE("A terrain-material rename does not invalidate the layer sidecar")
     REQUIRE(beforeRename != 0);
 
     // A longer path, so the index table genuinely moves and every offset is rewritten.
-    const auto searchRoot = file.path().parent_path().string();
+    const auto searchRoot = file.path().parent_path();
+    const std::vector<asset::PathMove> moves{{(searchRoot / "mat/before.vfTerrainMat").string(),
+                                              (searchRoot / "mat/after-a-much-longer-name.vfTerrainMat").string()}};
     const auto renamed = asset::AssetReferenceScanner::updateReferences(
-        "mat/before.vfTerrainMat", "mat/after-a-much-longer-name.vfTerrainMat", searchRoot);
+        moves, {searchRoot.string(), {searchRoot.string()}, {}});
     REQUIRE(renamed.updatedFiles.size() == 1);
 
     TerrainFileSnapshot rewritten;

@@ -1,10 +1,11 @@
 #pragma once
 #include "AssetGUID.hpp"
 #include <string>
-#include <utility>
 
 namespace asset
 {
+    struct AssetPathSlot;
+
     class AssetRef
     {
     public:
@@ -12,13 +13,8 @@ namespace asset
         explicit AssetRef(const AssetGUID& guid) : guid(guid) {}
 
         static AssetRef fromGUID(const AssetGUID& guid) { return AssetRef(guid); }
-        static AssetRef fromGUIDAndPath(const AssetGUID& guid, std::string path)
-        {
-            AssetRef ref(guid);
-            ref.cachedPath = std::move(path);
-            ref.cacheValid = !ref.cachedPath.empty();
-            return ref;
-        }
+        // Keeps this path whatever the database says, and does not follow a move.
+        static AssetRef fromGUIDAndPath(const AssetGUID& guid, const std::string& path);
         static AssetRef fromPath(const std::string& path);
         static AssetRef fromHexString(const std::string& hex);
         static AssetRef invalid() { return AssetRef(); }
@@ -26,12 +22,10 @@ namespace asset
         bool isValid() const { return guid.isValid(); }
         AssetGUID getGUID() const { return guid; }
 
-        // Resolve GUID to current file path via AssetDatabase.
-        // Result is cached — first call does a DB lookup, subsequent calls return cached value.
+        // The path of the asset, empty while nobody knows it. Any thread, also at once on one shared reference. The
+        // string is never freed. After a move the next call gives the new path, but only from the AssetLifecycle stage
+        // on (AssetDatabase::publishPathChanges), so a frame sees one path (VK-1970).
         const std::string& resolve() const;
-
-        // Force re-resolve on next resolve() call (e.g., after asset rename/move)
-        void invalidateCache() const { cachedPath.clear(); cacheValid = false; }
 
         // Serialize to/from hex string for JSON
         std::string toHexString() const { return guid.toString(); }
@@ -50,7 +44,6 @@ namespace asset
 
     private:
         AssetGUID guid;
-        mutable std::string cachedPath;
-        mutable bool cacheValid = false;
+        mutable const AssetPathSlot* slot = nullptr; // found by the first resolve()
     };
 }

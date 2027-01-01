@@ -4,7 +4,9 @@
 #include "MaterialInstanceAsset.hpp"
 #include "../resource/ResourceManager.hpp"
 #include "../asset/AssetRef.hpp"
+#include "../asset/PathMoveRules.hpp"
 #include <algorithm>
+#include <utility>
 
 namespace material {
 
@@ -155,6 +157,23 @@ namespace material {
         return true;
     }
 
+    void MaterialManager::fileChanged(const std::string& path) {
+        const asset::AssetRef ref = asset::AssetRef::fromPath(path);
+        if (!isInstanceFile(path)) {
+            resource::ResourceManager::invalidateMaterialCache(ref);
+            notifyMaterialChanged(path);
+            notifyInstancesOfParentChange(path);
+            return;
+        }
+
+        if (!getParentOfInstance(path).empty()) {
+            reloadInstance(path); // its parent may be at another path now
+            return;
+        }
+        resource::ResourceManager::invalidateMaterialInstanceCache(ref);
+        notifyMaterialChanged(path);
+    }
+
     void MaterialManager::registerInstance(const std::string& instancePath, const std::string& parentPath) {
         std::lock_guard<std::mutex> lock(callbackMutex);
 
@@ -208,6 +227,19 @@ namespace material {
             return it->second;
         }
         return "";
+    }
+
+    void MaterialManager::filesMoved(const asset::PathMoveMap& moves) {
+        std::lock_guard<std::mutex> lock(callbackMutex);
+
+        const auto before = std::exchange(instanceToParent, {});
+        parentToInstances.clear();
+        for (const auto& [instance, parent] : before) {
+            const std::string newInstance = moves.movedPath(instance).value_or(instance);
+            const std::string newParent = moves.movedPath(parent).value_or(parent);
+            instanceToParent[newInstance] = newParent;
+            parentToInstances[newParent].push_back(newInstance);
+        }
     }
 
     void MaterialManager::notifyInstancesOfParentChange(const std::string& parentPath) {

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "MeshTypes.hpp"
+#include "asset/PathMove.hpp"
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +44,8 @@ namespace render::mesh
         std::string uploadMesh(const std::string& meshId, const resource::MeshesData& meshData);
 
         void unloadMesh(const std::string& meshId);
+        // Loaded meshes whose file moved keep their buffers. The caller waits for the GPU.
+        void renameMeshes(std::span<const asset::AssetPathChange> changes);
         void unloadAllMeshes();
 
         const MeshGPUData* getMesh(const std::string& meshId) const;

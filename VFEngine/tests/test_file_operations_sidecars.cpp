@@ -120,10 +120,13 @@ namespace
         {
             services::dropSidecarsOfSelectedAssets(selection);
             const std::string target = (dir / "moved").string();
+            if (isMove)
+                return files.moveFiles(selection, target).success;
+
             bool success = true;
             history->beginBatch("Paste");
             for (const std::string& path : selection)
-                success &= (isMove ? files.moveFile(path, target) : files.copyFile(path, target)).success;
+                success &= files.copyFile(path, target).success;
             history->endBatch();
             return success;
         }
@@ -677,6 +680,25 @@ TEST_SUITE("FileOperationsSidecars")
         REQUIRE(project.history->undo()); // the hulls: nothing left to do
         CHECK(Project::complete(mesh));
         CHECK(Project::gone(moved));
+    }
+
+    TEST_CASE("VK-1976: a mesh that cannot move has its .vfmeta back")
+    {
+        Project project("VertexForge_VK1976_MetaBack");
+        const fs::path mesh = project.addMesh("crate.vfMesh");
+        const fs::path moved = project.dir / "moved" / "crate.vfMesh";
+        const asset::AssetGUID guid = Project::guidOf(mesh);
+        {
+            const std::ifstream reader(mesh, std::ios::binary); // blocks the rename
+            REQUIRE(reader.is_open());
+            const auto result = project.files.moveFile(mesh.string(), moved.string());
+            CHECK_FALSE(result.success);
+            CHECK_FALSE(result.errorMessage.empty());
+        }
+        CHECK(Project::complete(mesh));
+        CHECK((Project::guidOf(mesh) == guid));
+        CHECK(Project::gone(moved));
+        CHECK_FALSE(project.history->undo()); // nothing moved, so there is no entry
     }
 
     TEST_CASE("VK-1902: a mesh and its hulls deleted together come back together")

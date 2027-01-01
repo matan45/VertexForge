@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include "../../services/providers/render/IOffScreenProvider.hpp"
 #include "../../services/data/RenderHookTypes.hpp"
+#include "asset/PathMove.hpp"
 #include "../core/BlitSource.hpp"
 #include "../render/occlusion/CameraOcclusionManager.hpp"
 #include "terrain/TerrainHitResult.hpp"
@@ -164,6 +165,8 @@ namespace controllers
         void textureReload(const std::string& texturePath);
         void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
+        // VK-1970: the files are elsewhere, with the same content. Main thread, render thread idle.
+        void assetsMoved(std::span<const asset::AssetPathChange> changes);
         void meshUpdateCamera(render::occlusion::CameraId cameraId, const glm::mat4& view,
                               const glm::mat4& projection, const glm::vec3& cameraPos, float time = 0.0f);
         bool isMeshLoaded(const std::string& meshPath) const;

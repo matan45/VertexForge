@@ -326,10 +326,11 @@ namespace services
                 }));
 
         subscriptions.push_back(
-            dispatcher.subscribe<events::fileops::FileMovedNotification>(
-                [this](const events::fileops::FileMovedNotification& n)
+            dispatcher.subscribe<events::fileops::FilesMovedNotification>(
+                [this](const events::fileops::FilesMovedNotification& n)
                 {
-                    onFileMoved(n.oldPath, n.newPath);
+                    for (const asset::PathMove& move : n.moves)
+                        onFileMoved(move.from, move.to);
                 }));
 
         subscriptions.push_back(
@@ -517,16 +518,8 @@ namespace services
         // VK-1930: a folder moves every asset in it. FileOperationsServiceImpl has already moved the .vfmeta files.
         for (const asset::AssetDatabaseEntry& entry : db.getAssetsAt(oldPath))
         {
-            const std::string movedPath =
-                asset::AssetDatabase::normalizePath(newPath) + entry.path.substr(oldLength);
-            if (!db.updatePath(entry.guid, movedPath))
-                continue;
-
-            events::assetdb::AssetPathChangedNotification notification;
-            notification.guid = entry.guid;
-            notification.oldPath = entry.path;
-            notification.newPath = movedPath;
-            events::EventDispatcher::instance().publish(notification);
+            db.updatePath(entry.guid,
+                          asset::AssetDatabase::normalizePath(newPath) + entry.path.substr(oldLength));
         }
         db.forgetExtraPathsAt(oldPath);
     }

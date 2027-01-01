@@ -12,7 +12,7 @@ Rules for the runtime animator (instance groups, playheads, LOD, drawn palette, 
       - Leaders run `update()`. Followers run `AnimationLayerStack::advanceWithoutPose()` in the same `parallelFor`, then get their leader's palette copied after the join.
       - `advanceWithoutPose` advances time, blending, transitions and events. Root motion comes from `AnimatorStateMachine::computeRootMotionDelta`, the ONE source for posed and unposed animators (VK-1869): it samples only the root bone, over the frame's `PlayheadStep`, so a loop wrap adds the tail and the head. Evaluating a pose never touches it.
       - A follower that changes state shows its leader's old-state palette for that one frame.
-      - `initializeEntityAnimator` first resolves every clip `AssetRef` of the shared `AnimatorData` on the main thread: `resolve()` caches without a lock, and states entered later resolve inside the parallel pass.
+      - `initializeEntityAnimator` first resolves every clip `AssetRef` of the shared `AnimatorData` on the main thread: `resolve()` is safe on any thread, but the first one of a reference locks the asset database, and states entered later resolve inside the parallel pass.
     - Playheads (VK-1869, 1871, 1872, 1875, 1878, 1879; `graphics/animation/PlayheadMath.hpp`, pinned by `test_animation_playhead`):
       - A clip state's time is in seconds. A blend tree's is a PHASE (period 1): its length is the weighted clip duration, and all its clips share the phase, so the pose does not jump when the weights change.
       - A one-shot (state or direct clip) holds at its end, normalized time 1.0; it never wraps.

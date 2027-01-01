@@ -2,6 +2,7 @@
 #include "../../controllers/OffScreen.hpp"
 #include "../../services/data/EntityConversion.hpp"
 #include "../../services/events/EventDispatcher.hpp"
+#include "../../services/events/asset/AssetDatabaseEvents.hpp"
 #include "../../services/events/lifecycle/AssetLifecycleEvents.hpp"
 #include "resource/AssetTypes.hpp"
 #include "print/Log.hpp"
@@ -59,10 +60,20 @@ namespace core {
                     break;
                 }
             });
+
+        pathsChangedToken = dispatcher.subscribe<events::assetdb::AssetPathsChangedNotification>(
+            [this](const events::assetdb::AssetPathsChangedNotification& notification)
+            {
+                if (this->offScreen) this->offScreen->assetsMoved(notification.assets);
+            });
     }
 
     OffScreenAdapter::~OffScreenAdapter()
     {
+        if (pathsChangedToken.isValid())
+        {
+            events::EventDispatcher::instance().unsubscribe(pathsChangedToken);
+        }
         if (assetReleaseToken.isValid())
         {
             events::EventDispatcher::instance().unsubscribe(assetReleaseToken);

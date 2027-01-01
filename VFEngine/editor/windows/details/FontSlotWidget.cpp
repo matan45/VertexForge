@@ -93,8 +93,7 @@ namespace windows::details
         bool changed = false;
         ImGui::PushID(idSuffix);
 
-        // Resolve EXACTLY once: an unresolvable GUID is deliberately not cached
-        // (AssetRef::resolve), so every extra call re-runs tryResolveByMetaScan.
+        // Resolve once: one path for the whole slot, and an asset that is missing costs a lookup each time.
         const std::string& resolved = fontRef.resolve();
         const bool hasMissingPath = !opts.missingPath.empty() && !fontRef.isValid();
         const FontSlotState state = hasMissingPath

@@ -8,9 +8,11 @@
 #include "material/MaterialManager.hpp"
 #include "../../core/VulkanMemoryManager.hpp"
 #include "../../../services/data/PipelineWarmupTypes.hpp"
+#include "asset/PathMove.hpp"
 #include <array>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -230,6 +232,7 @@ namespace render::mesh
         std::string uploadMesh(const std::string& meshId, const resource::MeshesData& meshData);
 
         void unloadMesh(const std::string& meshId);
+        void renameMeshes(std::span<const asset::AssetPathChange> changes);
 
         const MeshGPUData* getMesh(const std::string& meshId) const;
 

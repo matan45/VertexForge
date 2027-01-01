@@ -1,17 +1,24 @@
 #include "AssetLifecycleServiceImpl.hpp"
+#include "LivePathRemap.hpp"
+#include "../common/ProjectPaths.hpp"
+#include "material/MaterialManager.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/AssetLifecycleHelpers.hpp"
 #include "resource/ConvexHullSource.hpp"
 #include "resource/ResourceLoadScheduler.hpp"
 #include "resource/ResourceManager.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/asset/AssetDatabaseEvents.hpp"
 #include "../../events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
+#include "../../events/project/FileOperationsEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
+#include "../../events/render/MaterialEvents.hpp"
 #include "../../events/resource/ResourceSchedulerEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../data/EntityConversion.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
@@ -30,7 +37,47 @@ namespace services {
 		asset::AssetGUID knownGuid(const std::string& path)
 		{
 			const auto& database = asset::AssetDatabase::instance();
-			return database.getGUID(database.resolveAssetPath(path)).value_or(asset::AssetGUID::invalid());
+			const std::string resolved = database.resolveAssetPath(path);
+			const auto known = database.getGUID(resolved);
+			return known ? *known : database.getMovedGUID(resolved).value_or(asset::AssetGUID::invalid());
+		}
+
+		// The types with an AssetReloadedNotification.
+		bool isReloadable(resource::AssetType type)
+		{
+			return type == resource::AssetType::Mesh || type == resource::AssetType::Animation ||
+				type == resource::AssetType::Texture || type == resource::AssetType::HDR;
+		}
+
+		void releasePath(const std::string& path, resource::AssetType type)
+		{
+			events::lifecycle::AssetReleaseReadyNotification notification;
+			notification.path = path;
+			notification.type = type;
+			events::EventDispatcher::instance().publish(notification);
+		}
+
+		// What an editor does after it wrote the file. Loaded data that holds references needs nothing, but a material
+		// and an effect keep paths.
+		void announceRewrite(const std::string& file)
+		{
+			auto& dispatcher = events::EventDispatcher::instance();
+			std::string path = asset::AssetRef::fromGUID(knownGuid(file)).resolve();
+			if (path.empty())
+			{
+				path = file;
+			}
+
+			if (material::isMaterialFile(path) || material::isInstanceFile(path))
+			{
+				material::MaterialManager::instance().fileChanged(path);
+				events::material::MaterialFileSavedNotification saved;
+				saved.materialPath = path;
+				dispatcher.publish(saved);
+			}
+			events::resource::AssetSavedNotification saved;
+			saved.filePath = path;
+			dispatcher.publish(saved);
 		}
 
 	}
@@ -43,22 +90,17 @@ namespace services {
 	AssetLifecycleServiceImpl::~AssetLifecycleServiceImpl()
 	{
 		auto& dispatcher = events::EventDispatcher::instance();
-		if (sceneClearedSubscription.isValid())
+		for (auto* subscription : {&sceneClearedSubscription, &entityDeletedSubscription, &sceneLoadedSubscription,
+		                           &importCompletedSubscription, &filesMovedSubscription,
+		                           &referencesUpdatedSubscription, &fileBatchStartedSubscription,
+		                           &fileBatchCompletedSubscription})
 		{
-			dispatcher.unsubscribe(sceneClearedSubscription);
+			if (subscription->isValid())
+			{
+				dispatcher.unsubscribe(*subscription);
+			}
 		}
-		if (entityDeletedSubscription.isValid())
-		{
-			dispatcher.unsubscribe(entityDeletedSubscription);
-		}
-		if (sceneLoadedSubscription.isValid())
-		{
-			dispatcher.unsubscribe(sceneLoadedSubscription);
-		}
-		if (importCompletedSubscription.isValid())
-		{
-			dispatcher.unsubscribe(importCompletedSubscription);
-		}
+		dispatcher.unregisterQueryHandler<events::fileops::IsFileOperationPendingQuery>();
 	}
 
 	void AssetLifecycleServiceImpl::setupReleaseCallback()
@@ -66,10 +108,7 @@ namespace services {
 		resource::AssetLifecycleManager::instance().setReleaseCallback(
 			[](const asset::AssetGUID& guid, resource::AssetType type)
 			{
-				events::lifecycle::AssetReleaseReadyNotification notification;
-				notification.path = asset::AssetRef::fromGUID(guid).resolve();
-				notification.type = type;
-				events::EventDispatcher::instance().publish(notification);
+				releasePath(asset::AssetRef::fromGUID(guid).resolve(), type);
 			});
 	}
 
@@ -131,15 +170,16 @@ namespace services {
 			});
 
 		sceneClearedSubscription = dispatcher.subscribe<events::scene::SceneClearedNotification>(
-			[](const events::scene::SceneClearedNotification&)
+			[this](const events::scene::SceneClearedNotification&)
 			{
 				resource::ResourceManager::resetLifecycleReferences();
+				acquireEntityAssets(true); // an open prefab is still there
 			});
 
 		sceneLoadedSubscription = dispatcher.subscribe<events::scene::SceneLoadedNotification>(
 			[this](const events::scene::SceneLoadedNotification&)
 			{
-				acquireAllEntityAssets();
+				acquireEntityAssets(false);
 			});
 
 		entityDeletedSubscription = dispatcher.subscribe<events::scene::EntityDeletedNotification>(
@@ -158,22 +198,53 @@ namespace services {
 		importCompletedSubscription = dispatcher.subscribe<events::resource::ImportCompletedNotification>(
 			[this](const events::resource::ImportCompletedNotification& notification)
 			{
-				std::scoped_lock lock(reloadMutex);
+				std::scoped_lock lock(queueMutex);
 				for (const auto& result : notification.results)
 				{
-					const bool reloadable = result.assetType == resource::AssetType::Mesh ||
-						result.assetType == resource::AssetType::Animation ||
-						result.assetType == resource::AssetType::Texture ||
-						result.assetType == resource::AssetType::HDR;
-					if (result.success && reloadable && !result.outputPath.empty())
+					if (result.success && isReloadable(result.assetType) && !result.outputPath.empty())
 					{
 						pendingReloads.push_back({result.outputPath, result.assetType});
 					}
 				}
 			});
+
+		filesMovedSubscription = dispatcher.subscribe<events::fileops::FilesMovedNotification>(
+			[this](const events::fileops::FilesMovedNotification& notification)
+			{
+				std::scoped_lock lock(queueMutex);
+				pendingMoves.push_back({notification.moves, {}, false});
+			});
+
+		referencesUpdatedSubscription = dispatcher.subscribe<events::fileops::ReferencesUpdatedNotification>(
+			[this](const events::fileops::ReferencesUpdatedNotification& notification)
+			{
+				std::scoped_lock lock(queueMutex);
+				pendingMoves.push_back({notification.moves, notification.files, true});
+			});
+
+		fileBatchStartedSubscription = dispatcher.subscribe<events::fileops::FileOpBatchStartedNotification>(
+			[this](const events::fileops::FileOpBatchStartedNotification&)
+			{
+				std::scoped_lock lock(queueMutex);
+				fileBatchRuns = true;
+			});
+
+		fileBatchCompletedSubscription = dispatcher.subscribe<events::fileops::FileOpBatchCompletedNotification>(
+			[this](const events::fileops::FileOpBatchCompletedNotification&)
+			{
+				std::scoped_lock lock(queueMutex);
+				fileBatchRuns = false;
+			});
+
+		dispatcher.registerQueryHandler<events::fileops::IsFileOperationPendingQuery>(
+			[this](const events::fileops::IsFileOperationPendingQuery&)
+			{
+				std::scoped_lock lock(queueMutex);
+				return fileBatchRuns || !pendingMoves.empty();
+			});
 	}
 
-	void AssetLifecycleServiceImpl::acquireAllEntityAssets()
+	void AssetLifecycleServiceImpl::acquireEntityAssets(bool inEditorSandbox)
 	{
 		auto& registry = scene::EntityRegistry::getRegistry();
 		auto& lifecycle = resource::AssetLifecycleManager::instance();
@@ -181,8 +252,97 @@ namespace services {
 		auto view = registry.view<components::UUIDComponent>();
 		for (auto entity : view)
 		{
+			if (scene::isInEditorSandbox(registry, entity) != inEditorSandbox) continue;
 			scene::Entity sceneEntity(entity);
 			resource::acquireEntityAssets(sceneEntity, lifecycle);
+		}
+	}
+
+	void AssetLifecycleServiceImpl::applyMoves()
+	{
+		std::vector<MoveStep> steps;
+		{
+			std::scoped_lock lock(queueMutex);
+			steps.swap(pendingMoves);
+		}
+		const auto changes = asset::AssetDatabase::instance().publishPathChanges();
+		if (steps.empty() && changes.empty()) return;
+
+		const auto scansEnded = static_cast<int>(std::ranges::count(steps, true, &MoveStep::scanned));
+		int movesLeft = static_cast<int>(steps.size()) - scansEnded;
+		runningScans += movesLeft - scansEnded;
+		if (movesLeft == 0 && !changes.empty())
+		{
+			steps.insert(steps.begin(), MoveStep{}); // a new scan of the project found assets elsewhere
+			movesLeft = 1;
+		}
+
+		const std::vector<std::string> folders{projectWorkingDirectory(), projectScriptsFolder()};
+		for (MoveStep& step : steps)
+		{
+			const asset::PathMoveMap moved(step.moves);
+			// Once more after the scan: a scene may have been loaded before its file got the new paths.
+			remapComponentPaths(scene::EntityRegistry::getRegistry(), moved, folders);
+			if (step.scanned) continue;
+
+			material::MaterialManager::instance().filesMoved(moved);
+			events::assetdb::AssetPathsChangedNotification notification;
+			notification.moves = std::move(step.moves);
+			if (--movesLeft == 0)
+			{
+				notification.assets = changes;
+			}
+			events::EventDispatcher::instance().publish(notification);
+		}
+		reloadReusedPaths(changes);
+		formerPaths.insert(formerPaths.end(), changes.begin(), changes.end());
+
+		for (const MoveStep& step : steps)
+		{
+			for (const std::string& file : step.rewrittenFiles)
+			{
+				announceRewrite(file);
+			}
+		}
+		if (runningScans == 0)
+		{
+			releaseFormerPaths();
+		}
+	}
+
+	void AssetLifecycleServiceImpl::reloadReusedPaths(const std::vector<asset::AssetPathChange>& changes)
+	{
+		for (const asset::AssetPathChange& change : changes)
+		{
+			if (!change.newPathWasShown) continue;
+
+			// What is loaded from there may be another asset, or this one before it was changed elsewhere.
+			if (isReloadable(change.type))
+			{
+				std::scoped_lock lock(queueMutex);
+				pendingReloads.push_back({change.newPath, change.type});
+			}
+			else if (change.type == resource::AssetType::Audio)
+			{
+				releasePath(change.newPath, change.type);
+			}
+			else
+			{
+				announceRewrite(change.newPath);
+			}
+		}
+	}
+
+	void AssetLifecycleServiceImpl::releaseFormerPaths()
+	{
+		const auto& database = asset::AssetDatabase::instance();
+		for (const asset::AssetPathChange& change : std::exchange(formerPaths, {}))
+		{
+			// Not when another asset is there now: it may be on the screen.
+			if (!database.getGUID(change.oldPath))
+			{
+				releasePath(change.oldPath, change.type);
+			}
 		}
 	}
 
@@ -190,7 +350,7 @@ namespace services {
 	{
 		std::vector<ReloadRequest> requests;
 		{
-			std::scoped_lock lock(reloadMutex);
+			std::scoped_lock lock(queueMutex);
 			requests.swap(pendingReloads);
 		}
 		if (requests.empty()) return;
@@ -261,6 +421,7 @@ namespace services {
 
 	void AssetLifecycleServiceImpl::update(float deltaTime)
 	{
+		applyMoves();
 		applyReloads();
 		resource::AssetLifecycleManager::instance().tick(deltaTime);
 		// After the releases: the memory they free may let a waiting load start.

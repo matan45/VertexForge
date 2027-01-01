@@ -120,6 +120,11 @@ namespace controllers {
 		offScreenController->materialRelease(materialPath);
 	}
 
+	void OffScreen::assetsMoved(std::span<const asset::AssetPathChange> changes)
+	{
+		offScreenController->assetsMoved(changes);
+	}
+
 	void OffScreen::meshUpdateCamera(CameraId cameraId, const glm::mat4& view, const glm::mat4& projection,
 	                                 const glm::vec3& cameraPos, float time)
 	{

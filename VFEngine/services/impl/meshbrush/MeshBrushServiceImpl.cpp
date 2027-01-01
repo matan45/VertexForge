@@ -2,6 +2,7 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/meshbrush/MeshBrushEvents.hpp"
 #include "../../events/editor/UndoRedoEvents.hpp"
+#include "../../events/lifecycle/AssetLifecycleEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
@@ -42,6 +43,8 @@ namespace services
             dispatcher.unsubscribe(entityDeletedToken);
         if (sceneLoadedToken.isValid())
             dispatcher.unsubscribe(sceneLoadedToken);
+        if (assetReloadedToken.isValid())
+            dispatcher.unsubscribe(assetReloadedToken);
     }
 
     void MeshBrushServiceImpl::registerEventHandlers()
@@ -146,6 +149,13 @@ namespace services
                 instanceSpecs.clear();
                 discardStroke();
                 aabbYOffsetCache.clear();
+            });
+
+        assetReloadedToken = dispatcher.subscribe<events::lifecycle::AssetReloadedNotification>(
+            [this](const events::lifecycle::AssetReloadedNotification& n)
+            {
+                if (n.type == ::resource::AssetType::Mesh)
+                    aabbYOffsetCache.clear();
             });
 
         entityDeletedToken = dispatcher.subscribe<events::scene::EntityDeletedNotification>(

@@ -26,6 +26,7 @@
 #include "../../services/events/terrain/OceanEvents.hpp"
 #include "../../services/events/scene/EntityTransformEvents.hpp"
 #include "material/MaterialManager.hpp"
+#include <algorithm>
 
 namespace controllers
 {
@@ -108,14 +109,14 @@ namespace controllers
             [this](const events::material::MaterialFileSavedNotification& notification)
             {
                 if (!framePreparation) return;
-                framePreparation->invalidateMaterialCache(notification.materialPath);
-                // VK-1347: a saved PARENT material leaves derived instances' cached
-                // (parent-inherited) PBR values stale. Invalidate each dependent instance.
-                for (const auto& instancePath :
-                     material::MaterialManager::instance().getInstancesOfParent(notification.materialPath))
+                if (material::isInstanceFile(notification.materialPath))
                 {
-                    framePreparation->invalidateMaterialCache(instancePath);
+                    framePreparation->invalidateMaterialCache(notification.materialPath);
+                    return;
                 }
+                // VK-1347: its instances have values of it. All go, because MaterialManager knows only the instances
+                // that this session saved.
+                framePreparation->clearAllMaterialCache();
             });
         materialSavedSubscription = std::make_unique<events::SubscriptionToken>(token);
 
@@ -366,6 +367,45 @@ namespace controllers
             {
                 gpu->releaseMaterialAsset(materialPath);
             }
+        }
+    }
+
+    void OffScreenController::assetsMoved(std::span<const asset::AssetPathChange> changes)
+    {
+        const auto isMesh = [](const asset::AssetPathChange& change) { return change.type == resource::AssetType::Mesh; };
+        if (meshAssetManager && std::ranges::any_of(changes, isMesh))
+        {
+            waitForIdle(); // the streamed release does not wait for the GPU
+            meshAssetManager->rename(changes);
+            for (const auto& change : changes)
+            {
+                if (isMesh(change)) meshRelease(change.oldPath); // the next frame that draws it streams the new path
+            }
+
+            auto* handler = getRenderPassHandler();
+            auto* gpu = handler ? handler->getGPUDrivenRenderer() : nullptr;
+            if (auto* shadows = gpu ? gpu->getShadowSystem() : nullptr)
+            {
+                shadows->notifySceneChanged();
+            }
+            if (bvhManager)
+            {
+                bvhManager->markDirty();
+            }
+        }
+
+        bool materialsMoved = false;
+        for (const auto& change : changes)
+        {
+            if (change.type != resource::AssetType::Material && change.type != resource::AssetType::MaterialInstance)
+                continue;
+            materialRelease(change.oldPath);
+            material::MaterialManager::instance().notifyMaterialChanged(change.oldPath);
+            materialsMoved = true;
+        }
+        if (materialsMoved && framePreparation)
+        {
+            framePreparation->clearAllMaterialCache();
         }
     }
 

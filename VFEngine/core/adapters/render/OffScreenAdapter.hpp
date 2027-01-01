@@ -25,6 +25,7 @@ namespace core
         controllers::OffScreen* offScreen;
         events::SubscriptionToken assetReleaseToken;
         events::SubscriptionToken assetReloadToken;
+        events::SubscriptionToken pathsChangedToken;
 
     public:
         explicit OffScreenAdapter(controllers::OffScreen* offScreen);

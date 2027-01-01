@@ -5,9 +5,18 @@
 #include "AssetDatabaseMigrator.hpp"
 #include "../print/Log.hpp"
 #include "../resource/VirtualFileSystem.hpp"
+#include <atomic>
 
 namespace asset
 {
+    AssetRef AssetRef::fromGUIDAndPath(const AssetGUID& guid, const std::string& path)
+    {
+        AssetRef ref(guid);
+        if (!path.empty())
+            ref.slot = &AssetDatabase::instance().fixedPathSlot(path);
+        return ref;
+    }
+
     AssetRef AssetRef::fromPath(const std::string& path)
     {
         if (path.empty()) return invalid();
@@ -24,6 +33,11 @@ namespace asset
         {
             return AssetRef(*guidOpt);
         }
+
+        // Somebody still has the path from before a move. A new GUID for it would be a second asset.
+        if (const auto moved = AssetDatabase::instance().getMovedGUID(resolvedPath);
+            moved && !resource::VirtualFileSystem::instance().exists(resolvedPath))
+            return AssetRef(*moved);
 
         // Auto-register untracked assets (e.g., files copied from outside the editor)
         resource::AssetType type = AssetDatabaseMigrator::detectAssetTypeFromPath(resolvedPath);
@@ -75,36 +89,24 @@ namespace asset
 
     const std::string& AssetRef::resolve() const
     {
-        if (cacheValid)
-            return cachedPath;
+        static const std::string& none = *new std::string(); // never freed: resolve() may run at exit
 
-        if (!guid.isValid())
+        // Several animator stacks may look up one shared clip reference at the same time.
+        const std::atomic_ref<const AssetPathSlot*> found(slot);
+        const AssetPathSlot* known = found.load(std::memory_order_acquire);
+        if (!known)
         {
-            cachedPath.clear();
-            cacheValid = true;
-            return cachedPath;
+            if (!guid.isValid())
+                return none;
+            known = &AssetDatabase::instance().pathSlot(guid);
+            found.store(known, std::memory_order_release);
         }
+        if (const std::string* path = known->path.load(std::memory_order_acquire))
+            return *path;
 
-        auto pathOpt = AssetDatabase::instance().getPath(guid);
-        if (!pathOpt)
-        {
-            // Fallback: scan .vfmeta files for this GUID
-            pathOpt = AssetDatabase::instance().tryResolveByMetaScan(guid);
-        }
-
-        if (pathOpt)
-        {
-            cachedPath = *pathOpt;
-            cacheValid = true;
-        }
-        else
-        {
-            // Don't cache failed lookups — the database may be populated later.
-            // cacheValid is false only while cachedPath is empty, so this normally writes nothing: several animator
-            // stacks may look up one shared, still-missing clip reference concurrently (VK-1838).
-            if (!cachedPath.empty())
-                cachedPath.clear();
-        }
-        return cachedPath;
+        // The scan registers what it finds, and that fills the slot.
+        AssetDatabase::instance().tryResolveByMetaScan(guid);
+        const std::string* path = known->path.load(std::memory_order_acquire);
+        return path ? *path : none;
     }
 }

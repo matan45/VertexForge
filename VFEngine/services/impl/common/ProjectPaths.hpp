@@ -11,6 +11,13 @@ namespace services
     // makes one stored string resolve to a loose file in dev and to an "Assets/..." .vfpak key in
     // a shipped build (GameExporter.cpp:712-713).
 
+    // The project's working directory. Empty when no project is open.
+    std::string projectWorkingDirectory();
+
+    // The absolute folder of the project's scripts, where the script paths of a behavior tree start. Empty when no
+    // project is open.
+    std::string projectScriptsFolder();
+
     // Absolute (or CWD-relative) path -> path relative to the working directory.
     // Returned unchanged when no project is open or the path lies outside the working directory.
     std::string toProjectRelativePath(const std::string& path);

@@ -171,6 +171,21 @@ TEST_CASE("project-relative path reference resolves against the project root")
     CHECK(contains(deps, texGuid));
 }
 
+TEST_CASE("VK-1972: a path reference in another case is a dependency too")
+{
+    TempProject proj("vf_refscan_case");
+    auto& db = asset::AssetDatabase::instance();
+    REQUIRE(db.rebuildFromMetaFiles(proj.root.string()));
+
+    const auto texPath = proj.writeFile("Assets/Rock.vfImage", "binary");
+    const auto texGuid = registerAsset(texPath, resource::AssetType::Texture);
+    const auto matPath = proj.writeFile("Assets/Stone.vfMat", R"({"texturePath": "assets\\rock.vfimage"})");
+    const auto matGuid = registerAsset(matPath, resource::AssetType::Material);
+
+    const auto deps = asset::DependencyScanner::scanAsset(matGuid, matPath.string(), proj.root.string());
+    CHECK(contains(deps, texGuid));
+}
+
 TEST_CASE("theme and behavior tree containers are scanned")
 {
     TempProject proj("vf_depscan_containers");
@@ -359,7 +374,7 @@ TEST_CASE("unregister removes edges both ways; re-register plus rescan restores 
 TEST_CASE("re-scan after a move keeps edges once the database maps the new path")
 {
     // Mirrors moveFile: references rewritten to the new path, database
-    // entry updated via FileMovedNotification, THEN dependents re-scanned
+    // entry updated via FilesMovedNotification, THEN dependents re-scanned
     TempProject proj("vf_depscan_move_rescan");
     auto& db = asset::AssetDatabase::instance();
     REQUIRE(db.rebuildFromMetaFiles(proj.root.string()));

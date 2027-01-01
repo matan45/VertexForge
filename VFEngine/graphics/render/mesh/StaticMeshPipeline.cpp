@@ -305,6 +305,11 @@ namespace render::mesh
         meshCache->unloadMesh(meshId);
     }
 
+    void StaticMeshPipeline::renameMeshes(std::span<const asset::AssetPathChange> changes)
+    {
+        meshCache->renameMeshes(changes);
+    }
+
     void StaticMeshPipeline::unloadAllMeshes()
     {
         meshCache->unloadAllMeshes();

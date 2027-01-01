@@ -1,10 +1,15 @@
 #include "EditorModeServiceImpl.hpp"
+#include "../common/EditorPlayMode.hpp"
+#include "../common/ProjectPaths.hpp"
+#include "../../events/asset/AssetDatabaseEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
 #include "../../events/scene/SceneSettingsEvents.hpp"
 #include "../../events/scripting/ScriptingEvents.hpp"
+#include "asset/PathMoveRules.hpp"
 #include "scene/BillboardAnimation.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/SceneGraphSystem.hpp"
 #include "time/Timer.hpp"
 #include "print/Log.hpp"
 
@@ -31,6 +36,10 @@ namespace services
         if (sceneClearedToken.isValid())
         {
             dispatcher.unsubscribe(sceneClearedToken);
+        }
+        if (pathsChangedToken.isValid())
+        {
+            dispatcher.unsubscribe(pathsChangedToken);
         }
     }
 
@@ -411,6 +420,21 @@ namespace services
                     engineTime::Timer::restoreShaderTime(*pendingShaderTime);
                     pendingShaderTime.reset();
                 }
+            });
+
+        // VK-1970: a save must not bring the open scene back to the place it was moved from.
+        pathsChangedToken = dispatcher.subscribe<events::assetdb::AssetPathsChangedNotification>(
+            [this](const events::assetdb::AssetPathsChangedNotification& n)
+            {
+                const asset::PathMoveMap moved(n.moves);
+                if (auto path = moved.movedPath(currentScenePath))
+                    currentScenePath = std::move(*path);
+
+                if (!sceneGraph || !sceneGraph->getInputMappingPath())
+                    return;
+                const std::vector<std::string> folders{projectWorkingDirectory()};
+                if (auto mapping = moved.movedText(*sceneGraph->getInputMappingPath(), folders))
+                    sceneGraph->setInputMappingPath(std::move(mapping));
             });
 
         dispatcher.registerQueryHandler<events::scene::GetCurrentScenePathQuery>(

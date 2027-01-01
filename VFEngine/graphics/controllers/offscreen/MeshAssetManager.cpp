@@ -31,6 +31,15 @@ namespace controllers::offscreen
         }
     }
 
+    void MeshAssetManager::rename(std::span<const asset::AssetPathChange> changes)
+    {
+        auto* meshPipeline = renderHandler.getMeshPipeline();
+        if (meshPipeline)
+        {
+            meshPipeline->renameMeshes(changes);
+        }
+    }
+
     bool MeshAssetManager::isLoaded(const std::string& meshPath) const
     {
         auto* meshPipeline = renderHandler.getMeshPipeline();

@@ -1,8 +1,8 @@
 #include "BehaviorTreeAuthoringService.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/ai/BehaviorTreeEvents.hpp"
-#include "../../events/project/ProjectEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
+#include "../common/ProjectPaths.hpp"
 #include "archive/VFPakFormat.hpp"
 #include "asset/AssetRef.hpp"
 #include "behaviortree/BehaviorTreeAsset.hpp"
@@ -122,22 +122,10 @@ namespace services
             return resolved.empty() ? path : resolved;
         }
 
-        // <workingDirectory>/scripts of the current project (ScriptingAdapter builds from the manifest
-        // there); empty without a project or a project service.
+        // Empty without a project (tests): ScriptTask paths resolve as given then.
         fs::path currentProjectScriptsRoot()
         {
-            try
-            {
-                const auto project =
-                    ::events::EventDispatcher::instance().query(::events::project::GetCurrentProjectQuery{});
-                if (project.has_value() && !project->workingDirectory.empty())
-                    return fs::absolute(fs::path(project->workingDirectory)) / "scripts";
-            }
-            catch (const std::exception&)
-            {
-                // No project service registered (tests): ScriptTask paths resolve as given.
-            }
-            return {};
+            return projectScriptsFolder();
         }
 
         bool isError(const bt::validation::Diagnostic& diagnostic)

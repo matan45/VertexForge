@@ -1,6 +1,8 @@
 #include "print/Log.hpp"
 #include "ProjectServiceImpl.hpp"
+#include "../../events/asset/AssetDatabaseEvents.hpp"
 #include "../../events/project/ProjectEvents.hpp"
+#include "asset/PathMoveRules.hpp"
 #include "serialization/ProjectSerialization.hpp"
 #include "launch/ProjectPathRules.hpp"
 #include "config/Config.hpp"
@@ -9,6 +11,12 @@
 
 namespace services
 {
+    ProjectServiceImpl::~ProjectServiceImpl()
+    {
+        if (pathsChangedToken.isValid())
+            events::EventDispatcher::instance().unsubscribe(pathsChangedToken);
+    }
+
     void ProjectServiceImpl::registerEventHandlers()
     {
         auto& dispatcher = events::EventDispatcher::instance();
@@ -59,6 +67,49 @@ namespace services
             {
                 return isProjectLoaded();
             });
+
+        pathsChangedToken = dispatcher.subscribe<events::assetdb::AssetPathsChangedNotification>(
+            [this](const events::assetdb::AssetPathsChangedNotification& notification)
+            {
+                followMoves(notification.moves);
+            });
+    }
+
+    void ProjectServiceImpl::followMoves(std::span<const asset::PathMove> moves)
+    {
+        if (!currentProject)
+        {
+            return;
+        }
+
+        const asset::PathMoveMap moved(moves);
+        const std::vector<std::string> folders{currentProject->workingDirectory};
+        config::ProjectConfig updated = *currentProject;
+        bool changed = false;
+        const auto follow = [&](std::string& path)
+        {
+            if (auto text = moved.movedText(path, folders))
+            {
+                path = std::move(*text);
+                changed = true;
+            }
+        };
+
+        follow(updated.startupScene);
+        follow(updated.exeIconPath);
+        for (std::string& font : updated.fontFallbackChain)
+        {
+            follow(font);
+        }
+        if (updated.inputMapping)
+        {
+            follow(*updated.inputMapping);
+        }
+
+        if (changed && updateProjectConfig(updated) && currentProjectPath && !currentProjectPath->empty())
+        {
+            saveProject();
+        }
     }
 
     void ProjectServiceImpl::setOpenGuard(OpenGuard guard)
