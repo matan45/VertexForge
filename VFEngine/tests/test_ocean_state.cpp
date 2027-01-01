@@ -387,6 +387,7 @@ TEST_SUITE("OceanState")
         registry.emplace<components::PreviewSandboxTagComponent>(services::internal::fromHandle(inWindow));
         CHECK_FALSE(fixture.service.hasWaterToRender());
         CHECK(fixture.service.collectWaterBodies().empty());
+        CHECK(fixture.service.getWaterBodies().empty());
         CHECK_FALSE(fixture.service.getWaterSurfaceAt(glm::vec3(10.0f, 0.5f, 0.0f)).has_value());
 
         REQUIRE(fixture.createBody(glm::vec3(30.0f, 2.0f, 0.0f), glm::vec2(5.0f), 3.0f).isValid());
@@ -394,6 +395,34 @@ TEST_SUITE("OceanState")
         const auto bodies = fixture.service.collectWaterBodies();
         REQUIRE(bodies.size() == 1);
         CHECK(bodies[0].surfaceHeight == doctest::Approx(2.0f));
+    }
+
+    TEST_CASE("a lake whose entity or parent is switched off has no water, and is still listed")
+    {
+        OceanFixture fixture;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const services::EntityHandle lake = fixture.createBody(glm::vec3(10.0f, 1.0f, 0.0f), glm::vec2(5.0f), 3.0f);
+        REQUIRE(lake.isValid());
+        scene::Entity body(services::internal::fromHandle(lake));
+        scene::Entity group("Lakes");
+        fixture.sceneGraph->addChild(fixture.sceneGraph->GetRoot(), group);
+        fixture.sceneGraph->moveEntity(body, group);
+        REQUIRE(fixture.service.hasWaterToRender());
+
+        entt::entity switched = entt::null;
+        SUBCASE("its entity") { switched = body.getHandle(); }
+        SUBCASE("its parent") { switched = group.getHandle(); }
+
+        registry.get<components::NameComponent>(switched).isActive = false;
+        CHECK_FALSE(fixture.service.hasWaterToRender());
+        CHECK(fixture.service.collectWaterBodies().empty());
+        CHECK_FALSE(fixture.service.getWaterSurfaceAt(glm::vec3(10.0f, 0.5f, 0.0f)).has_value());
+        CHECK_FALSE(fixture.service.isPositionInOcean(glm::vec3(10.0f, 0.5f, 0.0f)));
+        CHECK(fixture.service.getWaterBodies().size() == 1);
+
+        registry.get<components::NameComponent>(switched).isActive = true;
+        CHECK(fixture.service.hasWaterToRender());
+        CHECK(fixture.service.isPositionInOcean(glm::vec3(10.0f, 0.5f, 0.0f)));
     }
 
     TEST_CASE("water bodies keep answering while the ocean is hidden")

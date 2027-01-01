@@ -311,7 +311,7 @@ TEST_SUITE("MCP content resources")
         // VK-1658: water (the ocean, lakes and pools, the shared look) is edited with the water tools.
         CHECK(contains(withoutPlugins, "## Water\n"));
         CHECK(contains(withoutPlugins, "HIDES the ocean"));
-        CHECK(contains(withoutPlugins, "entity_set_active does not hide water"));
+        CHECK(contains(withoutPlugins, "entity_set_active does not hide the ocean"));
         for (const char* tool : {"water_get", "water_create_body", "water_set_body", "water_set_params", "ocean_enable",
                                  "ocean_set_params", "IWaterListener"})
         {

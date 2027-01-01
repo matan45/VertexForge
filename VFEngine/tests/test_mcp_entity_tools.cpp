@@ -501,32 +501,30 @@ TEST_SUITE("McpEntityTools")
         CHECK(fixture.scene.undoStack.size() == 2);
     }
 
-    TEST_CASE("entity_set_active and entity_set_parent warn about water (VK-1658)")
+    TEST_CASE("entity_set_active warns about the ocean, entity_set_parent about water bodies (VK-1658)")
     {
         ToolFixture fixture;
         fixture.scene.addWater();
         fixture.scene.registerWaterHandlers();
         fixture.scene.registerHierarchyEditHandlers();
 
-        SUBCASE("deactivating a water body warns and still applies")
+        SUBCASE("deactivating a water body hides it, so there is nothing to warn about (VK-1968)")
         {
             auto result = fixture.call("entity_set_active", {{"entity", 73}, {"active", false}});
             REQUIRE_FALSE(result.isError);
             CHECK(fixture.scene.setActiveCount == 1);
             CHECK(fixture.scene.undoStack.size() == 1);
-            REQUIRE(result.structured.contains("warnings"));
-            REQUIRE(result.structured["warnings"].size() == 1);
-            CHECK(contains(result.structured["warnings"][0].get<std::string>(), "water_set_body {active:false}"));
+            CHECK_FALSE(result.structured.contains("warnings"));
         }
 
-        SUBCASE("a group holding the ocean and a lake gets both notes")
+        SUBCASE("a group holding the ocean and a lake gets the ocean's note only")
         {
             auto result = fixture.call("entity_set_active", {{"entity", 80}, {"active", false}});
             REQUIRE_FALSE(result.isError);
             CHECK(fixture.scene.setActiveCount == 1);
-            REQUIRE(result.structured["warnings"].size() == 2);
+            REQUIRE(result.structured.contains("warnings"));
+            REQUIRE(result.structured["warnings"].size() == 1);
             CHECK(contains(result.structured["warnings"][0].get<std::string>(), "ocean_enable"));
-            CHECK(contains(result.structured["warnings"][1].get<std::string>(), "water_set_body"));
         }
 
         SUBCASE("an entity without water gets no warnings")

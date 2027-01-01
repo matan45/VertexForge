@@ -486,6 +486,57 @@ TEST_SUITE("NavmeshAuthoringEvents")
         CHECK_FALSE(f.provider.lastBuildHasVolumeAt(kSite + inWindow));
     }
 
+    TEST_CASE("the links and volumes of a switched-off entity, or below one, are not baked")
+    {
+        NavmeshFixture f;
+        f.makeGround();
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const glm::vec3 on(-3.0f, 0.0f, -3.0f);
+        const glm::vec3 off(3.0f, 0.0f, -3.0f);
+        const glm::vec3 belowOff(3.0f, 0.0f, 3.0f);
+
+        const entt::entity group = f.make(kSite);
+        registry.emplace<components::NameComponent>(group).isActive = false;
+        const entt::entity part = f.make(belowOff);
+        registry.emplace<components::ParentComponent>(part).parent = group;
+        const entt::entity switchedOff = f.make(kSite + off);
+        registry.emplace<components::NameComponent>(switchedOff).isActive = false;
+        for (const entt::entity entity : {part, switchedOff, f.make(kSite + on)})
+        {
+            registry.emplace<components::OffMeshLinkComponent>(entity);
+            registry.emplace<components::NavmeshModifierVolumeComponent>(entity);
+        }
+
+        const auto ticket = f.requestBake();
+        REQUIRE(ticket.accepted);
+        REQUIRE(f.pumpUntilFinished(ticket.ticket).state == NavmeshBakeState::Succeeded);
+        CHECK(f.provider.lastBuildHasLinkFrom(kSite + on));
+        CHECK(f.provider.lastBuildHasVolumeAt(kSite + on));
+        for (const glm::vec3& position : {off, belowOff})
+        {
+            CHECK_FALSE(f.provider.lastBuildHasLinkFrom(kSite + position));
+            CHECK_FALSE(f.provider.lastBuildHasVolumeAt(kSite + position));
+        }
+    }
+
+    TEST_CASE("a NavInvoker below a switched-off entity generates no tiles")
+    {
+        NavmeshFixture f;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity group = f.make(kSite);
+        registry.emplace<components::NameComponent>(group).isActive = false;
+        const entt::entity invoker = f.make(glm::vec3(0.0f));
+        registry.emplace<components::ParentComponent>(invoker).parent = group;
+        registry.emplace<components::NavInvokerComponent>(invoker).generationRadius = 1.0f;
+
+        f.service.update(false, 0.0f);
+        CHECK(f.provider.tiledInits == 0);
+
+        registry.get<components::NameComponent>(group).isActive = true;
+        f.service.update(false, 0.0f);
+        CHECK(f.provider.tiledInits == 1);
+    }
+
     TEST_CASE("a NavInvoker in an open prefab window generates no tiles")
     {
         NavmeshFixture f;

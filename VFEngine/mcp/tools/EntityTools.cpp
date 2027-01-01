@@ -44,8 +44,6 @@ namespace mcp::tools
         constexpr const char* activateOceanHint =
             "The ocean ignores the entity active flag; show it with ocean_enable {enabled:true}.";
         constexpr const char* activeOceanNote = "The ocean ignores the entity active flag; use ocean_enable.";
-        constexpr const char* activeWaterBodyNote =
-            "Water bodies ignore the entity active flag; use water_set_body {active:false}.";
         constexpr const char* parentWaterBodyNote =
             "Water bodies are placed by their LOCAL position; the parent's transform is ignored (keep them at the "
             "scene root).";
@@ -413,8 +411,7 @@ namespace mcp::tools
             tool.title = "Activate / deactivate entity";
             tool.description =
                 "Enable or disable an entity. A disabled entity (and its subtree) is not rendered or simulated, except "
-                "water: the ocean is refused (ocean_enable hides it) and water bodies ignore the flag (use "
-                "water_set_body {active:false}; the reply warns). Undoable.";
+                "the ocean, which is refused (ocean_enable hides it). Undoable.";
             tool.inputSchema = schema::object({
                 {"entity", schema::entity()},
                 {"active", schema::boolean("true = enabled")}
@@ -434,10 +431,6 @@ namespace mcp::tools
                 if (findInSubtree(entity, isOceanEntity).has_value())
                 {
                     warnings.push_back(activeOceanNote);
-                }
-                if (subtreeHasWaterBody(entity))
-                {
-                    warnings.push_back(activeWaterBodyNote);
                 }
 
                 events::EventDispatcher::instance().execute(command);

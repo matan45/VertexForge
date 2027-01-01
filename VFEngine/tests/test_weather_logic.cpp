@@ -643,6 +643,40 @@ TEST_SUITE("WeatherZones")
         checkState(evaluator.evaluate(glm::vec3(0.0f), global), stateWithCoverage(1.0f));
     }
 
+    TEST_CASE("a zone whose entity or parent is switched off is left, and entered again when it is back")
+    {
+        WeatherZones scope;
+        REQUIRE(scope.matchingViewEmpty());
+        const auto zone = scope.addSphere(glm::vec3(0.0f), 20.0f, 5.0f, 10, stateWithCoverage(1.0f));
+        const auto parent = scope.entities.emplace_back(scope.registry.create());
+        scope.registry.emplace<components::NameComponent>(parent);
+        scope.registry.emplace<components::NameComponent>(zone);
+        scope.registry.emplace<components::ParentComponent>(zone).parent = parent;
+
+        entt::entity switched = entt::null;
+        SUBCASE("its entity") { switched = zone; }
+        SUBCASE("its parent") { switched = parent; }
+
+        WeatherZoneEvaluator evaluator;
+        const auto global = stateWithCoverage(0.0f);
+        checkState(evaluator.evaluate(glm::vec3(0.0f), global), stateWithCoverage(1.0f));
+        REQUIRE(evaluator.getTransitions().size() == 1);
+        CHECK(evaluator.getTransitions()[0].entered);
+
+        scope.registry.get<components::NameComponent>(switched).isActive = false;
+        checkState(evaluator.evaluate(glm::vec3(0.0f), global), global);
+        REQUIRE(evaluator.getTransitions().size() == 1);
+        CHECK_FALSE(evaluator.getTransitions()[0].entered);
+        CHECK(scope.zoneOf(zone).currentBlendWeight == doctest::Approx(0.0f));
+        evaluator.evaluate(glm::vec3(0.0f), global);
+        CHECK(evaluator.getTransitions().empty());
+
+        scope.registry.get<components::NameComponent>(switched).isActive = true;
+        checkState(evaluator.evaluate(glm::vec3(0.0f), global), stateWithCoverage(1.0f));
+        REQUIRE(evaluator.getTransitions().size() == 1);
+        CHECK(evaluator.getTransitions()[0].entered);
+    }
+
     TEST_CASE("sphere falloff blends inside the shell and excludes its outer boundary")
     {
         WeatherZones scope;

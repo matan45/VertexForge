@@ -73,13 +73,7 @@ namespace core::audio
             auto& zone = view.get<components::ReverbZoneComponent>(entity);
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entity);
 
-            // Skip inactive entities
-            if (registry.all_of<components::NameComponent>(entity))
-            {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive) continue;
-            }
-            if (scene::isInEditorSandbox(registry, entity)) continue;
+            if (!scene::isActiveInScene(registry, entity)) continue;
 
             glm::vec3 zonePos = glm::vec3(worldTransform.worldMatrix[3]);
             float signedDist = 0.0f;

@@ -179,7 +179,7 @@ namespace mcp::tools
     // VK-1658. The ocean is the singleton OceanService tracks by entity id: a prefab snapshot carries no
     // ocean, so an entity_delete undo would bring back a plain entity, and a duplicate would be a second
     // ocean nothing tracks. The ocean_* tools own it. Water bodies are ordinary entities, but they are
-    // placed by their LOCAL transform and ignore the entity active flag (OceanService::collectWaterBodies).
+    // placed by their LOCAL transform (OceanService::collectWaterBodies).
     // Both checks read false when no ocean service is registered (tool tests without water handlers).
     inline bool isOceanEntity(const services::EntityData& entity)
     {

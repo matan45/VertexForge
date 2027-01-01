@@ -37,10 +37,18 @@ namespace weather
         {
             auto& zone = view.get<components::WeatherZoneComponent>(entity);
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entity);
-            if (!zone.active || scene::isInEditorSandbox(registry, entity)) continue;
+            uint32_t entityIdRaw = static_cast<uint32_t>(entity);
+            if (!zone.active || !scene::isActiveInScene(registry, entity))
+            {
+                // The camera leaves a zone that is switched off around it.
+                if (zone.isCameraInside)
+                    transitions.push_back({entityIdRaw, false});
+                zone.isCameraInside = false;
+                zone.currentBlendWeight = 0.0f;
+                continue;
+            }
 
             float signedDist = computeSignedDistance(cameraPos, zone, worldTransform);
-            uint32_t entityIdRaw = static_cast<uint32_t>(entity);
 
             bool wasInside = zone.isCameraInside;
             zone.isCameraInside = signedDist <= 0.0f;

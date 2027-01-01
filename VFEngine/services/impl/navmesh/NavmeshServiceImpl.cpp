@@ -1087,7 +1087,7 @@ namespace services
         for (auto entity : view)
         {
             // An open prefab window must not generate tiles, let alone save them.
-            if (scene::isInEditorSandbox(registry, entity))
+            if (!scene::isActiveInScene(registry, entity))
                 continue;
             auto& invoker = view.get<components::NavInvokerComponent>(entity);
 
@@ -1119,7 +1119,7 @@ namespace services
 
         for (auto entity : view)
         {
-            if (scene::isInEditorSandbox(registry, entity))
+            if (!scene::isActiveInScene(registry, entity))
                 continue;
             const auto& invoker = view.get<components::NavInvokerComponent>(entity);
 
@@ -1191,7 +1191,7 @@ namespace services
 
         for (auto entity : view)
         {
-            if (scene::isInEditorSandbox(registry, entity))
+            if (!scene::isActiveInScene(registry, entity))
                 continue;
             const auto& link = view.get<components::OffMeshLinkComponent>(entity);
             const glm::vec3 origin = scene::composeWorldPosition(registry, entity);
@@ -1447,7 +1447,7 @@ namespace services
 
         for (auto entity : view)
         {
-            if (scene::isInEditorSandbox(registry, entity))
+            if (!scene::isActiveInScene(registry, entity))
                 continue;
             const auto& obstacle = view.get<components::NavmeshObstacleComponent>(entity);
 
@@ -1544,7 +1544,7 @@ namespace services
 
         for (auto entity : view)
         {
-            if (scene::isInEditorSandbox(registry, entity))
+            if (!scene::isActiveInScene(registry, entity))
                 continue;
             const auto& volume = view.get<components::NavmeshModifierVolumeComponent>(entity);
 
@@ -1585,7 +1585,7 @@ namespace services
 
         for (auto entity : view)
         {
-            if (!view.get<components::NavRouteComponent>(entity).showPath)
+            if (!view.get<components::NavRouteComponent>(entity).showPath || !scene::isActiveInScene(registry, entity))
                 continue;
 
             // The markers in the order FollowRoute walks them: ChildrenComponent order.

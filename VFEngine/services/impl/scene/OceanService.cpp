@@ -1045,7 +1045,7 @@ namespace services
         auto view = registry.view<components::WaterBodyComponent>();
         for (auto entity : view)
         {
-            if (view.get<components::WaterBodyComponent>(entity).isActive && !scene::isInEditorSandbox(registry, entity))
+            if (view.get<components::WaterBodyComponent>(entity).isActive && scene::isActiveInScene(registry, entity))
                 return true;
         }
         return false;
@@ -1061,7 +1061,7 @@ namespace services
         for (auto entity : view)
         {
             const auto& body = view.get<components::WaterBodyComponent>(entity);
-            if (!body.isActive || scene::isInEditorSandbox(registry, entity))
+            if (!body.isActive || !scene::isActiveInScene(registry, entity))
                 continue;
 
             // transform.position rather than a resolved world matrix, matching how VK-1606's

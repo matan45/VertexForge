@@ -247,6 +247,7 @@ namespace
         std::optional<services::OceanStateData> ocean;   // an OceanComponent
         json extraComponents = json::object();           // other components the prefab snapshot carries
         bool spatiallyLoaded = true;
+        bool isActive = true;
     };
 
     struct FakeWaterEngine
@@ -436,6 +437,11 @@ namespace
                     services::EntityData data;
                     data.handle = query.entity;
                     data.name = stored.name;
+                    data.isActive = stored.isActive;
+                    for (std::optional<uint64_t> at = query.entity.id; at && nodes.contains(*at); at = nodes.at(*at).parent)
+                    {
+                        data.isEffectivelyActive = data.isEffectivelyActive && nodes.at(*at).isActive;
+                    }
                     if (stored.parent.has_value())
                     {
                         data.parent = handleOf(*stored.parent);
@@ -1000,16 +1006,41 @@ TEST_SUITE("McpWaterTools")
         CHECK(listHas(out["notes"], "the live weather sets the sea state"));
     }
 
+    TEST_CASE("VK-1968: water_get notes a body that is switched off with a parent")
+    {
+        WaterFixture fixture;
+        const uint64_t lake = fixture.createBody(basinLake({{"level", -2.5}, {"waves", {"swell"}}}));
+        const uint64_t group = fixture.engine.addNode("Group", kRootId);
+        fixture.engine.reparent(lake, group);
+
+        json out = fixture.callOk("water_get", json::object());
+        CHECK_FALSE(listHas(out["notes"], "does not show and floats nothing"));
+        CHECK(listHas(out["notes"], "has waves, but they are the ocean's FFT bands"));
+
+        fixture.engine.nodes.at(group).isActive = false;
+        out = fixture.callOk("water_get", json::object());
+        CHECK(listHas(out["notes"], "does not show and floats nothing"));
+        CHECK_FALSE(listHas(out["notes"], "has waves, but they are the ocean's FFT bands"));
+        CHECK(out["bodies"][0]["active"] == true); // the body's own flag, which water_set_body takes back
+    }
+
     TEST_CASE("water_get notes when more bodies are active than clip the ocean")
     {
         WaterFixture fixture;
+        uint64_t last = 0;
         for (int i = 0; i < 9; ++i)
         {
-            fixture.engine.addBody("Pool " + std::to_string(i), glm::vec3(10.0f * static_cast<float>(i), 0.0f, 0.0f));
+            last = fixture.engine.addBody("Pool " + std::to_string(i),
+                                          glm::vec3(10.0f * static_cast<float>(i), 0.0f, 0.0f));
         }
-        const json out = fixture.callOk("water_get", json::object());
+        json out = fixture.callOk("water_get", json::object());
         CHECK(out["bodies"].size() == 9);
         CHECK(listHas(out["notes"], "Only the 8 bodies nearest the camera"));
+
+        fixture.engine.nodes.at(last).isActive = false; // eight are left (VK-1968)
+        out = fixture.callOk("water_get", json::object());
+        CHECK(out["bodies"].size() == 9);
+        CHECK_FALSE(listHas(out["notes"], "Only the 8 bodies nearest the camera"));
     }
 
     TEST_CASE("water_get ranges:true lists every range, and unknown arguments are refused")

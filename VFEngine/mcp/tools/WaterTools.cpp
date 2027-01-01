@@ -603,14 +603,20 @@ namespace mcp::tools
                         continue;
                     }
                     bodies.push_back(watertool::bodyJson(entry.entity, data->name, data->localTransform, entry.data));
-                    activeBodies += entry.data.isActive ? 1u : 0u;
+                    const bool shown = entry.data.isActive && data->isEffectivelyActive;
+                    activeBodies += shown ? 1u : 0u;
+                    if (entry.data.isActive && !shown)
+                    {
+                        notes.push_back("Body " + describe(*data) + " does not show and floats nothing: its entity or a "
+                                        "parent of it is switched off (entity_set_active).");
+                    }
                     if (data->parent.has_value() && *data->parent != root)
                     {
                         notes.push_back("Body " + describe(*data) + " sits under entity " + entityName(*data->parent) +
                                         " (" + std::to_string(toId(*data->parent)) + "): bodies are placed by their LOCAL "
                                         "position and the parent's transform is ignored; keep them at the scene root.");
                     }
-                    if (entry.data.bandMask != 0u && entry.data.isActive && !visible)
+                    if (entry.data.bandMask != 0u && shown && !visible)
                     {
                         notes.push_back("Body " + describe(*data) + " has waves, but they are the ocean's FFT bands, which "
                                         "run only while the ocean is visible: it renders flat.");
@@ -791,7 +797,8 @@ namespace mcp::tools
                 "halfExtents, level or levelAboveTerrain (+ terrainReference, terrain), depth, waves, physicsEnabled, "
                 "active. Only the given keys change, and a water_get body passes back unchanged (changed:false). center "
                 "moves the entity; level moves it up or down (the component's own level offset is kept). active:false "
-                "hides the body and stops it floating anything (entity_set_active does not hide water). One undo step, "
+                "hides the body and stops it floating anything; entity_set_active does the same with its entity or a "
+                "parent of it. One undo step, "
                 "none when nothing changes. Refused in Play mode and while a scene load is pending. In World mode a "
                 "body whose sector has a file that is not loaded cannot move to another sector: load the sector first "
                 "(world_sector_load). Returns {entity, changed, body, terrain, footprint, warnings}.";
