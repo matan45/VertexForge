@@ -122,6 +122,8 @@ namespace windows
                     borderColor, 0.0f, 0, 3.0f);
             }
 
+            drawDropError(vp, vs);
+
             overlay.draw(gizmo);
             // VK-1595: after overlay.draw so the streaming panel's own Begin/End nests the same
             // way, and before the gizmo so ImGuizmo still owns the top of the draw order.
@@ -158,6 +160,23 @@ namespace windows
             handleSplineTool();
         }
         ImGui::End();
+    }
+
+    void ViewPort::drawDropError(glm::vec2 viewportPos, glm::vec2 viewportSize) const
+    {
+        if (ImGui::GetTime() >= dropErrorEnd)
+            return;
+
+        // Bottom centre: the overlays own the other corners.
+        constexpr float padding = 6.0f;
+        const ImVec2 textSize = ImGui::CalcTextSize(dropError.c_str());
+        const ImVec2 textPos(viewportPos.x + (viewportSize.x - textSize.x) * 0.5f,
+                             viewportPos.y + viewportSize.y - textSize.y - 4.0f * padding);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(ImVec2(textPos.x - padding, textPos.y - padding),
+                                ImVec2(textPos.x + textSize.x + padding, textPos.y + textSize.y + padding),
+                                IM_COL32(20, 20, 20, 200), 4.0f);
+        drawList->AddText(textPos, IM_COL32(255, 90, 90, 255), dropError.c_str());
     }
 
     bool ViewPort::tryGetGameCameraState(CameraState& state, float aspectRatio)
@@ -370,7 +389,12 @@ namespace windows
                 {
                     events::terrain::BeginTerrainLoadCommand loadCmd;
                     loadCmd.path = path;
-                    dispatcher.execute(loadCmd);
+                    const services::TerrainLoadOutcome outcome = dispatcher.execute(loadCmd);
+                    if (!outcome.loaded)
+                    {
+                        dropError = outcome.error;
+                        dropErrorEnd = ImGui::GetTime() + 5.0;
+                    }
                 }
                 else if (ext == ".vfprefab")
                 {

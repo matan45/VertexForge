@@ -5,6 +5,7 @@
 #include "TerrainTile.hpp"
 #include "TerrainWeightMap.hpp"
 #include <iosfwd>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -107,6 +108,8 @@ namespace terrain
         float unloadRadius = 640.0f;
         int32_t maxLoadsPerFrame = 4;
         int32_t maxUnloadsPerFrame = 4;
+
+        friend bool operator==(const TerrainStreamingConfig&, const TerrainStreamingConfig&) = default;
     };
 
 #pragma warning(push)
@@ -284,11 +287,9 @@ namespace terrain
                usage.obsoleteBytes * TERRAIN_COMPACT_RATIO_DIVISOR >= usage.liveBytes;
     }
 
-    // Why saveIncremental cannot just return bool: TerrainService::saveTerrainIncremental() runs on
-    // a background thread and answers failure by calling saveTerrain(), which writes only the tiles
-    // resident in the grid. With streaming on that silently deletes every unloaded tile. So a real
-    // IO error must be distinguishable from "this edit needs a full save" — only the latter is safe
-    // to fall back on, and only because prepareSaveIncremental() forced residency for those cases.
+    // NeedsFullSave: this edit changes the layout of the file. Failed: the file cannot be written, or it is not the one
+    // the caller knows. Neither has changed the file. A caller must not answer with save() unless all tiles are in the
+    // grid: save() writes only those.
     enum class TerrainIncrementalSaveResult
     {
         Success,
@@ -454,7 +455,7 @@ namespace terrain
         static bool writeTileMeshletData(std::ostream& file, const TerrainTile& tile,
                                          TileIndexEntry& outEntry);
 
-        static TerrainFormatFlags computeFlags(const TerrainGrid& grid,
+        static TerrainFormatFlags computeFlags(std::span<const TerrainTile* const> tiles,
                                                 const TerrainPhysicsConfig& physicsConfig,
                                                 const TerrainStreamingConfig& streamingConfig);
 
@@ -478,8 +479,8 @@ namespace terrain
         static bool validateIncrementalHeaderLayout(const TerrainFileHeader& updatedHeader,
                                                      uint64_t indexTableOffset);
 
-        // computeFlags() only sees the tiles resident in the grid, so on the incremental path it
-        // would clear any flag that only a streamed-out tile justifies — and writeTileData() then
+        // On the incremental path computeFlags() only sees the tiles that are rewritten, so it
+        // would clear any flag that only another tile justifies — and writeTileData() then
         // drops that section from the tiles it rewrites. Union with what is already on disk; only
         // the physics and streaming bits are authoritatively config-derived, and toggling either
         // resizes the header, which validateIncrementalHeaderLayout() already refuses.

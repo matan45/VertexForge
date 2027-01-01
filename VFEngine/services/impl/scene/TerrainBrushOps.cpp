@@ -387,6 +387,11 @@ namespace services
         // tile->heightData, so a deferred recompose would hand every one of them stale geometry.
         recomposeAfterAuthoritativeEdit(grid, modifiedTiles);
 
+        // VK-1745: with the +X / +Z neighbours the seam sync writes.
+        const std::vector<terrain::TileCoord> weldedTiles =
+            terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights);
+        markTilesEdited(targetEntity.id, weldedTiles);
+
         // Synchronize boundary heights between adjacent modified tiles
         syncBrushBoundaryHeights(grid, modifiedTiles);
 
@@ -398,13 +403,10 @@ namespace services
         // VK-1653: the editor brush keeps its immediate per-dab rebuild. An authoring stroke runs
         // every dab inside one call, so it settles each tile's collider once, when the stroke
         // finalizes, exactly like the hydraulic brush does across a held drag.
-        // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
-        const std::vector<terrain::TileCoord> colliderTiles =
-            terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights);
         if (colliders == ColliderTiming::PerDab)
-            rebuildModifiedColliders(targetEntity, grid, colliderTiles);
+            rebuildModifiedColliders(targetEntity, grid, weldedTiles);
         else
-            deferStrokeColliders(targetEntity, colliderTiles);
+            deferStrokeColliders(targetEntity, weldedTiles);
 
         return outcome;
     }
@@ -529,14 +531,15 @@ namespace services
 
             if (paintFileCache && !tile->hasHeightData())
                 paintFileCache->ensureHeightsLoaded(*tile);
-            if (paintFileCache)
-                paintFileCache->markDirty(coord);
 
-            if (!tile->hasWeightMap())
+            // Without its heights, it would get the weights of the file back when they are read later.
+            if (!tile->hasHeightData() || !tile->hasWeightMap())
             {
                 ++outcome.unloadedTiles;
                 continue;
             }
+            if (paintFileCache)
+                paintFileCache->markDirty(coord);
 
             if (brushParams.activeLayer >= terrain::MAX_TERRAIN_LAYERS)
                 continue;
@@ -630,14 +633,7 @@ namespace services
         paintNotification.type = brushType;
         dispatcher.publish(paintNotification);
 
-        {
-            auto& registry = scene::EntityRegistry::getRegistry();
-            entt::entity ent = internal::fromHandle(targetEntity);
-            if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            {
-                registry.get<components::TerrainComponent>(ent).saveDirty = true;
-            }
-        }
+        markUnsaved(targetEntity.id);
 
         return outcome;
     }
@@ -732,21 +728,33 @@ namespace services
 
         if (!modifiedTiles.empty())
         {
+            // VK-1745: with the four neighbours the hole seam sync writes.
+            const std::vector<terrain::TileCoord> weldedTiles =
+                terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Holes);
+            markTilesEdited(targetEntity->id, weldedTiles);
             syncHoleBoundaries(grid, modifiedTiles);
-            // VK-1745: with the four neighbours the hole seam sync above wrote.
-            rebuildModifiedColliders(*targetEntity, grid,
-                                     terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Holes));
+            rebuildModifiedColliders(*targetEntity, grid, weldedTiles);
 
             events::holeBrush::HoleBrushAppliedNotification notification;
             notification.position = worldPosition;
             dispatcher.publish(notification);
 
-            auto& registry = scene::EntityRegistry::getRegistry();
-            entt::entity ent = internal::fromHandle(*targetEntity);
-            if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            {
-                registry.get<components::TerrainComponent>(ent).saveDirty = true;
-            }
+            markUnsaved(targetEntity->id);
+        }
+    }
+
+    void TerrainService::markTilesEdited(uint64_t terrainEntityId, const std::vector<terrain::TileCoord>& coords)
+    {
+        const auto gridIt = terrainGrids.find(terrainEntityId);
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (gridIt == terrainGrids.end() || cacheIt == fileCaches.end() || !cacheIt->second)
+            return; // without a file every save writes all tiles
+
+        for (const terrain::TileCoord& coord : coords)
+        {
+            terrain::TerrainTile* tile = gridIt->second->getTile(coord);
+            if (tile && cacheIt->second->ensureHeightsLoaded(*tile))
+                cacheIt->second->markDirty(coord);
         }
     }
 
@@ -984,6 +992,10 @@ namespace services
         // read tile->heightData.
         recomposeAfterAuthoritativeEdit(grid, modifiedTiles);
 
+        // VK-1745: with the +X / +Z neighbours the seam sync writes.
+        const std::vector<terrain::TileCoord> weldedTiles =
+            terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights);
+        markTilesEdited(targetEntity.id, weldedTiles);
         syncBrushBoundaryHeights(grid, modifiedTiles);
 
         events::brush::BrushAppliedNotification notification;
@@ -991,9 +1003,7 @@ namespace services
         notification.type = terrain::BrushType::Ramp;
         events::EventDispatcher::instance().publish(notification);
 
-        // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
-        rebuildModifiedColliders(targetEntity, grid,
-                                 terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights));
+        rebuildModifiedColliders(targetEntity, grid, weldedTiles);
     }
 
     void TerrainService::syncBrushBoundaryHeights(terrain::TerrainGrid* grid, const std::vector<terrain::TileCoord>& modifiedTiles)
@@ -1251,6 +1261,10 @@ namespace services
             tile->setAllLODsDirty();
         }
 
+        // VK-1745: with the +X / +Z neighbours the seam sync writes.
+        const std::vector<terrain::TileCoord> weldedTiles =
+            terrain::seamColliderTiles(touched, terrain::SeamWeld::Heights);
+        markTilesEdited(targetEntity.id, weldedTiles);
         syncBrushBoundaryHeights(grid, touched);
 
         events::brush::BrushAppliedNotification notification;
@@ -1260,15 +1274,11 @@ namespace services
 
         // Physics is owed a rebuild, but not this frame -- see strokeColliderPending in
         // TerrainService.hpp for why the hydraulic brush is the one that cannot afford it per dab.
-        // saveDirty is still set now, because rebuildModifiedColliders is what normally sets it and
-        // a mid-drag stroke must not look saved.
-        auto& registry = scene::EntityRegistry::getRegistry();
-        entt::entity ent = internal::fromHandle(targetEntity);
-        if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            registry.get<components::TerrainComponent>(ent).saveDirty = true;
+        // The terrain counts as unsaved now all the same, because rebuildModifiedColliders is what
+        // normally marks it and a mid-drag stroke must not look saved.
+        markUnsaved(targetEntity.id);
 
-        // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
-        deferStrokeColliders(targetEntity, terrain::seamColliderTiles(touched, terrain::SeamWeld::Heights));
+        deferStrokeColliders(targetEntity, weldedTiles);
     }
 
     // VK-1653: extracted from applyHydraulicErosion so the authoring strokes (ColliderTiming::

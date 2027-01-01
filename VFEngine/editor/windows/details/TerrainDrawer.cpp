@@ -1,5 +1,6 @@
 #include "TerrainDrawer.hpp"
 #include "../scene/EntityDetailsPanel.hpp"
+#include "../terrain/TerrainEditState.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/terrain/TerrainEvents.hpp"
 #include "events/world/WorldSectorEvents.hpp" // VK-1613: IsWorldModeQuery gates the streaming block
@@ -135,7 +136,9 @@ namespace windows::details {
             ImGui::TextDisabled("Not saved");
         }
 
-        ImGui::BeginDisabled(saveJob.isRunning());
+        const std::string blocker = terrainEditBlocker();
+        ImGui::BeginDisabled(!blocker.empty());
+        ImGui::BeginGroup();
 
         if (!terrain.savePath.empty())
         {
@@ -157,7 +160,10 @@ namespace windows::details {
             startLoad();
         }
 
+        ImGui::EndGroup();
         ImGui::EndDisabled();
+        if (!blocker.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", blocker.c_str());
 
         if (saveJob.isRunning())
         {
@@ -165,20 +171,19 @@ namespace windows::details {
             ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.3f, 1.0f), "Saving...");
         }
 
-        if (!saveStatusMessage.empty())
+        if (!statusMessage.empty())
         {
             statusFrameCounter--;
             if (statusFrameCounter <= 0)
             {
-                saveStatusMessage.clear();
+                statusMessage.clear();
             }
             else
             {
-                bool isError = saveStatusMessage.find("Failed") != std::string::npos;
-                ImVec4 color = isError
-                    ? ImVec4(1.0f, 0.3f, 0.3f, 1.0f)
-                    : ImVec4(0.3f, 1.0f, 0.3f, 1.0f);
-                ImGui::TextColored(color, "%s", saveStatusMessage.c_str());
+                ImGui::PushStyleColor(ImGuiCol_Text, statusIsError ? ImVec4(1.0f, 0.3f, 0.3f, 1.0f)
+                                                                   : ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
+                ImGui::TextWrapped("%s", statusMessage.c_str());
+                ImGui::PopStyleColor();
             }
         }
     }
@@ -202,8 +207,7 @@ namespace windows::details {
             bool result = dispatcher.execute(cmd);
             if (!result)
             {
-                saveStatusMessage = "Tile already exists or add failed";
-                statusFrameCounter = 180;
+                showStatus("Tile already exists or add failed", true);
             }
         }
         ImGui::SameLine();
@@ -216,8 +220,7 @@ namespace windows::details {
             bool result = dispatcher.execute(cmd);
             if (!result)
             {
-                saveStatusMessage = "Tile not found or remove failed";
-                statusFrameCounter = 180;
+                showStatus("Tile not found or remove failed", true);
             }
         }
     }
@@ -481,7 +484,7 @@ namespace windows::details {
 
     void TerrainDrawer::startSave(services::EntityHandle handle, const std::string& path)
     {
-        saveStatusMessage.clear();
+        statusMessage.clear();
         if (!saveJob.start(handle, path))
             showSaveResult(false);
     }
@@ -598,7 +601,9 @@ namespace windows::details {
             auto& dispatcher = events::EventDispatcher::instance();
             events::terrain::BeginTerrainLoadCommand cmd;
             cmd.path = path;
-            dispatcher.execute(cmd);
+            const services::TerrainLoadOutcome outcome = dispatcher.execute(cmd);
+            if (!outcome.loaded)
+                showStatus(outcome.error, true);
         }
     }
 
@@ -610,8 +615,14 @@ namespace windows::details {
 
     void TerrainDrawer::showSaveResult(bool saved)
     {
-        saveStatusMessage = saved ? "Saved successfully" : "Failed to save terrain";
-        statusFrameCounter = saved ? 180 : 300; // 3 or 5 seconds at 60 fps
+        showStatus(saved ? "Saved successfully" : "Failed to save terrain", !saved);
+    }
+
+    void TerrainDrawer::showStatus(const std::string& text, bool isError)
+    {
+        statusMessage = text;
+        statusIsError = isError;
+        statusFrameCounter = isError ? 300 : 180; // 5 or 3 seconds at 60 fps
     }
 
 }

@@ -502,9 +502,12 @@ namespace render::gpudriven
             tile->lodLevels = std::move(result.lodData);
             tile->isDirty = false;
             tile->dirtyLODMask = 0;
-            if (tile->hasHeightData()) tile->updateWorldBounds();
-            if (result.hasWeightMap) { tile->weightMap = std::move(result.weightMap); tile->weightMapGPUDirty = true; }
-            if (result.hasHoleMask) { tile->holeMask = std::move(result.holeMask); tile->topologyDirty = true; }
+            // As in TerrainFileCache::ensureLODsLoaded(): with the heights, the weights and holes in memory are the valid ones.
+            const bool hasItsData = tile->hasHeightData();
+            if (hasItsData) tile->updateWorldBounds();
+            if (result.hasWeightMap && !(hasItsData && tile->hasWeightMap())) { tile->weightMap = std::move(result.weightMap); tile->weightMapGPUDirty = true; }
+            if (result.hasHoleMask && !hasItsData) tile->holeMask = std::move(result.holeMask);
+            if (tile->hasHoleMask()) tile->topologyDirty = true;
 
             for (uint8_t lod = 0; lod < TERRAIN_LOD_LEVEL_COUNT; ++lod)
             {

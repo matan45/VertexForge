@@ -66,7 +66,7 @@ namespace services
                 return result;
 
             auto& cache = *cacheIt->second;
-            // During a save its thread reads the index too, and following the file would wait for it.
+            // During a save following the file would wait for its thread to finish writing.
             if (isSaveLocked() ? !cache.isIndexCurrent() : !cache.pollIndexCurrent())
             {
                 result.askAgain = true;
@@ -138,8 +138,8 @@ namespace services
             comp.gridMaxX = maxX;
             comp.gridMaxZ = maxZ;
             comp.activeTileCount = static_cast<uint32_t>(grid.getTileCount());
-            comp.saveDirty = true;
         }
+        markUnsaved(terrainEntity.id);
 
         // Create physics body for the new tile if collider is active
         if (physicsProvider && physicsProvider->hasTerrainCollider(terrainEntity)
@@ -245,8 +245,8 @@ namespace services
             comp.gridMaxX = maxX;
             comp.gridMaxZ = maxZ;
             comp.activeTileCount = static_cast<uint32_t>(grid.getTileCount());
-            comp.saveDirty = true;
         }
+        markUnsaved(terrainEntity.id);
 
         events::terrain::TerrainTileRemovedNotification notification;
         notification.terrainEntity = terrainEntity;
@@ -679,9 +679,10 @@ namespace services
 
         // Disable streaming so tiles won't be unloaded again
         auto streamerIt = worldStreamers.find(terrainEntity.id);
-        if (streamerIt != worldStreamers.end() && streamerIt->second)
+        if (streamerIt != worldStreamers.end() && streamerIt->second && streamerIt->second->isEnabled())
         {
             streamerIt->second->setEnabled(false);
+            markUnsaved(terrainEntity.id);
         }
 
         fileCache.forEachSavedCoord([&](const terrain::TileCoord& coord)

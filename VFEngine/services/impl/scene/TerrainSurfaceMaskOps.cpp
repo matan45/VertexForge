@@ -50,7 +50,6 @@ namespace services
             comp.surfaceMaskPath = path;
             comp.surfaceMaskWorldRect = rect;
             comp.surfaceMaskResolution = resolution;
-            comp.saveDirty = true;
         }
     }
 
@@ -81,6 +80,7 @@ namespace services
 
         writeComponentMaskFields(terrainEntityId, surfaceMaskPath, surfaceMaskWorldRect,
                                  surfaceMask->width);
+        markUnsaved(terrainEntityId);
 
         vfLogInfo("TerrainService: created a {}x{} surface mask over [{}, {}]..[{}, {}]",
                   surfaceMask->width, surfaceMask->height,
@@ -126,6 +126,7 @@ namespace services
 
         writeComponentMaskFields(terrainEntityId, surfaceMaskPath, surfaceMaskWorldRect,
                                  surfaceMask->width);
+        markUnsaved(terrainEntityId);
         return true;
     }
 
@@ -155,6 +156,7 @@ namespace services
         // scene is the only place the pair stays consistent.
         writeComponentMaskFields(surfaceMaskOwner, surfaceMaskPath, surfaceMaskWorldRect,
                                  surfaceMask->width);
+        markUnsaved(surfaceMaskOwner);
         return true;
     }
 
@@ -179,5 +181,6 @@ namespace services
 
         writeComponentMaskFields(owner, std::string{}, glm::vec4(0.0f),
                                  terrain::SURFACE_MASK_DEFAULT_RESOLUTION);
+        markUnsaved(owner);
     }
 }

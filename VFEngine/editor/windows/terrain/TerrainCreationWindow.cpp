@@ -1,4 +1,5 @@
 #include "TerrainCreationWindow.hpp"
+#include "TerrainEditState.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/terrain/TerrainEvents.hpp"
 #include "print/Log.hpp"
@@ -106,6 +107,9 @@ namespace windows
             }
             else
             {
+                const std::string blocker = terrainEditBlocker();
+                ImGui::BeginDisabled(!blocker.empty());
+                ImGui::BeginGroup();
                 if (ImGui::Button("Create", ImVec2(buttonWidth, 0)))
                 {
                     createTerrain();
@@ -115,15 +119,26 @@ namespace windows
 
                 if (ImGui::Button("Load Terrain...", ImVec2(buttonWidth, 0)))
                 {
-                    loadTerrain();
-                    visible = false;
+                    if (loadTerrain())
+                        visible = false;
                 }
+                ImGui::EndGroup();
+                ImGui::EndDisabled();
+                if (!blocker.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", blocker.c_str());
 
                 ImGui::SameLine();
 
                 if (ImGui::Button("Cancel", ImVec2(buttonWidth, 0)))
                 {
                     visible = false;
+                }
+
+                if (!loadError.empty())
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
+                    ImGui::TextWrapped("%s", loadError.c_str());
+                    ImGui::PopStyleColor();
                 }
             }
         }
@@ -133,6 +148,7 @@ namespace windows
     void TerrainCreationWindow::show()
     {
         visible = true;
+        loadError.clear();
         resetDefaults();
     }
 
@@ -357,19 +373,22 @@ namespace windows
         }
     }
 
-    void TerrainCreationWindow::loadTerrain()
+    bool TerrainCreationWindow::loadTerrain()
     {
         std::vector<std::pair<std::wstring, std::wstring>> fileTypes = {
             {L"VF Terrain (*.vfTerrain)", L"*.vfTerrain"}
         };
 
+        loadError.clear();
         std::string path = fileDialog.openFileDialog(fileTypes);
-        if (!path.empty())
-        {
-            events::terrain::BeginTerrainLoadCommand cmd;
-            cmd.path = path;
-            events::EventDispatcher::instance().execute(cmd);
-        }
+        if (path.empty())
+            return false;
+
+        events::terrain::BeginTerrainLoadCommand cmd;
+        cmd.path = path;
+        const services::TerrainLoadOutcome outcome = events::EventDispatcher::instance().execute(cmd);
+        loadError = outcome.error;
+        return outcome.loaded;
     }
 
     void TerrainCreationWindow::browseHeightmap()

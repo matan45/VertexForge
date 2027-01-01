@@ -505,7 +505,10 @@ namespace services
         try {
             if (canEditTile(coord)) // reads the plants of a tile that are not in memory yet
             {
-                for (const foliage::FoliageInstance& instance : events::EventDispatcher::instance().query(query))
+                const std::vector<foliage::FoliageInstance> instances =
+                    events::EventDispatcher::instance().query(query);
+                grid.reserve(instances.size());
+                for (const foliage::FoliageInstance& instance : instances)
                     grid.insert(0, instance.position, instance.typeIndex);
             }
         } catch (...) {}
@@ -534,6 +537,7 @@ namespace services
 
         auto& grid = eraseSpatialGrids[coord];
         grid.setCellSize(currentParams.spacing);
+        grid.reserve(instances.size());
         for (uint32_t i = 0; i < static_cast<uint32_t>(instances.size()); ++i)
             grid.insert(i, instances[i].position, instances[i].typeIndex);
         return true;

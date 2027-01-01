@@ -1,6 +1,7 @@
 #pragma once
 #include "../EventTypes.hpp"
 #include "../../data/EntityHandle.hpp"
+#include "../../data/TerrainAuthoringData.hpp"
 #include "../../data/TerrainData.hpp"
 #include "terrain/TerrainHeightAtResult.hpp"
 #include "terrain/TerrainLayerWeightResult.hpp"
@@ -156,13 +157,12 @@ namespace events::terrain
         std::string_view getName() const override { return "HasSurfaceMask"; }
     };
 
-    // False also when the terrain is written but one of its vegetation or foliage files is not. It then stays marked as
-    // unsaved.
+    // Writes what PrepareTerrainSaveCommand has collected, on any thread. False also when the terrain is written but one of
+    // its vegetation or foliage files is not. It then stays marked as unsaved.
     struct SaveTerrainCommand : ICommand<bool>
     {
         services::EntityHandle terrainEntity;
         std::string path;
-        bool incremental = false;
 
         std::string_view getName() const override { return "SaveTerrain"; }
     };
@@ -215,10 +215,16 @@ namespace events::terrain
         std::string_view getName() const override { return "GetHeightLayerRecomposeProgress"; }
     };
 
+    // After a change of something that every terrain saves and no terrain owns, such as the billboard palette.
+    struct MarkTerrainsUnsavedCommand : ICommand<>
+    {
+        std::string_view getName() const override { return "MarkTerrainsUnsaved"; }
+    };
+
     struct PrepareTerrainSaveCommand : ICommand<bool>
     {
         services::EntityHandle terrainEntity;
-        bool incremental = false;
+        bool incremental = false; // only into the terrain's own file
 
         std::string_view getName() const override { return "PrepareTerrainSave"; }
     };
@@ -261,16 +267,12 @@ namespace events::terrain
         std::string_view getName() const override { return "TerrainCreationProgress"; }
     };
 
-    struct BeginTerrainLoadCommand : ICommand<bool>
+    // Replaces the open terrains. A refused load leaves them as they are.
+    struct BeginTerrainLoadCommand : ICommand<services::TerrainLoadOutcome>
     {
         std::string path;
 
         std::string_view getName() const override { return "BeginTerrainLoad"; }
-    };
-
-    struct PollTerrainLoadCommand : ICommand<std::optional<services::EntityHandle>>
-    {
-        std::string_view getName() const override { return "PollTerrainLoad"; }
     };
 
     struct TerrainLoadStartedNotification : INotification

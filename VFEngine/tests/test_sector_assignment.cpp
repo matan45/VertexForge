@@ -42,12 +42,26 @@ namespace
         return traits;
     }
 
+    // Destroyed at the end of its scope: the registry is one for the process, so a terrain or a camera that
+    // stays behind belongs to the scene of every later test.
+    struct ScopedEntity : scene::Entity
+    {
+        explicit ScopedEntity(const std::string& name) : scene::Entity(name) {}
+        ScopedEntity(const ScopedEntity&) = delete;
+        ScopedEntity& operator=(const ScopedEntity&) = delete;
+        ~ScopedEntity()
+        {
+            if (isAlive())
+                scene::EntityRegistry::getRegistry().destroy(getHandle());
+        }
+    };
+
     // Real registry entity. EntityRegistry::init() connects the UUID lookup hooks that only the
     // Editor/Runtime bootstraps normally install; it is idempotent.
-    scene::Entity makeEntity(const std::string& name)
+    ScopedEntity makeEntity(const std::string& name)
     {
         scene::EntityRegistry::init();
-        return scene::Entity(name);
+        return ScopedEntity(name);
     }
 }
 
@@ -343,6 +357,7 @@ TEST_SUITE("SectorAssignment")
         REQUIRE(instance.isValid());
         REQUIRE(instance.hasComponent<components::StreamingPolicyComponent>());
         CHECK_FALSE(instance.getComponent<components::StreamingPolicyComponent>().spatiallyLoaded);
+        sceneGraph.clearScene();
     }
 
     TEST_CASE("duplicating a pinned entity keeps the pin")

@@ -10,7 +10,10 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/TerrainStrokeEvents.hpp"
 #include "../../events/editor/UndoRedoEvents.hpp"
+#include <algorithm>
+#include <format>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -306,6 +309,63 @@ namespace services
         return pushedTiles;
     }
 
+    terrain::TerrainTile* TerrainService::tileForRestore(uint64_t terrainEntityId, const terrain::TileCoord& coord)
+    {
+        const auto gridIt = terrainGrids.find(terrainEntityId);
+        if (gridIt == terrainGrids.end())
+            return nullptr;
+
+        const auto fail = [&coord]
+        {
+            throw std::runtime_error(std::format("Tile ({}, {}) cannot be read from the file of the terrain", coord.x,
+                                                 coord.z));
+        };
+
+        if (!gridIt->second->hasTile(coord))
+        {
+            if (!isTileInFile(terrainEntityId, coord))
+                return nullptr;
+
+            const EntityHandle terrainEntity{terrainEntityId};
+            if (!streamInTile(terrainEntity, coord.x, coord.z))
+                fail();
+            commitStreamingChanges(terrainEntity);
+            if (worldModeActive)
+            {
+                // When its sector is not loaded it leaves again, after the next save if the restore changed it.
+                pendingSectorTileActions.push_back({terrainEntityId, coord, false});
+                activateTilesForLoadedSectors();
+            }
+        }
+
+        terrain::TerrainTile* tile = gridIt->second->getTile(coord);
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        if (cacheIt != fileCaches.end() && cacheIt->second && !cacheIt->second->ensureHeightsLoaded(*tile))
+            fail();
+        return tile;
+    }
+
+    terrain::TerrainTile* TerrainService::tileForPlantRestore(const terrain::TileCoord& coord, uint64_t& terrainEntityId)
+    {
+        for (const auto& [entityId, grid] : terrainGrids)
+        {
+            if (terrain::TerrainTile* tile = grid->getTile(coord))
+            {
+                terrainEntityId = entityId;
+                return tile;
+            }
+        }
+
+        const auto inFile = std::ranges::find_if(terrainGrids, [&](const auto& entry)
+        {
+            return isTileInFile(entry.first, coord);
+        });
+        if (inFile == terrainGrids.end())
+            return nullptr;
+        terrainEntityId = inFile->first;
+        return tileForRestore(terrainEntityId, coord);
+    }
+
     void TerrainService::restoreStrokeState(
         uint64_t entityId, const std::vector<::events::terrain::StrokeTileState>& tiles)
     {
@@ -324,6 +384,9 @@ namespace services
         std::vector<terrain::TileCoord> geometryTiles;
         std::vector<terrain::TileCoord> recomposeTiles;
         bool anyTile = false;
+
+        for (const auto& state : tiles)
+            tileForRestore(entityId, {state.tileX, state.tileZ});
 
         for (const auto& state : tiles)
         {
@@ -445,18 +508,13 @@ namespace services
         EntityHandle entity{entityId};
         if (!geometryTiles.empty())
         {
-            rebuildModifiedColliders(entity, grid, geometryTiles); // also sets saveDirty
+            rebuildModifiedColliders(entity, grid, geometryTiles); // also marks the terrain unsaved
         }
         else
         {
             // Weights-only: no collider work, but the scene is still unsaved. Mirrors what
             // applyPaintBrush does at the end of a paint stroke.
-            auto& registry = scene::EntityRegistry::getRegistry();
-            entt::entity ent = internal::fromHandle(entity);
-            if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            {
-                registry.get<components::TerrainComponent>(ent).saveDirty = true;
-            }
+            markUnsaved(entityId);
         }
     }
 

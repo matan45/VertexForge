@@ -1,6 +1,7 @@
 #include "GrassDensityPanel.hpp"
 #include "ScatterRuleWidget.hpp"
 #include "ScatterProfileAssetIO.hpp"
+#include "../terrain/TerrainEditState.hpp"
 #include "vegetation/ScatterProfileSerialization.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/vegetation/VegetationBrushEvents.hpp"
@@ -287,13 +288,17 @@ namespace windows
             billboardEntries.emplace_back();
         }
         ImGui::SameLine();
+        const std::string blocker = terrainEditBlocker();
+        ImGui::BeginDisabled(!blocker.empty());
         if (ImGui::Button("Clear All"))
         {
             events::vegetation::ClearAllBillboardInstancesCommand clearCmd;
             events::EventDispatcher::instance().execute(clearCmd);
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Remove all placed billboard instances from terrain");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", blocker.empty() ? "Remove all placed billboard instances from terrain"
+                                                    : blocker.c_str());
     }
 
     void GrassDensityPanel::drawBillboardEntry(int index, int& removeIndex)
@@ -485,10 +490,16 @@ namespace windows
             pushScatterProfile();
 
         ImGui::Separator();
+        const std::string blocker = terrainEditBlocker();
+        ImGui::BeginDisabled(!blocker.empty());
         if (ImGui::Button("Bake / Regenerate Scatter"))
             generateScatter(true);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Regenerate procedural instances across the whole terrain; hand-painted are kept");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",
+                              blocker.empty()
+                                  ? "Regenerate procedural instances across the whole terrain; hand-painted are kept"
+                                  : blocker.c_str());
 
         if (lastPlacedCount >= 0)
         {

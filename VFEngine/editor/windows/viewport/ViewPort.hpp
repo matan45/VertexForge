@@ -8,6 +8,7 @@
 #include "ViewPortSelection.hpp"
 #include "../../camera/EditorCamera.hpp"
 #include <memory>
+#include <string>
 
 namespace windows
 {
@@ -42,6 +43,9 @@ namespace windows
         bool meshBrushDragging = false;
         bool foliageBrushDragging = false;
 
+        std::string dropError;      // why a file dropped here was refused
+        double dropErrorEnd = 0.0;  // in ImGui::GetTime()
+
     public:
         explicit ViewPort();
         ~ViewPort() override = default;
@@ -57,6 +61,7 @@ namespace windows
         CameraState getActiveCameraState(bool isPlayMode, float aspectRatio);
         void updateRendererCameras(const CameraState& camera);
         void handleAssetDrop(glm::vec2 viewportPos, glm::vec2 viewportSize);
+        void drawDropError(glm::vec2 viewportPos, glm::vec2 viewportSize) const;
         glm::vec3 computeDropPosition(glm::vec2 mousePos, glm::vec2 viewportPos, glm::vec2 viewportSize);
         void spawnPrefabAt(const std::string& path, const glm::vec3& dropPos);
         void handleEntityPicking(bool isPlayMode, glm::vec2 viewportPos, glm::vec2 viewportSize,

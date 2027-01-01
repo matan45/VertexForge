@@ -100,7 +100,16 @@ namespace services
                 }
 
                 if (target != entt::null)
-                    registry.get<components::GrassComponent>(target).billboardPalette = cmd.entries;
+                {
+                    const bool changed =
+                        registry.get<components::GrassComponent>(target).billboardPalette != cmd.entries;
+                    resource::editEntityAssets(scene::Entity(target), resource::AssetLifecycleManager::instance(),
+                                               [&] { registry.get<components::GrassComponent>(target).billboardPalette = cmd.entries; });
+
+                    auto& bus = events::EventDispatcher::instance();
+                    if (changed && bus.hasCommandHandler<events::terrain::MarkTerrainsUnsavedCommand>())
+                        bus.execute(events::terrain::MarkTerrainsUnsavedCommand{});
+                }
 
                 if (billboardPaletteCb) billboardPaletteCb(cmd.entries, cmd.activeEntry);
             });

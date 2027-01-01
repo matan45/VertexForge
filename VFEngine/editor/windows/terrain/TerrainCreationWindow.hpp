@@ -35,6 +35,7 @@ namespace windows
         bool pendingSaveDialog = false;
         services::EntityHandle createdTerrainEntity;
         services::TerrainSaveJob saveJob;
+        std::string loadError;
 
     public:
         void draw();
@@ -48,7 +49,7 @@ namespace windows
         void browseRegionHeightmap(size_t cellIndex);
         void drawTiledHeightmapUI();
         void rebuildRegionGrid();
-        void loadTerrain();
+        bool loadTerrain(); // false also when the user picks no file
         void pollTerrainCreation();
         void promptSaveAfterCreation();
         void pollSave();

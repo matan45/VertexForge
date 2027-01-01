@@ -51,6 +51,8 @@ namespace vegetation
         bool useCurvatureMask = false;
         float curvatureMin = -100.0f;
         float curvatureMax = 100.0f;
+
+        friend bool operator==(const ScatterRule&, const ScatterRule&) = default;
     };
 
     // Which palette a scatter profile targets (VK-1585). Metadata recorded in the
@@ -75,6 +77,8 @@ namespace vegetation
         float edgeBlendWidth = 0.15f;        // [0,1] soft-edge band width on the layer weight (0 = hard step)
         float densityScale = 1.0f;           // per-biome density multiplier [0,1]
         std::vector<ScatterRule> rules;      // this biome's placement rules
+
+        friend bool operator==(const BiomeLayer&, const BiomeLayer&) = default;
     };
 
     // A full scatter profile — the rule set plus global controls. Lives on
@@ -87,6 +91,8 @@ namespace vegetation
         uint32_t globalSeed = 1337;      // Base seed for the deterministic scatter hash
         float globalDensityScale = 1.0f; // Multiplies every rule's density [0,1]
         ScatterDomain domain = ScatterDomain::Billboard; // VK-1585 target-palette hint
+
+        friend bool operator==(const ScatterProfile&, const ScatterProfile&) = default;
     };
 
     // Per-candidate terrain sample fed to ScatterRuleEvaluator::passes.

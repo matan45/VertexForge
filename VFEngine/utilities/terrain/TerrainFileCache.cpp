@@ -59,10 +59,13 @@ namespace terrain
                 tile.lodLevels = std::move(lodData);
                 tile.isDirty = false;
                 tile.dirtyLODMask = 0;
-                if (tile.hasHeightData())
+                // Heights, weights and holes come together, so with the heights in memory the others are there too, and
+                // they may hold edits that the file does not.
+                const bool hasItsData = tile.hasHeightData();
+                if (hasItsData)
                     tile.updateWorldBounds();
 
-                if (entry->weightDataOffset != 0)
+                if (entry->weightDataOffset != 0 && !(hasItsData && tile.hasWeightMap()))
                 {
                     TileWeightMapData weights;
                     if (TerrainSerializer::readTileWeights(filePath, *entry, weights))
@@ -72,7 +75,11 @@ namespace terrain
                     }
                 }
 
-                if (entry->holeMaskDataOffset != 0)
+                if (hasItsData)
+                {
+                    tile.topologyDirty = tile.topologyDirty || tile.hasHoleMask();
+                }
+                else if (entry->holeMaskDataOffset != 0)
                 {
                     std::vector<uint8_t> holeMask;
                     if (TerrainSerializer::readTileHoleMask(filePath, *entry, holeMask))
@@ -279,6 +286,7 @@ namespace terrain
         indexMap.erase(coord);
         dirtyCoords.erase(coord);
         dirtyPlantCoords.erase(coord);
+        removedCoords.insert(coord);
         tilesAddedOrRemoved = true;
     }
 
@@ -302,7 +310,7 @@ namespace terrain
         indexTableOffset = written.tableOffset;
         relocationEpoch = written.relocationEpoch;
         tilesAddedOrRemoved = false;
-        wholeSavePrepared = false;
+        removedCoords.clear();
 
         indexMap.clear();
         for (const auto& entry : written.entries)
@@ -337,9 +345,12 @@ namespace terrain
                 goneFromFile.push_back(coord);
         }
 
-        // After a removal here, a tile that only the file has is the removed one.
-        if (!tilesAddedOrRemoved)
-            indexMap.insert(inFile.begin(), inFile.end());
+        // A tile that only the file has came from another program, unless it was removed here.
+        for (const auto& [coord, entry] : inFile)
+        {
+            if (!removedCoords.contains(coord))
+                indexMap.try_emplace(coord, entry);
+        }
         for (const TileCoord& coord : goneFromFile)
             addNewTileEntry(coord);
         return true;

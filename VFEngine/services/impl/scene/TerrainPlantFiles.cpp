@@ -9,6 +9,8 @@
 #include "terrain/TerrainTile.hpp"
 #include "vegetation/VegetationSerializer.hpp"
 
+#include <algorithm>
+#include <charconv>
 #include <exception>
 #include <format>
 #include <fstream>
@@ -27,10 +29,32 @@ namespace services
             return kind == PlantKind::Vegetation ? "vegetation" : "foliage";
         }
 
+        std::string tileFileName(PlantKind kind, const terrain::TileCoord& coord)
+        {
+            return std::format("tile_{}_{}{}", coord.x, coord.z,
+                               kind == PlantKind::Vegetation ? ".vfVegInstances" : ".vfFoliage");
+        }
+
         std::string tilePath(PlantKind kind, const std::string& terrainPath, const terrain::TileCoord& coord)
         {
-            return std::format("{}/tile_{}_{}{}", TerrainPlantFiles::directory(kind, terrainPath), coord.x, coord.z,
-                               kind == PlantKind::Vegetation ? ".vfVegInstances" : ".vfFoliage");
+            return TerrainPlantFiles::directory(kind, terrainPath) + "/" + tileFileName(kind, coord);
+        }
+
+        // Nothing unless tileFileName() would give the tile exactly this name.
+        std::optional<terrain::TileCoord> tileOfFileName(PlantKind kind, const std::string& name)
+        {
+            constexpr std::string_view prefix = "tile_";
+            if (!name.starts_with(prefix))
+                return std::nullopt;
+
+            terrain::TileCoord coord;
+            const char* const end = name.data() + name.size();
+            const auto x = std::from_chars(name.data() + prefix.size(), end, coord.x);
+            if (x.ec != std::errc{} || x.ptr == end || *x.ptr != '_')
+                return std::nullopt;
+            if (std::from_chars(x.ptr + 1, end, coord.z).ec != std::errc{} || name != tileFileName(kind, coord))
+                return std::nullopt;
+            return coord;
         }
 
         bool loadTile(PlantKind kind, const std::string& path, terrain::TerrainTile& tile)
@@ -124,6 +148,9 @@ namespace services
 
     bool TerrainPlantFiles::read(PlantKind kind, terrain::TerrainTile& tile, terrain::TerrainFileCache& cache)
     {
+        if (clearedOf(kind).contains(tile.coord))
+            return true;
+
         MissingTiles& missing = missingOf(kind);
         const auto known = missing.find(tile.coord);
         const std::string defaultPath = tilePath(kind, cache.getFilePath(), tile.coord);
@@ -185,13 +212,28 @@ namespace services
     void TerrainPlantFiles::broughtInForSave(const terrain::TileCoord& coord, const terrain::TerrainFileCache& cache)
     {
         for (const PlantKind kind : allKinds)
-            missingOf(kind).try_emplace(coord, MissingPlants{.path = tilePath(kind, cache.getFilePath(), coord)});
+        {
+            if (!clearedOf(kind).contains(coord))
+                missingOf(kind).try_emplace(coord, MissingPlants{.path = tilePath(kind, cache.getFilePath(), coord)});
+        }
         tilesBroughtInForSave.push_back(coord);
     }
 
     std::vector<terrain::TileCoord> TerrainPlantFiles::takeTilesBroughtInForSave()
     {
         return std::exchange(tilesBroughtInForSave, {});
+    }
+
+    void TerrainPlantFiles::clearUnloaded(PlantKind kind, const terrain::TileCoord& coord)
+    {
+        clearedOf(kind).insert(coord);
+        missingOf(kind).erase(coord);
+    }
+
+    bool TerrainPlantFiles::removePalette(const std::string& path) const
+    {
+        return std::ranges::any_of(unreadablePalettes, [&](const auto& unread) { return isSameFile(unread, path); }) ||
+               removeFile(path);
     }
 
     void TerrainPlantFiles::tileUnloaded(const terrain::TileCoord& coord, const terrain::TerrainFileCache& cache)
@@ -209,16 +251,20 @@ namespace services
     void TerrainPlantFiles::tileAddedOrRemoved(const terrain::TileCoord& coord)
     {
         for (const PlantKind kind : allKinds)
+        {
             missingOf(kind).erase(coord);
+            clearedOf(kind).erase(coord);
+        }
         std::erase(tilesBroughtInForSave, coord);
     }
 
     TerrainPlantFiles::SaveResult TerrainPlantFiles::save(PlantKind kind,
-                                                          const std::vector<terrain::TerrainTile*>& tiles,
+                                                          const std::vector<const terrain::TerrainTile*>& tiles,
                                                           const std::string& terrainPath) const
     {
         SaveResult result;
         const MissingTiles& missing = missingOf(kind);
+        ClearedTiles clearedElsewhere = clearedOf(kind); // than in memory
 
         // Also of tiles that are not loaded: an earlier save to this path may have left their files elsewhere.
         for (const auto& [coord, plants] : missing)
@@ -234,6 +280,7 @@ namespace services
         {
             if (!tile || missing.contains(tile->coord))
                 continue;
+            const bool wasCleared = clearedElsewhere.erase(tile->coord) != 0;
             if (kind == PlantKind::Vegetation ? tile->hasBillboardInstances() : tile->hasFoliageInstances())
                 result.wroteAny = true;
             if (!writeTile(kind, tilePath(kind, terrainPath, tile->coord), *tile))
@@ -243,6 +290,18 @@ namespace services
                 result.unwritten.push_back(tile->coord);
                 result.saved = false;
             }
+            else if (wasCleared)
+            {
+                result.cleared.push_back(tile->coord);
+            }
+        }
+
+        for (const terrain::TileCoord& coord : clearedElsewhere)
+        {
+            if (removeFile(tilePath(kind, terrainPath, coord)))
+                result.cleared.push_back(coord);
+            else
+                result.saved = false;
         }
         return result;
     }
@@ -257,6 +316,42 @@ namespace services
                 known->second.path = tilePath(kind, terrainPath, coord);
                 known->second.damagedSince.reset();
             }
+        }
+        for (const terrain::TileCoord& coord : result.cleared)
+            clearedOf(kind).erase(coord);
+        for (const std::string& written : result.palettes)
+            std::erase_if(unreadablePalettes, [&](const auto& unread) { return isSameFile(unread, written); });
+    }
+
+    void TerrainPlantFiles::removeFilesOfOtherTiles(PlantKind kind, const std::string& terrainPath,
+                                                    const std::vector<terrain::TileIndexEntry>& written)
+    {
+        if (written.empty())
+            return;
+
+        std::unordered_set<terrain::TileCoord, terrain::TileCoordHash> tiles;
+        for (const terrain::TileIndexEntry& entry : written)
+            tiles.insert(terrain::TileCoord{entry.coordX, entry.coordZ});
+
+        const std::string folder = directory(kind, terrainPath);
+        try
+        {
+            if (!std::filesystem::exists(folder))
+                return;
+
+            std::vector<std::filesystem::path> others;
+            for (const auto& file : std::filesystem::directory_iterator(folder))
+            {
+                const auto coord = tileOfFileName(kind, file.path().filename().string());
+                if (coord && !tiles.contains(*coord))
+                    others.push_back(file.path());
+            }
+            for (const std::filesystem::path& file : others)
+                std::filesystem::remove(file);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("TerrainService: The {} of removed tiles stays in '{}': {}", nameOf(kind), folder, e.what());
         }
     }
 }

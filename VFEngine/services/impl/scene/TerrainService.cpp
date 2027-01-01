@@ -1,4 +1,4 @@
-#include "TerrainService.hpp"
+#include "TerrainPlaySession.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
@@ -70,6 +70,7 @@ namespace services
         dispatcher.unregisterCommandHandler<events::brush::ApplyBrushCommand>();
         dispatcher.unregisterCommandHandler<events::paintBrush::ApplyPaintBrushCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::SetTerrainMaterialPathCommand>();
+        dispatcher.unregisterCommandHandler<events::terrain::MarkTerrainsUnsavedCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::SaveWeightMapsCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::LoadWeightMapsCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::SaveTerrainCommand>();
@@ -79,7 +80,7 @@ namespace services
         dispatcher.unregisterCommandHandler<events::terrain::BeginCreateTerrainCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::PollCreateTerrainCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::BeginTerrainLoadCommand>();
-        dispatcher.unregisterCommandHandler<events::terrain::PollTerrainLoadCommand>();
+
         dispatcher.unregisterCommandHandler<events::terrain::SetTerrainColliderPropertiesCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::AddTerrainTileCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::RemoveTerrainTileCommand>();
@@ -126,6 +127,10 @@ namespace services
         dispatcher.unregisterQueryHandler<events::physics::GetPhysicsColliderStreamConfigQuery>();
         dispatcher.unregisterQueryHandler<events::physics::HasTerrainColliderQuery>();
 
+        if (pathsChangedSubscription && pathsChangedSubscription->isValid())
+        {
+            dispatcher.unsubscribe(*pathsChangedSubscription);
+        }
         if (entityDeletedSubscription && entityDeletedSubscription->isValid())
         {
             dispatcher.unsubscribe(*entityDeletedSubscription);
@@ -359,6 +364,8 @@ namespace services
         fileCaches.clear();
         worldStreamers.clear();
         plantFiles.clear();
+        saveInputs.clear();
+        changedDuringSave.clear();
         pendingPhysicsTiles.clear();
         pendingSectorTileActions.clear();
         unloadsAfterSave.clear();

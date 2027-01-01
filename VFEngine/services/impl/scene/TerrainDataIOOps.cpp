@@ -81,6 +81,8 @@ namespace services
             return false;
         }
 
+        bool changed = false;
+        bool complete = true;
         if (!materialPath.empty())
         {
             auto& registry = scene::EntityRegistry::getRegistry();
@@ -92,6 +94,8 @@ namespace services
             }
         }
 
+        const auto cacheIt = fileCaches.find(terrainEntityId);
+        const auto fileCache = cacheIt != fileCaches.end() ? cacheIt->second : nullptr;
         auto allTiles = gridIt->second->getAllTiles();
         uint32_t loadedCount = 0;
 
@@ -102,9 +106,19 @@ namespace services
             {
                 if (it->second.resolution == tile->config.getVertexCount())
                 {
+                    // Of a tile that was released from memory all data comes back at once, and would replace the weights.
+                    if (fileCache && !fileCache->ensureHeightsLoaded(*tile))
+                    {
+                        vfLogError("TerrainService: Tile ({}, {}) cannot be read, so it keeps its weight map",
+                                   tile->coord.x, tile->coord.z);
+                        complete = false;
+                        continue;
+                    }
                     tile->weightMap = std::move(it->second);
                     tile->weightMapDirty = true;
                     tile->weightMapGPUDirty = true;
+                    if (fileCache)
+                        fileCache->markDirty(tile->coord);
                     loadedCount++;
                 }
                 else
@@ -117,17 +131,11 @@ namespace services
             }
         }
 
-        vfLogInfo("TerrainService: Loaded weight maps for {} of {} tiles", loadedCount, allTiles.size());
-        return true;
-    }
+        if (changed || loadedCount > 0)
+            markUnsaved(terrainEntityId);
 
-    TerrainPlantFiles::SaveResult TerrainService::saveTilePlants(PlantKind kind, uint64_t terrainEntityId,
-                                                                 const std::string& terrainPath) const
-    {
-        static const TerrainPlantFiles nothingMissing;
-        const auto plantsIt = plantFiles.find(terrainEntityId);
-        const TerrainPlantFiles& plants = plantsIt != plantFiles.end() ? plantsIt->second : nothingMissing;
-        return plants.save(kind, terrainGrids.at(terrainEntityId)->getAllTiles(), terrainPath);
+        vfLogInfo("TerrainService: Loaded weight maps for {} of {} tiles", loadedCount, allTiles.size());
+        return complete;
     }
 
     uint32_t TerrainService::loadTilePlants(PlantKind kind, uint64_t terrainEntityId)
@@ -190,38 +198,60 @@ namespace services
         if (const auto cacheIt = fileCaches.find(terrainEntityId); cacheIt != fileCaches.end() && cacheIt->second)
             cacheIt->second->markPlantsDirty(tile.coord);
 
-        auto& registry = scene::EntityRegistry::getRegistry();
-        const entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
-        if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            registry.get<components::TerrainComponent>(ent).saveDirty = true;
+        markUnsaved(terrainEntityId);
     }
 
-    void TerrainService::throwWhileSaving() const
+    void TerrainService::clearUnloadedPlants(PlantKind kind)
+    {
+        for (const auto& [entityId, grid] : terrainGrids)
+        {
+            const auto cacheIt = fileCaches.find(entityId);
+            if (cacheIt == fileCaches.end() || !cacheIt->second)
+                continue;
+
+            bool any = false;
+            cacheIt->second->forEachSavedCoord([&](const terrain::TileCoord& coord)
+            {
+                if (grid->hasTile(coord))
+                    return;
+                plantFiles[entityId].clearUnloaded(kind, coord);
+                any = true;
+            });
+            if (any)
+                markUnsaved(entityId);
+        }
+    }
+
+    void TerrainService::throwWhileLocked() const
     {
         if (isSaveLocked())
             throw std::runtime_error("The terrain cannot be changed while a terrain save or load runs");
     }
 
-    bool TerrainService::saveVegetation(uint64_t terrainEntityId, const std::string& terrainPath,
-                                        TerrainPlantFiles::SaveResult& tiles) const
+    bool TerrainService::saveVegetation(const SaveInput& input, const std::string& terrainPath,
+                                        TerrainPlantFiles::SaveResult& tiles)
     {
-        if (resource::VirtualFileSystem::instance().isArchiveMode() || !terrainGrids.contains(terrainEntityId))
+        if (resource::VirtualFileSystem::instance().isArchiveMode())
             return false;
 
         const std::string vegDir = TerrainPlantFiles::directory(PlantKind::Vegetation, terrainPath);
-        tiles = saveTilePlants(PlantKind::Vegetation, terrainEntityId, terrainPath);
+        tiles = input.plants->save(PlantKind::Vegetation, input.grid->getAllTiles(), terrainPath);
         bool anyData = tiles.wroteAny;
         bool allSaved = tiles.saved;
 
         // Save billboard palette alongside instance data
-        std::vector<vegetation::BillboardPaletteEntry> palette;
-        try {
-            palette = events::EventDispatcher::instance().query(events::vegetation::GetBillboardPaletteQuery{});
-        } catch (...) {}
-        if (!palette.empty())
+        if (input.billboardPalette)
         {
-            anyData = true;
-            if (!vegetation::VegetationSerializer::saveBillboardPalette(vegDir + "/billboard_palette.vfBillboard", palette))
+            const std::string palettePath = vegDir + "/billboard_palette.vfBillboard";
+            anyData = anyData || !input.billboardPalette->empty();
+            if (input.billboardPalette->empty())
+            {
+                if (!input.plants->removePalette(palettePath))
+                    allSaved = false;
+            }
+            else if (vegetation::VegetationSerializer::saveBillboardPalette(palettePath, *input.billboardPalette))
+                tiles.palettes.push_back(palettePath);
+            else
                 allSaved = false;
         }
 
@@ -263,6 +293,10 @@ namespace services
                     vfLogInfo("TerrainService: Loaded billboard palette ({} entries)", palette.size());
                 }
             }
+            else
+            {
+                plantFiles[terrainEntityId].paletteUnreadable(palettePath);
+            }
         }
 
         if (loadedCount > 0)
@@ -274,33 +308,46 @@ namespace services
         return true;
     }
 
-    bool TerrainService::saveFoliage(uint64_t terrainEntityId, const std::string& terrainPath,
-                                     TerrainPlantFiles::SaveResult& tiles) const
+    bool TerrainService::saveFoliage(const SaveInput& input, const std::string& terrainPath,
+                                     TerrainPlantFiles::SaveResult& tiles)
     {
-        if (resource::VirtualFileSystem::instance().isArchiveMode() || !terrainGrids.contains(terrainEntityId))
+        if (resource::VirtualFileSystem::instance().isArchiveMode())
             return false;
 
         namespace fs = std::filesystem;
         const std::string foliageDir = TerrainPlantFiles::directory(PlantKind::Foliage, terrainPath);
-        tiles = saveTilePlants(PlantKind::Foliage, terrainEntityId, terrainPath);
+        tiles = input.plants->save(PlantKind::Foliage, input.grid->getAllTiles(), terrainPath);
         bool anyData = tiles.wroteAny;
         bool allSaved = tiles.saved;
 
         // Save the foliage palette (lives on TerrainService, not on a component).
-        if (!foliagePalette.empty())
+        const std::string palettePath = foliageDir + "/foliage_palette.json";
+        anyData = anyData || !input.foliagePalette.empty();
+        if (input.foliagePalette.empty())
         {
-            anyData = true;
-            if (!foliage::FoliageSerializer::saveFoliagePalette(foliageDir + "/foliage_palette.json", foliagePalette))
+            if (!input.plants->removePalette(palettePath))
                 allSaved = false;
         }
+        else if (foliage::FoliageSerializer::saveFoliagePalette(palettePath, input.foliagePalette))
+            tiles.palettes.push_back(palettePath);
+        else
+            allSaved = false;
 
         // Save the procedural foliage scatter profile (VK-1585) as a sidecar alongside the palette.
-        if (!foliageScatterProfile.rules.empty())
+        const std::string scatterPath = foliageDir + "/foliage_scatter.json";
+        if (input.foliageScatterProfile.rules.empty() && input.foliageScatterProfile.biomes.empty())
+        {
+            if (!input.plants->removePalette(scatterPath))
+                allSaved = false;
+        }
+        else
         {
             std::error_code ec;
             fs::create_directories(foliageDir, ec);
             anyData = true;
-            if (!vegetation::saveScatterProfileFile(foliageDir + "/foliage_scatter.json", foliageScatterProfile))
+            if (vegetation::saveScatterProfileFile(scatterPath, input.foliageScatterProfile))
+                tiles.palettes.push_back(scatterPath);
+            else
                 allSaved = false;
         }
 

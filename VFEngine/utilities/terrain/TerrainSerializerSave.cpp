@@ -19,15 +19,13 @@ namespace terrain
 {
     namespace fs = std::filesystem;
 
-    TerrainFormatFlags TerrainSerializer::computeFlags(const TerrainGrid& grid,
+    TerrainFormatFlags TerrainSerializer::computeFlags(std::span<const TerrainTile* const> tiles,
                                                        const TerrainPhysicsConfig& physicsConfig,
                                                        const TerrainStreamingConfig& streamingConfig)
     {
         TerrainFormatFlags flags = TerrainFormatFlags::HAS_COMPRESSED_DATA;
 
-        auto allTiles = grid.getAllTiles();
-
-        for (const auto* tile : allTiles)
+        for (const auto* tile : tiles)
         {
             if (tile->weightMap.isInitialized())
             {
@@ -35,7 +33,7 @@ namespace terrain
                 break;
             }
         }
-        for (const auto* tile : allTiles)
+        for (const auto* tile : tiles)
         {
             if (!tile->lodLevels.empty() && tile->lodLevels[0].hasMeshlets())
             {
@@ -48,7 +46,7 @@ namespace terrain
         if (streamingConfig.enabled)
             flags = flags | TerrainFormatFlags::HAS_STREAMING_CONFIG;
 
-        for (const auto* tile : allTiles)
+        for (const auto* tile : tiles)
         {
             if (tile->hasHoleMask())
             {
@@ -65,7 +63,7 @@ namespace terrain
             }
         }
 
-        for (const auto* tile : allTiles)
+        for (const auto* tile : tiles)
         {
             if (tile->hasCaveData() && tile->caveData->hasCaveGeometry())
             {
@@ -80,9 +78,9 @@ namespace terrain
     TerrainFormatFlags TerrainSerializer::mergeIncrementalFlags(TerrainFormatFlags onDisk,
                                                                  TerrainFormatFlags computed)
     {
-        // computeFlags() only sees grid.getAllTiles(), i.e. the RESIDENT tiles. On the incremental
-        // path that is a subset of the file, so taking its answer verbatim can clear a flag that
-        // only a streamed-out tile justifies. That is not cosmetic: writeTileData() gates each
+        // On the incremental path computeFlags() only sees the tiles that are rewritten, a subset of
+        // the file, so taking its answer verbatim can clear a flag that only another tile justifies.
+        // That is not cosmetic: writeTileData() gates each
         // optional sub-block on these flags, so a cleared HAS_MESHLET_CACHE means the tiles being
         // rewritten lose their meshlet cache outright, and TerrainFileCache::hasMeshletCache()
         // then stops every other tile's cache from ever being read again.
@@ -112,11 +110,10 @@ namespace terrain
         // optional, so any of them can move the index table.
         // NOTE: TerrainService::prepareSaveIncremental() has a matching guard on the main thread
         // built from the same serializedHeaderSize(). Both must agree -- if updating one, update
-        // the other. The main-thread guard may be more eager, never less: the background fallback
-        // to a full save runs without prepareSave() and would drop streamed-out tiles.
+        // the other. The main-thread guard may be more eager, never less: a save that ends here fails.
         if (serializedHeaderSize(updatedHeader) != indexTableOffset)
         {
-            vfLogWarning("TerrainSerializer: Header size changed, falling back to full save");
+            vfLogWarning("TerrainSerializer: Header size changed, so only a full save can write it");
             return false;
         }
         return true;
@@ -243,11 +240,11 @@ namespace terrain
             if (slot == indexEntries.end())
             {
                 // Appending a record no index entry can point at would write pure garbage AND lose
-                // the tile's edits, since refreshIndex() clears the dirty set afterwards either
-                // way. Refuse instead, so the caller full-saves — that path does have a slot for a
-                // new tile. TerrainService::prepareSaveIncremental() carries the matching guard.
+                // the tile's edits, since adopting the index clears the dirty set afterwards either
+                // way. Only a full save has a slot for a new tile.
+                // TerrainService::prepareSaveIncremental() carries the matching guard.
                 vfLogWarning("TerrainSerializer: Dirty tile ({}, {}) has no index entry, "
-                             "falling back to full save", coord.x, coord.z);
+                             "so only a full save can write it", coord.x, coord.z);
                 return false;
             }
 
@@ -291,10 +288,8 @@ namespace terrain
             return TerrainIncrementalSaveResult::Failed;
         }
 
-        if (!params.dirtyCoords || params.dirtyCoords->empty())
-            return TerrainIncrementalSaveResult::Success;
-
-        if (!params.grid || !params.currentIndexMap)
+        // Without a dirty tile the header and the layers are still written.
+        if (!params.dirtyCoords || !params.grid || !params.currentIndexMap)
             return TerrainIncrementalSaveResult::Failed;
 
         std::unique_lock lock(terrainFileMutex());
@@ -313,9 +308,7 @@ namespace terrain
         if (recovery != TerrainRecoveryResult::NotNeeded)
         {
             // Recovery just moved the on-disk header and index out from under the caller's cached
-            // snapshot. Reporting Failed rather than NeedsFullSave is deliberate: the background
-            // full-save fallback runs without prepareSave(), so it would write only the resident
-            // tiles. A failed save the user retries costs a click; that fallback costs terrain.
+            // snapshot. The next save has the new one.
             vfLogWarning("TerrainSerializer: Recovered an interrupted save for {}; "
                          "the cached index is stale, retry the save", params.path);
             return TerrainIncrementalSaveResult::Failed;
@@ -325,10 +318,18 @@ namespace terrain
         {
             // Build the header we intend to write back and validate its layout *before* opening
             // the file, so a refusal leaves the terrain bytes untouched.
+            // Only the tiles that are written: another thread may be loading the data of the others.
+            std::vector<const TerrainTile*> dirtyTiles;
+            for (const auto& coord : *params.dirtyCoords)
+            {
+                if (const TerrainTile* tile = params.grid->getTile(coord))
+                    dirtyTiles.push_back(tile);
+            }
+
             TerrainFileHeader updatedHeader = params.currentHeader;
             updatedHeader.flags = mergeIncrementalFlags(
                 params.currentHeader.flags,
-                computeFlags(*params.grid, params.physicsConfig, params.streamingConfig));
+                computeFlags(dirtyTiles, params.physicsConfig, params.streamingConfig));
             updatedHeader.physicsConfig = params.physicsConfig;
             updatedHeader.streamingConfig = params.streamingConfig;
             updatedHeader.materialPath = params.materialPath;
@@ -356,7 +357,7 @@ namespace terrain
             if (serializedHeaderSize(params.currentHeader) != params.indexTableOffset)
             {
                 vfLogWarning("TerrainSerializer: Cached index table offset {} does not match the "
-                             "on-disk header size {}, falling back to full save",
+                             "on-disk header size {}, so only a full save can write it",
                              params.indexTableOffset, serializedHeaderSize(params.currentHeader));
                 return TerrainIncrementalSaveResult::NeedsFullSave;
             }
@@ -366,12 +367,12 @@ namespace terrain
                 if (params.currentIndexMap->find(coord) == params.currentIndexMap->end())
                 {
                     vfLogWarning("TerrainSerializer: Dirty tile ({}, {}) is absent from the cached "
-                                 "index, falling back to full save", coord.x, coord.z);
+                                 "index, so only a full save can write it", coord.x, coord.z);
                     return TerrainIncrementalSaveResult::NeedsFullSave;
                 }
             }
 
-            // Failed and not NeedsFullSave, for the same reason as after a recovery above.
+            // Failed and not NeedsFullSave: the caller has to read the file again first.
             if (!indexDescribesFile(params))
             {
                 vfLogError("TerrainSerializer: {} was changed or cannot be read, so nothing was saved to it. "
@@ -641,7 +642,7 @@ namespace terrain
                       return a->coord.z < b->coord.z;
                   });
 
-        TerrainFormatFlags flags = computeFlags(*params.grid, params.physicsConfig, params.streamingConfig);
+        TerrainFormatFlags flags = computeFlags(allTiles, params.physicsConfig, params.streamingConfig);
 
         // VK-1646. The marker is a fact about this save, not about the grid: it is set exactly when
         // this save is also writing a sidecar, so "bit 6 set" and "a sidecar exists beside me" can

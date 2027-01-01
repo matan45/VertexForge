@@ -197,6 +197,8 @@ TEST_SUITE("TerrainSerializerIncremental")
         REQUIRE(untouchedEntry != nullptr);
         REQUIRE(untouchedEntry->caveSdfDataOffset != 0);
 
+        const terrain::TerrainFormatFlags flagsBefore = fixture.snapshot.header.flags;
+
         // Stand in for "the tiles that justified this flag are no longer in memory".
         for (const auto& coord : fixture.coords)
         {
@@ -215,6 +217,7 @@ TEST_SUITE("TerrainSerializerIncremental")
         fixture.refresh();
 
         CHECK(hasFlag(fixture.snapshot.header.flags, terrain::TerrainFormatFlags::HAS_CAVE_DATA));
+        CHECK(fixture.snapshot.header.flags == flagsBefore);
 
         // And the untouched tile's cave data is still both indexed and readable.
         const auto* reloaded = findTerrainTestEntry(fixture.snapshot.index, fixture.coords[0]);
@@ -369,25 +372,28 @@ TEST_SUITE("TerrainSerializerIncremental")
         }
     }
 
-    TEST_CASE("empty dirty sets return success without touching the file")
+    TEST_CASE("an incremental save without a dirty tile writes the header and leaves every tile")
     {
         IncrementalTerrainFixture fixture;
-        const auto before = readTerrainTestFileBytes(fixture.file.path());
+        const auto beforeIndex = fixture.snapshot.index;
+        const auto beforeBytes = readTerrainTestFileBytes(fixture.file.path());
+        const std::string path(fixture.materialPath.size(), 's');
+        REQUIRE(fixture.saveDirtySucceeds({}, nullptr, nullptr, &path));
 
-        terrain::TerrainIncrementalSaveParams params;
-        params.path = fixture.file.string();
-        params.grid = nullptr;
-        params.currentIndexMap = nullptr;
-        params.dirtyCoords = nullptr;
-        CHECK(terrain::TerrainSerializer::saveIncremental(params) ==
-              terrain::TerrainIncrementalSaveResult::Success);
-        CHECK(readTerrainTestFileBytes(fixture.file.path()) == before);
-
-        const std::unordered_set<terrain::TileCoord, terrain::TileCoordHash> empty;
-        params.dirtyCoords = &empty;
-        CHECK(terrain::TerrainSerializer::saveIncremental(params) ==
-              terrain::TerrainIncrementalSaveResult::Success);
-        CHECK(readTerrainTestFileBytes(fixture.file.path()) == before);
+        fixture.refresh();
+        CHECK(fixture.snapshot.header.materialPath == path); // was reported as saved, and was not
+        const auto afterBytes = readTerrainTestFileBytes(fixture.file.path());
+        CHECK(afterBytes.size() == beforeBytes.size());
+        for (const auto& coord : fixture.coords)
+        {
+            CAPTURE(coord.x);
+            const auto* before = findTerrainTestEntry(beforeIndex, coord);
+            const auto* after = findTerrainTestEntry(fixture.snapshot.index, coord);
+            REQUIRE(before != nullptr);
+            REQUIRE(after != nullptr);
+            CHECK(sameTerrainTestEntry(*before, *after));
+            CHECK(sameTerrainTestByteRange(beforeBytes, afterBytes, before->heightDataOffset, before->heightDataSize));
+        }
     }
 
     TEST_CASE("invalid incremental inputs and header flag changes fail without file mutation")
@@ -423,6 +429,12 @@ TEST_SUITE("TerrainSerializerIncremental")
         params.currentIndexMap = nullptr;
         CHECK(terrain::TerrainSerializer::saveIncremental(params) == Result::Failed);
         CHECK(readTerrainTestFileBytes(fixture.file.path()) == before);
+
+        params.currentIndexMap = &fixture.indexMap;
+        params.dirtyCoords = nullptr;
+        CHECK(terrain::TerrainSerializer::saveIncremental(params) == Result::Failed);
+        CHECK(readTerrainTestFileBytes(fixture.file.path()) == before);
+        params.dirtyCoords = &dirty;
 
         ScopedTerrainTestFile missing("missing");
         params.path = missing.string();
@@ -578,6 +590,23 @@ TEST_SUITE("TerrainSerializerIncremental")
             CHECK(cache.getSavedCoords().size() == 4);
             CHECK(cache.getDirtyCount() == 1);
             CHECK_FALSE(cache.hasNewOrRemovedTiles());
+        }
+        SUBCASE("a tile more in the file, one added here and one removed here")
+        {
+            const terrain::TileCoord addedHere{7, 7};
+            cache.addNewTileEntry(addedHere);
+            cache.removeEntry(fixture.coords[2]);
+            const auto coords = std::vector<terrain::TileCoord>{{0, 0}, {1, 0}, {2, 0}, added};
+            const auto larger = makePopulatedTerrainTestGrid(fixture.config, coords, true);
+            REQUIRE(terrain::TerrainSerializer::save(
+                makeTerrainTestSaveParams(fixture.file.string(), *larger, fixture.config, fixture.materialPath)));
+            fixture.refresh();
+            REQUIRE(cache.followFile());
+            REQUIRE(cache.hasCoord(added)); // the next save wrote the terrain without it
+            CHECK(cache.getIndexMap().at(added) == fixture.indexMap.at(added));
+            CHECK(cache.getIndexMap().at(addedHere).heightDataOffset == 0);
+            CHECK_FALSE(cache.hasCoord(fixture.coords[2]));
+            CHECK(cache.hasNewOrRemovedTiles());
         }
         SUBCASE("a save that was interrupted while it wrote the index")
         {

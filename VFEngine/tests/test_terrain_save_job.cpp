@@ -48,10 +48,9 @@ namespace
                     return prepare();
                 });
             dispatcher.registerCommandHandler<events::terrain::SaveTerrainCommand>(
-                [this](const events::terrain::SaveTerrainCommand& cmd)
+                [this](const events::terrain::SaveTerrainCommand&)
                 {
                     ++saves; // on a worker
-                    savedIncremental = cmd.incremental;
                     return save();
                 });
             dispatcher.registerCommandHandler<events::terrain::FlushTerrainSaveResultsCommand>(
@@ -73,7 +72,7 @@ namespace
         std::string ownFile;
         bool locked = false;
         bool preparedIncremental = false;
-        std::atomic<bool> savedIncremental{false};
+
         std::atomic<int> saves{0};
         int flushes = 0;
     };
@@ -225,7 +224,7 @@ TEST_SUITE("TerrainSaveJob")
         REQUIRE(job.start(kTerrain, target));
         CHECK(waitFor(job) == true);
         CHECK(service.preparedIncremental == incremental);
-        CHECK(service.savedIncremental == incremental);
+
         std::error_code ec;
         std::filesystem::remove_all(folder, ec);
     }

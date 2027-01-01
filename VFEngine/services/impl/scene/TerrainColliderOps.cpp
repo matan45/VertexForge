@@ -285,16 +285,12 @@ namespace services
         if (modifiedTiles.empty())
             return;
 
-        auto& registry = scene::EntityRegistry::getRegistry();
-        entt::entity ent = internal::fromHandle(targetEntity);
-        if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-        {
-            registry.get<components::TerrainComponent>(ent).saveDirty = true;
-        }
+        markUnsaved(targetEntity.id);
 
         if (!physicsProvider || !physicsProvider->hasTerrainCollider(targetEntity))
             return;
 
+        auto& registry = scene::EntityRegistry::getRegistry();
         entt::entity terrainEnt = internal::fromHandle(targetEntity);
 
         for (const auto& coord : modifiedTiles)

@@ -2,6 +2,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "terrain/TerrainGrid.hpp"
+#include "terrain/TerrainSeamColliderTiles.hpp"
 #include "terrain/TerrainTile.hpp"
 #include "terrain/TerrainTypes.hpp"
 #include "terrain/BrushSampler.hpp"
@@ -267,16 +268,12 @@ namespace services
 
         if (!caveTiles.empty())
         {
+            // The cave seams are welded into the +X / +Z neighbours, as the height seams are.
+            markTilesEdited(targetEntity->id, terrain::seamColliderTiles(caveTiles, terrain::SeamWeld::Heights));
             syncCaveBoundaries(grid, caveTiles);
             rebuildModifiedColliders(*targetEntity, grid, caveTiles);
             rebuildCaveColliders(*targetEntity, grid, caveTiles);
-
-            auto& registry = scene::EntityRegistry::getRegistry();
-            entt::entity ent = internal::fromHandle(*targetEntity);
-            if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-            {
-                registry.get<components::TerrainComponent>(ent).saveDirty = true;
-            }
+            markUnsaved(targetEntity->id);
         }
 
         // Build one undo entry for the whole stroke from the captured before-states.
@@ -313,6 +310,9 @@ namespace services
 
         auto cacheIt = fileCaches.find(entityId);
         auto fileCache = (cacheIt != fileCaches.end()) ? cacheIt->second : nullptr;
+
+        for (const auto& st : tiles)
+            tileForRestore(entityId, {st.tileX, st.tileZ});
 
         std::vector<terrain::TileCoord> coords;
         coords.reserve(tiles.size());
@@ -377,13 +377,7 @@ namespace services
         EntityHandle entity{entityId};
         rebuildModifiedColliders(entity, grid, coords);
         rebuildCaveColliders(entity, grid, coords);
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        entt::entity ent = internal::fromHandle(entity);
-        if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-        {
-            registry.get<components::TerrainComponent>(ent).saveDirty = true;
-        }
+        markUnsaved(entityId);
     }
 
     void TerrainService::syncCaveNeighborEdge(

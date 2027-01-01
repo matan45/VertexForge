@@ -25,9 +25,11 @@ namespace windows::details {
         void startSaveAs(services::EntityHandle handle);
         void startLoad();
         void showSaveResult(bool saved);
+        void showStatus(const std::string& text, bool isError);
 
         services::TerrainSaveJob saveJob;
-        std::string saveStatusMessage;
+        std::string statusMessage;
+        bool statusIsError = false;
         int statusFrameCounter = 0;
         nfd::FileDialog fileDialog;
 

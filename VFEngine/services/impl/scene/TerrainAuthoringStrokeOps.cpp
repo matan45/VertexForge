@@ -334,13 +334,6 @@ namespace services
                                           points.begin() + static_cast<std::ptrdiff_t>(count));
         }
 
-        void markTerrainSaveDirty(EntityHandle terrainEntity)
-        {
-            auto& registry = scene::EntityRegistry::getRegistry();
-            const entt::entity ent = internal::fromHandle(terrainEntity);
-            if (registry.valid(ent) && registry.all_of<components::TerrainComponent>(ent))
-                registry.get<components::TerrainComponent>(ent).saveDirty = true;
-        }
 
         // GLSL clamp (min(max(x, lo), hi)), the brush shader's final step. Unlike std::clamp it has no
         // precondition on the bounds, and it returns an in-range value bit for bit.
@@ -554,7 +547,7 @@ namespace services
         }
 
         if (!tally.processed.empty())
-            markTerrainSaveDirty(terrainEntity);
+            markUnsaved(terrainEntity.id);
 
         const size_t pushedTiles = finalizeTerrainStroke();
 
@@ -726,7 +719,7 @@ namespace services
         }
 
         if (!tally.processed.empty())
-            markTerrainSaveDirty(terrainEntity);
+            markUnsaved(terrainEntity.id);
 
         const size_t pushedTiles = finalizeTerrainStroke();
 
@@ -935,10 +928,12 @@ namespace services
             // Derived output first, then the seams, exactly like a sculpt dab. Both sides of a seam
             // sampled the same world position, so on an uncovered terrain the weld is a bit-identity.
             recomposeAfterAuthoritativeEdit(grid, modifiedTiles);
+            // VK-1745: with the +X / +Z neighbours the seam sync writes.
+            const std::vector<terrain::TileCoord> weldedTiles =
+                terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights);
+            markTilesEdited(terrainEntity.id, weldedTiles);
             syncBrushBoundaryHeights(grid, modifiedTiles);
-            // VK-1745: with the +X / +Z neighbours the seam sync above wrote.
-            deferStrokeColliders(terrainEntity,
-                                 terrain::seamColliderTiles(modifiedTiles, terrain::SeamWeld::Heights));
+            deferStrokeColliders(terrainEntity, weldedTiles);
 
             // One notification per tile: the navmesh dirties the tiles around the notified position
             // only, so a single terrain-wide one would leave most of it stale.
@@ -962,7 +957,7 @@ namespace services
         }
 
         if (!modifiedTiles.empty())
-            markTerrainSaveDirty(terrainEntity);
+            markUnsaved(terrainEntity.id);
 
         const size_t pushedTiles = finalizeTerrainStroke();
 

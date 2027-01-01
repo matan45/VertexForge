@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <random>
 #include <utility>
+#include <vector>
 
 // ============================================================
 // Grass brush expansion unit tests (falloff, masks, serialization, undo)
@@ -92,6 +94,88 @@ TEST_CASE("VegetationSpatialGrid: rebuild preserves per-instance layer") {
     // A query from a different layer must see these as "other layer"
     CHECK(grid.hasNeighborOfOtherLayer(glm::vec3(1.1f, 0.0f, 1.0f), 1.0f, 0));
     CHECK_FALSE(grid.hasNeighborOfOtherLayer(glm::vec3(1.1f, 0.0f, 1.0f), 1.0f, 3));
+}
+
+namespace
+{
+    // What the grid must answer, from a plain loop over all plants.
+    std::vector<uint32_t> plantsWithin(const std::vector<vegetation::BillboardInstance>& plants, const glm::vec3& center,
+                                       float radius)
+    {
+        std::vector<uint32_t> found;
+        for (uint32_t i = 0; i < static_cast<uint32_t>(plants.size()); ++i)
+        {
+            const float dx = plants[i].position.x - center.x;
+            const float dz = plants[i].position.z - center.z;
+            if (dx * dx + dz * dz <= radius * radius)
+                found.push_back(i);
+        }
+        return found;
+    }
+
+    void checkAgainstPlainLoop(const vegetation::VegetationSpatialGrid& grid,
+                               const std::vector<vegetation::BillboardInstance>& plants)
+    {
+        // Below, at and above the cell size of 0.5; the box of the last one has more cells than there are plants.
+        for (const float radius : {0.2f, 0.5f, 3.0f, 100.0f})
+        {
+            for (const glm::vec3 center : {glm::vec3(0.0f), glm::vec3(-31.7f, 5.0f, 12.3f), glm::vec3(63.9f, 0.0f, -63.9f),
+                                           glm::vec3(300.0f, 0.0f, 0.0f)})
+            {
+                CAPTURE(radius);
+                CAPTURE(center.x);
+                const std::vector<uint32_t> expected = plantsWithin(plants, center, radius);
+
+                std::vector<uint32_t> found;
+                for (const vegetation::VegSpatialEntry& entry : grid.queryRadius(center, radius))
+                    found.push_back(entry.instanceIndex);
+                std::ranges::sort(found);
+                CHECK(found == expected); // so none is found twice either
+                CHECK(grid.countWithin(center, radius) == expected.size());
+                CHECK(grid.hasNeighborWithin(center, radius) == !expected.empty());
+                CHECK(grid.hasNeighborOfOtherLayer(center, radius, 1) ==
+                      std::ranges::any_of(expected, [&](uint32_t i) { return plants[i].paletteEntryIndex != 1; }));
+            }
+        }
+    }
+}
+
+TEST_CASE("VegetationSpatialGrid: it answers like a plain loop over all plants") {
+    std::mt19937 random(1977);
+    std::uniform_real_distribution<float> coordinate(-64.0f, 64.0f);
+    std::vector<vegetation::BillboardInstance> plants(20000);
+    for (size_t i = 0; i < plants.size(); ++i)
+    {
+        plants[i].position = {coordinate(random), coordinate(random), coordinate(random)};
+        plants[i].paletteEntryIndex = i % 40 == 0 ? 2 : 1;
+    }
+
+    vegetation::VegetationSpatialGrid grid;
+    grid.setCellSize(0.5f);
+    grid.rebuild(plants);
+    checkAgainstPlainLoop(grid, plants);
+
+    SUBCASE("more plants than it was told of")
+    {
+        grid.clear();
+        grid.reserve(100);
+        for (uint32_t i = 0; i < static_cast<uint32_t>(plants.size()); ++i)
+            grid.insert(i, plants[i].position, plants[i].paletteEntryIndex);
+        checkAgainstPlainLoop(grid, plants);
+    }
+    SUBCASE("cleared, and filled with fewer")
+    {
+        grid.clear();
+        CHECK(grid.countWithin(glm::vec3(0.0f), 1000.0f) == 0);
+        plants.resize(500);
+        grid.rebuild(plants);
+        checkAgainstPlainLoop(grid, plants);
+    }
+    SUBCASE("another cell size while it is full")
+    {
+        grid.setCellSize(2.0f);
+        checkAgainstPlainLoop(grid, plants);
+    }
 }
 
 // ---- Serialization round-trip for new per-instance fields (B2/B3/C3) ----

@@ -111,5 +111,7 @@ namespace foliage
         // Editor
         bool visible      = true;
         bool paintEnabled = true;
+
+        friend bool operator==(const FoliageType&, const FoliageType&) = default;
     };
 }

@@ -84,7 +84,6 @@ namespace services
             events::terrain::SaveTerrainCommand save;
             save.terrainEntity = terrain;
             save.path = path;
-            save.incremental = incremental;
             written = threading::JobSystem::instance().submit(
                 [save] { return events::EventDispatcher::instance().execute(save); }, threading::JobPriority::LOW);
             return true;

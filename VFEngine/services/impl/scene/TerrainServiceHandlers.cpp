@@ -6,8 +6,11 @@
 #include "terrain/TerrainTypes.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include <asset/AssetRef.hpp>
+#include <asset/PathMoveRules.hpp>
+#include "../common/EditorPlayMode.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/asset/AssetDatabaseEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include "../../events/render/RenderEvents.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
@@ -45,8 +48,11 @@
 #include "../../data/VegetationUndoCommands.hpp"
 #include "../../data/FoliageUndoCommands.hpp"
 #include "../../events/editor/UndoRedoEvents.hpp"
+#include "../common/ProjectPaths.hpp"
+#include "../common/ScopeExit.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -74,8 +80,10 @@ namespace
 
 namespace services
 {
-    void TerrainService::publishHeightLayerStackChanged(uint64_t terrainEntityId) const
+    void TerrainService::onHeightLayerStackChanged(uint64_t terrainEntityId)
     {
+        markUnsaved(terrainEntityId);
+
         events::splineTerrain::HeightLayerStackChangedNotification notification;
         notification.terrainEntityId = terrainEntityId;
         events::EventDispatcher::instance().publish(notification);
@@ -107,6 +115,31 @@ namespace services
                 onSceneCleared();
             });
         sceneClearedSubscription = std::make_unique<events::SubscriptionToken>(sceneToken);
+
+        // VK-1970: the palette names its meshes and materials by path.
+        auto pathsToken = dispatcher.subscribe<events::assetdb::AssetPathsChangedNotification>(
+            [this](const events::assetdb::AssetPathsChangedNotification& notification)
+            {
+                const asset::PathMoveMap moved(notification.moves);
+                const std::vector<std::string> folders{projectWorkingDirectory()};
+                std::vector<foliage::FoliageType> palette = foliagePalette;
+                bool changed = false;
+                for (foliage::FoliageType& type : palette)
+                {
+                    for (std::string* path : {&type.meshPath, &type.materialPath})
+                    {
+                        if (auto text = moved.movedText(*path, folders))
+                        {
+                            *path = std::move(*text);
+                            changed = true;
+                        }
+                    }
+                }
+                if (!changed) return;
+                setFoliagePalette(std::move(palette));
+                markTerrainsUnsaved(); // its file has the old paths
+            });
+        pathsChangedSubscription = std::make_unique<events::SubscriptionToken>(pathsToken);
 
         // When world loads, check if terrain already exists and activate tiles for loaded sectors
         auto worldLoadedToken = dispatcher.subscribe<events::world::WorldLoadedNotification>(
@@ -334,8 +367,11 @@ namespace services
             {
                 if (worldModeActive) return; // terrain streaming controlled by SectorStreamer in world mode
                 auto it = worldStreamers.find(cmd.terrainEntity.id);
-                if (it != worldStreamers.end() && it->second)
+                if (it != worldStreamers.end() && it->second && it->second->isEnabled() != cmd.enabled)
+                {
                     it->second->setEnabled(cmd.enabled);
+                    markUnsaved(cmd.terrainEntity.id);
+                }
             });
 
         dispatcher.registerCommandHandler<events::terrain::SetTerrainStreamingConfigCommand>(
@@ -350,7 +386,10 @@ namespace services
                     config.unloadRadius = cmd.unloadRadius;
                     config.maxLoadsPerFrame = cmd.maxLoadsPerFrame;
                     config.maxUnloadsPerFrame = cmd.maxUnloadsPerFrame;
+                    const terrain::TerrainStreamingConfig before = persistedStreamingConfig(cmd.terrainEntity.id);
                     it->second->setConfig(config);
+                    if (persistedStreamingConfig(cmd.terrainEntity.id) != before)
+                        markUnsaved(cmd.terrainEntity.id);
                 }
             });
 
@@ -419,7 +458,7 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::RestoreStrokeStateCommand>(
             [this](const events::terrain::RestoreStrokeStateCommand& cmd)
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 restoreStrokeState(cmd.entityId, cmd.tiles);
             });
 
@@ -651,7 +690,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::ApplySplineDeformCommand>(
             [this](const events::splineTerrain::ApplySplineDeformCommand& cmd) -> bool
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty() || cmd.splineSamples.size() < 2)
                     return false;
 
@@ -821,7 +860,7 @@ namespace services
                 // seam is authoritative; the brush helper averages and writes BOTH sides, which
                 // would corrupt an uncovered neighbour's authoritative plane.
                 recomposeAfterAuthoritativeEdit(grid.get(), seeded);
-                publishHeightLayerStackChanged(terrainGrids.begin()->first);
+                onHeightLayerStackChanged(terrainGrids.begin()->first);
                 return true;
             });
 
@@ -831,7 +870,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::SetSplineHeightLayerVisibleCommand>(
             [this](const events::splineTerrain::SetSplineHeightLayerVisibleCommand& cmd) -> bool
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty() || heightLayerOpInFlight)
                     return false;
                 ScopedFlag opGuard(heightLayerOpInFlight);
@@ -847,7 +886,7 @@ namespace services
                     return false;
 
                 grid->recomposeDirtyDerived(0);
-                publishHeightLayerStackChanged(terrainGrids.begin()->first);
+                onHeightLayerStackChanged(terrainGrids.begin()->first);
                 return true;
             });
 
@@ -858,7 +897,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::MoveHeightLayerCommand>(
             [this](const events::splineTerrain::MoveHeightLayerCommand& cmd) -> bool
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty() || heightLayerOpInFlight)
                     return false;
                 ScopedFlag opGuard(heightLayerOpInFlight);
@@ -884,7 +923,7 @@ namespace services
                     return false;
 
                 grid->recomposeDirtyDerived(0);
-                publishHeightLayerStackChanged(terrainGrids.begin()->first);
+                onHeightLayerStackChanged(terrainGrids.begin()->first);
                 return true;
             });
 
@@ -930,7 +969,7 @@ namespace services
         dispatcher.registerCommandHandler<events::splineTerrain::RemoveSplineHeightLayerCommand>(
             [this](const events::splineTerrain::RemoveSplineHeightLayerCommand& cmd)
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty() || heightLayerOpInFlight)
                     return;
                 ScopedFlag opGuard(heightLayerOpInFlight);
@@ -943,7 +982,7 @@ namespace services
                 invalidateHeightLayerTiles(*grid, cmd.splineId);
                 store.removeLayer(cmd.splineId);
                 grid->recomposeDirtyDerived(0);
-                publishHeightLayerStackChanged(terrainGrids.begin()->first);
+                onHeightLayerStackChanged(terrainGrids.begin()->first);
             });
 
         // VK-1648. Reads one layer out as a plain snapshot, so the code that is about to destroy or
@@ -982,7 +1021,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::RestoreHeightLayerCommand>(
             [this](const events::splineTerrain::RestoreHeightLayerCommand& cmd) -> bool
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 // id 0 is the "no spline" sentinel and addLayer refuses it, so catching it here --
                 // before the remove below -- is what stops a malformed snapshot destroying the live
                 // record and then failing to put anything back in its place.
@@ -1070,7 +1109,7 @@ namespace services
 
                 invalidateHeightLayerCoords(*grid, invalidate);
                 grid->recomposeDirtyDerived(0);
-                publishHeightLayerStackChanged(terrainGrids.begin()->first);
+                onHeightLayerStackChanged(terrainGrids.begin()->first);
                 return true;
             });
 
@@ -1080,7 +1119,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::SetHeightLayerNameCommand>(
             [this](const events::splineTerrain::SetHeightLayerNameCommand& cmd) -> bool
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty())
                     return false;
 
@@ -1091,7 +1130,7 @@ namespace services
                 // No tile is dirtied, and none needs to be: the sidecar is written in full on every
                 // terrain save (TerrainSerializer::save takes the whole store), so the next save
                 // carries the name whether or not a height ever changed.
-                publishHeightLayerStackChanged(terrainGrids.begin()->first);
+                onHeightLayerStackChanged(terrainGrids.begin()->first);
                 return true;
             });
 
@@ -1123,9 +1162,13 @@ namespace services
                         affectedSet[coord] = true;
                 }
 
+                const auto cacheIt = fileCaches.find(terrainGrids.begin()->first);
+                const auto fileCache = (cacheIt != fileCaches.end()) ? cacheIt->second : nullptr;
                 for (const auto& [coord, unused] : affectedSet)
                 {
                     terrain::TerrainTile* tile = grid->getTile(coord);
+                    if (tile && fileCache) // its data may have been released from memory
+                        fileCache->ensureHeightsLoaded(*tile);
                     if (tile && tile->hasWeightMap())
                         result[coord] = tile->weightMap;
                 }
@@ -1136,27 +1179,36 @@ namespace services
         dispatcher.registerCommandHandler<events::splineTerrain::RestoreSplineWeightsCommand>(
             [this](const events::splineTerrain::RestoreSplineWeightsCommand& cmd)
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty())
                     return;
 
+                const uint64_t terrainId = terrainGrids.begin()->first;
+                for (const auto& [coord, weights] : cmd.originalWeights)
+                    tileForRestore(terrainId, coord);
+
                 auto& grid = terrainGrids.begin()->second;
+                std::vector<terrain::TileCoord> restored;
                 for (const auto& [coord, weights] : cmd.originalWeights)
                 {
                     terrain::TerrainTile* tile = grid->getTile(coord);
-                    if (!tile || !tile->hasWeightMap())
+                    if (!tile || (tile->hasWeightMap() && tile->weightMap.resolution != weights.resolution))
                         continue;
 
                     tile->weightMap = weights;
                     tile->weightMapDirty = true;
                     tile->weightMapGPUDirty = true;
+                    restored.push_back(coord);
                 }
+                markTilesEdited(terrainId, restored);
+                if (!restored.empty())
+                    markUnsaved(terrainId);
             });
 
         dispatcher.registerQueryHandler<events::splineTerrain::ApplySplinePaintCommand>(
             [this](const events::splineTerrain::ApplySplinePaintCommand& cmd) -> bool
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 if (terrainGrids.empty() || cmd.splineSamples.size() < 2)
                     return false;
 
@@ -1189,11 +1241,11 @@ namespace services
                     terrain::TerrainTile* tile = grid->getTile(coord);
                     if (!tile) continue;
 
-                    if (!tile->hasWeightMap())
-                        continue;
-
                     if (fileCache && !tile->hasHeightData())
                         fileCache->ensureHeightsLoaded(*tile);
+                    if (!tile->hasHeightData() || !tile->hasWeightMap())
+                        continue;
+
                     if (fileCache)
                         fileCache->markDirty(coord);
 
@@ -1287,6 +1339,8 @@ namespace services
                     }
                 }
 
+                if (anyModified)
+                    markUnsaved(terrainGrids.begin()->first);
                 return anyModified;
             });
     }
@@ -1313,6 +1367,7 @@ namespace services
                         onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
                     }
                 }
+                clearUnloadedPlants(PlantKind::Vegetation);
             });
 
         dispatcher.registerQueryHandler<events::vegetation::CanEditTileBillboardInstancesQuery>(
@@ -1371,17 +1426,14 @@ namespace services
         dispatcher.registerCommandHandler<events::vegetation::SetTileBillboardInstancesCommand>(
             [this](const events::vegetation::SetTileBillboardInstancesCommand& cmd)
             {
-                throwWhileSaving();
-                terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
-                for (auto& [entityId, grid] : terrainGrids)
-                {
-                    auto* tile = grid->getTile(coord);
-                    if (!tile) continue;
-                    tile->billboardInstances = cmd.instances;
-                    plantFiles[entityId].replaced(PlantKind::Vegetation, coord);
-                    onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
-                    return;
-                }
+                throwWhileLocked();
+                const terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
+                uint64_t entityId = 0;
+                terrain::TerrainTile* tile = tileForPlantRestore(coord, entityId);
+                if (!tile) return;
+                tile->billboardInstances = cmd.instances;
+                plantFiles[entityId].replaced(PlantKind::Vegetation, coord);
+                onPlantsEdited(PlantKind::Vegetation, entityId, *tile);
             });
 
         // VK-1581: deterministic procedural scatter bake — one undoable stroke.
@@ -1546,7 +1598,9 @@ namespace services
         dispatcher.registerCommandHandler<events::foliage::SetFoliagePaletteCommand>(
             [this](const events::foliage::SetFoliagePaletteCommand& cmd)
             {
+                if (cmd.palette == foliagePalette) return;
                 setFoliagePalette(cmd.palette);
+                markTerrainsUnsaved();
             });
 
         dispatcher.registerQueryHandler<events::foliage::GetFoliagePaletteQuery>(
@@ -1576,6 +1630,7 @@ namespace services
                         onPlantsEdited(PlantKind::Foliage, entityId, *tile);
                     }
                 }
+                clearUnloadedPlants(PlantKind::Foliage);
             });
 
         dispatcher.registerQueryHandler<events::foliage::CanEditTileFoliageInstancesQuery>(
@@ -1634,24 +1689,23 @@ namespace services
         dispatcher.registerCommandHandler<events::foliage::SetTileFoliageInstancesCommand>(
             [this](const events::foliage::SetTileFoliageInstancesCommand& cmd)
             {
-                throwWhileSaving();
-                terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
-                for (auto& [entityId, grid] : terrainGrids)
-                {
-                    auto* tile = grid->getTile(coord);
-                    if (!tile) continue;
-                    tile->foliageInstances = cmd.instances;
-                    plantFiles[entityId].replaced(PlantKind::Foliage, coord);
-                    onPlantsEdited(PlantKind::Foliage, entityId, *tile);
-                    return;
-                }
+                throwWhileLocked();
+                const terrain::TileCoord coord{cmd.tileX, cmd.tileZ};
+                uint64_t entityId = 0;
+                terrain::TerrainTile* tile = tileForPlantRestore(coord, entityId);
+                if (!tile) return;
+                tile->foliageInstances = cmd.instances;
+                plantFiles[entityId].replaced(PlantKind::Foliage, coord);
+                onPlantsEdited(PlantKind::Foliage, entityId, *tile);
             });
 
         // VK-1585: foliage scatter profile (lives on TerrainService; persisted in foliage_scatter.json).
         dispatcher.registerCommandHandler<events::foliage::SetFoliageScatterProfileCommand>(
             [this](const events::foliage::SetFoliageScatterProfileCommand& cmd)
             {
+                if (cmd.profile == foliageScatterProfile) return;
                 setFoliageScatterProfile(cmd.profile);
+                markTerrainsUnsaved();
             });
 
         dispatcher.registerQueryHandler<events::foliage::GetFoliageScatterProfileQuery>(
@@ -1824,7 +1878,7 @@ namespace services
         dispatcher.registerCommandHandler<::events::caveBrush::RestoreCaveStateCommand>(
             [this](const ::events::caveBrush::RestoreCaveStateCommand& cmd)
             {
-                throwWhileSaving();
+                throwWhileLocked();
                 restoreCaveState(cmd.entityId, cmd.tiles);
             });
     }
@@ -1870,6 +1924,9 @@ namespace services
                     syncWeightMapLayerCount(cmd.terrainEntity.id, cmd.materialPath);
                 }
             });
+
+        dispatcher.registerCommandHandler<events::terrain::MarkTerrainsUnsavedCommand>(
+            [this](const events::terrain::MarkTerrainsUnsavedCommand&) { markTerrainsUnsaved(); });
 
         dispatcher.registerCommandHandler<events::terrain::SaveWeightMapsCommand>(
             [this](const events::terrain::SaveWeightMapsCommand& cmd)
@@ -1940,9 +1997,8 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::SaveTerrainCommand>(
             [this](const events::terrain::SaveTerrainCommand& cmd)
             {
-                if (cmd.incremental)
-                    return saveTerrainIncremental(cmd.terrainEntity.id, cmd.path);
-                return saveTerrain(cmd.terrainEntity.id, cmd.path);
+                const ScopeExit written([this] { endSaveWrite(); });
+                return writePreparedSave(cmd.terrainEntity.id, cmd.path);
             });
 
         dispatcher.registerCommandHandler<events::terrain::LoadTerrainCommand>(
@@ -1954,7 +2010,10 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::SetTerrainSaveLockCommand>(
             [this](const events::terrain::SetTerrainSaveLockCommand& cmd)
             {
-                saveInProgress.store(cmd.locked, std::memory_order_release);
+                if (cmd.locked)
+                    saveInProgress.store(true, std::memory_order_release);
+                else
+                    releaseSaveLock();
             });
 
         dispatcher.registerQueryHandler<events::terrain::IsHeightLayerEditingLockedQuery>(
@@ -1988,13 +2047,17 @@ namespace services
         dispatcher.registerCommandHandler<events::physics::AddTerrainColliderCommand>(
             [this](const events::physics::AddTerrainColliderCommand& cmd)
             {
-                return addTerrainCollider(cmd.terrainEntity);
+                const bool added = addTerrainCollider(cmd.terrainEntity);
+                if (added)
+                    markUnsaved(cmd.terrainEntity.id);
+                return added;
             });
 
         dispatcher.registerCommandHandler<events::physics::RemoveTerrainColliderCommand>(
             [this](const events::physics::RemoveTerrainColliderCommand& cmd)
             {
                 removeTerrainCollider(cmd.terrainEntity);
+                markUnsaved(cmd.terrainEntity.id);
             });
 
         dispatcher.registerQueryHandler<events::physics::HasTerrainColliderQuery>(
@@ -2036,6 +2099,9 @@ namespace services
                 if (registry.valid(ent) && registry.all_of<components::TerrainColliderComponent>(ent))
                 {
                     auto& cc = registry.get<components::TerrainColliderComponent>(ent);
+                    if (cc.collisionLayer != cmd.collisionLayer || cc.friction != cmd.friction ||
+                        cc.restitution != cmd.restitution)
+                        markUnsaved(cmd.entity.id);
                     cc.collisionLayer = cmd.collisionLayer;
                     cc.friction = cmd.friction;
                     cc.restitution = cmd.restitution;
@@ -2069,68 +2135,52 @@ namespace services
             });
 
         dispatcher.registerCommandHandler<events::terrain::BeginTerrainLoadCommand>(
-            [this](const events::terrain::BeginTerrainLoadCommand& cmd) -> bool
+            [this](const events::terrain::BeginTerrainLoadCommand& cmd) -> TerrainLoadOutcome
             {
                 if (saveInProgress.exchange(true, std::memory_order_acq_rel))
                 {
                     vfLogWarning("TerrainService: No terrain can be loaded while a terrain save or load runs");
-                    return false;
+                    return {.error = "A terrain save or load is running. Try again when it has finished."};
                 }
 
-                std::vector<uint64_t> toDelete;
-                for (auto& [id, grid] : terrainGrids)
-                    toDelete.push_back(id);
-                for (auto id : toDelete)
-                    deleteTerrain(EntityHandle{id});
-
-                terrain::TerrainFileHeader header;
-                std::vector<terrain::TileIndexEntry> index;
-                uint64_t indexTableOffset = 0;
-
-                // Settle an interrupted save before reading — see TerrainService::loadTerrain().
-                if (terrain::TerrainSerializer::recoverPending(cmd.path) ==
-                    terrain::TerrainRecoveryResult::Failed)
+                events::terrain::TerrainLoadedNotification notification;
+                notification.path = cmd.path;
                 {
-                    vfLogError("TerrainService: Could not recover an interrupted save for {}", cmd.path);
-                    saveInProgress.store(false, std::memory_order_release);
-                    return false;
+                    const ScopeExit unlock([this] { saveInProgress.store(false, std::memory_order_release); });
+                    const std::string fileName = std::filesystem::path(cmd.path).filename().string();
+
+                    // Settle an interrupted save before reading — see TerrainService::loadTerrain().
+                    if (terrain::TerrainSerializer::recoverPending(cmd.path) ==
+                        terrain::TerrainRecoveryResult::Failed)
+                    {
+                        vfLogError("TerrainService: Could not recover an interrupted save for {}", cmd.path);
+                        return {.error = fileName + " has an interrupted save that cannot be recovered."};
+                    }
+
+                    terrain::TerrainFileHeader header;
+                    std::vector<terrain::TileIndexEntry> index;
+                    uint64_t indexTableOffset = 0;
+                    if (!terrain::TerrainSerializer::readHeader(cmd.path, header, index, &indexTableOffset))
+                    {
+                        vfLogError("TerrainService: Failed to read terrain header from {}", cmd.path);
+                        return {.error = fileName + " cannot be read. It is damaged or not a terrain."};
+                    }
+
+                    // Only now, because a file that cannot be read must not cost the open terrain.
+                    std::vector<uint64_t> toDelete;
+                    for (auto& [id, grid] : terrainGrids)
+                        toDelete.push_back(id);
+                    for (auto id : toDelete)
+                        deleteTerrain(EntityHandle{id});
+                    setFoliagePalette({});
+                    setFoliageScatterProfile({});
+
+                    notification.terrainEntity = finishLoadTerrain(header, index, cmd.path, indexTableOffset);
                 }
 
-                if (!terrain::TerrainSerializer::readHeader(cmd.path, header, index, &indexTableOffset))
-                {
-                    vfLogError("TerrainService: Failed to read terrain header from {}", cmd.path);
-                    saveInProgress.store(false, std::memory_order_release);
-                    return false;
-                }
-
-                EntityHandle result;
-                try
-                {
-                    result = finishLoadTerrain(header, index, cmd.path, indexTableOffset);
-                }
-                catch (...)
-                {
-                    saveInProgress.store(false, std::memory_order_release);
-                    throw;
-                }
-                saveInProgress.store(false, std::memory_order_release);
-
-                if (result.id != 0)
-                {
-                    events::terrain::TerrainLoadedNotification notification;
-                    notification.terrainEntity = result;
-                    notification.path = cmd.path;
-                    events::EventDispatcher::instance().publish(notification);
-                }
-
+                events::EventDispatcher::instance().publish(notification);
                 vfLogInfo("TerrainService: Loaded terrain from {}", cmd.path);
-                return result.id != 0;
-            });
-
-        dispatcher.registerCommandHandler<events::terrain::PollTerrainLoadCommand>(
-            [this](const events::terrain::PollTerrainLoadCommand&) -> std::optional<EntityHandle>
-            {
-                return std::nullopt;
+                return {.loaded = true};
             });
     }
 }

@@ -216,7 +216,9 @@ namespace windows
         {
             events::terrain::BeginTerrainLoadCommand cmd;
             cmd.path = StringUtil::wstringToUtf8(selectedFile.wstring());
-            events::EventDispatcher::instance().execute(cmd);
+            const services::TerrainLoadOutcome outcome = events::EventDispatcher::instance().execute(cmd);
+            if (!outcome.loaded)
+                modals->showError("Cannot load the terrain", outcome.error);
         }
         else if (selectedType == AssetType::Ocean)
         {

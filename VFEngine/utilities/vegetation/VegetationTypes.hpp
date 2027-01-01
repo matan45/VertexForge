@@ -65,6 +65,14 @@ namespace vegetation
         bool visible = true;                         // Toggle rendering on/off
         bool paintEnabled = false;                   // Include in paint brush
         uint32_t bindlessTextureIndex = 0xFFFFFFFF;  // Resolved at runtime
+
+        // Whether both are the same to an author, so without the texture index.
+        friend bool operator==(const BillboardPaletteEntry& a, const BillboardPaletteEntry& b)
+        {
+            return a.texturePath == b.texturePath && a.weight == b.weight && a.scaleRange == b.scaleRange &&
+                   a.heightRange == b.heightRange && a.tintJitter == b.tintJitter && a.mode == b.mode &&
+                   a.visible == b.visible && a.paintEnabled == b.paintEnabled;
+        }
     };
 
     // Brush parameters for instance placement

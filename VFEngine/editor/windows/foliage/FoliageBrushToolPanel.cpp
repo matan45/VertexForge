@@ -1,6 +1,7 @@
 #include "FoliageBrushToolPanel.hpp"
 #include "../vegetation/ScatterRuleWidget.hpp"
 #include "../vegetation/ScatterProfileAssetIO.hpp"
+#include "../terrain/TerrainEditState.hpp"
 #include "vegetation/ScatterProfileSerialization.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/foliage/FoliageBrushEvents.hpp"
@@ -482,10 +483,16 @@ namespace windows
             pushScatterProfile();
 
         ImGui::Separator();
+        const std::string blocker = terrainEditBlocker();
+        ImGui::BeginDisabled(!blocker.empty());
         if (ImGui::Button("Bake / Regenerate Foliage Scatter"))
             generateScatter(true);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Regenerate procedural mesh foliage across the whole terrain; hand-painted is kept");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",
+                              blocker.empty()
+                                  ? "Regenerate procedural mesh foliage across the whole terrain; hand-painted is kept"
+                                  : blocker.c_str());
 
         if (lastPlacedCount >= 0)
         {

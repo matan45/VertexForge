@@ -13,6 +13,8 @@
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
+#include "../../events/vegetation/GrassEvents.hpp"
+#include "../common/ScopeExit.hpp"
 #include <asset/AssetRef.hpp>
 #include "threading/JobSystem.hpp"
 #include <algorithm>
@@ -31,18 +33,6 @@ namespace services
 {
     namespace
     {
-        // VK-1653. Runs `fn` when the scope is left by any path, including an exception unwinding
-        // through it. File-local like VFXSequenceRuntimeServiceImpl's: the codebase has no shared
-        // scope guard.
-        template <typename F>
-        struct ScopeExit
-        {
-            F fn;
-            explicit ScopeExit(F&& f) : fn(std::move(f)) {}
-            ~ScopeExit() { fn(); }
-            ScopeExit(const ScopeExit&) = delete;
-            ScopeExit& operator=(const ScopeExit&) = delete;
-        };
 
         // VK-1653. Lexical identity of a terrain path: normalised, forward slashes, and case-folded
         // on Windows, whose file systems are case-insensitive.
@@ -142,7 +132,7 @@ namespace services
         if (cacheIt == fileCaches.end() || !cacheIt->second)
         {
             rebuildOwedMeshes(grid);
-            return true;
+            return storeSaveInput(terrainEntityId, false);
         }
 
         if (!cacheIt->second->followFile() && findTileWithoutHeights(grid, *cacheIt->second))
@@ -203,7 +193,7 @@ namespace services
 
         // Also the borders of the tiles that were loaded already: they got their neighbours back.
         rebuildOwedMeshes(grid);
-        return true;
+        return storeSaveInput(terrainEntityId, false);
     }
 
     bool TerrainService::prepareSaveIncremental(uint64_t terrainEntityId)
@@ -225,12 +215,9 @@ namespace services
         // See prepareSave() for why a stale derived plane must never reach VFTR.
         grid.recomposeDirtyDerived(0);
 
-        // Detect conditions that force a full save BEFORE the background thread starts,
-        // because prepareSave() adds tiles to the grid (not thread-safe). Getting this wrong is
-        // not merely a slow path: saveTerrainIncremental() falls back to saveTerrain() on the
-        // background thread WITHOUT prepareSave(), and saveTerrain() writes only the tiles
-        // currently resident in the grid — so with streaming on, every unloaded tile would be
-        // silently dropped from the file.
+        // What forces a full save is found out here, because prepareSave() adds tiles to the grid, which the
+        // thread of the save must not do. A save prepared as an incremental one never becomes a full one
+        // later: it would write only the tiles that are loaded, and drop all others from the file.
         bool needsFullSave = cache.hasNewOrRemovedTiles();
 
         // VK-1647. Whatever the unbudgeted drain above could NOT settle forces a full save.
@@ -243,10 +230,6 @@ namespace services
         // GameExporter does not ship the sidecar, so an export would carry ground the artist never
         // authored. prepareSave streams the saved set back in, which is precisely the missing step.
         if (grid.getHeightLayers().staleCount() != 0)
-            needsFullSave = true;
-
-        // Nothing to write incrementally means saveTerrainIncremental() will full-save too.
-        if (cache.getDirtyCount() == 0)
             needsFullSave = true;
 
         // Settle an interrupted earlier save here, on the main thread, rather than letting the
@@ -313,10 +296,8 @@ namespace services
             // a terrain gains its first layer — and the first after it loses its last — resizes the
             // header and can only be done by a full save.
             //
-            // Predicting it here is not an optimisation. saveIncremental() answers that transition
-            // with NeedsFullSave, and TerrainService::saveTerrainIncremental then calls saveTerrain()
-            // on the BACKGROUND thread with no prepareSave() — which writes only the resident tiles
-            // and, with streaming on, deletes every unloaded one. Missing this mirror is terrain loss.
+            // Missing this mirror makes every save of such a terrain fail: saveIncremental() refuses the
+            // transition with NeedsFullSave, and a full save needs prepareSave() first.
             constexpr auto sidecarBit =
                 static_cast<uint32_t>(terrain::TerrainFormatFlags::HAS_EDIT_LAYER_SIDECAR);
             const bool hasLayersNow = !grid.getHeightLayers().empty();
@@ -333,7 +314,6 @@ namespace services
                 needsFullSave = true;
         }
 
-        cache.setWholeSavePrepared(needsFullSave);
         if (needsFullSave)
         {
             vfLogInfo("TerrainService: Incremental save not possible, preparing full save");
@@ -361,7 +341,112 @@ namespace services
         }
 
         rebuildOwedMeshes(grid);
+        return storeSaveInput(terrainEntityId, true);
+    }
+
+    bool TerrainService::storeSaveInput(uint64_t terrainEntityId, bool incremental)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
+        if (!registry.valid(ent) || !registry.all_of<components::TerrainComponent>(ent))
+        {
+            vfLogError("TerrainService: Entity {} has no TerrainComponent", terrainEntityId);
+            return false;
+        }
+        const auto& comp = registry.get<components::TerrainComponent>(ent);
+
+        SaveInput input;
+        input.terrainEntityId = terrainEntityId;
+        input.grid = terrainGrids.at(terrainEntityId).get();
+        input.plants = &plantFiles[terrainEntityId]; // more terrains in the map do not move it
+
+        switch (comp.resolution)
+        {
+        case 0: input.tileConfig.resolution = terrain::TileResolution::Low; break;
+        case 1: input.tileConfig.resolution = terrain::TileResolution::Medium; break;
+        case 2: input.tileConfig.resolution = terrain::TileResolution::High; break;
+        default: input.tileConfig.resolution = terrain::TileResolution::Low; break;
+        }
+        input.tileConfig.worldTileSize = comp.worldTileSize;
+        input.tileConfig.maxHeight = comp.maxHeight;
+        input.tileConfig.minHeight = comp.minHeight;
+
+        if (registry.all_of<components::TerrainColliderComponent>(ent))
+        {
+            const auto& cc = registry.get<components::TerrainColliderComponent>(ent);
+            input.physics.hasCollider = cc.hasCollider;
+            input.physics.collisionLayer = cc.collisionLayer;
+            input.physics.friction = cc.friction;
+            input.physics.restitution = cc.restitution;
+        }
+        input.streaming = persistedStreamingConfig(terrainEntityId);
+        input.materialPath = comp.terrainMaterialRef.resolve();
+
+        try
+        {
+            input.billboardPalette =
+                events::EventDispatcher::instance().query(events::vegetation::GetBillboardPaletteQuery{});
+        }
+        catch (const std::exception&)
+        {
+            // Nobody owns billboards here, so there is no palette to write.
+        }
+        input.foliagePalette = foliagePalette;
+        input.foliageScatterProfile = foliageScatterProfile;
+
+        if (incremental)
+        {
+            const terrain::TerrainFileCache& cache = *fileCaches.at(terrainEntityId);
+            input.fileState = SaveInput::FileState{cache.getHeader(), cache.getIndexTableOffset(), cache.getIndexMap(),
+                                                   cache.getDirtyCoords()};
+        }
+
+        saveInputs.insert_or_assign(terrainEntityId, std::move(input));
+        changedDuringSave.erase(terrainEntityId);
         return true;
+    }
+
+    void TerrainService::markUnsaved(uint64_t terrainEntityId)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
+        if (!registry.valid(ent) || !registry.all_of<components::TerrainComponent>(ent))
+            return;
+        registry.get<components::TerrainComponent>(ent).saveDirty = true;
+        if (isSaveLocked())
+            changedDuringSave.insert(terrainEntityId);
+    }
+
+    void TerrainService::markTerrainsUnsaved()
+    {
+        for (const auto& [terrainEntityId, grid] : terrainGrids)
+            markUnsaved(terrainEntityId);
+    }
+
+    bool TerrainService::writePreparedSave(uint64_t terrainEntityId, const std::string& path)
+    {
+        const auto input = saveInputs.find(terrainEntityId);
+        if (input == saveInputs.end())
+        {
+            vfLogError("TerrainService: Terrain {} was not prepared for a save, so nothing was saved to {}", terrainEntityId,
+                       path);
+            return false;
+        }
+        return input->second.fileState ? saveTerrainIncremental(input->second, path) : saveTerrain(input->second, path);
+    }
+
+    void TerrainService::endSaveWrite()
+    {
+        saveWriteOwed.store(false, std::memory_order_release);
+        saveWriteOwed.notify_all();
+    }
+
+    void TerrainService::releaseSaveLock()
+    {
+        endSaveWrite(); // a prepared save that could not be started
+        saveInputs.clear();
+        changedDuringSave.clear();
+        saveInProgress.store(false, std::memory_order_release);
     }
 
     terrain::TerrainStreamingConfig TerrainService::persistedStreamingConfig(uint64_t terrainEntityId) const
@@ -471,7 +556,7 @@ namespace services
             {
                 auto& comp = registry.get<components::TerrainComponent>(ent);
                 comp.savePath = parked.path;
-                comp.saveDirty = !parked.instancesSaved;
+                comp.saveDirty = !parked.instancesSaved || changedDuringSave.contains(parked.terrainEntityId);
 
                 if (parked.writesBounds)
                 {
@@ -536,7 +621,7 @@ namespace services
             {
                 vfLogError("TerrainService: applying terrain save results failed; releasing the save lock anyway");
             }
-            saveInProgress.store(false, std::memory_order_release);
+            releaseSaveLock();
         });
 
         auto& registry = scene::EntityRegistry::getRegistry();
@@ -664,7 +749,7 @@ namespace services
                                          isSameTerrainFile(ownFile, path);
 
                 // prepareSaveIncremental falls back to prepareSave by itself whenever the file layout
-                // forces a full rewrite, and saveTerrainIncremental then takes the matching full path,
+                // forces a full rewrite, and writePreparedSave then takes the matching full path,
                 // so `incremental` records the path chosen here rather than the bytes that moved.
                 const bool prepared = incremental ? prepareSaveIncremental(terrainId) : prepareSave(terrainId);
                 if (!prepared)
@@ -673,9 +758,7 @@ namespace services
                     continue;
                 }
 
-                const bool saved = incremental ? saveTerrainIncremental(terrainId, path)
-                                               : saveTerrain(terrainId, path);
-                if (!saved)
+                if (!writePreparedSave(terrainId, path))
                 {
                     outcome.error = std::format("writing {} or its vegetation and foliage failed (see the log)", path);
                     continue;
@@ -799,114 +882,52 @@ namespace services
         store.setEditingLocked(true);
     }
 
-    bool TerrainService::saveTerrainIncremental(uint64_t terrainEntityId, const std::string& path)
+    bool TerrainService::saveTerrainIncremental(const SaveInput& input, const std::string& path)
     {
-        auto gridIt = terrainGrids.find(terrainEntityId);
-        if (gridIt == terrainGrids.end())
-        {
-            vfLogError("TerrainService: No terrain grid for entity {}", terrainEntityId);
-            return false;
-        }
-
-        auto cacheIt = fileCaches.find(terrainEntityId);
-        if (cacheIt == fileCaches.end() || !cacheIt->second)
-        {
-            vfLogInfo("TerrainService: No file cache, falling back to full save");
-            return saveTerrain(terrainEntityId, path); // warns about layers on its own path
-        }
-
-        warnUnpersistedHeightLayers(*gridIt->second);
-
-        auto& cache = *cacheIt->second;
-
-        // If tiles were added/removed, tile count changed → fall back to full save
-        // Note: prepareSaveIncremental() on the main thread should have already detected this
-        // and called prepareSave(). We only call saveTerrain() here (no prepareSave — unsafe on bg thread).
-        if (cache.hasNewOrRemovedTiles() || cache.isWholeSavePrepared())
-        {
-            vfLogInfo("TerrainService: The whole terrain was prepared, so all of it is saved");
-            return saveTerrain(terrainEntityId, path);
-        }
-
-        if (cache.getDirtyCount() == 0)
-        {
-            // No dirty tiles, but config changes (material path, streaming/physics) still need
-            // persisting. prepareSaveIncremental() forces prepareSave() for this case, so the
-            // grid is fully resident and saveTerrain() cannot drop streamed-out tiles here.
-            vfLogInfo("TerrainService: No dirty tiles, falling back to full save for config changes");
-            return saveTerrain(terrainEntityId, path);
-        }
-
-        // Gather physics and streaming config from components
-        auto& registry = scene::EntityRegistry::getRegistry();
-        entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
-
-        if (!registry.valid(ent) || !registry.all_of<components::TerrainComponent>(ent))
-        {
-            vfLogError("TerrainService: Entity {} has no TerrainComponent", terrainEntityId);
-            return false;
-        }
-
-        terrain::TerrainPhysicsConfig physicsConfig;
-        if (registry.all_of<components::TerrainColliderComponent>(ent))
-        {
-            const auto& cc = registry.get<components::TerrainColliderComponent>(ent);
-            physicsConfig.hasCollider = cc.hasCollider;
-            physicsConfig.collisionLayer = cc.collisionLayer;
-            physicsConfig.friction = cc.friction;
-            physicsConfig.restitution = cc.restitution;
-        }
-
-        const terrain::TerrainStreamingConfig streamingConfig = persistedStreamingConfig(terrainEntityId);
-
-        auto& comp = registry.get<components::TerrainComponent>(ent);
+        warnUnpersistedHeightLayers(*input.grid);
+        const SaveInput::FileState& file = *input.fileState;
 
         terrain::TerrainIncrementalSaveParams incParams;
         incParams.path = path;
-        incParams.grid = gridIt->second.get();
-        incParams.dirtyCoords = &cache.getDirtyCoords();
-        incParams.currentHeader = cache.getHeader();
-        incParams.indexTableOffset = cache.getIndexTableOffset();
-        incParams.currentIndexMap = &cache.getIndexMap();
+        incParams.grid = input.grid;
+        incParams.dirtyCoords = &file.dirtyCoords;
+        incParams.currentHeader = file.header;
+        incParams.indexTableOffset = file.indexTableOffset;
+        incParams.currentIndexMap = &file.index;
         // Same source as the full save — the live component, not the stale on-disk header.
-        incParams.materialPath = comp.terrainMaterialRef.resolve();
-        incParams.physicsConfig = physicsConfig;
-        incParams.streamingConfig = streamingConfig;
+        incParams.materialPath = input.materialPath;
+        incParams.physicsConfig = input.physics;
+        incParams.streamingConfig = input.streaming;
 
         // VK-1646. Same opt-in as the full save: the sidecar is rewritten whole on every commit
         // that carries authoring state, and the generation id in the header is re-stamped with it.
         const auto incrementalGuid = peekOrMintTerrainGuid(path);
         // Withheld when editing is locked -- see persistableHeightLayers(). Passing an empty
         // store here would clear bit 6 AND delete the sidecar the failed load could not read.
-        incParams.heightLayers = persistableHeightLayers(*gridIt->second);
+        incParams.heightLayers = persistableHeightLayers(*input.grid);
         incParams.terrainGuid = incrementalGuid.getValue();
 
         terrain::TerrainFileIndex written;
         const auto result = terrain::TerrainSerializer::saveIncremental(incParams, &written);
 
+        // No full save instead of either: the terrain was prepared for an incremental one, so the tiles that are not
+        // loaded would be gone from the file.
         if (result == terrain::TerrainIncrementalSaveResult::NeedsFullSave)
         {
-            // Only this outcome is safe to answer with a full save. prepareSaveIncremental() checks
-            // the same conditions on the main thread and calls prepareSave() for them, so the grid
-            // is resident and saveTerrain() cannot drop a streamed-out tile.
-            vfLogWarning("TerrainService: Incremental save not applicable, falling back to full save");
-            return saveTerrain(terrainEntityId, path);
+            // prepareSaveIncremental() checks the same things on the same copies.
+            vfLogError("TerrainService: Nothing was saved to {}. Its layout does not fit the terrain any more. Use Save As.",
+                       path);
+            return false;
         }
 
         if (result == terrain::TerrainIncrementalSaveResult::Failed)
         {
-            // A real IO failure. Falling back here would run saveTerrain() without prepareSave(),
-            // which writes only the resident tiles — with streaming on that deletes every unloaded
-            // tile from the file. Report the failure and leave the file as it is instead.
             vfLogError("TerrainService: Incremental save failed for {}; the file is unchanged", path);
             return false;
         }
 
-        // Post-save bookkeeping
-        size_t savedCount = cache.getDirtyCount();
-
         PendingSaveResult parked;
-        const bool plantsSaved = savePlants(terrainEntityId, path, parked);
+        const bool plantsSaved = savePlants(input, path, parked);
 
         // Reclaim the records superseded by this and earlier incremental saves, once enough of them
         // have piled up. Deliberately after the commit succeeded and deliberately unable to fail
@@ -925,7 +946,7 @@ namespace services
         // VK-1648. Parked, not applied: this runs on a JobSystem worker. See PendingSaveResult.
         // The incremental path leaves the bounds and tile count alone, so writesBounds stays false.
         {
-            parked.terrainEntityId = terrainEntityId;
+            parked.terrainEntityId = input.terrainEntityId;
             parked.path = path;
             parked.metaGuid = metaGuid;
             parked.instancesSaved = plantsSaved;
@@ -935,16 +956,16 @@ namespace services
             pendingSaveResults.push_back(std::move(parked));
         }
 
-        vfLogInfo("TerrainService: Incremental save completed ({} tiles updated)", savedCount);
+        vfLogInfo("TerrainService: Incremental save completed ({} tiles updated)", file.dirtyCoords.size());
         return plantsSaved;
     }
 
-    bool TerrainService::savePlants(uint64_t terrainEntityId, const std::string& path, PendingSaveResult& parked) const
+    bool TerrainService::savePlants(const SaveInput& input, const std::string& path, PendingSaveResult& parked)
     {
         try
         {
-            const bool vegetationSaved = saveVegetation(terrainEntityId, path, parked.vegetation);
-            const bool foliageSaved = saveFoliage(terrainEntityId, path, parked.foliage);
+            const bool vegetationSaved = saveVegetation(input, path, parked.vegetation);
+            const bool foliageSaved = saveFoliage(input, path, parked.foliage);
             return vegetationSaved && foliageSaved;
         }
         catch (const std::exception& e)
@@ -953,72 +974,30 @@ namespace services
         }
 
         // Nobody knows what was written, so every tile stays loaded until a save writes its plants.
-        for (const terrain::TerrainTile* tile : terrainGrids.at(terrainEntityId)->getAllTiles())
+        for (const terrain::TerrainTile* tile : input.grid->getAllTiles())
             parked.vegetation.unwritten.push_back(tile->coord);
         return false;
     }
 
-    bool TerrainService::saveTerrain(uint64_t terrainEntityId, const std::string& path)
+    bool TerrainService::saveTerrain(const SaveInput& input, const std::string& path)
     {
-        auto gridIt = terrainGrids.find(terrainEntityId);
-        if (gridIt == terrainGrids.end())
-        {
-            vfLogError("TerrainService: No terrain grid for entity {}", terrainEntityId);
-            return false;
-        }
-
-        warnUnpersistedHeightLayers(*gridIt->second);
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        entt::entity ent = internal::fromHandle(EntityHandle{terrainEntityId});
-
-        if (!registry.valid(ent) || !registry.all_of<components::TerrainComponent>(ent))
-        {
-            vfLogError("TerrainService: Entity {} has no TerrainComponent", terrainEntityId);
-            return false;
-        }
-
-        const auto& comp = registry.get<components::TerrainComponent>(ent);
-
-        terrain::TerrainTileConfig tileConfig;
-        switch (comp.resolution)
-        {
-        case 0: tileConfig.resolution = terrain::TileResolution::Low; break;
-        case 1: tileConfig.resolution = terrain::TileResolution::Medium; break;
-        case 2: tileConfig.resolution = terrain::TileResolution::High; break;
-        default: tileConfig.resolution = terrain::TileResolution::Low; break;
-        }
-        tileConfig.worldTileSize = comp.worldTileSize;
-        tileConfig.maxHeight = comp.maxHeight;
-        tileConfig.minHeight = comp.minHeight;
-
-        terrain::TerrainPhysicsConfig physicsConfig;
-        if (registry.all_of<components::TerrainColliderComponent>(ent))
-        {
-            const auto& cc = registry.get<components::TerrainColliderComponent>(ent);
-            physicsConfig.hasCollider = cc.hasCollider;
-            physicsConfig.collisionLayer = cc.collisionLayer;
-            physicsConfig.friction = cc.friction;
-            physicsConfig.restitution = cc.restitution;
-        }
-
-        const terrain::TerrainStreamingConfig streamingConfig = persistedStreamingConfig(terrainEntityId);
+        warnUnpersistedHeightLayers(*input.grid);
 
         // Compute actual bounds from grid tiles (supports sparse/dynamic grids)
         int32_t boundsMinX, boundsMinZ, boundsMaxX, boundsMaxZ;
-        gridIt->second->computeBounds(boundsMinX, boundsMinZ, boundsMaxX, boundsMaxZ);
+        input.grid->computeBounds(boundsMinX, boundsMinZ, boundsMaxX, boundsMaxZ);
 
         terrain::TerrainSaveParams saveParams;
         saveParams.path = path;
-        saveParams.grid = gridIt->second.get();
-        saveParams.config = tileConfig;
+        saveParams.grid = input.grid;
+        saveParams.config = input.tileConfig;
         saveParams.gridMinX = boundsMinX;
         saveParams.gridMinZ = boundsMinZ;
         saveParams.gridMaxX = boundsMaxX;
         saveParams.gridMaxZ = boundsMaxZ;
-        saveParams.materialPath = comp.terrainMaterialRef.resolve();
-        saveParams.physicsConfig = physicsConfig;
-        saveParams.streamingConfig = streamingConfig;
+        saveParams.materialPath = input.materialPath;
+        saveParams.physicsConfig = input.physics;
+        saveParams.streamingConfig = input.streaming;
 
         // VK-1646. The authoritative bases and the layer stack go out as a `.vfterrainlayers`
         // sidecar in the same commit as the terrain, marked by VFTR flag bit 6.
@@ -1028,7 +1007,7 @@ namespace services
         // yet. Both calls agree on one value by passing it through.
         const auto terrainGuid = peekOrMintTerrainGuid(path);
         // Withheld when editing is locked -- see persistableHeightLayers().
-        saveParams.heightLayers = persistableHeightLayers(*gridIt->second);
+        saveParams.heightLayers = persistableHeightLayers(*input.grid);
         saveParams.terrainGuid = terrainGuid.getValue();
 
         terrain::TerrainFileIndex written;
@@ -1037,7 +1016,12 @@ namespace services
         if (result)
         {
             PendingSaveResult parked;
-            const bool plantsSaved = savePlants(terrainEntityId, path, parked);
+            const bool plantsSaved = savePlants(input, path, parked);
+            if (plantsSaved)
+            {
+                for (const PlantKind kind : {PlantKind::Vegetation, PlantKind::Foliage})
+                    TerrainPlantFiles::removeFilesOfOtherTiles(kind, path, written.entries);
+            }
 
             // Create or update .vfmeta sidecar, persisting the GUID the layer sidecar was stamped
             // with so the two never disagree about which asset this is.
@@ -1045,7 +1029,7 @@ namespace services
 
             // VK-1648. Parked, not applied: this runs on a JobSystem worker. See PendingSaveResult.
             {
-                parked.terrainEntityId = terrainEntityId;
+                parked.terrainEntityId = input.terrainEntityId;
                 parked.path = path;
                 parked.metaGuid = metaGuid;
                 parked.instancesSaved = plantsSaved;
@@ -1055,7 +1039,7 @@ namespace services
                 parked.gridMinZ = boundsMinZ;
                 parked.gridMaxX = boundsMaxX;
                 parked.gridMaxZ = boundsMaxZ;
-                parked.activeTileCount = static_cast<uint32_t>(gridIt->second->getTileCount());
+                parked.activeTileCount = static_cast<uint32_t>(input.grid->getTileCount());
 
                 std::lock_guard<std::mutex> lock(pendingSaveResultsMutex);
                 pendingSaveResults.push_back(std::move(parked));

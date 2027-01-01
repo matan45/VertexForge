@@ -161,6 +161,8 @@ namespace services
         if (!registry.all_of<components::TerrainComponent>(entity))
             return false;
 
+        waitForSaveWriter();
+
         const auto& comp = registry.get<components::TerrainComponent>(entity);
         if (comp.terrainMaterialRef.isValid())
             resource::ResourceManager::invalidateTerrainMaterialCache(comp.terrainMaterialRef);
