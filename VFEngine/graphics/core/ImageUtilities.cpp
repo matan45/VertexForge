@@ -3,7 +3,6 @@
 #include "BufferUtilities.hpp"
 #include "Device.hpp"
 #include "Utilities.hpp"
-#include "memory/GpuAllocationStats.hpp"
 #include <cstring>
 
 namespace core
@@ -35,9 +34,6 @@ namespace core
 
 		allocation = memManager.allocate(memRequirements, imageInfo.properties, false, GpuResourceType::Image);
 		imageInfo.logicalDevice.bindImageMemory(image, allocation.memory, allocation.offset);
-
-		memory::GpuAllocationStats::managedAllocationCount.fetch_add(1, std::memory_order_relaxed);
-		memory::GpuAllocationStats::managedAllocatedBytes.fetch_add(memRequirements.size, std::memory_order_relaxed);
 	}
 
 	void ImageUtilities::createImageView(const ImageViewInfoRequest& imageInfoView, vk::ImageView& imageView)

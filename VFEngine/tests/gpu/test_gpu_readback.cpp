@@ -2,9 +2,11 @@
 #include <core/Device.hpp>
 #include <core/Utilities.hpp>
 #include <core/BufferUtilities.hpp>
+#include <core/ImageUtilities.hpp>
 #include <core/VulkanMemoryManager.hpp>
 #include <core/Shader.hpp>
 #include <core/PipelineUtilities.hpp>
+#include <memory/GpuAllocationStats.hpp>
 #include <cstring>
 #include <vector>
 
@@ -255,6 +257,51 @@ void main() {
     vkDevice.destroyDescriptorSetLayout(dsLayout);
     vkDevice.destroyDescriptorPool(pool);
     shader->cleanUp();
+}
+
+TEST_CASE("GPU: the memory statistics follow every way to free (VK-1984)") {
+    using Stats = memory::GpuAllocationStats;
+    ensureGPU();
+    auto& dev = *gpuFixture->device;
+    const vk::Device vkDevice = dev.getLogicalDevice();
+    const vk::PhysicalDevice physDevice = dev.getPhysicalDevice();
+    auto& memManager = dev.getMemoryManager();
+
+    const auto held = [] {
+        return Stats::deviceLocalUsedBytes.load() + Stats::hostVisibleUsedBytes.load() + Stats::dedicatedAllocatedBytes.load();
+    };
+
+    // The other tests have freed everything, but the statistics are those of the last call.
+    memManager.refreshDiagnostics();
+    const uint64_t countBefore = Stats::managedAllocationCount.load();
+    const uint64_t bytesBefore = Stats::managedAllocatedBytes.load();
+    const uint64_t dedicatedBefore = Stats::dedicatedAllocatedBytes.load();
+
+    vk::Image image;
+    core::VulkanAllocation imageMemory;
+    core::ImageUtilities::createImage(core::ImageInfoRequest(vkDevice, physDevice, 256, 256), image, imageMemory, memManager);
+    vk::Buffer buffer; // too large for a block, so it gets memory of its own
+    core::VulkanAllocation bufferMemory;
+    core::BufferUtilities::createBuffer(
+        core::BufferInfoRequest(vkDevice, physDevice, 65ull * 1024 * 1024), buffer, bufferMemory, memManager);
+    REQUIRE(imageMemory.isValid());
+    REQUIRE_FALSE(imageMemory.isDedicated);
+    REQUIRE(bufferMemory.isDedicated);
+
+    CHECK(Stats::managedAllocationCount.load() == countBefore + 2);
+    CHECK(Stats::managedAllocatedBytes.load() == bytesBefore + imageMemory.size + bufferMemory.size);
+    CHECK(Stats::dedicatedAllocatedBytes.load() == dedicatedBefore + bufferMemory.size);
+    CHECK(Stats::managedAllocatedBytes.load() == held());
+
+    // This is how the viewport frees its images.
+    vkDevice.destroyImage(image);
+    memManager.free(imageMemory);
+    core::BufferUtilities::destroyBuffer(vkDevice, buffer, bufferMemory, memManager);
+
+    CHECK(Stats::managedAllocationCount.load() == countBefore);
+    CHECK(Stats::managedAllocatedBytes.load() == bytesBefore);
+    CHECK(Stats::dedicatedAllocatedBytes.load() == dedicatedBefore);
+    CHECK(Stats::managedAllocatedBytes.load() == held());
 }
 
 TEST_CASE("GPU: cleanup headless device") {

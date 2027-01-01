@@ -3,7 +3,6 @@
 #include "VulkanMemoryManager.hpp"
 #include "VulkanContext.hpp"
 #include "Utilities.hpp"
-#include "memory/GpuAllocationStats.hpp"
 #include <cstring>
 
 namespace core
@@ -26,9 +25,6 @@ namespace core
 
 		allocation = memManager.allocate(memRequirements, bufferInfo.properties, needsDeviceAddress, GpuResourceType::Buffer);
 		bufferInfo.logicalDevice.bindBufferMemory(buffer, allocation.memory, allocation.offset);
-
-		memory::GpuAllocationStats::managedAllocationCount.fetch_add(1, std::memory_order_relaxed);
-		memory::GpuAllocationStats::managedAllocatedBytes.fetch_add(memRequirements.size, std::memory_order_relaxed);
 	}
 
 	void BufferUtilities::destroyBuffer(const vk::Device& device, vk::Buffer& buffer,
@@ -39,8 +35,6 @@ namespace core
 			buffer = nullptr;
 		}
 		if (allocation.isValid()) {
-			memory::GpuAllocationStats::managedAllocationCount.fetch_sub(1, std::memory_order_relaxed);
-			memory::GpuAllocationStats::managedAllocatedBytes.fetch_sub(allocation.size, std::memory_order_relaxed);
 			memManager.free(allocation);
 			allocation = {};
 		}

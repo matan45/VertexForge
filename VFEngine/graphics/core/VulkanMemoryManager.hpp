@@ -105,12 +105,12 @@ namespace core
 		};
 
 		std::vector<MemoryTypeStats> getStats() const;
-		void updateGlobalStats() const;
 
 	private:
 		Device& ownerDevice;
 		const vk::Device& device;
 		const vk::PhysicalDevice& physicalDevice;
+		vk::PhysicalDeviceMemoryProperties memoryProperties;
 
 		struct MemoryTypeData
 		{
@@ -161,5 +161,7 @@ namespace core
 
 		void queryVramBudget() const;       // fills GpuAllocationStats vram* atomics
 		void buildSnapshot() const;         // publishes GpuMemorySnapshot
+		// Fills GpuAllocationStats from the blocks and the dedicated allocations. Caller holds managerMutex.
+		void updateGlobalStats() const;
 	};
 }

@@ -103,6 +103,7 @@ namespace core
 		, physicalDevice(device.getPhysicalDevice())
 	{
 		bufferImageGranularity = physicalDevice.getProperties().limits.bufferImageGranularity;
+		memoryProperties = physicalDevice.getMemoryProperties();
 		vfLogInfo("VulkanMemoryManager: Initialized (bufferImageGranularity={})", bufferImageGranularity);
 	}
 
@@ -146,14 +147,18 @@ namespace core
 		// is safe).
 		auto& config = memory::MemoryPoolConfig::instance();
 		vk::DeviceSize threshold = std::min(blockSize / 2, static_cast<vk::DeviceSize>(config.dedicatedThreshold()));
+		VulkanAllocation allocation;
 		if (memRequirements.size > threshold) {
-			return allocateDedicated(memRequirements.size, memTypeIndex, hostVis, needsDeviceAddress);
+			allocation = allocateDedicated(memRequirements.size, memTypeIndex, hostVis, needsDeviceAddress);
+		} else {
+			auto& typeData = memoryTypes[memTypeIndex];
+			auto& blockList = needsDeviceAddress ? typeData.deviceAddressBlocks : typeData.blocks;
+			allocation = allocateFromBlocks(blockList, memRequirements, memTypeIndex, hostVis,
+				needsDeviceAddress, blockSize, resourceType);
 		}
 
-		auto& typeData = memoryTypes[memTypeIndex];
-		auto& blockList = needsDeviceAddress ? typeData.deviceAddressBlocks : typeData.blocks;
-		return allocateFromBlocks(blockList, memRequirements, memTypeIndex, hostVis,
-			needsDeviceAddress, blockSize, resourceType);
+		updateGlobalStats();
+		return allocation;
 	}
 
 	VulkanAllocation VulkanMemoryManager::allocateFromBlocks(
@@ -181,7 +186,6 @@ namespace core
 			resourceType, bufferImageGranularity);
 		blocks.push_back(std::move(newBlock));
 
-		updateGlobalStats();
 		return allocation;
 	}
 
@@ -201,6 +205,7 @@ namespace core
 				}
 				device.freeMemory(it->second.memory);
 				dedicatedAllocations.erase(it);
+				updateGlobalStats();
 				return;
 			}
 			vfLogWarning("VulkanMemoryManager: Attempted to free unknown dedicated allocation");
@@ -280,7 +285,7 @@ namespace core
 
 	void VulkanMemoryManager::updateGlobalStats() const
 	{
-
+		uint64_t allocations = dedicatedAllocations.size();
 		uint32_t dlBlocks = 0, hvBlocks = 0;
 		uint64_t dlUsed = 0, dlCap = 0, hvUsed = 0, hvCap = 0;
 		float dlFrag = 0.0f, hvFrag = 0.0f;
@@ -291,6 +296,7 @@ namespace core
 			auto tally = [&](const std::vector<std::unique_ptr<VulkanMemoryBlock>>& blocks) {
 				for (const auto& block : blocks) {
 					auto bs = block->getStats();
+					allocations += bs.activeAllocationCount;
 					if (hostVis) {
 						hvBlocks++;
 						hvUsed += bs.totalAllocated;
@@ -322,13 +328,19 @@ namespace core
 		memory::GpuAllocationStats::hostVisibleFragPercent.store(
 			hvFragCount > 0 ? static_cast<uint32_t>((hvFrag / hvFragCount) * 100) : 0, std::memory_order_relaxed);
 
-		uint64_t dedBytes = 0;
+		uint64_t dedBytes = 0, dedDeviceLocalBytes = 0;
 		for (const auto& [mem, ded] : dedicatedAllocations) {
 			dedBytes += ded.size;
+			if (!ded.hostVisible) dedDeviceLocalBytes += ded.size;
 		}
 		memory::GpuAllocationStats::dedicatedAllocationCount.store(
 			static_cast<uint32_t>(dedicatedAllocations.size()), std::memory_order_relaxed);
 		memory::GpuAllocationStats::dedicatedAllocatedBytes.store(dedBytes, std::memory_order_relaxed);
+		memory::GpuAllocationStats::dedicatedDeviceLocalBytes.store(dedDeviceLocalBytes, std::memory_order_relaxed);
+
+		const uint64_t managedBytes = dlUsed + hvUsed + dedBytes;
+		memory::GpuAllocationStats::managedAllocationCount.store(allocations, std::memory_order_relaxed);
+		memory::GpuAllocationStats::managedAllocatedBytes.store(managedBytes, std::memory_order_relaxed);
 
 		// Peak watermarks (monotonic until reset from the UI).
 		auto bumpPeak = [](std::atomic<uint64_t>& peak, uint64_t current) {
@@ -339,8 +351,7 @@ namespace core
 		// dedicated bytes have their own row, and the grand total is managedPeakBytes.
 		bumpPeak(memory::GpuAllocationStats::deviceLocalPeakUsedBytes, dlUsed);
 		bumpPeak(memory::GpuAllocationStats::hostVisiblePeakUsedBytes, hvUsed);
-		bumpPeak(memory::GpuAllocationStats::managedPeakBytes,
-			memory::GpuAllocationStats::managedAllocatedBytes.load(std::memory_order_relaxed));
+		bumpPeak(memory::GpuAllocationStats::managedPeakBytes, managedBytes);
 	}
 
 	uint32_t VulkanMemoryManager::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const
@@ -350,9 +361,8 @@ namespace core
 
 	bool VulkanMemoryManager::isHostVisible(uint32_t memoryTypeIndex) const
 	{
-		auto memProps = physicalDevice.getMemoryProperties();
-		if (memoryTypeIndex < memProps.memoryTypeCount) {
-			return (memProps.memoryTypes[memoryTypeIndex].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible)
+		if (memoryTypeIndex < memoryProperties.memoryTypeCount) {
+			return (memoryProperties.memoryTypes[memoryTypeIndex].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible)
 				!= vk::MemoryPropertyFlags{};
 		}
 		return false;
