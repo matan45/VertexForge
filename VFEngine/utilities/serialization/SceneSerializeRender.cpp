@@ -40,8 +40,6 @@ namespace serialization
                 {"normalBias", s.normalBias},
                 {"softShadows", s.softShadows},
                 {"shadowIntensity", s.shadowIntensity},
-                {"spotResolution", s.spotResolution},
-                {"pointResolution", s.pointResolution},
                 {"clipmapLevelCount", s.clipmapLevelCount},
                 {"clipmapBaseExtent", s.clipmapBaseExtent},
                 {"clipmapDepthRange", s.clipmapDepthRange},
@@ -68,10 +66,6 @@ namespace serialization
                 settings.softShadows = shadows["softShadows"].get<bool>();
             if (shadows.contains("shadowIntensity") && shadows["shadowIntensity"].is_number())
                 settings.shadowIntensity = shadows["shadowIntensity"].get<float>();
-            if (shadows.contains("spotResolution") && shadows["spotResolution"].is_number_unsigned())
-                settings.spotResolution = shadows["spotResolution"].get<uint32_t>();
-            if (shadows.contains("pointResolution") && shadows["pointResolution"].is_number_unsigned())
-                settings.pointResolution = shadows["pointResolution"].get<uint32_t>();
             // Directional clipmap (absent in older scenes -> struct defaults retained)
             if (shadows.contains("clipmapLevelCount") && shadows["clipmapLevelCount"].is_number_unsigned())
                 settings.clipmapLevelCount = shadows["clipmapLevelCount"].get<uint32_t>();

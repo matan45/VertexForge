@@ -215,6 +215,7 @@ namespace render::shadow
                     if (ovr.slopeBias >= 0.0f) data.settings.slopeBias = ovr.slopeBias;
                     if (ovr.normalBias >= 0.0f) data.settings.normalBias = ovr.normalBias;
                 }
+                data.redrawWhenBiasChanged();
             };
 
             // Directional: camera-centered clipmap, no distance culling (sun is at infinity),

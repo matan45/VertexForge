@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
+
 // The shadow settings of one light (ShadowOverrideComponent) were in no file: they were gone after a reload, after Play
 // and Stop, in a prefab, in a sector and after the undo of a delete.
 
@@ -39,9 +41,6 @@ namespace
         shadow.depthBias = 0.0125f;
         shadow.slopeBias = 1.75f;
         shadow.normalBias = 0.3f;
-        shadow.maxPages = 6;
-        shadow.softShadows = true;
-        shadow.hasSoftShadowOverride = true;
     }
 
     void checkShadow(const scene::Entity& light)
@@ -51,9 +50,6 @@ namespace
         CHECK(shadow.depthBias == 0.0125f);
         CHECK(shadow.slopeBias == 1.75f);
         CHECK(shadow.normalBias == 0.3f);
-        CHECK(shadow.maxPages == 6u);
-        CHECK(shadow.softShadows);
-        CHECK(shadow.hasSoftShadowOverride);
     }
 
     scene::Entity childNamed(const scene::Entity& parent, const std::string& name)
@@ -140,7 +136,7 @@ TEST_SUITE("ShadowOverrideSerialization")
         REQUIRE(lampJson.contains("shadowOverride"));
         CHECK_FALSE(snapshot["root"]["children"][1]["components"].contains("shadowOverride"));
 
-        lampJson["shadowOverride"] = {{"slopeBias", 2.5f}, {"maxPages", "many"}};
+        lampJson["shadowOverride"] = {{"slopeBias", 2.5f}, {"depthBias", "many"}};
         REQUIRE(SceneSerialization::restoreFromSnapshot(snapshot, graph));
         {
             const scene::Entity lamp = childNamed(graph.GetRoot(), "Lamp");
@@ -150,9 +146,6 @@ TEST_SUITE("ShadowOverrideSerialization")
             CHECK(shadow.slopeBias == 2.5f);
             CHECK(shadow.depthBias == defaults.depthBias);
             CHECK(shadow.normalBias == defaults.normalBias);
-            CHECK(shadow.maxPages == defaults.maxPages);
-            CHECK(shadow.softShadows == defaults.softShadows);
-            CHECK(shadow.hasSoftShadowOverride == defaults.hasSoftShadowOverride);
         }
 
         lampJson.erase("shadowOverride");
@@ -161,6 +154,42 @@ TEST_SUITE("ShadowOverrideSerialization")
         CHECK(lamp.hasComponent<components::SpotLightComponent>());
         CHECK_FALSE(lamp.hasComponent<ShadowOverrideComponent>());
         graph.clearScene();
+    }
+
+    TEST_CASE("VK-1965: an old scene with the removed settings loads, and a save drops them")
+    {
+        scene::SceneGraphSystem graph;
+        buildLights(graph);
+        json snapshot = SceneSerialization::createSnapshot(graph);
+        json& shadow = snapshot["root"]["children"][0]["components"]["shadowOverride"];
+        shadow["maxPages"] = 6;
+        shadow["softShadows"] = true;
+        shadow["hasSoftShadowOverride"] = true;
+
+        REQUIRE(SceneSerialization::restoreFromSnapshot(snapshot, graph));
+        checkLights(graph);
+        const json saved = SceneSerialization::createSnapshot(graph)["root"]["children"][0]["components"]["shadowOverride"];
+        CHECK(saved.size() == 3);
+        CHECK_FALSE(saved.contains("maxPages"));
+        graph.clearScene();
+    }
+
+    TEST_CASE("VK-1965: every light takes all three global biases when it is registered")
+    {
+        // The slope was left out, so the Slope Bias of Render Config did nothing.
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE(root.has_value());
+        const std::string code = repo_scan::stripComments(
+            repo_scan::readFile(*root / "VFEngine/graphics/render/lighting/GPULightBufferManagerScene.cpp"));
+        for (const std::string line : {"settings.depthBias = shadowSystem->getGlobalDepthBias();",
+                                       "settings.slopeBias = shadowSystem->getGlobalSlopeBias();",
+                                       "settings.normalBias = shadowSystem->getGlobalNormalBias();"})
+        {
+            CAPTURE(line);
+            int found = 0;
+            for (std::size_t at = code.find(line); at != std::string::npos; at = code.find(line, at + line.size())) ++found;
+            CHECK(found == 3); // sun, point light, spot light
+        }
     }
 
     TEST_CASE("Stop brings back the shadow settings from before Play")

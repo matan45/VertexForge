@@ -240,6 +240,7 @@ namespace render
             [[nodiscard]] ShadowQuality getGlobalQuality() const { return globalQuality; }
 
             [[nodiscard]] float getGlobalDepthBias() const { return globalDepthBias; }
+            [[nodiscard]] float getGlobalSlopeBias() const { return globalSlopeBias; }
             [[nodiscard]] float getGlobalNormalBias() const { return globalNormalBias; }
             [[nodiscard]] uint32_t getClipmapLevelCount() const { return clipmapLevelCount; }
             [[nodiscard]] float getClipmapBaseExtent() const { return clipmapBaseExtent; }

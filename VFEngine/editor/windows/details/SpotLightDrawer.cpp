@@ -51,15 +51,6 @@ namespace windows::details {
                     overrideChanged |= ImGui::DragFloat("Slope Bias##shadow", &override.slopeBias, 0.01f, -1.0f, 5.0f);
                     overrideChanged |= ImGui::DragFloat("Normal Bias##shadow", &override.normalBias, 0.001f, -1.0f, 1.0f);
 
-                    int maxPages = static_cast<int>(override.maxPages);
-                    if (ImGui::SliderInt("Max Pages##shadow", &maxPages, 0, 16))
-                    {
-                        override.maxPages = static_cast<uint32_t>(maxPages);
-                        overrideChanged = true;
-                    }
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("(0 = default)");
-
                     if (overrideChanged)
                     {
                         events::scene::SetShadowOverrideDataCommand cmd;

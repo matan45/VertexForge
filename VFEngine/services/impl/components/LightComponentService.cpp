@@ -344,9 +344,6 @@ namespace services {
         data.depthBias = comp.depthBias;
         data.slopeBias = comp.slopeBias;
         data.normalBias = comp.normalBias;
-        data.maxPages = comp.maxPages;
-        data.softShadows = comp.softShadows;
-        data.hasSoftShadowOverride = comp.hasSoftShadowOverride;
         return data;
     }
 
@@ -365,9 +362,6 @@ namespace services {
         comp.depthBias = overrideData.depthBias;
         comp.slopeBias = overrideData.slopeBias;
         comp.normalBias = overrideData.normalBias;
-        comp.maxPages = overrideData.maxPages;
-        comp.softShadows = overrideData.softShadows;
-        comp.hasSoftShadowOverride = overrideData.hasSoftShadowOverride;
         return true;
     }
 

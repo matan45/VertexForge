@@ -600,7 +600,6 @@ namespace render::shadow
             data.settings.depthBias = shadowSettings.shadowBias;
             data.settings.slopeBias = shadowSettings.slopeBias;
             data.settings.normalBias = shadowSettings.normalBias;
-            data.settingsDirty = true;
 
             if (data.type == ShadowMapType::Directional && data.vsmPagesX != newPagesPerLevel)
             {

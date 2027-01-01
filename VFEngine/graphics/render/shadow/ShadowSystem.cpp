@@ -187,7 +187,6 @@ namespace render::shadow
         {
             auto& data = lightShadowData[entityId];
             data.settings = settings;
-            data.settingsDirty = true;
             return true;
         }
 
@@ -196,7 +195,6 @@ namespace render::shadow
         data.type = type;
         data.lightEntityId = entityId;
         data.matricesDirty = true;
-        data.settingsDirty = true;
 
         // Check if light entity is static
         auto& registry = scene::EntityRegistry::getRegistry();

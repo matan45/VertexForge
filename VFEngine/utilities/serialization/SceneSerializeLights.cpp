@@ -138,9 +138,6 @@ namespace serialization
         j["depthBias"] = shadow.depthBias;
         j["slopeBias"] = shadow.slopeBias;
         j["normalBias"] = shadow.normalBias;
-        j["maxPages"] = shadow.maxPages;
-        j["softShadows"] = shadow.softShadows;
-        j["hasSoftShadowOverride"] = shadow.hasSoftShadowOverride;
         return j;
     }
 
@@ -157,18 +154,6 @@ namespace serialization
         if (auto it = j.find("normalBias"); it != j.end() && it->is_number())
         {
             shadow.normalBias = it->get<float>();
-        }
-        if (auto it = j.find("maxPages"); it != j.end() && it->is_number_unsigned())
-        {
-            shadow.maxPages = it->get<uint32_t>();
-        }
-        if (auto it = j.find("softShadows"); it != j.end() && it->is_boolean())
-        {
-            shadow.softShadows = it->get<bool>();
-        }
-        if (auto it = j.find("hasSoftShadowOverride"); it != j.end() && it->is_boolean())
-        {
-            shadow.hasSoftShadowOverride = it->get<bool>();
         }
     }
 

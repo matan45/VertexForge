@@ -552,9 +552,6 @@ namespace services
         float depthBias = -1.0f;
         float slopeBias = -1.0f;
         float normalBias = -1.0f;
-        uint32_t maxPages = 0;
-        bool softShadows = false;
-        bool hasSoftShadowOverride = false;
     };
 
     struct UICanvasData

@@ -170,7 +170,10 @@ namespace render::shadow
         uint32_t renderedFrameCount = 0;
 
         bool matricesDirty = true;
-        bool settingsDirty = true;
+
+        // The biases in the depth of the cached pages. The normal bias is not: it is applied while sampling.
+        float bakedDepthBias = -1.0f;
+        float bakedSlopeBias = -1.0f;
 
         // Shadow streaming priority (computed per frame based on distance/importance)
         float shadowPriority = 1.0f;
@@ -219,6 +222,17 @@ namespace render::shadow
             {
                 vsmPageDirty[i] = true;
             }
+        }
+
+        // Call it with the final settings of the frame: registerLight stores the global biases in every frame, and the
+        // light's own override comes after it.
+        void redrawWhenBiasChanged()
+        {
+            if (settings.depthBias == bakedDepthBias && settings.slopeBias == bakedSlopeBias)
+                return;
+            bakedDepthBias = settings.depthBias;
+            bakedSlopeBias = settings.slopeBias;
+            invalidateCache();
         }
 
         [[nodiscard]] bool usesVSM() const

@@ -230,6 +230,7 @@ namespace render::lighting
             {
                 shadow::ShadowSettings settings{};
                 settings.depthBias = shadowSystem->getGlobalDepthBias();
+                settings.slopeBias = shadowSystem->getGlobalSlopeBias();
                 settings.normalBias = shadowSystem->getGlobalNormalBias();
                 settings.lightSize = light.lightSize;
                 settings.clipmapLevelCount = shadowSystem->getClipmapLevelCount();
@@ -296,6 +297,7 @@ namespace render::lighting
             {
                 shadow::ShadowSettings settings{};
                 settings.depthBias = shadowSystem->getGlobalDepthBias();
+                settings.slopeBias = shadowSystem->getGlobalSlopeBias();
                 settings.normalBias = shadowSystem->getGlobalNormalBias();
                 settings.farPlane = light.radius;
                 settings.lightSize = light.lightSize;
@@ -397,6 +399,7 @@ namespace render::lighting
             {
                 shadow::ShadowSettings settings{};
                 settings.depthBias = shadowSystem->getGlobalDepthBias();
+                settings.slopeBias = shadowSystem->getGlobalSlopeBias();
                 settings.normalBias = shadowSystem->getGlobalNormalBias();
                 settings.farPlane = light.range;
                 settings.lightSize = light.lightSize;

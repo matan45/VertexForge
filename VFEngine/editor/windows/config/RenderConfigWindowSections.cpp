@@ -92,17 +92,6 @@ namespace windows
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Directional VSM clipmap pages are drawn from a per-page GPU cull\n(off-screen casters recovered) instead of replaying the main draw list per page.\nExperimental; legacy path is the fallback when off.");
 
-
-        if (ImGui::DragFloat("Light Size", &settings.shadows.globalLightSize, 0.01f, 0.01f, 10.0f))
-            markDirty();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Controls penumbra width for soft shadows (PCSS)");
-
-        if (ImGui::DragFloat("Search Radius", &settings.shadows.searchRadiusMultiplier, 0.01f, 0.1f, 5.0f))
-            markDirty();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Multiplier for PCSS blocker search radius");
-
         ImGui::Separator();
         ImGui::Text("Shadow Darkness");
         ImGui::Spacing();
