@@ -38,7 +38,7 @@ namespace services
 
     void TerrainService::applyCaveBrush(const glm::vec3& worldPosition, float deltaTime, bool invert, bool isFirstApplication)
     {
-        if (saveInProgress.load(std::memory_order_acquire))
+        if (isAuthoringLocked())
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();

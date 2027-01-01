@@ -76,6 +76,9 @@ namespace services
     void TerrainService::captureStrokeTileBefore(const terrain::TerrainGrid* grid,
                                                  const terrain::TerrainTile& tile, uint8_t kinds)
     {
+        // The seam welds of a game edit come through here too, without a stroke.
+        rememberBeforeGame(grid, tile, kinds);
+
         // No stroke open => no capture. This guard is what keeps the spline tool, which
         // shares syncBrushBoundaryHeights, from accumulating into a brush stroke's entry.
         if (!strokeActive)

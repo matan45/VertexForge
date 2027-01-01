@@ -12,8 +12,8 @@
 // from terrain::sampleTileNormalCentralDiff (array-based, eps = vertexSpacing*0.5, no fallback), used
 // by the scatter bakers on the direct-array path.
 
+#include "EditorPlayMode.hpp"
 #include "../../events/EventDispatcher.hpp"
-#include "../../events/terrain/TerrainAuthoringEvents.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
 #include <glm/glm.hpp>
 
@@ -45,16 +45,9 @@ namespace services::brushsampling
         return glm::normalize(n);
     }
 
-    // TerrainService refuses every plant edit then, so a brush must not count its dabs as placed.
-    inline bool isTerrainSaveRunning()
+    // TerrainService refuses every edit then, so a brush must not count its dabs as placed.
+    inline bool isTerrainEditRefused()
     {
-        try
-        {
-            return events::EventDispatcher::instance().query(events::terrainAuthoring::IsTerrainSaveLockedQuery{});
-        }
-        catch (...)
-        {
-            return false;
-        }
+        return internal::isTerrainSaveLocked() || internal::isEditorInPlayMode();
     }
 }

@@ -284,6 +284,18 @@ namespace mcp::tools
         }
     }
 
+    bool isTerrainCreationPending()
+    {
+        try
+        {
+            return events::EventDispatcher::instance().query(authoring::IsTerrainCreationPendingQuery{});
+        }
+        catch (const std::runtime_error&)
+        {
+            return false;
+        }
+    }
+
     bool isWorldModeActive()
     {
         try

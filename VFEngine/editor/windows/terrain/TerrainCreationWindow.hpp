@@ -32,7 +32,6 @@ namespace windows
         float creationProgress = 0.0f;
         std::string creationStage;
 
-        bool pendingSaveDialog = false;
         services::EntityHandle createdTerrainEntity;
         services::TerrainSaveJob saveJob;
         std::string loadError;
@@ -51,7 +50,7 @@ namespace windows
         void rebuildRegionGrid();
         bool loadTerrain(); // false also when the user picks no file
         void pollTerrainCreation();
-        void promptSaveAfterCreation();
+        void saveCreatedTerrain();
         void pollSave();
         void finishSave(bool saved);
     };

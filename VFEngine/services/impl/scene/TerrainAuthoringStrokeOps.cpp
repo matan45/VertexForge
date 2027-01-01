@@ -55,6 +55,9 @@ namespace services
 
         constexpr const char* APPLY_HEIGHTMAP_LABEL = "Apply Heightmap";
 
+        constexpr const char* LOCKED_TEXT =
+            "a terrain save or load is in progress, or the scene is in Play; retry once it has finished";
+
         TerrainStrokeResult refuse(TerrainStrokeStatus status, std::string message,
                                    EntityHandle terrainEntity = EntityHandle{})
         {
@@ -383,11 +386,8 @@ namespace services
         if (!error.empty())
             return refuse(TerrainStrokeStatus::InvalidArguments, std::move(error));
 
-        if (saveInProgress.load(std::memory_order_acquire))
-        {
-            return refuse(TerrainStrokeStatus::SaveInProgress,
-                          "a terrain save or load is in progress; retry once it has finished");
-        }
+        if (isAuthoringLocked())
+            return refuse(TerrainStrokeStatus::SaveInProgress, LOCKED_TEXT);
 
         EntityHandle terrainEntity;
         std::string resolveError;
@@ -591,11 +591,8 @@ namespace services
         if (!error.empty())
             return refuse(TerrainStrokeStatus::InvalidArguments, std::move(error));
 
-        if (saveInProgress.load(std::memory_order_acquire))
-        {
-            return refuse(TerrainStrokeStatus::SaveInProgress,
-                          "a terrain save or load is in progress; retry once it has finished");
-        }
+        if (isAuthoringLocked())
+            return refuse(TerrainStrokeStatus::SaveInProgress, LOCKED_TEXT);
 
         EntityHandle terrainEntity;
         std::string resolveError;
@@ -756,11 +753,8 @@ namespace services
                           std::format("amplitude {} must be a finite number of metres above 0", cmd.amplitude));
         }
 
-        if (saveInProgress.load(std::memory_order_acquire))
-        {
-            return refuse(TerrainStrokeStatus::SaveInProgress,
-                          "a terrain save or load is in progress; retry once it has finished");
-        }
+        if (isAuthoringLocked())
+            return refuse(TerrainStrokeStatus::SaveInProgress, LOCKED_TEXT);
 
         EntityHandle terrainEntity;
         std::string resolveError;

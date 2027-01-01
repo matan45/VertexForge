@@ -7,6 +7,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/editor/EditorModeEvents.hpp"
 #include "events/navmesh/NavmeshAuthoringEvents.hpp"
+#include "events/project/FileOperationsEvents.hpp"
 #include "events/scripting/ScriptingEvents.hpp"
 #include "events/volumetric/VolumetricNavEvents.hpp"
 
@@ -25,54 +26,17 @@ namespace mcp::tools
     {
         constexpr int64_t maxStepFrames = 60;
 
-        const std::vector<std::string> unsavedTerrainModes{"refuse", "save", "discard"};
-
-        // VK-1653. play_stop reloads every terrain from its .vfTerrain (ScenePersistenceService), so terrain
-        // edits that are not on disk are lost then, and a never-saved terrain comes back as an empty shell.
-        // Returns why Play must not start, or nullopt; `saved` and `warnings` report what was done.
-        std::optional<std::string> settleUnsavedTerrain(const std::string& mode, nlohmann::json& saved,
-                                                        std::vector<std::string>& warnings)
+        // False when the handler is missing (tests).
+        bool isFileOperationPending()
         {
-            const std::optional<std::vector<services::TerrainSummary>> terrains = tryListTerrains();
-            if (!terrains.has_value())
+            try
             {
-                return std::nullopt; // no terrain service
+                return events::EventDispatcher::instance().query(events::fileops::IsFileOperationPendingQuery{});
             }
-
-            std::string pending;
-            for (const services::TerrainSummary& terrain : *terrains)
+            catch (const std::exception&)
             {
-                const std::string reason = terrainSaveReason(terrain);
-                if (!reason.empty())
-                {
-                    pending += (pending.empty() ? "" : ", ") + describeTerrain(terrain) + " (" + reason + ")";
-                }
+                return false;
             }
-            if (pending.empty())
-            {
-                return std::nullopt;
-            }
-
-            if (mode == "refuse")
-            {
-                return "Play NOT started: terrain " + pending + " is not saved, and play_stop reloads terrain from its "
-                       ".vfTerrain, so those edits would be lost. Call play_start with unsavedTerrain:\"save\" (or "
-                       "scene_save / terrain_save first), or unsavedTerrain:\"discard\" to accept losing them";
-            }
-            if (mode == "save")
-            {
-                TerrainSaveReport report = saveUnsavedTerrains();
-                if (!report.ok)
-                {
-                    return "Play NOT started: " + report.error;
-                }
-                saved = std::move(report.saved);
-                warnings.insert(warnings.end(), report.warnings.begin(), report.warnings.end());
-                return std::nullopt;
-            }
-            warnings.push_back("Terrain " + pending + " will revert to its saved file when Play stops (a never-saved "
-                               "terrain comes back as an empty shell)");
-            return std::nullopt;
         }
 
         // VK-1660: a navmesh or volume bake that never reached a file still drives Play. play_stop (finishLoad)
@@ -164,23 +128,19 @@ namespace mcp::tools
                 "built first; on build failure Play is NOT entered and the compile errors are returned. "
                 "NOTE: after script_write, call scripts_build yourself — an already-compiled project is not "
                 "rebuilt here. Use logs_read to watch script output and play_stop to return to Edit mode "
-                "(the edit-time scene is restored). play_stop reloads terrain from its .vfTerrain file, so "
-                "'unsavedTerrain' decides what happens to unsaved terrain edits: 'refuse' (default) does not start "
-                "Play, 'save' saves them first (like scene_save does), 'discard' starts anyway and they are lost "
-                "on play_stop. A navmesh or volumetric volume bake that was never saved only adds a warning (when the "
+                "(the edit-time scene is restored, unsaved terrain edits included; what the game did to the terrain is "
+                "undone). A navmesh or volumetric volume bake that was never saved only adds a warning (when the "
                 "scene has a saved navmesh, play_stop reloads it in place of the bake); so do world sectors with unsaved "
-                "edits, which do not stream during Play. Refused while a scene load or play_stop's restore is still "
-                "running: retry. Returns {mode, paused, timeScale} (+ terrainsSaved, warnings).";
+                "edits, which do not stream during Play. Refused while a scene load, play_stop's restore, a terrain "
+                "save, the creation of a terrain or a file operation is still running: retry. "
+                "Returns {mode, paused, timeScale} (+ warnings).";
             tool.inputSchema = schema::object({
-                {"withDebugger", schema::boolean("Also start the mType debug server for VS Code. Default false.")},
-                {"unsavedTerrain", schema::enumString("Terrain with unsaved changes: refuse (default), save, discard.",
-                                                      unsavedTerrainModes)}
+                {"withDebugger", schema::boolean("Also start the mType debug server for VS Code. Default false.")}
             });
             tool.timeout = std::chrono::milliseconds(120000);
             tool.handler = [](const nlohmann::json& args) -> ToolResult
             {
                 ArgReader reader(args);
-                const std::string unsavedTerrain = reader.optEnum("unsavedTerrain", unsavedTerrainModes, "refuse");
                 const bool withDebugger = reader.optBool("withDebugger", false);
                 auto& dispatcher = events::EventDispatcher::instance();
 
@@ -195,12 +155,23 @@ namespace mcp::tools
                     return ToolResult::error(*blocked);
                 }
 
-                nlohmann::json terrainsSaved = nlohmann::json::array();
-                std::vector<std::string> warnings;
-                if (const std::optional<std::string> refusal = settleUnsavedTerrain(unsavedTerrain, terrainsSaved, warnings))
+                if (isTerrainSaveLocked())
                 {
-                    return ToolResult::error(*refusal);
+                    return ToolResult::error("Cannot start Play mode while a terrain save or load is running; retry once "
+                                             "it has finished");
                 }
+                if (isTerrainCreationPending())
+                {
+                    return ToolResult::error("Cannot start Play mode while the editor's Create Terrain window is still "
+                                             "building a terrain; retry once it has finished");
+                }
+                if (isFileOperationPending())
+                {
+                    return ToolResult::error("Cannot start Play mode while files are being moved, copied or deleted; retry "
+                                             "once that has finished");
+                }
+
+                std::vector<std::string> warnings;
                 addUnsavedNavigationWarnings(warnings);
                 addUnsavedSectorWarning(warnings);
 
@@ -235,10 +206,6 @@ namespace mcp::tools
                 dispatcher.execute(command);
 
                 nlohmann::json state = playState();
-                if (!terrainsSaved.empty())
-                {
-                    state["terrainsSaved"] = std::move(terrainsSaved);
-                }
                 if (!warnings.empty())
                 {
                     state["warnings"] = warnings;

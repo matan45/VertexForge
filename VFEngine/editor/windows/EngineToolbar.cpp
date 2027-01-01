@@ -6,8 +6,10 @@
 #include "events/editor/SculptModeEvents.hpp"
 #include "events/editor/EditorSettingsEvents.hpp"
 #include "events/audio/AudioBusEvents.hpp"
+#include "events/project/FileOperationsEvents.hpp"
 #include "events/scene/SceneSettingsEvents.hpp"
 #include "events/scripting/ScriptingEvents.hpp"
+#include "events/terrain/TerrainAuthoringEvents.hpp"
 #include "print/Log.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -166,11 +168,16 @@ namespace windows
         // needed and refuses Play only if that build fails — so F5 benefits from
         // auto-build instead of being silently swallowed when scripts are stale.
         // A pending load (or the restore after Stop) blocks too: Play would snapshot the outgoing scene.
+        // So does a terrain save: its thread reads the terrain that the game may change. And so does the creation of a
+        // terrain, which would end in the scene of the game. And a file operation: Stop would bring back the old paths.
         if (!isPlayMode && isPressed("Editor.Play"))
         {
             bool isSculptMode = dispatcher.query(events::sculpt::IsSculptModeActiveQuery{});
             bool isSceneLoading = dispatcher.query(events::scene::IsSceneLoadPendingQuery{});
-            if (!isSculptMode && !isSceneLoading)
+            bool isTerrainSaving = dispatcher.query(events::terrainAuthoring::IsTerrainSaveLockedQuery{});
+            bool isTerrainCreating = dispatcher.query(events::terrainAuthoring::IsTerrainCreationPendingQuery{});
+            bool areFilesBusy = dispatcher.query(events::fileops::IsFileOperationPendingQuery{});
+            if (!isSculptMode && !isSceneLoading && !isTerrainSaving && !isTerrainCreating && !areFilesBusy)
             {
                 events::editor::SetEditorModeCommand cmd;
                 cmd.mode = services::EditorMode::Play;
@@ -226,7 +233,11 @@ namespace windows
         {
             bool isSculptMode = dispatcher.query(events::sculpt::IsSculptModeActiveQuery{});
             bool isSceneLoading = dispatcher.query(events::scene::IsSceneLoadPendingQuery{});
-            bool playDisabled = isSculptMode || !isScriptsCompiled || isSceneLoading;
+            bool isTerrainSaving = dispatcher.query(events::terrainAuthoring::IsTerrainSaveLockedQuery{});
+            bool isTerrainCreating = dispatcher.query(events::terrainAuthoring::IsTerrainCreationPendingQuery{});
+            bool areFilesBusy = dispatcher.query(events::fileops::IsFileOperationPendingQuery{});
+            bool playDisabled = isSculptMode || !isScriptsCompiled || isSceneLoading || isTerrainSaving ||
+                isTerrainCreating || areFilesBusy;
             ImGui::BeginDisabled(playDisabled);
 
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
@@ -248,6 +259,12 @@ namespace windows
                 ImGui::SetTooltip("Build Scripts before playing");
             if (isSceneLoading && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Wait until the scene has loaded");
+            if (isTerrainSaving && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Wait until the terrain has been saved");
+            if (isTerrainCreating && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Wait until the terrain has been created");
+            if (areFilesBusy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Wait until the files have been moved, copied or deleted");
 
             // VK-1371: Play with the mType debugger attached. Same gate as Play.
             ImGui::SameLine(0.0f, 4.0f);

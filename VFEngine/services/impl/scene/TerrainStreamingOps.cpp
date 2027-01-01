@@ -94,9 +94,9 @@ namespace services
     {
         if (!terrainEntity.isValid())
             return false;
-        if (isSaveLocked()) // the thread of the save walks the tiles
+        if (isAuthoringLocked()) // the thread of a save walks the tiles
         {
-            vfLogWarning("TerrainService: No tile can be added while a terrain save or load runs");
+            vfLogWarning("TerrainService: No tile can be added while a terrain save or load runs, or in Play");
             return false;
         }
 
@@ -164,9 +164,9 @@ namespace services
     {
         if (!terrainEntity.isValid())
             return false;
-        if (isSaveLocked())
+        if (isAuthoringLocked())
         {
-            vfLogWarning("TerrainService: No tile can be removed while a terrain save or load runs");
+            vfLogWarning("TerrainService: No tile can be removed while a terrain save or load runs, or in Play");
             return false;
         }
 
@@ -571,6 +571,7 @@ namespace services
     void TerrainService::restoreFlatTerrainStreaming()
     {
         leftWorldMode = false;
+        tilesBeforePlay.clear();
 
         std::vector<uint64_t> terrainIds;
         for (const auto& [entityId, grid] : terrainGrids)

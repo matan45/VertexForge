@@ -14,6 +14,7 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/TerrainRuntimeEditEvents.hpp"
 #include "../../events/terrain/BrushEvents.hpp"
+#include "../../events/terrain/TerrainStrokeEvents.hpp"
 #include "print/Log.hpp"
 
 #include <algorithm>
@@ -182,6 +183,8 @@ namespace services
             params.minHeight = tile->config.minHeight;
             params.maxHeight = tile->config.maxHeight;
 
+            rememberBeforeGame(grid, *tile, ::events::terrain::strokeKindBit(::events::terrain::StrokeDataKind::Heights));
+
             // VK-1645: DERIVED, deliberately -- a runtime edit never touches the authoritative
             // base, even on a tile under a reserved height layer. It has no undo entry and no
             // markDirty below precisely because it is transient; routing it to the base would
@@ -280,6 +283,7 @@ namespace services
             params.deltaTime = 1.0f;
             params.invert = false;
 
+            rememberBeforeGame(grid, *tile, ::events::terrain::strokeKindBit(::events::terrain::StrokeDataKind::Weights));
             if (!terrain::WeightBrushApplicator::apply(tile->weightMap, params))
                 continue;
 
@@ -323,12 +327,11 @@ namespace services
 
             // Filling holes on a tile that has no mask is a no-op, and allocating one just to write
             // zeros would cost a full-path meshlet rebuild for nothing.
+            if (!tile->hasHoleMask() && !cmd.makeHole)
+                continue;
+            rememberBeforeGame(grid, *tile, ::events::terrain::strokeKindBit(::events::terrain::StrokeDataKind::Holes));
             if (!tile->hasHoleMask())
-            {
-                if (!cmd.makeHole)
-                    continue;
                 tile->initializeHoleMask();
-            }
 
             terrain::HoleBrushApplicator::ApplyParams params{};
             params.brushCenter = cmd.worldPosition;
@@ -427,8 +430,8 @@ namespace services
             const EntityHandle terrainEntity{entityId};
 
             // syncHoleBoundaries / syncBrushBoundaryHeights call captureStrokeTileBefore internally
-            // (VK-1615), and that is a no-op only while !strokeActive. Suppress the latch across
-            // both: if a user happens to be mid-drag with the sculpt brush in play mode, a script
+            // (VK-1615), which adds to an open stroke only while strokeActive. Suppress the latch
+            // across both: if a user happens to be mid-drag with the sculpt brush, a script
             // edit must not fold its tiles into the human's stroke -- Ctrl+Z would then revert the
             // script's crater under the label "Sculpt Terrain". strokeBefore / strokeTool /
             // strokeEntityId are untouched, so the human's stroke still closes normally.

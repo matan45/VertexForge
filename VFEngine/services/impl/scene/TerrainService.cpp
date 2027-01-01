@@ -24,6 +24,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <utility>
 
 namespace
 {
@@ -66,7 +67,8 @@ namespace services
         auto& dispatcher = events::EventDispatcher::instance();
         dispatcher.unregisterCommandHandler<events::terrain::CreateTerrainCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::DeleteTerrainCommand>();
-        dispatcher.unregisterCommandHandler<events::terrain::RemapTerrainEntitiesCommand>();
+        dispatcher.unregisterCommandHandler<events::terrain::KeepUnsavedTerrainCommand>();
+        dispatcher.unregisterCommandHandler<events::terrain::TakeBackUnsavedTerrainCommand>();
         dispatcher.unregisterCommandHandler<events::brush::ApplyBrushCommand>();
         dispatcher.unregisterCommandHandler<events::paintBrush::ApplyPaintBrushCommand>();
         dispatcher.unregisterCommandHandler<events::terrain::SetTerrainMaterialPathCommand>();
@@ -292,13 +294,9 @@ namespace services
         if (!entity.isValid())
             return;
 
-        auto it = terrainGrids.find(entity.id);
-        if (it != terrainGrids.end())
+        if (terrainGrids.contains(entity.id))
         {
-            // VK-1615: the grid this stroke was snapshotting is about to be destroyed, so
-            // there is nothing left to restore into -- discard rather than finalize.
-            if (strokeActive && strokeEntityId == entity.id)
-                discardTerrainStroke();
+            waitForSaveWriter();
 
             auto& registry = scene::EntityRegistry::getRegistry();
             entt::entity ent = internal::fromHandle(entity);
@@ -312,14 +310,36 @@ namespace services
             if (physicsProvider)
                 physicsProvider->removeTerrainCollider(entity);
 
-            terrainGrids.erase(it);
-            fileCaches.erase(entity.id);
-            plantFiles.erase(entity.id);
+            forgetTerrain(entity.id);
 
             events::terrain::TerrainDeletedNotification notification;
             notification.terrainEntity = entity;
             events::EventDispatcher::instance().publish(notification);
         }
+    }
+
+    void TerrainService::forgetTerrain(uint64_t terrainEntityId)
+    {
+        // VK-1615: the grid this stroke was snapshotting is about to be destroyed, so
+        // there is nothing left to restore into -- discard rather than finalize.
+        if (strokeActive && strokeEntityId == terrainEntityId)
+            discardTerrainStroke();
+
+        const auto isOfTerrain = [terrainEntityId](const PendingTileStreamAction& action)
+        {
+            return action.terrainEntityId == terrainEntityId;
+        };
+        std::erase_if(pendingSectorTileActions, isOfTerrain);
+        std::erase_if(unloadsAfterSave, isOfTerrain);
+        std::erase_if(pendingPhysicsTiles, [terrainEntityId](const auto& tile) { return tile.first == terrainEntityId; });
+
+        parkIfKept(terrainEntityId);
+        terrainGrids.erase(terrainEntityId);
+        fileCaches.erase(terrainEntityId);
+        worldStreamers.erase(terrainEntityId);
+        plantFiles.erase(terrainEntityId);
+        saveInputs.erase(terrainEntityId);
+        changedDuringSave.erase(terrainEntityId);
     }
 
     void TerrainService::onSceneCleared()
@@ -328,6 +348,17 @@ namespace services
         // would get no streamer of its own.
         worldModeActive = false;
         leftWorldMode = false;
+        tilesBeforePlay.clear();
+        foliagePaletteTakenBack = false;
+        // Its job has its own data and may run to the end. Nobody takes the result.
+        if (std::exchange(pendingCreation, nullptr))
+            vfLogWarning("TerrainService: The scene was closed, so the terrain that was being created is dropped");
+
+        waitForSaveWriter();
+
+        // They belong to the terrain files of the old scene, so the next scene starts without them.
+        setFoliagePalette({});
+        setFoliageScatterProfile({});
 
         if (terrainGrids.empty())
             return;
@@ -360,6 +391,8 @@ namespace services
         // submit colliders against tiles that are about to be destroyed.
         discardRuntimeTerrainEdits();
 
+        for (const auto& [id, _] : terrainGrids)
+            parkIfKept(id);
         terrainGrids.clear();
         fileCaches.clear();
         worldStreamers.clear();

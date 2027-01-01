@@ -1,5 +1,6 @@
 #include "print/Log.hpp"
 #include "VFXEditPreviewHandler.hpp"
+#include "../common/EditorPlayMode.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/ResourceEvents.hpp"
@@ -16,7 +17,6 @@
 #include <vfx/VFXParamOverrideJson.hpp>
 #include <algorithm>
 #include <cctype>
-#include <exception>
 #include <filesystem>
 
 namespace services
@@ -46,17 +46,6 @@ namespace services
             return normalized;
         }
 
-        bool isPlayMode()
-        {
-            try
-            {
-                return ::events::EventDispatcher::instance().query(::events::editor::IsPlayModeQuery{});
-            }
-            catch (const std::exception&)
-            {
-                return false; // no editor mode service (headless): there is no Play mode
-            }
-        }
 
         // Apply is cumulative (assignments), so dropping an override needs a fresh instance.
         bool overrideRemoved(const std::vector<vfx::VFXParamOverride>& applied,
@@ -292,7 +281,7 @@ namespace services
         // A scene clear or deletion queued before this call must not stop the preview it starts.
         applyPendingStopsLocked();
 
-        if (isPlayMode())
+        if (internal::isEditorInPlayMode())
         {
             result.error = "The VFX preview only runs in edit mode; stop Play mode first";
             return result;

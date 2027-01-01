@@ -145,6 +145,7 @@ namespace services
         auto worldLoadedToken = dispatcher.subscribe<events::world::WorldLoadedNotification>(
             [this](const events::world::WorldLoadedNotification&)
             {
+                restoreTilesBeforePlay(); // first: the second takes the tiles of loaded sectors out of the queue
                 activateTilesForLoadedSectors();
             });
         worldLoadedSub = std::make_unique<events::SubscriptionToken>(worldLoadedToken);
@@ -276,11 +277,11 @@ namespace services
                 return deleteTerrain(cmd.terrainEntity);
             });
 
-        dispatcher.registerCommandHandler<events::terrain::RemapTerrainEntitiesCommand>(
-            [this](const events::terrain::RemapTerrainEntitiesCommand&)
-            {
-                remapTerrainEntities();
-            });
+        dispatcher.registerCommandHandler<events::terrain::KeepUnsavedTerrainCommand>(
+            [this](const events::terrain::KeepUnsavedTerrainCommand&) { keepUnsavedTerrain(); });
+
+        dispatcher.registerCommandHandler<events::terrain::TakeBackUnsavedTerrainCommand>(
+            [this](const events::terrain::TakeBackUnsavedTerrainCommand&) { return takeBackUnsavedTerrain(); });
 
         dispatcher.registerQueryHandler<events::terrain::GetTerrainDataQuery>(
             [this](const events::terrain::GetTerrainDataQuery& query)
@@ -366,6 +367,7 @@ namespace services
             [this](const events::terrain::SetTerrainStreamingEnabledCommand& cmd)
             {
                 if (worldModeActive) return; // terrain streaming controlled by SectorStreamer in world mode
+                if (internal::isEditorInPlayMode()) return;
                 auto it = worldStreamers.find(cmd.terrainEntity.id);
                 if (it != worldStreamers.end() && it->second && it->second->isEnabled() != cmd.enabled)
                 {
@@ -378,6 +380,7 @@ namespace services
             [this](const events::terrain::SetTerrainStreamingConfigCommand& cmd)
             {
                 if (worldModeActive) return; // terrain streaming controlled by SectorStreamer in world mode
+                if (internal::isEditorInPlayMode()) return;
                 auto it = worldStreamers.find(cmd.terrainEntity.id);
                 if (it != worldStreamers.end() && it->second)
                 {
@@ -466,6 +469,7 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::RestoreSurfaceMaskRegionCommand>(
             [this](const events::terrain::RestoreSurfaceMaskRegionCommand& cmd)
             {
+                throwWhileLocked();
                 restoreSurfaceMaskRegion(cmd);
             });
 
@@ -1351,9 +1355,9 @@ namespace services
         dispatcher.registerCommandHandler<events::vegetation::ClearAllBillboardInstancesCommand>(
             [this](const events::vegetation::ClearAllBillboardInstancesCommand&)
             {
-                if (saveInProgress.load(std::memory_order_acquire))
+                if (isAuthoringLocked())
                 {
-                    vfLogWarning("TerrainService: The vegetation was not cleared, because a terrain save is running");
+                    vfLogWarning("TerrainService: The vegetation cannot be cleared while a terrain save runs, or in Play");
                     return;
                 }
                 for (auto& [entityId, grid] : terrainGrids)
@@ -1447,9 +1451,9 @@ namespace services
                 // GPUDrivenRendererVegetation.cpp (billboards upload as GrassInstanceGPU).
                 constexpr size_t MAX_BILLBOARD_INSTANCES = 512 * 1024;
 
-                if (saveInProgress.load(std::memory_order_acquire))
+                if (isAuthoringLocked())
                 {
-                    vfLogWarning("TerrainService: No vegetation was scattered, because a terrain save is running");
+                    vfLogWarning("TerrainService: No vegetation can be scattered while a terrain save runs, or in Play");
                     return;
                 }
 
@@ -1614,9 +1618,9 @@ namespace services
         dispatcher.registerCommandHandler<events::foliage::ClearAllFoliageInstancesCommand>(
             [this](const events::foliage::ClearAllFoliageInstancesCommand&)
             {
-                if (saveInProgress.load(std::memory_order_acquire))
+                if (isAuthoringLocked())
                 {
-                    vfLogWarning("TerrainService: The foliage was not cleared, because a terrain save is running");
+                    vfLogWarning("TerrainService: The foliage cannot be cleared while a terrain save runs, or in Play");
                     return;
                 }
                 for (auto& [entityId, grid] : terrainGrids)
@@ -1725,9 +1729,9 @@ namespace services
                 // instance-transform SSBO ceiling shared by foliage/vegetation/mesh.
                 constexpr size_t MAX_FOLIAGE_INSTANCES = 262144;
 
-                if (saveInProgress.load(std::memory_order_acquire))
+                if (isAuthoringLocked())
                 {
-                    vfLogWarning("TerrainService: No foliage was scattered, because a terrain save is running");
+                    vfLogWarning("TerrainService: No foliage can be scattered while a terrain save runs, or in Play");
                     return;
                 }
 
@@ -1888,9 +1892,10 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::SetTerrainMaterialPathCommand>(
             [this](const events::terrain::SetTerrainMaterialPathCommand& cmd)
             {
-                if (isSaveLocked())
+                if (isAuthoringLocked())
                 {
-                    vfLogWarning("TerrainService: The terrain material cannot be changed while a terrain save or load runs");
+                    vfLogWarning(
+                        "TerrainService: The terrain material cannot be changed while a terrain save or load runs, or in Play");
                     return;
                 }
 
@@ -1937,9 +1942,9 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::LoadWeightMapsCommand>(
             [this](const events::terrain::LoadWeightMapsCommand& cmd)
             {
-                if (isSaveLocked())
+                if (isAuthoringLocked())
                 {
-                    vfLogWarning("TerrainService: No weight maps can be loaded while a terrain save or load runs");
+                    vfLogWarning("TerrainService: No weight maps can be loaded while a terrain save or load runs, or in Play");
                     return false;
                 }
                 return loadWeightMaps(cmd.terrainEntity.id, cmd.path);
@@ -1949,13 +1954,13 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::CreateSurfaceMaskCommand>(
             [this](const events::terrain::CreateSurfaceMaskCommand& cmd)
             {
-                return createSurfaceMask(cmd.terrainEntity.id, cmd.resolution);
+                return !isAuthoringLocked() && createSurfaceMask(cmd.terrainEntity.id, cmd.resolution);
             });
 
         dispatcher.registerCommandHandler<events::terrain::LoadSurfaceMaskCommand>(
             [this](const events::terrain::LoadSurfaceMaskCommand& cmd)
             {
-                return loadSurfaceMask(cmd.terrainEntity.id, cmd.path);
+                return !isAuthoringLocked() && loadSurfaceMask(cmd.terrainEntity.id, cmd.path);
             });
 
         // VK-1648. The three below act on the ONE mask the service holds, so each is gated on the
@@ -1970,7 +1975,7 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::ClearSurfaceMaskCommand>(
             [this](const events::terrain::ClearSurfaceMaskCommand& cmd)
             {
-                if (ownsSurfaceMask(cmd.terrainEntity.id))
+                if (!isAuthoringLocked() && ownsSurfaceMask(cmd.terrainEntity.id))
                     clearSurfaceMask();
             });
 
@@ -1989,9 +1994,15 @@ namespace services
         dispatcher.registerCommandHandler<events::terrain::PrepareTerrainSaveCommand>(
             [this](const events::terrain::PrepareTerrainSaveCommand& cmd)
             {
-                if (cmd.incremental)
-                    return prepareSaveIncremental(cmd.terrainEntity.id);
-                return prepareSave(cmd.terrainEntity.id);
+                if (isSaveRefused())
+                {
+                    vfLogError("TerrainService: The terrain cannot be saved in Play or while a scene loads");
+                    return false;
+                }
+                const bool prepared = cmd.incremental ? prepareSaveIncremental(cmd.terrainEntity.id)
+                                                      : prepareSave(cmd.terrainEntity.id);
+                saveWriteOwed.store(prepared && isSaveLocked(), std::memory_order_release);
+                return prepared;
             });
 
         dispatcher.registerCommandHandler<events::terrain::SaveTerrainCommand>(

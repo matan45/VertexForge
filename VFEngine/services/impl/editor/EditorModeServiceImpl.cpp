@@ -305,6 +305,27 @@ namespace services
                     return;
                 }
 
+                // The thread of the save reads the terrain, and the game may change it.
+                if (cmd.mode == EditorMode::Play && currentMode == EditorMode::Edit && internal::isTerrainSaveLocked())
+                {
+                    vfLogError("[EditorMode] Play aborted: a terrain save or load is running");
+                    return;
+                }
+
+                // It would come into the scene of the game, and Stop would remove it.
+                if (cmd.mode == EditorMode::Play && currentMode == EditorMode::Edit && internal::isTerrainCreationPending())
+                {
+                    vfLogError("[EditorMode] Play aborted: a terrain is still being created");
+                    return;
+                }
+
+                // Stop would bring back the paths from before the move.
+                if (cmd.mode == EditorMode::Play && currentMode == EditorMode::Edit && internal::isFileOperationPending())
+                {
+                    vfLogError("[EditorMode] Play aborted: files are still being moved, copied or deleted");
+                    return;
+                }
+
                 // Phase 4a: centralized Play gate. Entering Play from Edit requires
                 // compiled scripts; rather than silently refusing (as the toolbar UI
                 // does), build them first and only proceed if the build succeeds. This

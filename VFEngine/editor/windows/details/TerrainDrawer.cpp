@@ -237,7 +237,8 @@ namespace windows::details {
         // SetTerrainStreamingConfig handlers). These controls were therefore silently inert there —
         // they just snapped back with no explanation. Say so instead of pretending.
         const bool worldMode = dispatcher.query(events::world::IsWorldModeQuery{});
-        ImGui::BeginDisabled(worldMode);
+        const bool playMode = dispatcher.query(events::editor::IsPlayModeQuery{}); // the service refuses them too
+        ImGui::BeginDisabled(worldMode || playMode);
 
         events::terrain::IsTerrainStreamingEnabledQuery enabledQuery;
         enabledQuery.terrainEntity = handle;
@@ -315,6 +316,10 @@ namespace windows::details {
                                   "residency, so these per-terrain settings are ignored — tune them\n"
                                   "in the World Sector window instead.");
             }
+        }
+        else if (playMode)
+        {
+            ImGui::TextDisabled("Stop Play first to change the streaming");
         }
     }
 

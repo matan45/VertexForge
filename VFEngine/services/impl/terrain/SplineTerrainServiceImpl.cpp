@@ -19,11 +19,11 @@ namespace services
     namespace
     {
         // The commands of TerrainService throw then, which is made for undo and redo. An edit of the user stops here.
-        bool isRefusedForSave()
+        bool isEditRefused()
         {
-            if (!brushsampling::isTerrainSaveRunning())
+            if (!brushsampling::isTerrainEditRefused())
                 return false;
-            vfLogWarning("Height layers and splines cannot be changed while a terrain save or load runs");
+            vfLogWarning("Height layers and splines cannot be changed while a terrain save or load runs, or in Play");
             return true;
         }
     }
@@ -90,7 +90,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::SetHeightLayerVisibleWithUndoCommand>(
             [](const events::splineTerrain::SetHeightLayerVisibleWithUndoCommand& cmd) -> bool
             {
-                if (isRefusedForSave())
+                if (isEditRefused())
                     return false;
 
                 auto& d = events::EventDispatcher::instance();
@@ -123,7 +123,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::MoveHeightLayerWithUndoCommand>(
             [](const events::splineTerrain::MoveHeightLayerWithUndoCommand& cmd) -> bool
             {
-                if (isRefusedForSave())
+                if (isEditRefused())
                     return false;
 
                 auto& d = events::EventDispatcher::instance();
@@ -155,7 +155,7 @@ namespace services
         dispatcher.registerQueryHandler<events::splineTerrain::RenameHeightLayerWithUndoCommand>(
             [](const events::splineTerrain::RenameHeightLayerWithUndoCommand& cmd) -> bool
             {
-                if (isRefusedForSave())
+                if (isEditRefused())
                     return false;
 
                 auto& d = events::EventDispatcher::instance();
@@ -318,7 +318,7 @@ namespace services
 
     void SplineTerrainServiceImpl::finalizeSpline()
     {
-        if (activePoints.size() < 2 || isRefusedForSave())
+        if (activePoints.size() < 2 || isEditRefused())
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();
@@ -485,7 +485,7 @@ namespace services
 
     void SplineTerrainServiceImpl::deleteSpline(uint64_t id)
     {
-        if (isRefusedForSave())
+        if (isEditRefused())
             return;
 
         // VK-1647: dispatched UNCONDITIONALLY, and deliberately not gated on `appliedSplines`.

@@ -160,7 +160,7 @@ namespace services
             // Undo, Clear All, streaming or another terrain may have changed the tiles since the last stroke.
             spatialGrids.clear();
         }
-        if (brushsampling::isTerrainSaveRunning()) return;
+        if (brushsampling::isTerrainEditRefused()) return;
 
         // Query actual tile size from terrain
         auto& registry = scene::EntityRegistry::getRegistry();

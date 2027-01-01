@@ -10,7 +10,11 @@ namespace windows
 {
     void TerrainCreationWindow::draw()
     {
-        pollSave(); // also after the user closed the window: the end of the save unlocks the terrain
+        // Both also after the user closed the window: the end of the save unlocks the terrain, and Play waits for the
+        // creation.
+        pollSave();
+        if (creationInProgress)
+            pollTerrainCreation();
         if (!visible)
             return;
 
@@ -93,12 +97,7 @@ namespace windows
 
             if (creationInProgress)
             {
-                pollTerrainCreation();
                 ImGui::ProgressBar(creationProgress, ImVec2(-1, 0), creationStage.c_str());
-            }
-            else if (pendingSaveDialog)
-            {
-                promptSaveAfterCreation();
             }
             else if (saveJob.isRunning())
             {
@@ -239,7 +238,7 @@ namespace windows
             if (result.result.has_value())
             {
                 createdTerrainEntity = result.result.value();
-                pendingSaveDialog = true;
+                saveCreatedTerrain();
             }
             else
             {
@@ -404,10 +403,8 @@ namespace windows
         }
     }
 
-    void TerrainCreationWindow::promptSaveAfterCreation()
+    void TerrainCreationWindow::saveCreatedTerrain()
     {
-        pendingSaveDialog = false;
-
         std::vector<std::pair<std::wstring, std::wstring>> fileTypes = {
             {L"VF Terrain (*.vfTerrain)", L"*.vfTerrain"}
         };
@@ -419,6 +416,12 @@ namespace windows
             visible = false;
             return;
         }
+
+        // Before the save, so that the file says it too.
+        events::terrain::SetTerrainStreamingEnabledCommand streamCmd;
+        streamCmd.terrainEntity = createdTerrainEntity;
+        streamCmd.enabled = true;
+        events::EventDispatcher::instance().execute(streamCmd);
 
         if (!saveJob.start(createdTerrainEntity, path))
             finishSave(false);
@@ -433,18 +436,9 @@ namespace windows
     void TerrainCreationWindow::finishSave(bool saved)
     {
         if (saved)
-        {
-            events::terrain::SetTerrainStreamingEnabledCommand streamCmd;
-            streamCmd.terrainEntity = createdTerrainEntity;
-            streamCmd.enabled = true;
-            events::EventDispatcher::instance().execute(streamCmd);
-
-            vfLogInfo("Terrain saved and streaming enabled from file.");
-        }
+            vfLogInfo("Terrain saved, streaming is on.");
         else
-        {
             vfLogError("Failed to save terrain after creation.");
-        }
 
         visible = false;
     }

@@ -593,6 +593,13 @@ namespace services
             outcomes[i].path = requests[i].path;
         }
 
+        if (isSaveRefused())
+        {
+            for (auto& outcome : outcomes)
+                outcome.error = "the terrain cannot be saved in Play or while a scene loads";
+            return outcomes;
+        }
+
         // exchange, not load-then-store. The TerrainSaveJob of an editor window holds this flag from
         // its prepare until its poll, with the write running on a worker in between, and the
         // async load holds it too: taking it atomically turns "another save is mid-flight" into a
@@ -1127,17 +1134,18 @@ namespace services
         comp.saveDirty = false;
     }
 
-    void TerrainService::publishTerrainCreated(EntityHandle handle, const terrain::TerrainFileHeader& header)
+    void TerrainService::publishTerrainCreated(EntityHandle handle, const components::TerrainComponent& component,
+                                               const std::string& materialPath)
     {
         events::terrain::TerrainCreatedNotification notification;
         notification.terrainEntity = handle;
-        notification.config.resolution = header.resolution;
-        notification.config.worldTileSize = header.worldTileSize;
-        notification.config.maxHeight = header.maxHeight;
-        notification.config.minHeight = header.minHeight;
-        notification.config.terrainMaterialPath = header.materialPath;
-        notification.config.tilesX = header.gridMaxX - header.gridMinX + 1;
-        notification.config.tilesZ = header.gridMaxZ - header.gridMinZ + 1;
+        notification.config.resolution = component.resolution;
+        notification.config.worldTileSize = component.worldTileSize;
+        notification.config.maxHeight = component.maxHeight;
+        notification.config.minHeight = component.minHeight;
+        notification.config.terrainMaterialPath = materialPath;
+        notification.config.tilesX = component.gridMaxX - component.gridMinX + 1;
+        notification.config.tilesZ = component.gridMaxZ - component.gridMinZ + 1;
         events::EventDispatcher::instance().publish(notification);
     }
 
@@ -1191,7 +1199,7 @@ namespace services
         if (!header.materialPath.empty())
             syncWeightMapLayerCount(parentHandle.id, header.materialPath);
 
-        publishTerrainCreated(parentHandle, header);
+        publishTerrainCreated(parentHandle, terrainComp, header.materialPath);
 
         if (header.physicsConfig.hasCollider && physicsProvider)
         {

@@ -1,6 +1,9 @@
 #include "ScenePersistenceService.hpp"
 #include "StreamingZoneManager.hpp"
 #include "EntityStateService.hpp"
+#include "../SceneSubtreeUtils.hpp"
+#include "../common/EditorPlayMode.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityReference.hpp"
@@ -135,18 +138,6 @@ namespace services
                                  "the scene's volumetric navigation volumes were not loaded");
         }
 
-        // Without an editor mode service (the Runtime, some tests) there is no handler.
-        bool isEditorInPlayMode()
-        {
-            try
-            {
-                return events::EventDispatcher::instance().query(events::editor::IsPlayModeQuery{});
-            }
-            catch (const std::exception&)
-            {
-                return false;
-            }
-        }
 
         // VK-1687: the .vfSettings sidecar SceneSerialization::saveScene writes beside a scene (the
         // same rule as its private getSettingsPathForScene).
@@ -181,7 +172,7 @@ namespace services
             {
                 // The scene graph holds the running game in Play, and after Stop until update() has
                 // restored the edited scene. Neither may replace the authored file.
-                if (isEditorInPlayMode())
+                if (internal::isEditorInPlayMode())
                 {
                     vfLogError("Cannot save the scene in Play mode: stop Play first.");
                     return false;
@@ -400,11 +391,16 @@ namespace services
             return false;
         }
 
+        // The snapshot has no ground, plants or surface mask in it, and neither has the scene file that Stop reads when
+        // there is no snapshot.
+        auto& dispatcher = events::EventDispatcher::instance();
+        if (dispatcher.hasCommandHandler<events::terrain::KeepUnsavedTerrainCommand>())
+            dispatcher.execute(events::terrain::KeepUnsavedTerrainCommand{});
+
         pieSnapshot = std::make_unique<PieSnapshotState>();
         // VK-1889: asked now, not at Stop: a scene a script loads in Play moves the tracked path to its own
         // file, and saving the restored scene would then overwrite that file.
-        pieSnapshot->scenePath =
-            events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{});
+        pieSnapshot->scenePath = dispatcher.query(events::scene::GetCurrentScenePathQuery{});
         pieSnapshot->json = serialization::SceneSerialization::createSnapshot(*sceneGraph);
 
         // createSnapshot returns an empty/null json on failure.
@@ -1053,9 +1049,15 @@ namespace services
                 std::vector<TerrainLoadRequest> terrainRequests;
                 std::vector<EntityHandle> terrainEntitiesToDelete;
 
+                std::vector<EntityHandle> takenBack;
+                if (dispatcher.hasCommandHandler<events::terrain::TakeBackUnsavedTerrainCommand>())
+                    takenBack = dispatcher.execute(events::terrain::TakeBackUnsavedTerrainCommand{});
+
                 auto terrainView = registry.view<components::TerrainComponent>();
                 for (auto entity : terrainView)
                 {
+                    if (std::ranges::find(takenBack, internal::toHandle(entity)) != takenBack.end())
+                        continue;
                     const auto& terrainComp = terrainView.get<components::TerrainComponent>(entity);
                     std::string path = terrainComp.terrainRef.isValid()
                                            ? terrainComp.terrainRef.resolve()

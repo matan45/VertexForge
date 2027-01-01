@@ -82,8 +82,9 @@ namespace mcp::tools
     // that as "no terrain", so their test fakes need no terrain handlers).
     std::optional<std::vector<services::TerrainSummary>> tryListTerrains();
 
-    // IsTerrainSaveLockedQuery / IsWorldModeQuery; false when the handler is missing.
+    // IsTerrainSaveLockedQuery / IsTerrainCreationPendingQuery / IsWorldModeQuery; false when the handler is missing.
     bool isTerrainSaveLocked();
+    bool isTerrainCreationPending();
     bool isWorldModeActive();
 
     // nullopt when a terrain edit may run now, else why not: Play mode, or a terrain save holding the
@@ -183,7 +184,7 @@ namespace mcp::tools
     TerrainSaveReport saveTerrainTargets(const std::vector<TerrainSaveTarget>& targets,
                                          const std::optional<std::filesystem::path>& root);
 
-    // The terrain step of scene_save, play_start {unsavedTerrain: "save"} and an argument-less
+    // The terrain step of scene_save and an argument-less
     // terrain_save: saves every terrain terrainNeedsSave reports, a never-saved one to
     // defaultTerrainSavePath. No terrain service means nothing to save; empty shells are skipped with a warning.
     // World mode is no exception: a save pages the unloaded tiles back in first.

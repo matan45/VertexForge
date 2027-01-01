@@ -353,7 +353,6 @@ namespace services
             TerrainCreationData config;
             std::future<std::unique_ptr<terrain::TerrainGrid>> future;
             std::atomic<float> progress{0.0f};
-            std::atomic<bool> done{false};
         };
         std::shared_ptr<PendingTerrainCreation> pendingCreation;
 
@@ -514,6 +513,10 @@ namespace services
                                                            bool pageIn);
         HeightmapProbeResult probeHeightmap(const std::string& path) const;
         [[nodiscard]] bool isSaveLocked() const { return saveInProgress.load(std::memory_order_acquire); }
+        // No edit of the user, an agent or the undo history: a save reads the terrain, or a game runs on it.
+        [[nodiscard]] bool isAuthoringLocked() const;
+        // The open terrain is the one of a running game, or of a scene that is about to be replaced.
+        [[nodiscard]] static bool isSaveRefused();
         [[nodiscard]] bool isCreationPending() const { return pendingCreation != nullptr; }
 
         // Synchronous multi-terrain save, in TerrainPersistenceOps.cpp.
@@ -534,7 +537,7 @@ namespace services
         void registerAuthoringHandlers(::events::EventDispatcher& dispatcher); // VK-1653
 
         void createTileEntities(EntityHandle parentEntity, terrain::TerrainGrid& grid);
-        void remapTerrainEntities();
+
         void onEntityDeleted(EntityHandle entity);
         void onSceneCleared();
         // Drops everything the service holds for this terrain. The caller has waited for the thread of a save.
@@ -586,7 +589,8 @@ namespace services
                                   const std::string& path,
                                   uint32_t activeTileCount,
                                   const asset::AssetRef& terrainRef);
-        void publishTerrainCreated(EntityHandle handle, const terrain::TerrainFileHeader& header);
+        static void publishTerrainCreated(EntityHandle handle, const components::TerrainComponent& component,
+                                          const std::string& materialPath);
 
         void createTileEntity(EntityHandle parentEntity, terrain::TerrainTile* tile, int32_t tileX, int32_t tileZ);
         TerrainTileColliderInfo buildTileColliderInfo(const terrain::TerrainTile& tile,
@@ -709,7 +713,7 @@ namespace services
         // brush type and params, flatten capture, stamp, ramp) and then call these; the MCP authoring
         // strokes call them directly with explicit parameters. A core never queries editor state,
         // never touches flattenTarget* / rampStart*, never opens or closes a stroke and never checks
-        // saveInProgress -- every one of those belongs to the caller.
+        // isAuthoringLocked() -- every one of those belongs to the caller.
         enum class ColliderTiming : uint8_t
         {
             PerDab,     // rebuild the dab's tiles immediately (the editor brushes)

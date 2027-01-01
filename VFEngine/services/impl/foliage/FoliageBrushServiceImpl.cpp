@@ -135,7 +135,7 @@ namespace services
                 strokeCacheValid = true;
             } catch (...) { strokeCacheValid = false; }
         }
-        if (brushsampling::isTerrainSaveRunning()) return;
+        if (brushsampling::isTerrainEditRefused()) return;
 
         if (currentMode == foliage::FoliageBrushMode::Erase)
         {

@@ -145,7 +145,7 @@ namespace services
 
     void TerrainService::applyBrush(const glm::vec3& worldPosition, float deltaTime, bool invert, bool isFirstApplication)
     {
-        if (saveInProgress.load(std::memory_order_acquire))
+        if (isAuthoringLocked())
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();
@@ -413,7 +413,7 @@ namespace services
 
     void TerrainService::applyPaintBrush(const glm::vec3& worldPosition, float deltaTime, bool invert, bool isFirstApplication)
     {
-        if (saveInProgress.load(std::memory_order_acquire))
+        if (isAuthoringLocked())
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();
@@ -640,7 +640,7 @@ namespace services
 
     void TerrainService::applyHoleBrush(const glm::vec3& worldPosition, bool erase, bool isFirstApplication)
     {
-        if (saveInProgress.load(std::memory_order_acquire))
+        if (isAuthoringLocked())
             return;
 
         auto& dispatcher = events::EventDispatcher::instance();
@@ -781,8 +781,7 @@ namespace services
 
             // VK-1615: this helper writes FOUR neighbour tiles, none of which are in the
             // caller's modifiedTiles list. Capturing here is what makes a hole stroke's
-            // undo cover the whole seam; captureStrokeTileBefore is a no-op when no stroke
-            // is open, so the non-brush callers are unaffected.
+            // undo, and Stop after a game edit (VK-1978), cover the whole seam.
             captureStrokeTileBefore(grid, *tile, holeKind);
 
             // Sync +X neighbor: tile's last quad column == neighbor's first quad column
@@ -1040,7 +1039,8 @@ namespace services
             //
             // The strokeActive guard inside captureStrokeTileBefore is load-bearing: this
             // helper is also called by the spline-terrain handlers, which must not
-            // accumulate into a brush stroke's snapshot.
+            // accumulate into a brush stroke's snapshot. Before that guard the call also
+            // keeps the tile for Stop (VK-1978).
             captureStrokeTileBefore(grid, *tile, heightKind);
 
             // Sync +X boundary: tile's last column == neighbor's first column

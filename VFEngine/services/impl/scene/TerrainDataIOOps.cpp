@@ -158,7 +158,7 @@ namespace services
 
     bool TerrainService::canEditPlants(PlantKind kind, uint64_t terrainEntityId, terrain::TerrainTile& tile)
     {
-        if (saveInProgress.load(std::memory_order_acquire))
+        if (isAuthoringLocked())
             return false;
 
         const auto plantsIt = plantFiles.find(terrainEntityId);
@@ -226,6 +226,8 @@ namespace services
     {
         if (isSaveLocked())
             throw std::runtime_error("The terrain cannot be changed while a terrain save or load runs");
+        if (isAuthoringLocked())
+            throw std::runtime_error("The terrain cannot be changed in Play");
     }
 
     bool TerrainService::saveVegetation(const SaveInput& input, const std::string& terrainPath,
@@ -365,12 +367,21 @@ namespace services
         const std::string foliageDir = TerrainPlantFiles::directory(PlantKind::Foliage, terrainPath);
         const uint32_t loadedCount = loadTilePlants(PlantKind::Foliage, terrainEntityId);
 
+        // The whole scene has one palette and one scatter profile. The files are read all the same, or a save would
+        // take one that cannot be read for an old one and remove it. An empty one in memory keeps nothing: when the
+        // user emptied it, every terrain is unsaved, and none of them comes from its file here.
+        const bool keepPalettes = foliagePaletteTakenBack && scene::EntityRegistry::isSceneTransitioning();
+
         // Load the foliage palette onto TerrainService (drives the render collector).
         std::string palettePath = foliageDir + "/foliage_palette.json";
         if (resource::VirtualFileSystem::instance().exists(palettePath))
         {
             std::vector<foliage::FoliageType> palette;
-            if (foliage::FoliageSerializer::loadFoliagePalette(palettePath, palette))
+            if (!foliage::FoliageSerializer::loadFoliagePalette(palettePath, palette))
+            {
+                plantFiles[terrainEntityId].paletteUnreadable(palettePath);
+            }
+            else if (!keepPalettes || foliagePalette.empty())
             {
                 setFoliagePalette(std::move(palette));
                 vfLogInfo("TerrainService: Loaded foliage palette ({} entries)", foliagePalette.size());
@@ -382,7 +393,9 @@ namespace services
         if (resource::VirtualFileSystem::instance().exists(scatterPath))
         {
             vegetation::ScatterProfile profile;
-            if (vegetation::loadScatterProfileFile(scatterPath, profile))
+            if (!vegetation::loadScatterProfileFile(scatterPath, profile))
+                plantFiles[terrainEntityId].paletteUnreadable(scatterPath);
+            else if (!keepPalettes || (foliageScatterProfile.rules.empty() && foliageScatterProfile.biomes.empty()))
                 setFoliageScatterProfile(std::move(profile));
         }
 

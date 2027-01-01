@@ -15,6 +15,11 @@
 #include "threading/JobSystem.hpp"
 #include <asset/AssetRef.hpp>
 #include <algorithm>
+#include <chrono>
+#include <exception>
+#include <future>
+#include <memory>
+#include <utility>
 
 namespace services
 {
@@ -170,15 +175,7 @@ namespace services
         if (physicsProvider)
             physicsProvider->removeTerrainCollider(terrainEntity);
 
-        pendingPhysicsTiles.erase(
-            std::remove_if(pendingPhysicsTiles.begin(), pendingPhysicsTiles.end(),
-                [&](const auto& p) { return p.first == terrainEntity.id; }),
-            pendingPhysicsTiles.end());
-
-        terrainGrids.erase(terrainEntity.id);
-        fileCaches.erase(terrainEntity.id);
-        worldStreamers.erase(terrainEntity.id);
-        plantFiles.erase(terrainEntity.id);
+        forgetTerrain(terrainEntity.id);
 
         scene::Entity terrainEnt(entity);
         // No EntityDeletedNotification does it. While a scene loads nobody has counted.
@@ -193,59 +190,6 @@ namespace services
         return true;
     }
 
-    void TerrainService::remapTerrainEntities()
-    {
-        if (terrainGrids.empty())
-            return;
-
-        std::vector<bool> hadCollider;
-        std::vector<std::unique_ptr<terrain::TerrainGrid>> grids;
-        std::vector<std::shared_ptr<terrain::TerrainFileCache>> caches;
-        std::vector<std::unique_ptr<terrain::TerrainWorldStreamer>> streamers;
-        std::vector<TerrainPlantFiles> plants;
-        for (auto& [id, grid] : terrainGrids)
-        {
-            bool hasCollider = physicsProvider && physicsProvider->hasTerrainCollider(EntityHandle{id});
-            hadCollider.push_back(hasCollider);
-
-            if (hasCollider)
-                physicsProvider->removeTerrainCollider(EntityHandle{id});
-
-            grids.push_back(std::move(grid));
-            auto cacheIt = fileCaches.find(id);
-            caches.push_back(cacheIt != fileCaches.end() ? std::move(cacheIt->second) : nullptr);
-            auto streamerIt = worldStreamers.find(id);
-            streamers.push_back(streamerIt != worldStreamers.end() ? std::move(streamerIt->second) : nullptr);
-            plants.push_back(std::move(plantFiles[id]));
-        }
-        terrainGrids.clear();
-        fileCaches.clear();
-        worldStreamers.clear();
-        plantFiles.clear();
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::TerrainComponent>();
-
-        size_t gridIndex = 0;
-        for (auto entity : view)
-        {
-            if (gridIndex >= grids.size())
-                break;
-
-            uint64_t newId = internal::toHandle(entity).id;
-            terrainGrids[newId] = std::move(grids[gridIndex]);
-            if (caches[gridIndex])
-                fileCaches[newId] = std::move(caches[gridIndex]);
-            if (streamers[gridIndex])
-                worldStreamers[newId] = std::move(streamers[gridIndex]);
-            plantFiles[newId] = std::move(plants[gridIndex]);
-
-            if (gridIndex < hadCollider.size() && hadCollider[gridIndex])
-                addTerrainCollider(EntityHandle{newId});
-
-            gridIndex++;
-        }
-    }
 
     bool TerrainService::ensureTileLODData(terrain::TerrainTile& tile, uint8_t lodLevel)
     {
@@ -320,7 +264,6 @@ namespace services
         auto pending = std::make_shared<PendingTerrainCreation>();
         pending->config = config;
         pending->progress.store(0.0f);
-        pending->done.store(false);
 
         auto progressPtr = pending;
         pending->future = threading::JobSystem::instance().submit(
@@ -398,7 +341,6 @@ namespace services
                     });
 
                 progressPtr->progress.store(1.0f);
-                progressPtr->done.store(true);
                 return grid;
             },
             threading::JobPriority::NORMAL
@@ -429,13 +371,23 @@ namespace services
         result.progress = progress;
         result.stage = progress < 0.2f ? "Loading heightmap..." : "Generating tiles...";
 
-        if (!pendingCreation->done.load())
+        if (pendingCreation->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return result;
 
         // Grid is ready — finalize on main thread
-        auto grid = pendingCreation->future.get();
-        auto config = pendingCreation->config;
-        pendingCreation.reset();
+        const auto finished = std::exchange(pendingCreation, nullptr);
+        const auto& config = finished->config;
+        std::unique_ptr<terrain::TerrainGrid> grid;
+        try
+        {
+            grid = finished->future.get();
+        }
+        catch (const std::exception& e)
+        {
+            vfLogError("TerrainService: The terrain could not be created: {}", e.what());
+            result.inProgress = false;
+            return result;
+        }
 
         int32_t halfX = config.tilesX / 2;
         int32_t halfZ = config.tilesZ / 2;

@@ -52,6 +52,19 @@ namespace events::terrain
         std::string_view getName() const override { return "HasTerrainComponent"; }
     };
 
+    // VK-1978. Play starts: a terrain with unsaved work outlives the scene from now on.
+    struct KeepUnsavedTerrainCommand : ICommand<>
+    {
+        std::string_view getName() const override { return "KeepUnsavedTerrain"; }
+    };
+
+    // The scene from before Play is back. Gives such a terrain to its entity again, without what the game did to it, and
+    // returns these entities: their files must not be loaded over them. Empty in Play and when nothing was kept.
+    struct TakeBackUnsavedTerrainCommand : ICommand<std::vector<services::EntityHandle>>
+    {
+        std::string_view getName() const override { return "TakeBackUnsavedTerrain"; }
+    };
+
     struct HasTerrainTileComponentQuery : IQuery<bool>
     {
         services::EntityHandle entity;
@@ -66,10 +79,6 @@ namespace events::terrain
         std::string_view getName() const override { return "GetTerrainTileData"; }
     };
 
-    struct RemapTerrainEntitiesCommand : ICommand<void>
-    {
-        std::string_view getName() const override { return "RemapTerrainEntities"; }
-    };
 
     struct TerrainCreatedNotification : INotification
     {

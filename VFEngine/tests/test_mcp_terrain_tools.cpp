@@ -1746,57 +1746,38 @@ TEST_SUITE("McpTerrainTools")
         fs::remove_all(assets);
     }
 
-    TEST_CASE("play_start: unsaved terrain is refused, saved or discarded")
+    TEST_CASE("play_start: Play starts with unsaved terrain, but not during a terrain save")
     {
         TerrainToolFixture fixture;
-        fixture.engine.terrains = {terrainSummary(terrainId, "Terrain")};
+        fixture.engine.terrains = {terrainSummary(terrainId, "Terrain")}; // never saved
 
-        SUBCASE("refuse by default")
+        SUBCASE("unsaved terrain")
         {
             const mcp::ToolResult result = fixture.call("play_start", nlohmann::json::object());
+            REQUIRE_FALSE(result.isError);
+            CHECK(result.structured["mode"] == "play");
+            CHECK(fixture.engine.log == std::vector<std::string>{"SetEditorMode"}); // it is not saved either
+            CHECK_FALSE(contains(result.structured.dump(), "Terrain"));
+        }
+
+        SUBCASE("a running save")
+        {
+            fixture.engine.saveLocked = true;
+            const mcp::ToolResult result = fixture.call("play_start", nlohmann::json::object());
             CHECK(result.isError);
-            CHECK(contains(result.text, "5 ('Terrain') (never saved)"));
-            CHECK(contains(result.text, "unsavedTerrain"));
+            CHECK(contains(result.text, "terrain save"));
             CHECK(fixture.engine.log.empty());
             CHECK_FALSE(fixture.engine.playMode);
         }
 
-        SUBCASE("save first")
+        SUBCASE("a terrain that is still being created")
         {
-            const mcp::ToolResult result = fixture.call("play_start", {{"unsavedTerrain", "save"}});
-            REQUIRE_FALSE(result.isError);
-            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SetEditorMode"});
-            CHECK(result.structured["mode"] == "play");
-            REQUIRE(result.structured["terrainsSaved"].size() == 1);
-        }
-
-        SUBCASE("a failed save keeps Edit mode")
-        {
-            fixture.engine.saveSucceeds = false;
-            const mcp::ToolResult result = fixture.call("play_start", {{"unsavedTerrain", "save"}});
+            fixture.engine.creationPending = true;
+            const mcp::ToolResult result = fixture.call("play_start", nlohmann::json::object());
             CHECK(result.isError);
-            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains"});
-        }
-
-        SUBCASE("discard")
-        {
-            const mcp::ToolResult result = fixture.call("play_start", {{"unsavedTerrain", "discard"}});
-            REQUIRE_FALSE(result.isError);
-            CHECK(fixture.engine.log == std::vector<std::string>{"SetEditorMode"});
-            CHECK(contains(result.structured["warnings"].dump(), "revert"));
-        }
-
-        SUBCASE("a saved terrain needs nothing")
-        {
-            fixture.engine.terrains[0].data.savePath = (fixture.engine.assets / "terrains" / "Terrain.vfTerrain").string();
-            touch(fixture.engine.assets / "terrains" / "Terrain.vfTerrain");
-            REQUIRE_FALSE(fixture.call("play_start", nlohmann::json::object()).isError);
-            CHECK(fixture.engine.log == std::vector<std::string>{"SetEditorMode"});
-        }
-
-        SUBCASE("unknown mode")
-        {
-            CHECK(contains(fixture.callError("play_start", {{"unsavedTerrain", "maybe"}}), "refuse, save, discard"));
+            CHECK(contains(result.text, "building a terrain"));
+            CHECK(fixture.engine.log.empty());
+            CHECK_FALSE(fixture.engine.playMode);
         }
 
         fixture.checkNoUndoFromMcp();
