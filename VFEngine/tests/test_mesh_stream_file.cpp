@@ -115,6 +115,58 @@ TEST_SUITE("MeshStreamFile")
         CHECK_FALSE(queue.front().isReadBefore(queue.front()));
     }
 
+    TEST_CASE("VK-1985: a mesh whose meshlets found no room is tried again as a whole")
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE(root.has_value());
+        const std::string code = compact(repo_scan::stripComments(
+            repo_scan::readFile(*root / "VFEngine" / "graphics" / "render" / "mesh" / "MeshStreamManager.cpp")));
+        const std::string open = between(code, "::openMeshStream(conststd::string&", "::scheduleInitialLODs(conststd::string&");
+
+        const size_t reserves = open.find("meshletBuffer->reserveMeshlets(");
+        const size_t releases = open.find("mergedBuffer.freeMesh(meshPath);state.updatesUntilRetry=openRetryUpdates;return;");
+        const size_t isOpen = open.find("state.headerParsed=true;"); // from here on it is never opened again
+        REQUIRE(reserves != std::string::npos);
+        REQUIRE(releases != std::string::npos);
+        REQUIRE(isOpen != std::string::npos);
+        CHECK(reserves < releases);
+        CHECK(releases < isOpen);
+        // Null also means that no submesh has meshlets. Waiting for those would never end.
+        CHECK(open.find("elseif(std::ranges::any_of(header.submeshes,&resource::SubmeshStreamInfo::hasMeshletData))") <
+              releases);
+    }
+
+    TEST_CASE("VK-1955: an HLOD proxy is uploaded with its meshlets, or not at all")
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE(root.has_value());
+        const auto source = [&](const char* file)
+        {
+            return compact(repo_scan::stripComments(repo_scan::readFile(*root / "VFEngine" / file)));
+        };
+        const std::string add = between(source("graphics/render/mesh/MeshStreamManager.cpp"),
+                                        "::registerInMemoryMesh(", "::releaseInMemoryMesh(");
+
+        const size_t reserves = add.find("if(!meshletBuffer->reserveMeshlets(mesh.meshKey,header))");
+        const size_t releases = add.find("mergedBuffer.freeMesh(mesh.meshKey);returnfalse;", reserves);
+        const size_t stores = add.find("storeMeshletRanges(mesh.meshKey,header);", releases);
+        const size_t uploads = add.find("meshletBuffer->uploadMeshletData(mesh.meshKey,", stores);
+        CHECK(reserves != std::string::npos);
+        CHECK(releases != std::string::npos);
+        CHECK(stores != std::string::npos);
+        CHECK(uploads != std::string::npos);
+        CHECK(uploads < add.find("mergedBuffer.markLODReady("));
+
+        // Only a LOD that was uploaded becomes ready, and its meshlets count from its own first vertex.
+        CHECK(add.find("if(lodData.vertexCount==0||lodData.indexCount==0)continue;") < add.find("mergedBuffer.uploadLOD("));
+        CHECK(add.find("*src.meshlets,loc->lods[lod].vertexOffset);") != std::string::npos);
+
+        // test_hlod_source checks these two.
+        CHECK(add.find("header=streamHeaderOf(mesh);") < reserves);
+        CHECK(source("core/adapters/render/HLODMeshAdapter.cpp").find("mesh=viewHLODMesh(meshKey,data);") !=
+              std::string::npos);
+    }
+
     TEST_CASE("VK-1934: the streaming code lets go of the file")
     {
         const auto root = repo_scan::findRepoRoot();

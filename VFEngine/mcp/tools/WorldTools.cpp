@@ -233,6 +233,7 @@ namespace mcp::tools
             return {
                 {"enabled", config.enabled},
                 {"tiers", std::move(tiers)},
+                {"staleCells", dispatcher.query(events::world::hlod::GetStaleHLODCountQuery{})},
                 {"bake", {
                     {"running", bake.running},
                     {"cellsDone", bake.cellsDone},

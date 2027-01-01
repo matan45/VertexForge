@@ -513,6 +513,38 @@ TEST_SUITE("SectorPersistence")
         CHECK(loaded.hlodCells.find(world::HLODCellCoord(2, 1, 0)) == loaded.hlodCells.end());
     }
 
+    TEST_CASE("VK-1955: .vfworld keeps which bakes are stale")
+    {
+        resetTestRoot();
+
+        world::WorldDefinition definition;
+        definition.name = "HlodStale";
+        definition.staleHlodCells = {world::HLODCellCoord(4, 2, 0), world::HLODCellCoord(-3, -2, 2),
+                                     world::HLODCellCoord(1, 2, 0)};
+        const std::string path = (testRoot() / "hlodstale.vfworld").string();
+        REQUIRE(world::WorldDefinitionSerialization::save(definition, path));
+
+        nlohmann::json saved;
+        std::ifstream{path} >> saved;
+        CHECK(saved.at("hlodStale") == nlohmann::json::array({{1, 2, 0}, {4, 2, 0}, {-3, -2, 2}}));
+
+        world::WorldDefinition loaded;
+        loaded.staleHlodCells.insert(world::HLODCellCoord(9, 9, 1)); // of the world that was open before
+        REQUIRE(world::WorldDefinitionSerialization::load(path, loaded));
+        CHECK(loaded.staleHlodCells == definition.staleHlodCells);
+
+        // A damaged entry is left out, and the world still opens.
+        saved["hlodStale"] = nlohmann::json::array({{1, 2}, "x", {1, "z", 0}, {7, 8, 1}});
+        std::ofstream{path} << saved.dump();
+        REQUIRE(world::WorldDefinitionSerialization::load(path, loaded));
+        CHECK(loaded.staleHlodCells == decltype(loaded.staleHlodCells){world::HLODCellCoord(7, 8, 1)});
+
+        definition.staleHlodCells.clear();
+        REQUIRE(world::WorldDefinitionSerialization::save(definition, path));
+        std::ifstream{path} >> saved;
+        CHECK_FALSE(saved.contains("hlodStale"));
+    }
+
     TEST_CASE(".vfworld written with no bakes omits the hlodCells key entirely")
     {
         resetTestRoot();

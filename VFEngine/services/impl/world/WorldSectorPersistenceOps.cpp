@@ -115,6 +115,7 @@ namespace services
         // the scheduler has no worker behind it and would block the main thread forever.
         drainSectorLoads();
         drainHlodLoads();
+        releaseAllHLODProxies(); // VK-1955: the far view of the world before this one
         clearStreamingResidency();
 
         // VK-1599: a world is created with exactly one grid. Extra grids are added afterwards from
@@ -453,7 +454,12 @@ namespace services
                     std::string sectorPath =
                         (sectorsDir / world::sectorFileName(gridIndex, sector.coord)).string();
 
-                    bool contentChanged = sector.dirty;
+                    // VK-1955: a light, a script or a name does not change what a bake shows. A sector without a file
+                    // had nothing in the bake.
+                    const bool compareHLOD = gridIndex == world::kPrimaryGridIndex && isInHLODBake(sector.coord);
+                    const auto bakedSources = !compareHLOD || sector.filePath.empty()
+                                                  ? std::vector<std::string>{}
+                                                  : savedHLODSources(sector.filePath);
                     if (world::WorldSectorSerialization::saveSector(sector, sectorPath))
                     {
                         warnAboutMissingPlugins(gridIndex, sector);
@@ -462,12 +468,8 @@ namespace services
                         // Only the serialized copy is relativized — sector.filePath keeps doing IO
                         gridPaths[sector.coord] = toProjectRelativePath(sectorPath);
 
-                        // The baked HLOD no longer matches the saved content
-                        if (contentChanged && !sector.hlodFilePath.empty() &&
-                            gridIndex == world::kPrimaryGridIndex)
-                        {
+                        if (compareHLOD && (!bakedSources || bakedSources != savedHLODSources(sectorPath)))
                             staleHLODs.push_back(sector.coord);
-                        }
                     }
                     else
                     {
@@ -487,7 +489,7 @@ namespace services
         }
 
         for (const auto& coord : staleHLODs)
-            invalidateHLODForSector(coord);
+            markHLODStale(coord);
 
         bool result = world::WorldDefinitionSerialization::save(worldDefinition, path);
         if (!result)
@@ -516,6 +518,7 @@ namespace services
             if (failedSectors > 0 || refusedSectors > 0)
                 return false;
             worldSettingsEdited = false;
+            rebakesUnwritten = false;
 
             asset::refreshAssetMeta(path, resource::AssetType::World, path);
         }
@@ -528,6 +531,8 @@ namespace services
         // The scene stores a project-relative world path; the file dialog hands back an absolute
         // one. Both land here, so resolve into the IO domain the rest of this function works in.
         const std::string filePath = resolveProjectPath(rawFilePath);
+
+        writeRebakes(); // of the world before this one
 
         // VK-1846: Stop opens the world again. Entities assigned since the last Save World (or still
         // waiting) are not in its files, so queue them again below. For any other world they mean nothing.
@@ -566,6 +571,7 @@ namespace services
         // thread; drainHlodLoads applies the same cross-world argument to .vfHLOD proxy reads.
         drainSectorLoads();
         drainHlodLoads();
+        releaseAllHLODProxies(); // VK-1955: the far view of the world before this one
         clearStreamingResidency();
 
         worldDefinition = newDef;
@@ -670,6 +676,32 @@ namespace services
             // (adoptLiveEntity).
             queueRootEntities();
         }
+        else
+        {
+            // VK-1846: dead UUIDs drop out in the drain. A restored sector lists its own already.
+            for (const uint64_t uuid : unsavedEntities)
+            {
+                if (findEntityGrid(uuid) < gridCount())
+                    unsavedSectorEntities.insert(uuid);
+                else
+                    queueSectorAssignment(uuid);
+            }
+            // The scene from before Play has what was put under these entities in their last frames.
+            unloadingSubtrees = std::exchange(interruptedSubtrees, {});
+            for (const auto& unload : std::exchange(interruptedUnloads, {}))
+            {
+                for (const uint64_t uuid : unload.uuids)
+                    releaseArrivals(scene::EntityRegistry::findByUUID(uuid));
+                queueEntityUnload(unload.gridIndex, unload.coord, unload.uuids);
+            }
+        }
+
+        // VK-1955: a save bakes the cells that it made stale again, also when Play came in between. An open bakes none: it
+        // would change files that nobody edited.
+        if (restoredSectors.empty() && !gameplaySession)
+            hlodRegenQueue.clear();
+
+        tagSceneRoot(filePath);
 
         ::events::world::WorldLoadedNotification notif;
         notif.worldPath = filePath;
@@ -811,11 +843,81 @@ namespace services
         return {};
     }
 
+    std::string WorldSectorServiceImpl::resizeRefusal(uint8_t gridIndex) const
+    {
+        if (gameplaySession)
+            return "Play mode is running";
+
+        if (const std::size_t files = worldDefinition.grid(gridIndex).sectorFilePaths.size(); files > 0)
+            return "it has " + std::to_string(files) + " sector file(s), cut to the old size";
+
+        bool hasDataLayers = false;
+        gridRuntime(gridIndex).manager.forEachSector([&](const world::WorldSector& sector)
+        {
+            hasDataLayers = hasDataLayers || !sector.dataLayers.empty();
+        });
+        return hasDataLayers ? "it has data layers, cut to the old size" : "";
+    }
+
+    void WorldSectorServiceImpl::resizeGrid(uint8_t gridIndex, const world::SectorConfig& config)
+    {
+        auto& runtime = gridRuntime(gridIndex);
+        runtime.manager.forEachSector([&](const world::WorldSector& sector)
+        {
+            loadedSectorPool.remove(world::sectorRegistrationId(gridIndex, sector.coord));
+            for (const uint64_t uuid : sector.entityUUIDs)
+                queueSectorAssignment(uuid);
+        });
+
+        runtime.manager.clear();
+        runtime.manager.setConfig(config);
+        worldDefinition.grid(gridIndex).sectorConfig = config;
+        runtime.streamer.setEnabled(true); // reseed: it knows the old sectors
+        worldSettingsEdited = true;
+        restartSettling();
+    }
+
+    void WorldSectorServiceImpl::releaseAllHLODProxies()
+    {
+        // VK-1594: free the GPU geometry too. In-memory HLOD meshes are pinned in
+        // MeshStreamManager precisely so the ordinary eviction sweep cannot drop them, which also
+        // means closing the world without this would leak every resident proxy's buffers.
+        std::vector<std::string> hlodMeshKeys;
+        hlodProxyManager.collectMeshKeys(hlodMeshKeys);
+        hlodProxyManager.unloadAll(*sceneGraph);
+
+        for (const auto& meshKey : hlodMeshKeys)
+        {
+            events::render::hlodmesh::ReleaseHLODMeshCommand relCmd;
+            relCmd.meshKey = meshKey;
+            try
+            {
+                ::events::EventDispatcher::instance().execute(relCmd);
+            }
+            catch (const std::exception&)
+            {
+                // execute() throws with no handler registered, which is the normal state
+                // outside the Editor (HLODMeshServiceImpl is Editor-only). Nothing was
+                // registered there in the first place.
+            }
+        }
+        hlodStreamer.clear();
+        hlodRetryAt.clear();
+        leavingHlodCells.clear();
+        // VK-1600: unloadAll above destroyed every proxy without going through
+        // releaseHLODProxy, so this is the one place the HLOD budget has to be handed back in
+        // bulk. Deliberately not in clearStreamingResidency - proxies survive a play/edit mode
+        // change by design, and clearing the pool there would let the world hold twice its
+        // budget in proxies nothing is accounting for.
+        hlodProxyPool.clear();
+    }
+
     void WorldSectorServiceImpl::clearWorld()
     {
         if (!worldMode)
             return;
 
+        writeRebakes();
         const std::string closedPath = currentWorldPath;
         // VK-1845: in Play, and until Stop's restore ran, these belong to the edited world, which comes back.
         if (!gameplaySession && !playRestorePending)
@@ -844,37 +946,7 @@ namespace services
         // VK-1947: the tag stays, without a path. A root without one would open <scene>.vfworld again.
         sceneGraph->GetRoot().addOrReplaceComponent<components::WorldSectorComponent>();
 
-        // VK-1594: free the GPU geometry too. In-memory HLOD meshes are pinned in
-        // MeshStreamManager precisely so the ordinary eviction sweep cannot drop them, which also
-        // means closing the world without this would leak every resident proxy's buffers.
-        {
-            std::vector<std::string> hlodMeshKeys;
-            hlodProxyManager.collectMeshKeys(hlodMeshKeys);
-            hlodProxyManager.unloadAll(*sceneGraph);
-
-            for (const auto& meshKey : hlodMeshKeys)
-            {
-                events::render::hlodmesh::ReleaseHLODMeshCommand relCmd;
-                relCmd.meshKey = meshKey;
-                try
-                {
-                    ::events::EventDispatcher::instance().execute(relCmd);
-                }
-                catch (const std::exception&)
-                {
-                    // execute() throws with no handler registered, which is the normal state
-                    // outside the Editor (HLODMeshServiceImpl is Editor-only). Nothing was
-                    // registered there in the first place.
-                }
-            }
-        }
-        hlodStreamer.clear();
-        // VK-1600: unloadAll above destroyed every proxy without going through
-        // releaseHLODProxy, so this is the one place the HLOD budget has to be handed back in
-        // bulk. Deliberately not in clearStreamingResidency - proxies survive a play/edit mode
-        // change by design, and clearing the pool there would let the world hold twice its
-        // budget in proxies nothing is accounting for.
-        hlodProxyPool.clear();
+        releaseAllHLODProxies();
         hlodRegenQueue.clear();
 
         worldDefinition = {};

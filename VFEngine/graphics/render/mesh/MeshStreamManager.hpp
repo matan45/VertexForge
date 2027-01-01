@@ -19,6 +19,7 @@ namespace core
 namespace resource
 {
     class MeshStreamHandle;
+    struct MeshStreamHeader;
 }
 
 namespace render::gpudriven
@@ -100,6 +101,7 @@ namespace render::mesh
     {
         std::string name;
         std::array<InMemoryLODData, gpudriven::LOD_LEVEL_COUNT> lods;
+        const resource::SubmeshMeshletData* meshlets = nullptr; // of all LODs; nothing is drawn without them
     };
 
     struct InMemoryMeshData
@@ -161,6 +163,7 @@ namespace render::mesh
         // unconditional per-frame requestMesh simply bumps the refcount on the existing entry.
         //
         // Idempotent: re-registering an already-registered key is a no-op returning true.
+        // False when there is no room for the vertices, the indices or the meshlets; nothing is left behind then.
         bool registerInMemoryMesh(const InMemoryMeshData& mesh);
 
         // Releases geometry registered by registerInMemoryMesh. Nothing will re-stream it.
@@ -175,6 +178,7 @@ namespace render::mesh
     private:
         void openRequestedMeshes();
         void openMeshStream(const std::string& meshPath, MeshStreamingState& state);
+        void storeMeshletRanges(const std::string& meshPath, const resource::MeshStreamHeader& header);
         void scheduleInitialLODs(const std::string& meshPath, uint64_t generation,
                                  const std::shared_ptr<resource::MeshStreamHandle>& file);
         void processStreamingQueue();

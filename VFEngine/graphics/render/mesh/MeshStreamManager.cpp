@@ -1,4 +1,5 @@
 #include "MeshStreamManager.hpp"
+#include "InMemoryMeshHeader.hpp"
 #include "../gpudriven/scene/MergedMeshBuffer.hpp"
 #include "../gpudriven/scene/MeshletBuffer.hpp"
 #include "../../core/Device.hpp"
@@ -65,29 +66,23 @@ namespace render::mesh
             }
         }
 
-        // reserveMesh reads exactly three things off the header - numSubmeshes, each submesh name,
-        // and each LOD's vertex/index COUNT - so everything file-related is left at its default.
-        resource::MeshStreamHeader header;
-        header.numSubmeshes = static_cast<uint32_t>(mesh.submeshes.size());
-        header.submeshes.resize(mesh.submeshes.size());
-
-        for (size_t subIdx = 0; subIdx < mesh.submeshes.size(); ++subIdx)
-        {
-            const auto& src = mesh.submeshes[subIdx];
-            auto& dst = header.submeshes[subIdx];
-            dst.name = src.name;
-            for (uint32_t lod = 0; lod < gpudriven::LOD_LEVEL_COUNT; ++lod)
-            {
-                dst.lods[lod].vertexCount = src.lods[lod].vertexCount;
-                dst.lods[lod].indexCount = src.lods[lod].indexCount;
-            }
-        }
-
+        const resource::MeshStreamHeader header = streamHeaderOf(mesh);
         auto* meshInfo = mergedBuffer.reserveMesh(mesh.meshKey, header);
         if (!meshInfo)
         {
             vfLogError("MeshStreamManager: Failed to reserve space for in-memory mesh {}", mesh.meshKey);
             return false;
+        }
+
+        if (meshletBuffer && std::ranges::any_of(header.submeshes, &resource::SubmeshStreamInfo::hasMeshletData))
+        {
+            if (!meshletBuffer->reserveMeshlets(mesh.meshKey, header))
+            {
+                vfLogError("MeshStreamManager: Failed to reserve meshlet space for in-memory mesh {}", mesh.meshKey);
+                mergedBuffer.freeMesh(mesh.meshKey);
+                return false;
+            }
+            storeMeshletRanges(mesh.meshKey, header);
         }
 
         for (uint32_t subIdx = 0; subIdx < header.numSubmeshes; ++subIdx)
@@ -109,8 +104,17 @@ namespace render::mesh
                 {
                     vfLogError("MeshStreamManager: in-memory upload failed for {}:{} LOD{}",
                                mesh.meshKey, src.name, lod);
+                    if (meshletBuffer)
+                        meshletBuffer->freeAllMeshlets(mesh.meshKey);
                     mergedBuffer.freeMesh(mesh.meshKey);
                     return false;
+                }
+
+                const auto* loc = mergedBuffer.getSubmeshLocation(mesh.meshKey, src.name, subIdx);
+                if (meshletBuffer && loc && loc->meshletLods[lod].meshletCount > 0)
+                {
+                    meshletBuffer->uploadMeshletData(mesh.meshKey, src.name, subIdx, lod, *src.meshlets,
+                                                     loc->lods[lod].vertexOffset);
                 }
 
                 // Without this the LOD stays in Uploading and is never considered renderable.
@@ -128,9 +132,6 @@ namespace render::mesh
             meshStates[mesh.meshKey] = std::move(state);
         }
 
-        // NOTE: meshlets are deliberately not registered. HLOD proxies fall back to the
-        // non-mesh-shader draw path, the same fallback openMeshStream already logs when
-        // MeshletBuffer::reserveMeshlets fails.
         vfLogInfo("MeshStreamManager: registered in-memory mesh '{}' ({} submeshes)",
                   mesh.meshKey, header.numSubmeshes);
         return true;
@@ -239,22 +240,7 @@ namespace render::mesh
             auto* meshletAlloc = meshletBuffer->reserveMeshlets(meshPath, header);
             if (meshletAlloc)
             {
-                for (uint32_t subIdx = 0; subIdx < header.numSubmeshes; ++subIdx)
-                {
-                    const auto& submeshInfo = header.submeshes[subIdx];
-                    auto* loc = mergedBuffer.getSubmeshLocationMutable(meshPath, submeshInfo.name, subIdx);
-                    if (loc)
-                    {
-                        const auto* alloc = meshletBuffer->getAllocation(meshPath, submeshInfo.name, subIdx);
-                        if (alloc)
-                        {
-                            for (uint32_t lod = 0; lod < gpudriven::LOD_LEVEL_COUNT; ++lod)
-                            {
-                                loc->meshletLods[lod] = meshletBuffer->getMeshletLODInfo(*alloc, lod);
-                            }
-                        }
-                    }
-                }
+                storeMeshletRanges(meshPath, header);
             }
             else if (std::ranges::any_of(header.submeshes, &resource::SubmeshStreamInfo::hasMeshletData))
             {
@@ -269,6 +255,21 @@ namespace render::mesh
         state.headerParsed = true;
         state.file = file;
         scheduleInitialLODs(meshPath, state.generation, file);
+    }
+
+    void MeshStreamManager::storeMeshletRanges(const std::string& meshPath, const resource::MeshStreamHeader& header)
+    {
+        for (uint32_t subIdx = 0; subIdx < header.numSubmeshes; ++subIdx)
+        {
+            const std::string& name = header.submeshes[subIdx].name;
+            auto* loc = mergedBuffer.getSubmeshLocationMutable(meshPath, name, subIdx);
+            const auto* alloc = meshletBuffer->getAllocation(meshPath, name, subIdx);
+            if (!loc || !alloc)
+                continue;
+
+            for (uint32_t lod = 0; lod < gpudriven::LOD_LEVEL_COUNT; ++lod)
+                loc->meshletLods[lod] = meshletBuffer->getMeshletLODInfo(*alloc, lod);
+        }
     }
 
     void MeshStreamManager::scheduleInitialLODs(const std::string& meshPath, uint64_t generation,

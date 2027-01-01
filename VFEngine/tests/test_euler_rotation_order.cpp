@@ -288,7 +288,7 @@ TEST_SUITE("EulerRotationOrder")
         CHECK(gizmo.find("math::decomposeEditedMatrix(matrix,") != std::string::npos);
 
         // The sector file's angles are degrees, as composeMatrix takes them.
-        const std::string hlod = compactSource("VFEngine/utilities/world/HLODGenerator.cpp");
+        const std::string hlod = compactSource("VFEngine/utilities/world/HLODSource.cpp");
         CHECK(hlod.find("returnmath::composeMatrix(position,rotation,scale);") != std::string::npos);
         CHECK(hlod.find("glm::radians(") == std::string::npos);
     }

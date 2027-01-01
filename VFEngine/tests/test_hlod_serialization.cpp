@@ -1,7 +1,9 @@
 #include <doctest.h>
+#include <print/Log.hpp>
 #include <world/HLODSerialization.hpp>
 #include <serialization/SerializationFileAccess.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -59,10 +61,21 @@ namespace
         {
             world::HLODSubmeshInfo submesh;
             submesh.materialPath = "Assets/Materials/hlod_" + std::to_string(i) + ".vfMat";
-            for (uint32_t lod = 0; lod < world::HLOD_LOD_LEVELS; ++lod)
+
+            // The first submesh has only the finest LOD, the second one two. Each LOD is one triangle.
+            resource::SubmeshMeshletData& meshlets = submesh.meshlets;
+            for (uint32_t lod = 0; lod <= i; ++lod)
             {
-                submesh.lods[lod].vertexCount = lod + 1;
-                submesh.lods[lod].indexCount = (lod + 1) * 3;
+                submesh.lods[lod] = {0, 3, lod * 3, 3};
+                meshlets.lodLevels[lod] = {lod, 1, lod * 3, 3, lod, 1};
+
+                resource::Meshlet& meshlet = meshlets.meshlets.emplace_back();
+                meshlet.descriptor.vertexCount = 3;
+                meshlet.descriptor.primitiveCount = 1;
+                meshlet.bounds.boundingSphere = glm::vec4(1.0f, 2.0f, 3.0f, 4.0f + static_cast<float>(lod));
+                meshlet.bounds.cone = glm::vec4(0.0f, 1.0f, 0.0f, 0.5f);
+                meshlets.meshletVertices.insert(meshlets.meshletVertices.end(), {2, 1, lod});
+                meshlets.meshletPrimitives.push_back(0x020100u);
             }
             data.submeshes.push_back(std::move(submesh));
         }
@@ -70,10 +83,6 @@ namespace
         for (uint32_t i = 0; i < data.header.totalVertexCount; ++i)
             data.vertices.push_back(makeVertex(static_cast<float>(i)));
         data.indices = {0, 1, 2, 2, 1, 0};
-
-        data.meshletData.meshletBlob = {0xDE, 0xAD, 0xBE, 0xEF};
-        data.meshletData.meshletVertices = {0, 1, 2};
-        data.meshletData.meshletPrimitives = {0, 1, 2, 3, 4, 5};
         return data;
     }
 
@@ -145,19 +154,86 @@ TEST_SUITE("HLODSerialization")
             CHECK(read.submeshes[i].materialPath == written.submeshes[i].materialPath);
             for (uint32_t lod = 0; lod < world::HLOD_LOD_LEVELS; ++lod)
             {
-                CHECK(read.submeshes[i].lods[lod].vertexCount ==
-                      written.submeshes[i].lods[lod].vertexCount);
+                CHECK(read.submeshes[i].lods[lod].vertexCount == (lod <= i ? 3 : 0));
+                CHECK(read.submeshes[i].lods[lod].indexOffset ==
+                      written.submeshes[i].lods[lod].indexOffset);
                 CHECK(read.submeshes[i].lods[lod].indexCount ==
                       written.submeshes[i].lods[lod].indexCount);
             }
+
+            const resource::SubmeshMeshletData& meshlets = read.submeshes[i].meshlets;
+            const resource::SubmeshMeshletData& expected = written.submeshes[i].meshlets;
+            CHECK(std::memcmp(&meshlets.lodLevels, &expected.lodLevels, sizeof(expected.lodLevels)) == 0);
+            REQUIRE(meshlets.meshlets.size() == i + 1);
+            CHECK(std::memcmp(meshlets.meshlets.data(), expected.meshlets.data(),
+                              expected.meshlets.size() * sizeof(resource::Meshlet)) == 0);
+            CHECK(meshlets.meshletVertices == expected.meshletVertices);
+            CHECK(meshlets.meshletPrimitives == expected.meshletPrimitives);
         }
 
         REQUIRE(read.vertices.size() == written.vertices.size());
         CHECK(read.vertices[2].position.x == doctest::Approx(written.vertices[2].position.x));
         CHECK(read.indices == written.indices);
-        CHECK(read.meshletData.meshletBlob == written.meshletData.meshletBlob);
-        CHECK(read.meshletData.meshletVertices == written.meshletData.meshletVertices);
-        CHECK(read.meshletData.meshletPrimitives == written.meshletData.meshletPrimitives);
+
+        // 3 vertices, 6 indices, and 3 meshlets with 3 vertex indices and 1 triangle each.
+        CHECK(read.geometryBytes() == 3 * sizeof(resource::Vertex) + 6 * 4 + 3 * (sizeof(resource::Meshlet) + 3 * 4 + 4));
+    }
+
+    TEST_CASE("VK-1955: meshlets outside the file's data are refused")
+    {
+        resetHlodTestRoot();
+        const std::string path = (hlodTestRoot() / "meshlets.vfHLOD").string();
+        auto data = makeHlodData();
+        resource::LODMeshletInfo& lod = data.submeshes[1].meshlets.lodLevels[1]; // the second of 2 meshlets
+        SUBCASE("meshlets") { lod.meshletCount = 2; }
+        SUBCASE("vertex indices") { lod.vertexDataOffset = 4; }
+        SUBCASE("triangles") { lod.primitiveDataCount = 2; }
+        SUBCASE("a sum that does not fit into 32 bits") { lod.meshletOffset = 0xFFFFFFFFu; }
+        REQUIRE(world::HLODSerialization::save(path, data));
+
+        world::HLODFileData read;
+        CHECK_FALSE(world::HLODSerialization::load(path, read));
+    }
+
+    TEST_CASE("VK-1955: a bake of the old format, without bounds for its meshlets, is refused")
+    {
+        resetHlodTestRoot();
+        const std::string path = (hlodTestRoot() / "old.vfHLOD").string();
+        auto data = makeHlodData();
+        data.header.version = 1;
+        REQUIRE(world::HLODSerialization::save(path, data));
+
+        world::HLODFileData read;
+        CHECK_FALSE(world::HLODSerialization::load(path, read));
+
+        // The error names the file and says what to do.
+        const std::scoped_lock lock(util::imguiConsoleBufferMutex);
+        CHECK(std::ranges::any_of(util::imguiConsoleBuffer, [&](const util::LogEntry& entry)
+        {
+            return entry.level == util::LogLevel::Error &&
+                entry.message.find(path + " has format version 1, this engine reads only version 2. "
+                                          "Generate the HLOD of its world again") != std::string::npos;
+        }));
+    }
+
+    TEST_CASE("VK-1955: each level of detail of a bake has geometry and meshlets, or neither")
+    {
+        resetHlodTestRoot();
+        const std::string path = (hlodTestRoot() / "levels.vfHLOD").string();
+        auto data = makeHlodData();
+        world::HLODSubmeshInfo& submesh = data.submeshes[1];
+        SUBCASE("geometry without meshlets") { submesh.meshlets.lodLevels[1] = {}; }
+        SUBCASE("meshlets without geometry") { submesh.lods[1] = {}; }
+        SUBCASE("vertices without triangles") { submesh.lods[1].indexCount = 0; }
+        SUBCASE("no finest level")
+        {
+            submesh.lods[0] = {};
+            submesh.meshlets.lodLevels[0] = {};
+        }
+        REQUIRE(world::HLODSerialization::save(path, data));
+
+        world::HLODFileData read;
+        CHECK_FALSE(world::HLODSerialization::load(path, read));
     }
 
     TEST_CASE("VK-1845: save replaces the file as a whole")

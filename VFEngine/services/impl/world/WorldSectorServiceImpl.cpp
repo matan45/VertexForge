@@ -24,6 +24,7 @@
 #include "world/HLODGenerator.hpp"
 #include "world/HLODCellPlanner.hpp"
 #include "world/SectorAssignment.hpp"
+#include "world/WorldDefinitionSerialization.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "resource/AssetLifecycleManager.hpp"
 #include "resource/AssetLifecycleHelpers.hpp"
@@ -51,12 +52,13 @@ namespace services
         hlodBaker.setCellBakedCallback(
             [this](const world::HLODCellCoord& cell, const std::string& outputPath)
             {
-                recordHLODBake(cell, outputPath);
+                const bool recorded = recordHLODBake(cell, outputPath);
 
                 ::events::world::hlod::HLODGenerationCompleteNotification notif;
                 notif.coord = cell;
-                notif.success = true;
+                notif.success = recorded;
                 ::events::EventDispatcher::instance().publish(notif);
+                return recorded;
             });
 
         entityLoader.setOnEntityLoaded([this](uint64_t uuid, uint8_t gridIndex,
@@ -1474,6 +1476,8 @@ namespace services
         dispatcher.registerCommandHandler<::events::world::hlod::SetHLODConfigCommand>(
             [this](const ::events::world::hlod::SetHLODConfigCommand& cmd)
             {
+                if (cmd.config.enabled && !worldDefinition.hlodConfig.enabled && !gameplaySession)
+                    hlodRegenQueue.assign(worldDefinition.staleHlodCells.begin(), worldDefinition.staleHlodCells.end());
                 worldDefinition.hlodConfig = cmd.config;
                 worldSettingsEdited = worldMode;
                 applyEffectiveStreamingConfig(); // VK-1595: honour an active session override
@@ -1509,6 +1513,7 @@ namespace services
                 info.generated = !info.hlodFilePath.empty();
                 if (!info.generated)
                     return info;
+                info.stale = worldDefinition.staleHlodCells.contains(query.coord);
 
                 // The service keeps only the path; bounds and counts live in the file's header.
                 // readHeader checks the magic but not the version.
@@ -1523,6 +1528,12 @@ namespace services
                     info.submeshCount = header.submeshCount;
                 }
                 return info;
+            });
+
+        dispatcher.registerQueryHandler<::events::world::hlod::GetStaleHLODCountQuery>(
+            [this](const ::events::world::hlod::GetStaleHLODCountQuery&)
+            {
+                return worldMode ? static_cast<uint32_t>(worldDefinition.staleHlodCells.size()) : 0u;
             });
 
         // VK-1594: bakes every configured tier, asynchronously. Returns whether the bake STARTED.
@@ -1552,7 +1563,7 @@ namespace services
                     vfLogError("Cannot invalidate the HLOD of sector ({},{}): {}", cmd.coord.x, cmd.coord.z, refusal);
                     return;
                 }
-                invalidateHLODForSector(cmd.coord);
+                markHLODStale(cmd.coord);
             });
 
         dispatcher.registerQueryHandler<::events::vfx::snapshot::GetVFXSnapshotQuery>(
@@ -1584,6 +1595,8 @@ namespace services
                 // Stop must still give the edited world its unsaved entities back.
                 if (gameplaySession)
                 {
+                    writeRebakes(); // Play may end with the editor
+
                     // VK-1846: entities still waiting for a sector are queued again after Stop.
                     stashPendingSectorAssignments();
                     savedUnsavedSectorEntities = std::exchange(unsavedSectorEntities, {});
@@ -1984,7 +1997,11 @@ namespace services
 
                 // VK-1845: what the files hold is kept for the edited world, which comes back after Stop.
                 if (!gameplaySession && !playRestorePending)
+                {
+                    writeRebakes();
                     forgetSavedState();
+                    closedWorldPath.clear();
+                }
                 worldSettingsEdited = false;
 
                 if (worldMode)
@@ -1996,6 +2013,8 @@ namespace services
                     drainSectorLoads();
                     drainHlodLoads();
                     clearStreamingResidency();
+                    // VK-1950: the proxies went with the scene, and no scene file or snapshot brings them back.
+                    releaseAllHLODProxies();
                     entityLoader.clear();
                     // VK-1836: as closeWorld does. These states belong to the world going away, and a
                     // reopened world must not restore them.
@@ -2065,8 +2084,7 @@ namespace services
         if (worldDefinition.hlodConfig.tiers.empty()) return false;
 
         HLODWorldBaker::BakeRequest request;
-        request.workingDirectory = hlodWorkingDirectory();
-        request.sectorConfig = worldDefinition.primaryGrid().sectorConfig;
+        request.projectRoot = projectWorkingDirectory();
 
         // Fine tier first, so the near ring becomes correct before the expensive far one, and so
         // the baker's per-tier concurrency cap narrows monotonically as cells get bigger.
@@ -2079,13 +2097,12 @@ namespace services
         {
             for (auto& plan : world::planCellsForTier(worldDefinition.primaryGrid().sectorFilePaths, tier))
             {
-                if (missingOnly && !resolveHLODCellPath(plan.cell, tier).empty())
+                if (missingOnly && hasUsableHLODBake(plan.cell, tier))
                     continue;
 
                 HLODWorldBaker::CellJob job;
                 job.cell = plan.cell;
                 job.tierConfig = tier;
-                job.firstMemberCoord = plan.memberCoords.front();
 
                 // sectorFilePaths is the serialized inventory, so these are project-relative, but
                 // everything downstream does real IO: worker threads open each member sector, and
@@ -2145,13 +2162,26 @@ namespace services
         return {};
     }
 
-    std::string WorldSectorServiceImpl::hlodWorkingDirectory() const
+    bool WorldSectorServiceImpl::hasUsableHLODBake(const world::HLODCellCoord& cell,
+                                                   const world::HLODTierConfig& tierConfig) const
     {
-        if (currentWorldPath.empty())
-            return ".";
+        const std::string path = resolveHLODCellPath(cell, tierConfig);
+        if (path.empty() || worldDefinition.staleHlodCells.contains(cell))
+            return false;
 
-        const auto slash = currentWorldPath.find_last_of("/\\");
-        return slash == std::string::npos ? "." : currentWorldPath.substr(0, slash);
+        // Only the header, because a world can have thousands of bakes. A file that is damaged further inside is read
+        // in full once the camera came near it and it could not be shown.
+        world::HLODFileHeader header;
+        if (!world::HLODSerialization::readHeader(path, header) || header.version != world::HLOD_FORMAT_VERSION)
+            return false;
+        const uint64_t leastBytes = world::HLOD_HEADER_SIZE + header.totalVertexCount * sizeof(resource::Vertex) +
+                                    header.totalIndexCount * sizeof(uint32_t);
+        std::error_code ec;
+        if (std::filesystem::file_size(path, ec) < leastBytes)
+            return false;
+
+        world::HLODFileData data;
+        return !hlodRetryAt.contains(cell) || world::HLODSerialization::load(path, data);
     }
 
     bool WorldSectorServiceImpl::bakeHLODCell(const world::HLODCellCoord& cell)
@@ -2179,31 +2209,20 @@ namespace services
             cell, currentWorldPath, plan->memberSectorFiles.front());
 
         world::HLODGenerator generator;
-        const std::string workingDir = hlodWorkingDirectory();
+        const world::HLODBakeResult result = generator.generateForCell(
+            cell, plan->memberSectorFiles, projectWorkingDirectory(), *tierConfig, outputPath);
+        if (result == world::HLODBakeResult::Failed)
+            return false;
 
-        bool result = false;
-        if (cell.tier == 0)
-        {
-            result = generator.generateForSector(plan->memberCoords.front(),
-                                                 plan->memberSectorFiles.front(),
-                                                 workingDir, *tierConfig, outputPath);
-        }
-        else
-        {
-            result = generator.generateForCell(cell, plan->memberSectorFiles, workingDir,
-                                               *tierConfig, worldDefinition.primaryGrid().sectorConfig,
-                                               outputPath);
-        }
-
-        if (result)
-            recordHLODBake(cell, outputPath);
-
-        return result;
+        return recordHLODBake(cell, result == world::HLODBakeResult::Baked ? outputPath : std::string{});
     }
 
-    void WorldSectorServiceImpl::recordHLODBake(const world::HLODCellCoord& cell,
+    bool WorldSectorServiceImpl::recordHLODBake(const world::HLODCellCoord& cell,
                                                 const std::string& outputPath)
     {
+        if (outputPath.empty())
+            return removeHLODBake(cell);
+
         // outputPath is absolute - the bake just wrote to it. Only the serialized copy is
         // relativized, the same split saveWorld makes between sectorFilePaths and
         // WorldSector::filePath, so a project that is moved, cloned to another machine or packed
@@ -2225,9 +2244,54 @@ namespace services
             }
         }
 
-        // A fresh bake supersedes whatever the streamer thinks it has for this cell.
-        hlodStreamer.forgetProxy(cell);
+        worldDefinition.staleHlodCells.erase(cell);
+        dropHLODProxy(cell);
         worldSettingsEdited = true;
+        return true;
+    }
+
+    bool WorldSectorServiceImpl::removeHLODBake(const world::HLODCellCoord& cell)
+    {
+        const auto* tierConfig = findHLODTier(cell.tier);
+        if (!tierConfig) return true;
+
+        // Deleted from the disk too, or loadWorld's probe finds a tier-0 bake again.
+        const std::string bakePath = resolveHLODCellPath(cell, *tierConfig);
+        if (!bakePath.empty())
+        {
+            std::error_code ec;
+            std::filesystem::remove(bakePath, ec);
+            if (ec)
+            {
+                vfLogWarning("HLOD: cell [{},{},T{}] has nothing left to draw, but its bake {} could not be deleted: {}",
+                             cell.x, cell.z, cell.tier, bakePath, ec.message());
+                if (worldDefinition.staleHlodCells.insert(cell).second) // so the next bake tries again
+                    worldSettingsEdited = true;
+                return false;
+            }
+        }
+
+        const bool hadBake = worldDefinition.hlodCells.erase(cell) > 0;
+        const bool wasStale = worldDefinition.staleHlodCells.erase(cell) > 0;
+        if (hadBake || wasStale)
+            worldSettingsEdited = true;
+
+        if (cell.tier == 0)
+        {
+            if (auto* sector = primaryRuntime().manager.getSector(world::cellOriginSector(cell, *tierConfig)))
+                sector->hlodFilePath.clear();
+        }
+        dropHLODProxy(cell);
+        return true;
+    }
+
+    void WorldSectorServiceImpl::dropHLODProxy(const world::HLODCellCoord& cell)
+    {
+        // VK-1592: the read lives in the scheduler, so one that is under way has to be cancelled too.
+        cancelHlodRequest(cell);
+        releaseHLODProxy(cell);
+        hlodStreamer.forgetProxy(cell);
+        hlodRetryAt.erase(cell);
     }
 
     bool WorldSectorServiceImpl::generateSectorHLOD(const world::SectorCoord& coord, uint8_t tier)
@@ -2250,8 +2314,13 @@ namespace services
         // re-bakes never compete with loads. This path is still SYNCHRONOUS on the main thread:
         // it is a single stale cell, not a whole-world bake, and running it through the async
         // baker would fight the explicit Generate All the user may have started.
-        if (hlodRegenQueue.empty() || saveRefusal() || !worldDefinition.hlodConfig.enabled)
+        if (saveRefusal())
             return;
+        if (hlodRegenQueue.empty() || !worldDefinition.hlodConfig.enabled)
+        {
+            writeRebakes();
+            return;
+        }
 
         // VK-1599: "streaming is idle" means EVERY grid. A re-bake reads the primary grid's sector
         // files, but the machine it competes with - the ResourceLoadScheduler and the main thread -
@@ -2270,84 +2339,85 @@ namespace services
         const auto cell = hlodRegenQueue.front();
         hlodRegenQueue.pop_front();
 
-        // Already re-baked (manually, or by an earlier queue entry covering the same cell)
-        if (worldDefinition.hlodCells.count(cell) > 0)
-            return;
+        if (worldDefinition.staleHlodCells.contains(cell)) // not baked by hand since then
+        {
+            const bool worldWasSaved = !worldSettingsEdited;
+            if (bakeHLODCell(cell))
+                vfLogInfo("HLOD re-baked for cell [{},{},T{}]", cell.x, cell.z, cell.tier);
+            else
+                vfLogWarning("HLOD re-bake failed for cell [{},{},T{}]. Its old bake stays and is out of date; "
+                             "'Generate Missing' tries again.", cell.x, cell.z, cell.tier);
 
-        if (bakeHLODCell(cell))
-            vfLogInfo("HLOD re-baked for cell [{},{},T{}]", cell.x, cell.z, cell.tier);
-        else
-            vfLogWarning("HLOD re-bake failed for cell [{},{},T{}]", cell.x, cell.z, cell.tier);
+            // VK-1955: nobody asked for this bake, so it must not leave a saved world unsaved.
+            if (worldWasSaved && worldSettingsEdited)
+            {
+                worldSettingsEdited = false;
+                rebakesUnwritten = true;
+            }
+        }
+        if (hlodRegenQueue.empty())
+            writeRebakes();
     }
 
-    void WorldSectorServiceImpl::invalidateHLODForSector(const world::SectorCoord& coord)
+    void WorldSectorServiceImpl::writeRebakes()
     {
-        auto* sector = primaryRuntime().manager.getSector(coord);
-        if (!sector)
-            return;
+        // Without the write the file would go on calling the new bakes stale. A world with other unsaved settings waits
+        // for Save World.
+        if (std::exchange(rebakesUnwritten, false) && !worldSettingsEdited)
+            worldSettingsEdited = !world::WorldDefinitionSerialization::save(worldDefinition, currentWorldPath);
+    }
 
-        // VK-1594: cascade into every tier that contains this sector, not just its own tier-0
-        // bake. A 4x4 tier-2 cell is stale the moment any one of its 16 sectors changes.
-        bool invalidatedAny = false;
+    void WorldSectorServiceImpl::markHLODStale(const world::SectorCoord& coord)
+    {
+        // VK-1594: every tier that contains this sector. A 4x4 tier-2 cell is stale the moment any one of its 16
+        // sectors changes.
         for (const auto& tier : worldDefinition.hlodConfig.tiers)
         {
             const world::HLODCellCoord cell = world::sectorToCell(coord, tier);
-            const std::string stalePath = resolveHLODCellPath(cell, tier);
+            if (resolveHLODCellPath(cell, tier).empty())
+                continue;
 
-            if (!stalePath.empty())
+            if (worldDefinition.staleHlodCells.insert(cell).second)
             {
-                // Delete the stale bake so loadWorld's disk probe doesn't resurrect it.
-                // resolveHLODCellPath hands back an absolute path; a project-relative one would be
-                // removed relative to the process CWD, which is never the project root, so the
-                // removal would silently no-op and the stale bake would come back next session.
-                std::error_code ec;
-                std::filesystem::remove(stalePath, ec);
-
-                // remove() reports false with no error when the file was already gone, which is
-                // still a successful invalidation. A real error is not - claiming one anyway is
-                // what made a failed delete indistinguishable from a successful one.
-                if (ec)
-                    vfLogWarning("HLOD invalidate: could not remove stale bake {}: {}",
-                                 stalePath, ec.message());
-                else
-                    invalidatedAny = true;
-            }
-
-            if (worldDefinition.hlodCells.erase(cell) > 0)
                 worldSettingsEdited = true;
-            if (tier.tier == 0)
-                sector->hlodFilePath.clear();
-
-            // Drop any loaded proxy covering this sector (real or future geometry replaces it;
-            // the streamer re-emits a load once a new bake exists).
-            // VK-1592: the read now lives in the scheduler, not inside HLODProxyManager, so
-            // unloadProxy no longer discards it implicitly - a load still in flight would
-            // rebuild a proxy from the bake we just deleted.
-            cancelHlodRequest(cell);
-            releaseHLODProxy(cell);
-            hlodStreamer.forgetProxy(cell);
-
-            // Queue an automatic re-bake (drained when streaming is idle, edit mode)
-            if (worldDefinition.hlodConfig.enabled &&
-                std::find(hlodRegenQueue.begin(), hlodRegenQueue.end(), cell) == hlodRegenQueue.end())
-            {
-                hlodRegenQueue.push_back(cell);
+                vfLogInfo("HLOD of cell [{},{},T{}] is out of date", cell.x, cell.z, cell.tier);
             }
+            if (std::ranges::find(hlodRegenQueue, cell) == hlodRegenQueue.end())
+                hlodRegenQueue.push_back(cell);
         }
-
-        if (!invalidatedAny)
-            return;
-
-        ::events::world::hlod::HLODInvalidatedNotification notif;
-        notif.coord = coord;
-        ::events::EventDispatcher::instance().publish(notif);
-
-        vfLogInfo("HLOD invalidated for sector [{},{}]", coord.x, coord.z);
     }
 
-    void WorldSectorServiceImpl::onTerrainAvailable(float worldTileSize)
+    std::optional<std::vector<std::string>> WorldSectorServiceImpl::savedHLODSources(const std::string& sectorFile)
     {
-        if (!worldMode || worldTileSize <= 0.0f) return;
+        std::vector<nlohmann::json> entities;
+        if (!world::WorldSectorSerialization::loadSector(sectorFile, entities))
+            return std::nullopt;
+        return world::hlodSourceKeys(entities);
+    }
+
+    bool WorldSectorServiceImpl::isInHLODBake(const world::SectorCoord& coord) const
+    {
+        return std::ranges::any_of(worldDefinition.hlodConfig.tiers, [&](const world::HLODTierConfig& tier)
+                                   { return !resolveHLODCellPath(world::sectorToCell(coord, tier), tier).empty(); });
+    }
+
+    float WorldSectorServiceImpl::activeTerrainTileSize()
+    {
+        try
+        {
+            return ::events::EventDispatcher::instance().query(::events::terrain::GetActiveTerrainTileSizeQuery{});
+        }
+        catch (const std::exception&)
+        {
+            return 0.0f; // no terrain service
+        }
+    }
+
+    bool WorldSectorServiceImpl::alignPrimaryGridToTerrain(float worldTileSize)
+    {
+        // Play keeps the grid that the sector files were written with, and so does the Runtime.
+        if (!worldMode || gameplaySession || playRestorePending || worldTileSize <= 0.0f)
+            return false;
 
         // VK-1599: terrain alignment applies to the PRIMARY grid only - it is the grid the
         // terrain, ocean and navmesh notifications are bound to, and a clutter grid deliberately

@@ -36,6 +36,9 @@ namespace world
 
         destroyProxyEntities(it->second, sceneGraph);
         proxies.erase(it);
+
+        // Data that update() has not turned into entities yet, or the next load of this cell would get both.
+        std::erase_if(pendingLoads, [&cellCoord](const PendingLoad& pending) { return pending.cellCoord == cellCoord; });
     }
 
     void HLODProxyManager::unloadAll(scene::SceneGraphSystem& sceneGraph)
@@ -225,21 +228,22 @@ namespace world
         // before we got here, so a plain MeshComponent is all the GPU-driven renderer needs -
         // it enumerates registry.view<MeshComponent>() and resolves meshRef to that same key.
         // Without this the proxy entity was inert and nothing HLOD ever drew.
-        rootEntity.addComponent<components::MeshComponent>().meshRef =
-            asset::AssetRef::fromPath(proxy.meshKey);
+        // A bake is no asset of the project: fromPath knows no type for a .vfHLOD and gives an invalid reference.
+        auto& mesh = rootEntity.addComponent<components::MeshComponent>();
+        mesh.meshRef = asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), proxy.meshKey);
+        // The streamer decides how far a proxy is seen. 0 would mean the draw distance of static meshes, and a render
+        // preset can end that before the first proxy.
+        mesh.maxDrawDistance = 1.0e9f;
 
         // Add material component with per-submesh materials
         if (!data.submeshes.empty())
         {
+            // No material for the whole entity: a part that has none would borrow it.
             auto& matComp = rootEntity.addComponent<components::MaterialComponent>();
-            if (!data.submeshes[0].materialPath.empty())
-            {
-                matComp.defaultMaterialRef = asset::AssetRef::fromPath(data.submeshes[0].materialPath);
-            }
 
             // Names MUST match the ones the upload reserved its submesh slots under
             // (HLODMeshAdapter::registerHLODMesh), or the per-submesh material lookup
-            // silently misses and every submesh falls back to the default material.
+            // silently misses and the submesh is drawn without its material.
             for (size_t i = 0; i < data.submeshes.size(); ++i)
             {
                 if (!data.submeshes[i].materialPath.empty())

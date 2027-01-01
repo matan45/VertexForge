@@ -1,6 +1,8 @@
 #include "HLODStreamer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <utility>
 
 namespace world
 {
@@ -82,138 +84,114 @@ namespace world
         if (!hlodConfig.enabled || hlodConfig.tiers.empty() || sources.empty())
             return;
 
-        float sectorSize = sectorConfig.sectorWorldSize;
+        const float sectorSize = sectorConfig.sectorWorldSize;
 
-        // VK-1594: tiers occupy ANNULI, not nested discs. Previously every tier's inner bound was
-        // unloadRadius, so a cell 8 sectors out satisfied tier 0 (<=10), tier 1 (<=20) AND tier 2
-        // (<=40) at once and all three proxies stacked on the same geometry. Tier N now begins
-        // where tier N-1 ends. Ordered by displayRadius rather than trusting the tier ids to be
-        // sorted, since .vfworld stores the tier table verbatim.
+        // Finest first. By the cell size, not by the tier ids or the place in the table, which .vfworld stores as it was
+        // written, and not by the radius, which the user can set larger for a finer tier than for a coarser one.
         std::vector<const HLODTierConfig*> ordered;
         ordered.reserve(hlodConfig.tiers.size());
         for (const auto& t : hlodConfig.tiers)
             ordered.push_back(&t);
-        std::sort(ordered.begin(), ordered.end(),
-                  [](const HLODTierConfig* a, const HLODTierConfig* b)
-                  { return a->displayRadius < b->displayRadius; });
+        std::ranges::stable_sort(ordered, {}, [](const HLODTierConfig* t) { return effectiveCellSize(*t); });
 
-        for (size_t tierIndex = 0; tierIndex < ordered.size(); ++tierIndex)
+        // Where each tier begins: behind every finer one.
+        std::vector<float> innerRadii;
+        float outerRadius = 0.0f;
+        for (const HLODTierConfig* t : ordered)
         {
-            const HLODTierConfig& tier = *ordered[tierIndex];
+            innerRadii.push_back(std::max(streamConfig.unloadRadius, outerRadius));
+            outerRadius = std::max(outerRadius, t->displayRadius);
+        }
 
-            float innerRadius = streamConfig.unloadRadius;
-            if (tierIndex > 0)
-                innerRadius = std::max(innerRadius, ordered[tierIndex - 1]->displayRadius);
-
-            float innerRadiusWorld = innerRadius * sectorSize;
-            float innerRadiusSq = innerRadiusWorld * innerRadiusWorld;
-            float tierRadiusWorld = tier.displayRadius * sectorSize;
-            float tierRadiusSq = tierRadiusWorld * tierRadiusWorld;
-
-            // Hysteresis widens the band by one sector at BOTH ends. The outer margin stops thrash
-            // as the camera retreats; the inner margin is what gives the tier N -> N+1 handoff its
-            // crossfade overlap, and before VK-1594 it did not exist: a proxy the camera moved
-            // INSIDE of dropped out of wantLoaded but still failed the beyond-outer-radius unload
-            // test, so it stayed resident forever.
-            float outerHysteresis = (tier.displayRadius + 1.0f) * sectorSize;
-            float outerHysteresisSq = outerHysteresis * outerHysteresis;
-            float innerHysteresis = std::max(0.0f, innerRadius - 1.0f) * sectorSize;
-            float innerHysteresisSq = innerHysteresis * innerHysteresis;
-
-            // Clamped: a cellSize of 0 from a hand-edited .vfworld would divide by zero below and
-            // blow scanRange up to the VK-1588 runaway scan box.
-            uint8_t cs = static_cast<uint8_t>(effectiveCellSize(tier));
-
-            // Determine cells that should be loaded
-            std::unordered_set<HLODCellCoord, HLODCellCoordHash> wantLoaded;
-
+        const auto nearestDistanceSq = [&](const HLODCellCoord& cell, const HLODTierConfig& tier)
+        {
+            float nearest = std::numeric_limits<float>::infinity();
             for (const auto& source : sources)
             {
-                if (!sourceWantsVisibleGeometry(source))
-                    continue;
-
-                float radius = tier.displayRadius * source.radiusMultiplier;
-                int32_t scanRange = static_cast<int32_t>(std::ceil(radius / static_cast<float>(cs))) + 1;
-
-                // Center cell for this source
-                int32_t centerCellX = static_cast<int32_t>(std::floor(source.position.x / (sectorSize * cs)));
-                int32_t centerCellZ = static_cast<int32_t>(std::floor(source.position.z / (sectorSize * cs)));
-
-                for (int32_t dx = -scanRange; dx <= scanRange; ++dx)
+                if (sourceWantsVisibleGeometry(source))
                 {
-                    for (int32_t dz = -scanRange; dz <= scanRange; ++dz)
-                    {
-                        HLODCellCoord cell(centerCellX + dx, centerCellZ + dz, tier.tier);
-                        float distSq = cellDistanceSq(cell, cs, source.position, sectorSize);
-
-                        // Must fall inside this tier's annulus: past the previous tier's reach
-                        // (or unloadRadius for the nearest tier) and within this tier's radius
-                        if (distSq < innerRadiusSq || distSq > tierRadiusSq)
-                            continue;
-
-                        // Don't show proxy if any of its sectors are loaded
-                        if (anySectorLoaded(cell, tier, manager))
-                            continue;
-
-                        wantLoaded.insert(cell);
-                    }
+                    nearest = std::min(nearest, cellDistanceSq(cell, static_cast<uint8_t>(effectiveCellSize(tier)),
+                                                               source.position, sectorSize));
                 }
             }
+            return nearest;
+        };
 
-            // Load new proxies
-            for (const auto& cell : wantLoaded)
+        // VK-1955: one owner for the ground of a sector. A cell of the coarsest tier shows it when the cell is far enough
+        // away and none of its sectors is loaded. Otherwise the cells of the next finer tier in it decide the same way,
+        // and below unloadRadius nobody shows it. When every tier decided by its own ring, two of them showed the seam
+        // between the rings, or none did.
+        std::vector<std::pair<size_t, HLODCellCoord>> open; // index into `ordered`, cell
+
+        const HLODTierConfig& coarsest = *ordered.back();
+        const int32_t coarsestSize = effectiveCellSize(coarsest);
+        for (const auto& source : sources)
+        {
+            if (!sourceWantsVisibleGeometry(source))
+                continue;
+
+            const float radius = outerRadius * source.radiusMultiplier;
+            const int32_t scanRange = static_cast<int32_t>(std::ceil(radius / static_cast<float>(coarsestSize))) + 1;
+            const float cellWorldSize = sectorSize * static_cast<float>(coarsestSize);
+            const int32_t centerX = static_cast<int32_t>(std::floor(source.position.x / cellWorldSize));
+            const int32_t centerZ = static_cast<int32_t>(std::floor(source.position.z / cellWorldSize));
+
+            for (int32_t dx = -scanRange; dx <= scanRange; ++dx)
             {
-                if (loadedProxies.find(cell) == loadedProxies.end())
-                {
-                    outActions.push_back({cell, true});
-                    loadedProxies.insert(cell);
-                }
-            }
-
-            // Unload proxies that are no longer wanted
-            std::vector<HLODCellCoord> toUnload;
-            for (const auto& loaded : loadedProxies)
-            {
-                if (loaded.tier != tier.tier) continue;
-
-                if (wantLoaded.find(loaded) == wantLoaded.end())
-                {
-                    // Keep the proxy while at least one source still sees it inside the
-                    // hysteresis-widened annulus - whether it fell out through the near edge
-                    // (handing off to a finer tier) or the far edge (handing off to a coarser one).
-                    bool keptByAnySource = false;
-                    for (const auto& source : sources)
-                    {
-                        // Same filter as the want pass: a source that cannot ask for a proxy
-                        // cannot keep one alive either, or a prefetch-only source would pin
-                        // geometry it was never allowed to request.
-                        if (!sourceWantsVisibleGeometry(source))
-                            continue;
-
-                        float distSq = cellDistanceSq(loaded, cs, source.position, sectorSize);
-                        if (distSq >= innerHysteresisSq && distSq <= outerHysteresisSq)
-                        {
-                            keptByAnySource = true;
-                            break;
-                        }
-                    }
-
-                    // Also unload if any sector in this cell is now loaded
-                    bool sectorLoaded = anySectorLoaded(loaded, tier, manager);
-
-                    if (!keptByAnySource || sectorLoaded)
-                    {
-                        toUnload.push_back(loaded);
-                    }
-                }
-            }
-
-            for (const auto& cell : toUnload)
-            {
-                outActions.push_back({cell, false});
-                loadedProxies.erase(cell);
+                for (int32_t dz = -scanRange; dz <= scanRange; ++dz)
+                    open.emplace_back(ordered.size() - 1, HLODCellCoord(centerX + dx, centerZ + dz, coarsest.tier));
             }
         }
+
+        std::unordered_set<HLODCellCoord, HLODCellCoordHash> wanted;
+        while (!open.empty())
+        {
+            const auto [tierIndex, cell] = open.back();
+            open.pop_back();
+            if (wanted.contains(cell)) // in reach of two sources
+                continue;
+
+            const HLODTierConfig& tier = *ordered[tierIndex];
+            // A shown cell stays for one more sector at both ends, or a camera at the edge would load it over and over.
+            const float margin = loadedProxies.contains(cell) ? 1.0f : 0.0f;
+            const float inner = std::max(0.0f, innerRadii[tierIndex] - margin) * sectorSize;
+            const float outer = (outerRadius + margin) * sectorSize;
+            const float distSq = nearestDistanceSq(cell, tier);
+
+            if (tierIndex + 1 == ordered.size() && distSq > outer * outer)
+                continue;
+            if (distSq >= inner * inner && !anySectorLoaded(cell, tier, manager))
+            {
+                wanted.insert(cell);
+                continue;
+            }
+            if (tierIndex == 0)
+                continue;
+
+            const HLODTierConfig& finer = *ordered[tierIndex - 1];
+            const int32_t lastSector = effectiveCellSize(tier) - 1;
+            const SectorCoord origin = cellOriginSector(cell, tier);
+            const HLODCellCoord first = sectorToCell(origin, finer);
+            const HLODCellCoord last = sectorToCell(SectorCoord(origin.x + lastSector, origin.z + lastSector), finer);
+            for (int32_t x = first.x; x <= last.x; ++x)
+            {
+                for (int32_t z = first.z; z <= last.z; ++z)
+                    open.emplace_back(tierIndex - 1, HLODCellCoord(x, z, finer.tier));
+            }
+        }
+
+        for (const auto& cell : wanted)
+        {
+            if (loadedProxies.insert(cell).second)
+                outActions.push_back({cell, true});
+        }
+        std::erase_if(loadedProxies, [&](const HLODCellCoord& cell)
+        {
+            if (wanted.contains(cell))
+                return false;
+            outActions.push_back({cell, false});
+            return true;
+        });
     }
 
 } // namespace world

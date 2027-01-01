@@ -132,19 +132,24 @@ TEST_SUITE("StreamingPrimitives")
         CHECK(delivered.size() == 1); // no double delivery
     }
 
-    TEST_CASE("AsyncLoadQueue discards cancelled results")
+    TEST_CASE("AsyncLoadQueue: a forgotten key can be launched again at once")
     {
         streaming::AsyncLoadQueue<int, int> queue;
 
-        std::promise<int> promise;
-        queue.launch(1, promise.get_future());
-        queue.cancel(1);
-        promise.set_value(42);
+        std::promise<int> first;
+        queue.launch(1, first.get_future());
+        queue.forget(1);
+        CHECK(queue.empty());
 
-        int deliveries = 0;
-        queue.poll([&](int, int) { ++deliveries; });
-        CHECK(deliveries == 0);
-        CHECK(queue.empty()); // the slot is freed even though the result was dropped
+        std::promise<int> second;
+        CHECK(queue.launch(1, second.get_future()));
+        first.set_value(42); // nobody waits for it
+        second.set_value(7);
+
+        std::vector<int> results;
+        queue.poll([&](int, int result) { results.push_back(result); });
+        CHECK(results == std::vector<int>{7});
+        CHECK(queue.empty());
     }
 
     TEST_CASE("AsyncLoadQueue::drain blocks out all pending work")

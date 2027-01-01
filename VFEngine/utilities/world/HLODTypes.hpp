@@ -115,6 +115,7 @@ namespace world
         uint32_t totalIndices = 0;
         uint32_t submeshCount = 0;
         bool generated = false;
+        bool stale = false; // VK-1955: the sectors have changed since the bake, which stays until a new one replaces it
     };
 
     enum class HLODProxyState : uint8_t
@@ -126,7 +127,5 @@ namespace world
         FadingOut,
         Unloading
     };
-
-    using HLODProgressCallback = std::function<void(float progress, std::string_view stage)>;
 
 } // namespace world

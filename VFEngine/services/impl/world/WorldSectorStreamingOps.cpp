@@ -383,6 +383,8 @@ namespace services
                 {
                     if (action.isLoad)
                     {
+                        leavingHlodCells.erase(action.cellCoord);
+
                         // VK-1594: a proxy that is mid fade-out is reversed rather than reloaded.
                         // submitHlodLoad would refuse the request (the proxy still exists) and
                         // HLODStreamer never re-emits a cell it has already claimed, so without
@@ -402,6 +404,16 @@ namespace services
                         const std::string cellPath = resolveHLODCellPath(action.cellCoord, *tierConfig);
                         if (cellPath.empty())
                             continue;
+
+                        if (const auto retry = hlodRetryAt.find(action.cellCoord); retry != hlodRetryAt.end())
+                        {
+                            if (std::chrono::steady_clock::now() < retry->second)
+                            {
+                                hlodStreamer.forgetProxy(action.cellCoord);
+                                continue;
+                            }
+                            hlodRetryAt.erase(retry);
+                        }
 
                         // VK-1592: the read is submitted to the scheduler from here rather
                         // than inside HLODProxyManager, which lives in World.dll and would
@@ -427,9 +439,9 @@ namespace services
 
                         if (visible)
                         {
-                            // VK-1594: fade instead of hard-cutting. The destroy happens below,
-                            // once the fade has actually run to completion.
-                            hlodProxyManager.beginFadeOut(action.cellCoord);
+                            // VK-1594: fade instead of hard-cutting, once its successors are shown. The
+                            // destroy happens below, once the fade has actually run to completion.
+                            leavingHlodCells.insert(action.cellCoord);
                         }
                         else
                         {
@@ -443,6 +455,13 @@ namespace services
                 // Poll before update() so a proxy whose bytes landed this frame still creates
                 // its entities this frame, exactly as the old in-manager std::async did.
                 pollAsyncHlodLoads();
+                std::erase_if(leavingHlodCells, [this](const world::HLODCellCoord& cell)
+                {
+                    if (hlodProxyManager.getProxy(cell) && isHlodSuccessorPending(cell))
+                        return false;
+                    hlodProxyManager.beginFadeOut(cell); // nothing when the proxy is gone
+                    return true;
+                });
                 hlodProxyManager.update(*sceneGraph, deltaTime);
 
                 // VK-1594: reap proxies whose fade-out finished on this tick.
@@ -455,8 +474,16 @@ namespace services
 
         // VK-1845: only the pass above collects the HLOD reads. Left in flight they never end, and a repartition refuses
         // while one is. The HLOD streamer asks for these cells again when it runs next.
-        if (!hlodRequests.empty() && !(isStreamingActive() && worldDefinition.hlodConfig.enabled))
-            drainHlodLoads();
+        if (!(isStreamingActive() && worldDefinition.hlodConfig.enabled))
+        {
+            if (!hlodRequests.empty())
+                drainHlodLoads();
+            // VK-1955: nothing would take a proxy away when its sectors load, and they would stand inside it.
+            std::vector<std::string> shownProxies;
+            hlodProxyManager.collectMeshKeys(shownProxies);
+            if (!shownProxies.empty())
+                releaseAllHLODProxies();
+        }
 
         drawDebugSectors();
 
@@ -1418,7 +1445,8 @@ namespace services
             runtime.sectorRequests.erase(it);
         }
 
-        runtime.pendingAsyncLoads.cancel(coord);
+        // The future is resolved, so nothing waits for it. Left in the queue it would refuse the next read (VK-1953).
+        runtime.pendingAsyncLoads.forget(coord);
     }
 
     void WorldSectorServiceImpl::drainSectorLoads()
@@ -1509,7 +1537,37 @@ namespace services
             hlodRequests.erase(it);
         }
 
-        pendingHlodLoads.cancel(cell);
+        pendingHlodLoads.forget(cell);
+    }
+
+    bool WorldSectorServiceImpl::isHlodSuccessorPending(const world::HLODCellCoord& cell) const
+    {
+        const auto* tier = findHLODTier(cell.tier);
+        if (!tier)
+            return false;
+
+        const world::SectorCoord first = world::cellOriginSector(cell, *tier);
+        const int32_t size = world::effectiveCellSize(*tier);
+        for (int32_t i = 0; i < size * size; ++i)
+        {
+            const world::SectorCoord coord(first.x + i % size, first.z + i / size);
+            const auto* sector = primaryRuntime().manager.getSector(coord);
+            if (sector && sector->state == world::SectorState::Loading)
+                return true;
+
+            for (const auto& other : worldDefinition.hlodConfig.tiers)
+            {
+                const world::HLODCellCoord next = world::sectorToCell(coord, other);
+                // The streamer's claim tells the successor from another proxy that has to go, and from `cell` itself.
+                if (!hlodStreamer.getLoadedProxies().contains(next))
+                    continue;
+                const auto* proxy = hlodProxyManager.getProxy(next);
+                if (hlodRequests.contains(next) || (proxy && (proxy->state == world::HLODProxyState::Loading ||
+                                                              proxy->state == world::HLODProxyState::FadingIn)))
+                    return true;
+            }
+        }
+        return false;
     }
 
     void WorldSectorServiceImpl::releaseHLODProxy(const world::HLODCellCoord& cell)
@@ -1546,7 +1604,13 @@ namespace services
 
     void WorldSectorServiceImpl::pollAsyncHlodLoads()
     {
-        pendingHlodLoads.poll([this](const world::HLODCellCoord& cell, AsyncHlodLoadResult result)
+        const auto retryLater = [this](const world::HLODCellCoord& cell)
+        {
+            hlodStreamer.forgetProxy(cell);
+            hlodRetryAt[cell] = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        };
+
+        pendingHlodLoads.poll([&](const world::HLODCellCoord& cell, AsyncHlodLoadResult result)
         {
             hlodRequests.erase(cell);
 
@@ -1555,12 +1619,22 @@ namespace services
                 // HLODStreamer claims a cell in loadedProxies the moment it emits the load action
                 // and never re-emits, so a dropped or failed read would lose this proxy for the
                 // rest of the session. forgetProxy releases the claim.
-                hlodStreamer.forgetProxy(cell);
-                if (!result.abandoned)
+                if (result.abandoned)
                 {
-                    vfLogError("HLOD proxy load failed for cell [{},{},T{}]",
-                               cell.x, cell.z, static_cast<int>(cell.tier));
+                    hlodStreamer.forgetProxy(cell);
+                    return;
                 }
+                vfLogError("HLOD proxy load failed for cell [{},{},T{}]",
+                           cell.x, cell.z, static_cast<int>(cell.tier));
+                retryLater(cell);
+                return;
+            }
+
+            // Only the Editor registers HLODMeshServiceImpl. Elsewhere the streamer keeps its claim: nothing will ever
+            // draw this proxy, and without the claim a shipped game would read the file again in every frame.
+            if (!::events::EventDispatcher::instance()
+                     .hasCommandHandler<::events::render::hlodmesh::RegisterHLODMeshCommand>())
+            {
                 return;
             }
 
@@ -1574,11 +1648,8 @@ namespace services
             // VK-1600: charge the proxy against the HLOD budget BEFORE it reaches the GPU.
             // Proxy geometry is a pinned in-memory mesh with no .vfMesh behind it, so the
             // renderer's ordinary eviction sweep can never reclaim it - this pool is the only
-            // bound on a densely baked world. Bytes are the vertex + index payload; meshlets are
-            // deliberately not registered for proxies (VK-1594), so they cost nothing here.
-            const uint64_t proxyBytes =
-                result.data.vertices.size() * sizeof(resource::Vertex) +
-                result.data.indices.size() * sizeof(uint32_t);
+            // bound on a densely baked world.
+            const uint64_t proxyBytes = result.data.geometryBytes();
 
             hlodEvictionScratch.clear();
             const auto admission = hlodProxyPool.admit(
@@ -1590,7 +1661,7 @@ namespace services
             {
                 // Same shape as the !registered path below: release the streamer's claim so the
                 // cell is reconsidered once the camera makes it worth more than a resident one.
-                hlodStreamer.forgetProxy(cell);
+                retryLater(cell);
                 return;
             }
 
@@ -1606,22 +1677,19 @@ namespace services
                 }
                 catch (const std::exception&)
                 {
-                    // EventDispatcher::execute THROWS when nothing registered the command, and
-                    // HLODMeshServiceImpl is wired by EditorServiceBootstrap only - so this
-                    // is the normal state in Runtime and in Tests.exe. Degrade to "no HLOD
-                    // geometry" rather than taking down the streaming update.
+                    // Degrade to "no HLOD geometry" rather than taking down the streaming update.
                     registered = false;
                 }
             }
 
             if (!registered)
             {
-                // No GPU-driven renderer (or a corrupt bake): spawning an entity whose
+                // No GPU-driven renderer, no room (or a corrupt bake): spawning an entity whose
                 // MeshComponent resolves to nothing would just add an invisible, uncullable
                 // object, so drop the cell and let the streamer re-emit it later.
                 // VK-1600: nothing became resident, so hand the budget back too.
                 hlodProxyPool.remove(cell);
-                hlodStreamer.forgetProxy(cell);
+                retryLater(cell);
                 return;
             }
 
@@ -1931,8 +1999,8 @@ namespace services
             return;
 
         // Cancel any in-flight async file I/O for this sector. VK-1592: a request still queued in
-        // the scheduler is dropped outright and its future resolved immediately; one already
-        // executing runs to completion and its result is discarded on the next poll.
+        // the scheduler is dropped outright; one already executing runs to completion and nobody
+        // reads its result.
         cancelSectorRequest(gridIndex, coord);
         // VK-1591: and drop any prefetch blob. A sector reaching this path was activated, so its
         // blob was already consumed by launchParseFromCachedBlob — but a promotion that failed

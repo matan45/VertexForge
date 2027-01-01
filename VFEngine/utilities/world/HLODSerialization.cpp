@@ -2,6 +2,7 @@
 #include "../print/Log.hpp"
 #include "../resource/AtomicFileWriter.hpp"
 #include "../serialization/SerializationFileAccess.hpp"
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -64,6 +65,62 @@ namespace world
             std::span<const uint8_t> data;
             size_t offset = 0;
         };
+
+        template<typename T>
+        void writeArray(std::ofstream& file, const std::vector<T>& values)
+        {
+            file.write(reinterpret_cast<const char*>(values.data()),
+                       static_cast<std::streamsize>(values.size() * sizeof(T)));
+        }
+
+        void writeMeshlets(std::ofstream& file, const resource::SubmeshMeshletData& data)
+        {
+            const std::array<uint32_t, 3> counts = {static_cast<uint32_t>(data.meshlets.size()),
+                                                    static_cast<uint32_t>(data.meshletVertices.size()),
+                                                    static_cast<uint32_t>(data.meshletPrimitives.size())};
+            file.write(reinterpret_cast<const char*>(data.lodLevels.data()), sizeof(data.lodLevels));
+            file.write(reinterpret_cast<const char*>(counts.data()), sizeof(counts));
+            writeArray(file, data.meshlets);
+            writeArray(file, data.meshletVertices);
+            writeArray(file, data.meshletPrimitives);
+        }
+
+        bool readMeshlets(ByteCursor& cursor, resource::SubmeshMeshletData& data)
+        {
+            std::array<uint32_t, 3> counts{};
+            if (!cursor.read(data.lodLevels) || !cursor.read(counts) ||
+                !cursor.readArray(data.meshlets, counts[0]) ||
+                !cursor.readArray(data.meshletVertices, counts[1]) ||
+                !cursor.readArray(data.meshletPrimitives, counts[2]))
+            {
+                return false;
+            }
+
+            // The upload copies these ranges out of the arrays without another look.
+            const auto isInside = [](uint64_t offset, uint64_t count, size_t size) { return offset + count <= size; };
+            return std::ranges::all_of(data.lodLevels, [&](const resource::LODMeshletInfo& lod)
+            {
+                return isInside(lod.meshletOffset, lod.meshletCount, data.meshlets.size()) &&
+                    isInside(lod.vertexDataOffset, lod.vertexDataCount, data.meshletVertices.size()) &&
+                    isInside(lod.primitiveDataOffset, lod.primitiveDataCount, data.meshletPrimitives.size());
+            });
+        }
+
+        // The renderer offers each LOD that has geometry to the culling shaders, so it needs meshlets too. Ray tracing
+        // takes only the finest one. A coarser LOD may be missing.
+        bool hasDrawableLODs(const HLODSubmeshInfo& submesh)
+        {
+            for (uint32_t i = 0; i < HLOD_LOD_LEVELS; ++i)
+            {
+                const bool isThere = submesh.lods[i].vertexCount > 0;
+                if (isThere != (submesh.lods[i].indexCount > 0) ||
+                    isThere != (submesh.meshlets.lodLevels[i].meshletCount > 0) || (i == 0 && !isThere))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     bool HLODSerialization::save(const std::string& filePath, const HLODFileData& data)
@@ -106,22 +163,8 @@ namespace world
                        static_cast<std::streamsize>(data.indices.size() * sizeof(uint32_t)));
         }
 
-        // Write meshlet data
-        auto meshletBlobSize = static_cast<uint32_t>(data.meshletData.meshletBlob.size());
-        auto meshletVertexCount = static_cast<uint32_t>(data.meshletData.meshletVertices.size());
-        auto meshletPrimCount = static_cast<uint32_t>(data.meshletData.meshletPrimitives.size());
-
-        file.write(reinterpret_cast<const char*>(&meshletBlobSize), sizeof(meshletBlobSize));
-        file.write(reinterpret_cast<const char*>(&meshletVertexCount), sizeof(meshletVertexCount));
-        file.write(reinterpret_cast<const char*>(&meshletPrimCount), sizeof(meshletPrimCount));
-
-        if (meshletBlobSize > 0)
-            file.write(reinterpret_cast<const char*>(data.meshletData.meshletBlob.data()), meshletBlobSize);
-        if (meshletVertexCount > 0)
-            file.write(reinterpret_cast<const char*>(data.meshletData.meshletVertices.data()),
-                       static_cast<std::streamsize>(meshletVertexCount * sizeof(uint32_t)));
-        if (meshletPrimCount > 0)
-            file.write(reinterpret_cast<const char*>(data.meshletData.meshletPrimitives.data()), meshletPrimCount);
+        for (const auto& submesh : data.submeshes)
+            writeMeshlets(file, submesh.meshlets);
 
         if (!writer.commit())
         {
@@ -153,7 +196,8 @@ namespace world
         }
         if (outData.header.version != HLOD_FORMAT_VERSION)
         {
-            vfLogError("HLODSerialization: Unsupported version {} in {}", outData.header.version, sourceLabel);
+            vfLogError("HLODSerialization: {} has format version {}, this engine reads only version {}. "
+                       "Generate the HLOD of its world again", sourceLabel, outData.header.version, HLOD_FORMAT_VERSION);
             return false;
         }
 
@@ -204,21 +248,18 @@ namespace world
             return false;
         }
 
-        // Read meshlet data
-        uint32_t meshletBlobSize = 0, meshletVertexCount = 0, meshletPrimCount = 0;
-        if (!cursor.read(meshletBlobSize) || !cursor.read(meshletVertexCount) ||
-            !cursor.read(meshletPrimCount))
+        for (auto& submesh : outData.submeshes)
         {
-            vfLogError("HLODSerialization: Truncated meshlet header in {}", sourceLabel);
-            return false;
-        }
-
-        if (!cursor.readArray(outData.meshletData.meshletBlob, meshletBlobSize) ||
-            !cursor.readArray(outData.meshletData.meshletVertices, meshletVertexCount) ||
-            !cursor.readArray(outData.meshletData.meshletPrimitives, meshletPrimCount))
-        {
-            vfLogError("HLODSerialization: Truncated meshlet data in {}", sourceLabel);
-            return false;
+            if (!readMeshlets(cursor, submesh.meshlets))
+            {
+                vfLogError("HLODSerialization: Truncated or damaged meshlets in {}", sourceLabel);
+                return false;
+            }
+            if (!hasDrawableLODs(submesh))
+            {
+                vfLogError("HLODSerialization: The levels of detail and the meshlets do not match in {}", sourceLabel);
+                return false;
+            }
         }
 
         return true;

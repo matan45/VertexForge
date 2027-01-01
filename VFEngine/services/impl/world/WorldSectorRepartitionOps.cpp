@@ -450,9 +450,10 @@ namespace services
         if (repartitioningPrimaryGrid)
         {
             // Every bake was built from the OLD partition, so all tiers are stale by definition.
-            // The files themselves go into the backup below, which is why invalidateHLODForSector
+            // The files themselves go into the backup below, which is why markHLODStale
             // is not called here - it keys on coords that are about to stop existing.
             newDefinition.hlodCells.clear();
+            newDefinition.staleHlodCells.clear();
         }
 
         if (!world::WorldDefinitionSerialization::save(newDefinition, tmpWorldPath.string()))

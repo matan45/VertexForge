@@ -7,6 +7,8 @@
 #include <components/Components.hpp>
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include "test_hlod_mesh_helper.hpp" // after Components.hpp: it brings in windows.h
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -273,6 +275,108 @@ TEST_SUITE("SceneGeometryCollector")
         CHECK(vecApprox(centroid(geometry), kSite + glm::vec3(0.0f, 5.0f, 3.0f)));
     }
 
+    TEST_CASE("VK-1969: an obstacle is collected for every tile that it reaches")
+    {
+        ScopedEntities scope;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const services::SceneGeometryCollector collector(only(false, true));
+        const auto reaches = [&collector](const glm::vec3& center)
+        {
+            navigation::NavmeshInputGeometry geometry;
+            collector.collect(boundsAround(center, 1.0f), geometry);
+            return !geometry.isEmpty();
+        };
+
+        const entt::entity tower = scope.make(kSite);
+        auto& obstacle = registry.emplace<components::NavmeshObstacleComponent>(tower);
+        obstacle.shape = components::NavmeshObstacleShape::Cylinder;
+        obstacle.size = glm::vec3(6.0f, 2.0f, 1.0f); // x is the radius
+        CHECK(reaches(kSite + glm::vec3(6.5f, 0.0f, 0.0f)));
+        CHECK_FALSE(reaches(kSite + glm::vec3(7.5f, 0.0f, 0.0f)));
+
+        auto& transform = registry.get<components::TransformComponent>(tower);
+        transform.scale.x = 2.0f;
+        CHECK(reaches(kSite + glm::vec3(12.5f, 0.0f, 0.0f)));
+        CHECK_FALSE(reaches(kSite + glm::vec3(0.0f, 0.0f, 12.5f)));
+
+        obstacle.shape = components::NavmeshObstacleShape::Box;
+        obstacle.size = glm::vec3(1.0f);
+        obstacle.offset = glm::vec3(10.0f, 0.0f, 0.0f);
+        transform.scale.x = 1.0f;
+        transform.rotation.y = 90.0f; // turns the offset to -Z
+        CHECK(reaches(kSite + glm::vec3(0.0f, 0.0f, -10.0f)));
+        CHECK_FALSE(reaches(kSite + glm::vec3(10.0f, 0.0f, 0.0f)));
+    }
+
+    TEST_CASE("VK-1969: a floor in one piece is collected for a tile far from its origin")
+    {
+        struct DispatcherScope
+        {
+            DispatcherScope() { events::EventDispatcher::instance().clear(); }
+            ~DispatcherScope() { events::EventDispatcher::instance().clear(); }
+        } dispatcher;
+        ScopedEntities scope;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        services::SceneGeometrySources sources = only(true, false);
+        sources.staticMeshes = true;
+        const auto vertexCountAt = [&sources](const glm::vec3& offset)
+        {
+            navigation::NavmeshInputGeometry geometry;
+            services::SceneGeometryCollector(sources).collect(boundsAround(kSite + offset, 1.0f), geometry);
+            return geometry.getVertexCount();
+        };
+        const glm::vec3 onFloor(140.0f, 0.0f, 90.0f);
+        const glm::vec3 besideFloor(140.0f, 0.0f, 110.0f);
+
+        SUBCASE("a box collider")
+        {
+            const entt::entity floor = scope.make(kSite + glm::vec3(100.0f, 0.0f, 0.0f));
+            addBoxCollider(floor, glm::vec3(200.0f, 1.0f, 150.0f));
+            registry.get<components::ColliderComponent>(floor).offset = glm::vec3(-100.0f, 0.0f, 0.0f);
+            registry.get<components::TransformComponent>(floor).rotation.y = 90.0f; // the offset points to +Z now
+            registry.get<components::TransformComponent>(floor).scale.x = 2.0f;
+            // Its box: x from 25 to 175, z from 0 to 400
+            CHECK(vertexCountAt({165.0f, 0.0f, 390.0f}) == 8);
+            CHECK(vertexCountAt({165.0f, 0.0f, 410.0f}) == 0);
+            CHECK(vertexCountAt({185.0f, 0.0f, 390.0f}) == 0);
+        }
+        SUBCASE("a mesh")
+        {
+            const std::string path = (std::filesystem::temp_directory_path() / "VertexForge_VK1969_floor.vfMesh").generic_string();
+            hlod_test::writeBoxes(path, {1.0f});
+            const hlod_test::Asset mesh(path, resource::AssetType::Mesh);
+            const entt::entity floor = scope.make(kSite);
+            registry.get<components::TransformComponent>(floor).scale = glm::vec3(150.0f, 1.0f, 100.0f);
+            SUBCASE("drawn") { registry.emplace<components::MeshComponent>(floor).meshRef = mesh.ref; }
+            SUBCASE("only to collide with")
+            {
+                auto& collider = registry.emplace<components::ColliderComponent>(floor);
+                collider.shape = components::ColliderShape::TriangleMesh;
+                collider.meshRef = mesh.ref;
+            }
+
+            CHECK(vertexCountAt(onFloor) == 0); // nobody knows its size
+            CHECK(vertexCountAt(glm::vec3(0.0f)) == 8);
+            int questions = 0;
+            std::optional<services::MeshBoundingBox> box;
+            events::EventDispatcher::instance().registerQueryHandler<events::render::GetMeshBoundingBoxQuery>(
+                [&](const events::render::GetMeshBoundingBoxQuery& query)
+                {
+                    const bool isFloor = query.meshPath == mesh.ref.resolve(); // other suites leave entities behind
+                    questions += isFloor ? 1 : 0;
+                    return isFloor ? box : std::nullopt;
+                });
+            CHECK(vertexCountAt(onFloor) == 0);
+            box = services::MeshBoundingBox{glm::vec3(-1.0f), glm::vec3(1.0f)};
+            CHECK(vertexCountAt(onFloor) == 8);
+            CHECK(vertexCountAt(besideFloor) == 0);
+            CHECK(questions == 3);
+            CHECK(vertexCountAt(glm::vec3(0.0f)) == 8);
+            CHECK(questions == 3); // not for a mesh that is near
+            std::filesystem::remove(path);
+        }
+    }
+
     TEST_CASE("the entities of an open prefab window are not collected")
     {
         ScopedEntities scope;
@@ -307,6 +411,186 @@ TEST_SUITE("SceneGeometryCollector")
         navigation::NavmeshInputGeometry all;
         collector.collect(boundsAround(kSite, 100.0f), all);
         CHECK(all.getVertexCount() == 24); // block, wall and barrier; a sphere only counts for a volumetric bake
+    }
+
+    TEST_CASE("VK-1955: the far view of an unloaded sector is not collected")
+    {
+        const std::string path = (std::filesystem::temp_directory_path() / "VertexForge_VK1955_collector.vfMesh").generic_string();
+        hlod_test::writeBoxes(path, {1.0f});
+        const hlod_test::Asset mesh(path, resource::AssetType::Mesh);
+
+        ScopedEntities scope;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity rock = scope.make(kSite);
+        const entt::entity proxy = scope.make(kSite + glm::vec3(20.0f, 0.0f, 0.0f));
+        for (const entt::entity entity : {rock, proxy})
+            registry.emplace<components::MeshComponent>(entity).meshRef = mesh.ref;
+        registry.emplace<components::HLODProxyComponent>(proxy);
+
+        services::SceneGeometrySources meshes = only(false, false);
+        meshes.staticMeshes = true;
+        navigation::NavmeshInputGeometry geometry;
+        services::SceneGeometryCollector(meshes).collect(boundsAround(kSite, 100.0f), geometry);
+        std::filesystem::remove(path);
+        REQUIRE(geometry.getVertexCount() == 8);
+        CHECK(vecApprox(centroid(geometry), kSite));
+    }
+
+    TEST_CASE("colliders and obstacles that are switched off are not baked")
+    {
+        ScopedEntities scope;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const auto addObstacle = [&](const glm::vec3& position) -> entt::entity
+        {
+            const entt::entity barrier = scope.make(position);
+            registry.emplace<components::NavmeshObstacleComponent>(barrier).mode = components::NavmeshObstacleMode::Carve;
+            return barrier;
+        };
+
+        const entt::entity group = scope.make(kSite);
+        registry.emplace<components::NameComponent>(group);
+        const entt::entity wall = scope.make(glm::vec3(2.0f, 0.0f, 0.0f));
+        addBoxCollider(wall, glm::vec3(1.0f));
+        setParent(wall, group);
+        setParent(addObstacle(glm::vec3(0.0f, 0.0f, 2.0f)), group);
+
+        const entt::entity block = scope.make(kSite + glm::vec3(8.0f, 0.0f, 0.0f));
+        addBoxCollider(block, glm::vec3(1.0f));
+        registry.emplace<components::NameComponent>(block);
+        const entt::entity barrier = addObstacle(kSite + glm::vec3(0.0f, 0.0f, 8.0f));
+
+        const services::SceneGeometryCollector collector(only(true, true));
+        const auto checkBoxes = [&](int colliders, int obstacles)
+        {
+            navigation::NavmeshInputGeometry geometry;
+            collector.collect(boundsAround(kSite, 100.0f), geometry);
+            CHECK(geometry.getVertexCount() == (colliders + obstacles) * 8);
+            volumetric::VolumetricBakeInput input; // takes no obstacles
+            collector.collectVolumetric(kSite - glm::vec3(100.0f), kSite + glm::vec3(100.0f), input);
+            CHECK(input.vertices.size() == static_cast<size_t>(colliders) * 24);
+        };
+        checkBoxes(2, 2);
+
+        registry.get<components::NameComponent>(group).isActive = false; // a parent takes its children with it
+        checkBoxes(1, 1);
+        registry.get<components::NameComponent>(block).isActive = false;
+        checkBoxes(0, 1);
+        registry.get<components::NavmeshObstacleComponent>(barrier).enabled = false;
+        checkBoxes(0, 0);
+
+        registry.get<components::NameComponent>(group).isActive = true;
+        checkBoxes(1, 1);
+    }
+
+    TEST_CASE("agents walk on a box collider, not on a carve obstacle, and stand in neither")
+    {
+        ScopedEntities scope;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        addBoxCollider(scope.make(kSite), glm::vec3(30.0f, 1.0f, 30.0f)); // a floor with its top at 0.5
+        const entt::entity block = scope.make(kSite + glm::vec3(0.0f, 2.5f, 0.0f)); // on the floor, 4 high
+        auto& transform = registry.get<components::TransformComponent>(block);
+        const auto addObstacle = [&](components::NavmeshObstacleShape shape, const glm::vec3& size)
+        {
+            auto& obstacle = registry.emplace<components::NavmeshObstacleComponent>(block);
+            obstacle.shape = shape;
+            obstacle.size = size;
+        };
+        const auto collect = []
+        {
+            navigation::NavmeshInputGeometry geometry;
+            services::SceneGeometryCollector(only(true, true)).collect(boundsAround(kSite, 100.0f), geometry);
+            return geometry;
+        };
+        const auto checkInsideAndBeside = [](const WalkableGround& ground, const glm::vec3& inside, const glm::vec3& beside)
+        {
+            CHECK_FALSE(ground.canStandAt(kSite + glm::vec3(0.0f, 0.5f, 0.0f)));
+            CHECK_FALSE(ground.canStandAt(kSite + inside));
+            CHECK(ground.canStandAt(kSite + beside));
+            CHECK(ground.canStandAt(kSite + glm::vec3(10.0f, 0.5f, 0.0f)));
+        };
+        const glm::vec3 top = kSite + glm::vec3(0.0f, 4.5f, 0.0f);
+        const auto forEachPlacement = [&](const auto& check)
+        {
+            check(WalkableGround(collect()));
+            transform.rotation.x = 180.0f;
+            check(WalkableGround(collect()));
+            transform.rotation.x = 0.0f;
+            transform.scale.x = -1.0f; // mirrored
+            check(WalkableGround(collect()));
+        };
+
+        SUBCASE("a box collider")
+        {
+            addBoxCollider(block, glm::vec3(8.0f, 4.0f, 8.0f));
+            forEachPlacement([&](const WalkableGround& ground)
+            {
+                CHECK(ground.canStandAt(top));
+                checkInsideAndBeside(ground, {3.0f, 0.5f, 3.0f}, {5.0f, 0.5f, 0.0f});
+            });
+        }
+        SUBCASE("a box obstacle")
+        {
+            addObstacle(components::NavmeshObstacleShape::Box, glm::vec3(8.0f, 4.0f, 8.0f));
+            forEachPlacement([&](const WalkableGround& ground)
+            {
+                CHECK_FALSE(ground.canStandAt(top));
+                checkInsideAndBeside(ground, {3.0f, 0.5f, 3.0f}, {5.0f, 0.5f, 0.0f});
+            });
+        }
+        SUBCASE("a cylinder obstacle")
+        {
+            addObstacle(components::NavmeshObstacleShape::Cylinder, glm::vec3(4.0f, 4.0f, 1.0f)); // x is the radius
+            forEachPlacement([&](const WalkableGround& ground)
+            {
+                CHECK_FALSE(ground.canStandAt(top));
+                checkInsideAndBeside(ground, {2.5f, 0.5f, 2.5f}, {3.5f, 0.5f, 3.5f});
+            });
+        }
+        SUBCASE("an obstacle at 45 degrees blocks its own ground only")
+        {
+            transform.rotation.y = 45.0f;
+            addObstacle(components::NavmeshObstacleShape::Box, glm::vec3(8.0f, 4.0f, 8.0f));
+            checkInsideAndBeside(WalkableGround(collect()), {5.0f, 0.5f, 0.0f}, {3.5f, 0.5f, 3.5f});
+        }
+        SUBCASE("a roof has ground below and above it")
+        {
+            transform.position.y = 5.0f;
+            addBoxCollider(block, glm::vec3(8.0f, 1.0f, 8.0f));
+            const WalkableGround ground(collect());
+            CHECK(ground.canStandAt(kSite + glm::vec3(0.0f, 0.5f, 0.0f)));
+            CHECK(ground.canStandAt(kSite + glm::vec3(0.0f, 5.5f, 0.0f)));
+        }
+        SUBCASE("an obstacle that is only partly on the tile, and some that are nowhere near it")
+        {
+            addObstacle(components::NavmeshObstacleShape::Box, glm::vec3(8.0f, 4.0f, 8.0f));
+            auto geometry = collect();
+            geometry.boundsMin.x = kSite.x - 2.0f;
+            geometry.boundsMax.z = kSite.z + 2.0f;
+            for (const float x : {-1.0e30f, -50.0f, 50.0f, 1.0e30f, std::numeric_limits<float>::quiet_NaN()})
+                geometry.solids.push_back({glm::translate(glm::mat4(1.0f), kSite + glm::vec3(x, 0.0f, 0.0f))});
+            checkInsideAndBeside(WalkableGround(geometry), {-1.6f, 0.5f, 1.6f}, {5.0f, 0.5f, 1.6f});
+        }
+    }
+
+    // By rounding, the ground that Recast finds can be exactly as high as the top of the solid.
+    TEST_CASE("the ground at the exact top of a solid stays, the ground at its exact bottom does not")
+    {
+        rcContext context(false);
+        const float from[3] = {0.0f, 0.0f, 0.0f};
+        const float to[3] = {1.0f, 10.0f, 1.0f};
+        const std::unique_ptr<rcHeightfield, void (*)(rcHeightfield*)> spans(rcAllocHeightfield(), rcFreeHeightField);
+        REQUIRE(rcCreateHeightfield(&context, *spans, 1, 1, from, to, 1.0f, 1.0f));
+        REQUIRE(rcAddSpan(&context, *spans, 0, 0, 0, 2, RC_WALKABLE_AREA, 1)); // the floor below the solid
+        REQUIRE(rcAddSpan(&context, *spans, 0, 0, 5, 6, RC_WALKABLE_AREA, 1)); // the top of the solid
+        const std::unique_ptr<rcCompactHeightfield, void (*)(rcCompactHeightfield*)> field(rcAllocCompactHeightfield(),
+                                                                                           rcFreeCompactHeightfield);
+        REQUIRE(rcBuildCompactHeightfield(&context, 1, 1, *spans, *field));
+        REQUIRE(field->spanCount == 2);
+
+        const glm::mat4 center = glm::translate(glm::mat4(1.0f), glm::vec3(0.5f, 4.0f, 0.5f));
+        core::blockGroundInSolids(*field, {{glm::scale(center, glm::vec3(1.0f, 2.0f, 1.0f))}});
+        CHECK(field->areas[0] == RC_NULL_AREA);
+        CHECK(field->areas[1] == RC_WALKABLE_AREA);
     }
 
     TEST_CASE("a disabled source contributes nothing")

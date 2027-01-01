@@ -466,6 +466,12 @@ namespace services
                                   world::HLODCellCoordHash> pendingHlodLoads;
         std::unordered_map<world::HLODCellCoord, PendingHlodRequest,
                            world::HLODCellCoordHash> hlodRequests;
+        // VK-1955: bakes that could not be read or drawn. Asked for again at once, their files are read in every frame.
+        std::unordered_map<world::HLODCellCoord, std::chrono::steady_clock::time_point,
+                           world::HLODCellCoordHash> hlodRetryAt;
+        // VK-1955: proxies that have to go, but stay whole until what shows their ground instead is there. A fade that
+        // starts at the same time as the read of the next one leaves a hole.
+        std::unordered_set<world::HLODCellCoord, world::HLODCellCoordHash> leavingHlodCells;
 
         // Physics state snapshots for velocity/sleep preservation across sector streaming
         struct PhysicsSnapshot
@@ -578,7 +584,11 @@ namespace services
         // than a bare hlodProxyManager.unloadProxy - in-memory HLOD meshes are pinned and are
         // never reclaimed by the renderer's ordinary eviction sweep.
         void releaseHLODProxy(const world::HLODCellCoord& cell);
+        void releaseAllHLODProxies();
         void cancelHlodRequest(const world::HLODCellCoord& cell);
+        // Whether something that will show this cell's ground is still on its way: a sector, or the proxy of another
+        // tier. What failed, has no bake or got no room is not.
+        [[nodiscard]] bool isHlodSuccessorPending(const world::HLODCellCoord& cell) const;
         void pollAsyncHlodLoads();
         void drainHlodLoads();
 
@@ -661,7 +671,11 @@ namespace services
         // is being asked to cache - the pool degrades to refuse-at-cap, which is correct but
         // silently wastes the whole prefetch feature.
         void warnIfPrefetchBudgetUndersized();
-        void invalidateHLODForSector(const world::SectorCoord& coord);
+        // VK-1955: the bakes that contain this sector stay until new ones replace them.
+        void markHLODStale(const world::SectorCoord& coord);
+        [[nodiscard]] bool isInHLODBake(const world::SectorCoord& coord) const;
+        // What a bake reads of a sector file, to compare two versions of it. Empty when the file cannot be read.
+        [[nodiscard]] static std::optional<std::vector<std::string>> savedHLODSources(const std::string& sectorFile);
         bool generateSectorHLOD(const world::SectorCoord& coord, uint8_t tier);
         void processHLODRegenQueue();
 
@@ -677,26 +691,36 @@ namespace services
         [[nodiscard]] std::string resolveHLODCellPath(const world::HLODCellCoord& cell,
                                                       const world::HLODTierConfig& tierConfig) const;
 
-        // Directory the .vfworld lives in; every mesh path inside a .vfsector is relative to it.
-        [[nodiscard]] std::string hlodWorkingDirectory() const;
-
         // VK-1594: snapshot the per-tier cell work list and hand it to the async baker. Returns
         // whether a bake was started (false if one is already running or nothing needs baking).
+        // `missingOnly` leaves out only the cells with a usable bake.
         bool beginHLODBake(bool missingOnly);
 
-        // VK-1594: bake one cell at any tier, synchronously. Tier 0 routes to generateForSector to
-        // preserve the historical per-sector output; tiers 1+ merge their member sectors through
-        // the previously dead generateForCell.
+        // False without a bake, and for one that is out of date, of another format version or damaged.
+        [[nodiscard]] bool hasUsableHLODBake(const world::HLODCellCoord& cell,
+                                             const world::HLODTierConfig& tierConfig) const;
+
+        // VK-1594: bake one cell at any tier, synchronously. An earlier bake stays when this fails.
         bool bakeHLODCell(const world::HLODCellCoord& cell);
 
         // Main-thread bookkeeping for a finished bake. Split out from bakeHLODCell because the
         // async baker runs the generation on a worker and applies the result back here.
-        void recordHLODBake(const world::HLODCellCoord& cell, const std::string& outputPath);
+        // `outputPath` is empty when the cell has nothing to draw: then it keeps no bake. False when the old bake could
+        // not be deleted: it stays, and is out of date.
+        bool recordHLODBake(const world::HLODCellCoord& cell, const std::string& outputPath);
+        bool removeHLODBake(const world::HLODCellCoord& cell);
 
-        // Cells whose HLOD was invalidated, awaiting automatic re-bake
-        // (drained one per frame in edit mode while streaming is idle).
+        // The streamer loads the cell's proxy again when a bake exists.
+        void dropHLODProxy(const world::HLODCellCoord& cell);
+
+        // Stale cells that wait for their automatic re-bake
+        // (drained one per frame in edit mode while HLOD is on and streaming is idle).
         // VK-1594: keyed by cell, not sector, so tier 1/2 re-bakes can be queued too.
         std::deque<world::HLODCellCoord> hlodRegenQueue;
+        // The queue has baked cells of a world that was saved, and the .vfworld does not say so yet. It is written once,
+        // behind the last cell or when something ends the queue early.
+        bool rebakesUnwritten = false;
+        void writeRebakes();
         void pollAsyncSectorLoads();
         void finalizeSectorLoad(uint8_t gridIndex, const world::SectorCoord& coord,
                                 std::vector<nlohmann::json>& entityData,

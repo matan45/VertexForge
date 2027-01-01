@@ -1,6 +1,7 @@
 #include <doctest.h>
 
 #include "test_world_inspection_fixture.hpp"
+#include "test_hlod_mesh_helper.hpp" // after Components.hpp: it brings in windows.h
 
 #include "asset/AssetGUID.hpp"
 #include "asset/AssetRef.hpp"
@@ -781,14 +782,7 @@ TEST_SUITE("WorldSavedState")
         SavedStateFixture f("VertexForge_VK1845_HlodReads");
         const world::HLODCellCoord cell(8, 0, 0); // of one sector, 8 sectors away: inside the first tier's ring
         const std::string bake = (f.project / "cell_8_0_hlod0.vfHLOD").string();
-        world::HLODFileData data;
-        data.header.submeshCount = 1;
-        data.header.totalVertexCount = 3;
-        data.header.totalIndexCount = 3;
-        data.submeshes.resize(1);
-        data.vertices.resize(3);
-        data.indices = {0, 1, 2};
-        REQUIRE(world::HLODSerialization::save(bake, data));
+        REQUIRE(world::HLODSerialization::save(bake, hlod_test::triangleBake()));
 
         world::WorldDefinition definition;
         definition.name = "Baked";
@@ -821,5 +815,315 @@ TEST_SUITE("WorldSavedState")
         world::SectorConfig target;
         target.sectorWorldSize = 50.0f;
         CHECK(f.worldService.previewRepartition(0, target).refusal.empty());
+    }
+
+    TEST_CASE("VK-1955: a proxy goes with what shows it")
+    {
+        using Register = events::render::hlodmesh::RegisterHLODMeshCommand;
+        using Release = events::render::hlodmesh::ReleaseHLODMeshCommand;
+        SavedStateFixture f("VertexForge_VK1955_ProxyGoes");
+        std::vector<std::string> uploaded;
+        f.dispatcher().registerCommandHandler<Register>([&uploaded](const Register& command)
+        {
+            uploaded.push_back(fs::path(command.meshKey).filename().string());
+            return true;
+        });
+        f.dispatcher().registerCommandHandler<Release>([&uploaded](const Release& command)
+            { std::erase(uploaded, fs::path(command.meshKey).filename().string()); });
+        const auto proxies = [&f] { return f.registry().view<components::HLODProxyComponent>().size(); };
+
+        // A world with a bake in the first tier's ring around the origin.
+        const auto writeWorld = [&f](const char* name)
+        {
+            const std::string bake = (f.project / name).string() + ".vfHLOD";
+            REQUIRE(world::HLODSerialization::save(bake, hlod_test::triangleBake()));
+            world::WorldDefinition definition;
+            definition.name = name;
+            definition.primaryGrid().sectorConfig.sectorWorldSize = 100.0f;
+            definition.hlodConfig = world::HLODConfig::defaultConfig();
+            definition.hlodConfig.enabled = true;
+            definition.hlodCells[world::HLODCellCoord(8, 0, 0)] = bake;
+            const std::string path = (f.project / name).string() + ".vfworld";
+            REQUIRE(world::WorldDefinitionSerialization::save(definition, path));
+            return path;
+        };
+        REQUIRE(f.worldService.loadWorld(writeWorld("First")));
+        f.setEditModeStreaming();
+        REQUIRE(f.setCentre(originPosition));
+        REQUIRE(f.updateUntil([&] { return proxies() == 1; }));
+        REQUIRE(uploaded == std::vector<std::string>{"First.vfHLOD"});
+
+        const auto openInPlay = [&f](const std::string& path)
+        {
+            f.play();
+            we::LoadWorldCommand load;
+            load.filePath = path;
+            REQUIRE(f.dispatcher().execute(load));
+        };
+        SUBCASE("HLOD is switched off")
+        {
+            events::world::hlod::SetHLODConfigCommand command;
+            command.config = world::HLODConfig::defaultConfig(); // not enabled
+            f.dispatcher().execute(command);
+        }
+        SUBCASE("streaming is switched off")
+        {
+            f.dispatcher().execute(we::ClearStreamingConfigOverrideCommand{});
+            REQUIRE_FALSE(f.streaming().streamingActive);
+        }
+        SUBCASE("a world without HLOD is opened in Play") { openInPlay(f.writeOtherWorld()); }
+        SUBCASE("a world is created")
+        {
+            fs::create_directories(f.project / "new");
+            REQUIRE(f.worldService.createWorld("New", (f.project / "new" / "New.vfworld").string(), {}, {}));
+            CHECK(proxies() == 0); // before the next frame
+        }
+        SUBCASE("a world with a bake of the same cell is opened in Play")
+        {
+            openInPlay(writeWorld("Second"));
+            CHECK(proxies() == 0);
+            REQUIRE(f.updateUntil([&] { return proxies() == 1; }));
+            CHECK(uploaded == std::vector<std::string>{"Second.vfHLOD"});
+            return; // doctest finds no subcase behind this one
+        }
+        f.updateFrames(1);
+        CHECK(proxies() == 0);
+        CHECK(uploaded.empty());
+    }
+
+    TEST_CASE("VK-1955: a proxy stays whole until what takes its place is shown")
+    {
+        using Register = events::render::hlodmesh::RegisterHLODMeshCommand;
+        using Release = events::render::hlodmesh::ReleaseHLODMeshCommand;
+        SavedStateFixture f("VertexForge_VK1955_Handover");
+        f.dispatcher().registerCommandHandler<Register>([](const Register&) { return true; });
+        f.dispatcher().registerCommandHandler<Release>([](const Release&) {});
+
+        f.createWorld();
+        const world::SectorCoord sector(10, 0);
+        const auto rock = f.createSaved("Rock", glm::vec3(1050.0f, 0.0f, 50.0f));
+        f.worldService.clearWorld();
+        REQUIRE(f.deleteEntity(rock));
+
+        const world::HLODCellCoord middle(5, 0, 1); // the sectors (10,0) to (11,1)
+        const std::vector<world::HLODCellCoord> finer{{10, 0, 0}, {11, 0, 0}, {10, 1, 0}, {11, 1, 0}};
+        world::WorldDefinition definition = f.worldFile();
+        definition.hlodConfig = world::HLODConfig::defaultConfig();
+        definition.hlodConfig.enabled = true;
+        const auto bakeOf = [&f](const world::HLODCellCoord& cell)
+            { return (f.project / std::format("{}_{}_{}.vfHLOD", cell.x, cell.z, cell.tier)).string(); };
+        const auto addBake = [&](const world::HLODCellCoord& cell)
+        {
+            REQUIRE(world::HLODSerialization::save(bakeOf(cell), hlod_test::triangleBake()));
+            definition.hlodCells[cell] = bakeOf(cell);
+        };
+        addBake(middle);
+        std::ranges::for_each(finer, addBake);
+        REQUIRE(world::WorldDefinitionSerialization::save(definition, f.worldPath()));
+        REQUIRE(f.worldService.loadWorld(f.worldPath()));
+
+        // 0 = whole, nothing = no proxy.
+        const auto alphaOf = [&f](const world::HLODCellCoord& cell) -> std::optional<float>
+        {
+            for (const auto entity : f.registry().view<components::HLODProxyComponent>())
+            {
+                const auto& proxy = f.registry().get<components::HLODProxyComponent>(entity);
+                if (world::HLODCellCoord(proxy.cellX, proxy.cellZ, proxy.tier) == cell)
+                    return proxy.crossfadeAlpha;
+            }
+            return std::nullopt;
+        };
+        const auto finerAreWhole = [&]
+            { return std::ranges::all_of(finer, [&](const auto& cell) { return alphaOf(cell) == 0.0f; }); };
+        const auto frame = [&f]
+        {
+            f.updateFrames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        const auto staysWhole = [&]
+        {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(700); // longer than a fade
+            while (std::chrono::steady_clock::now() < end)
+            {
+                frame();
+                if (alphaOf(middle) != 0.0f)
+                    return false;
+            }
+            return true;
+        };
+        // Whether the ground was whole in every frame until the proxy was gone.
+        const auto leavesBehind = [&](const std::function<bool()>& successorIsWhole)
+        {
+            bool whole = true;
+            for (int i = 0; i < 1000 && alphaOf(middle); ++i)
+            {
+                frame();
+                whole = whole && (alphaOf(middle) == 0.0f || successorIsWhole());
+            }
+            return whole && !alphaOf(middle);
+        };
+
+        const glm::vec3 closer(250.0f, 0.0f, 50.0f); // from here the finer tier shows that ground
+        f.setEditModeStreaming();
+        REQUIRE(f.setCentre(originPosition));
+        REQUIRE(f.updateUntil([&] { return alphaOf(middle) == 0.0f; }));
+
+        std::optional<HeldReads> held(std::in_place);
+        bool finerShowsIt = true;
+        SUBCASE("the finer tier")
+        {
+            REQUIRE(f.setCentre(closer));
+            CHECK(staysWhole());
+            held.reset();
+            CHECK(leavesBehind(finerAreWhole));
+        }
+        SUBCASE("a sector")
+        {
+            REQUIRE(f.setCentre(glm::vec3(850.0f, 0.0f, 50.0f)));
+            CHECK(staysWhole());
+            CHECK(f.stateOf(sector) == SectorState::Loading);
+            held.reset();
+            CHECK(leavesBehind([&] { return f.isLoaded(sector); }));
+            finerShowsIt = false; // no return: doctest would not see the subcases below
+        }
+        SUBCASE("the camera turns back before that")
+        {
+            REQUIRE(f.setCentre(closer));
+            CHECK(staysWhole());
+            REQUIRE(f.setCentre(originPosition));
+            CHECK(staysWhole());
+            held.reset();
+            CHECK(staysWhole());
+            CHECK(f.registry().view<components::HLODProxyComponent>().size() == 1);
+            finerShowsIt = false;
+        }
+        SUBCASE("bakes that cannot be read do not hold it back")
+        {
+            REQUIRE(f.setCentre(closer));
+            CHECK(staysWhole());
+            for (const auto& cell : finer)
+                overwrite(bakeOf(cell), "no bake");
+            held.reset();
+            leavesBehind([] { return true; });
+            CHECK_FALSE(alphaOf(middle).has_value());
+            finerShowsIt = false;
+        }
+        SUBCASE("HLOD is switched off and on meanwhile")
+        {
+            REQUIRE(f.setCentre(closer));
+            CHECK(staysWhole());
+            events::world::hlod::SetHLODConfigCommand command;
+            command.config = definition.hlodConfig;
+            command.config.enabled = false;
+            f.dispatcher().execute(command);
+            f.updateFrames(1);
+            CHECK_FALSE(alphaOf(middle).has_value());
+            held.reset();
+            command.config.enabled = true;
+            f.dispatcher().execute(command);
+        }
+        SUBCASE("Play starts and stops meanwhile")
+        {
+            REQUIRE(f.setCentre(closer));
+            CHECK(staysWhole());
+            f.play();
+            f.updateFrames(3);
+            f.stop();
+            f.switchScene(f.worldPath()); // the restore
+            held.reset();
+            f.setEditModeStreaming();
+            REQUIRE(f.setCentre(closer));
+        }
+
+        if (finerShowsIt)
+        {
+            for (int i = 0; i < 1000 && !(finerAreWhole() && !alphaOf(middle)); ++i)
+                frame();
+            CHECK(finerAreWhole());
+            CHECK_FALSE(alphaOf(middle).has_value());
+        }
+    }
+
+    TEST_CASE("VK-1955: an HLOD bake that cannot be shown is not read again in every frame")
+    {
+        using Register = events::render::hlodmesh::RegisterHLODMeshCommand;
+        SavedStateFixture f("VertexForge_VK1955_HlodRetry");
+        const std::string bake = (f.project / "cell_8_0_hlod0.vfHLOD").string();
+        REQUIRE(world::HLODSerialization::save(bake, hlod_test::triangleBake()));
+
+        world::WorldDefinition definition;
+        definition.name = "Baked";
+        definition.primaryGrid().sectorConfig.sectorWorldSize = 100.0f;
+        definition.hlodConfig = world::HLODConfig::defaultConfig();
+        definition.hlodConfig.enabled = true;
+        definition.hlodCells[world::HLODCellCoord(8, 0, 0)] = bake; // inside the first tier's ring
+
+        int uploads = 0;
+        int expectedUploads = 0;
+        const auto refuse = [&]
+        {
+            // Only the second time there is room.
+            f.dispatcher().registerCommandHandler<Register>([&uploads](const Register&) { return ++uploads > 1; });
+        };
+        SUBCASE("nothing draws proxies, as in a shipped game") {}
+        SUBCASE("the renderer has no room")
+        {
+            refuse();
+            expectedUploads = 1;
+        }
+        SUBCASE("the budget has no room")
+        {
+            refuse();
+            definition.primaryGrid().streamingConfig.maxHLODProxyBytes = 1;
+        }
+        SUBCASE("the file is damaged") { std::ofstream(bake, std::ios::binary) << "no bake"; }
+        REQUIRE(world::WorldDefinitionSerialization::save(definition, f.worldPath()));
+        REQUIRE(f.worldService.loadWorld(f.worldPath()));
+
+        std::atomic<int> reads = 0;
+        struct CountedReads
+        {
+            explicit CountedReads(std::atomic<int>& reads)
+            {
+                serialization::setSerializationFileAccess(
+                    {[](const std::string&) { return std::nullopt; },
+                     [&reads](const std::string& path)
+                     {
+                         ++reads;
+                         std::ifstream file(path, std::ios::binary);
+                         return std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
+                     },
+                     [](const std::string& path) { return std::filesystem::exists(path); }, [] { return false; }});
+            }
+            ~CountedReads()
+            {
+                serialization::resetSerializationFileAccess();
+                events::EventDispatcher::instance().unregisterCommandHandler<Register>();
+            }
+        } const counted(reads);
+
+        f.setEditModeStreaming();
+        REQUIRE(f.setCentre(originPosition));
+        REQUIRE(f.updateUntil([&] { return reads > 0 && f.streaming().pendingHlodLoads == 0; }));
+        for (int frame = 0; frame < 20; ++frame)
+        {
+            f.updateFrames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(reads == 1);
+        CHECK(uploads == expectedUploads);
+
+        if (expectedUploads == 0)
+            return;
+        // It is asked for again after a pause of 5 seconds, and then shown.
+        const auto giveUpAt = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (uploads < 2 && std::chrono::steady_clock::now() < giveUpAt)
+        {
+            f.updateFrames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        f.updateFrames(20);
+        CHECK(uploads == 2);
+        CHECK(reads == 2);
     }
 }

@@ -5,7 +5,7 @@
 #include <world/HLODStreamer.hpp>
 
 #include <algorithm>
-#include <utility>
+#include <cmath>
 #include <vector>
 
 // ============================================================
@@ -54,6 +54,84 @@ namespace
             [&](const world::HLODStreamingAction& a)
             { return a.cellCoord == cell && a.isLoad == isLoad; });
     }
+
+    // The streamer with the default tiers (cells of 1, 2 and 4 sectors, 10, 20 and 40 sectors away).
+    struct ThreeTiers
+    {
+        world::WorldSectorManager manager{makeSectorConfig()};
+        world::HLODStreamer streamer;
+        world::HLODConfig hlod = world::HLODConfig::defaultConfig();
+        std::vector<world::StreamingSource> sources;
+
+        ThreeTiers() { setRadii(10.0f, 20.0f, 40.0f); }
+
+        void setRadii(float fine, float middle, float coarse)
+        {
+            hlod.enabled = true;
+            hlod.tiers[0].displayRadius = fine;
+            hlod.tiers[1].displayRadius = middle;
+            hlod.tiers[2].displayRadius = coarse;
+            streamer.setConfig(makeStreamConfig(), hlod);
+        }
+
+        std::vector<world::HLODStreamingAction> lookFrom(std::vector<world::StreamingSource> from)
+        {
+            sources = std::move(from);
+            std::vector<world::HLODStreamingAction> actions;
+            streamer.update(sources, manager, makeSectorConfig(), actions);
+            return actions;
+        }
+
+        int showing(const world::SectorCoord& sector) const
+        {
+            return static_cast<int>(std::ranges::count_if(hlod.tiers, [&](const world::HLODTierConfig& tier)
+                { return streamer.getLoadedProxies().contains(world::sectorToCell(sector, tier)); }));
+        }
+
+        // In sectors, to the nearest source.
+        float distanceTo(float x, float z) const
+        {
+            float nearest = 1.0e9f;
+            for (const auto& source : sources)
+                nearest = std::min(nearest, std::hypot(x - source.position.x, z - source.position.z) / kSectorSize);
+            return nearest;
+        }
+
+        struct Ground
+        {
+            int twice = 0;
+            int missing = 0; // neither near enough for the sector itself nor beyond the last tier
+        };
+
+        Ground ground() const
+        {
+            Ground result;
+            for (int x = -60; x <= 60; ++x)
+            {
+                for (int z = -60; z <= 60; ++z)
+                {
+                    const world::SectorCoord sector(x, z);
+                    const int shown = showing(sector);
+                    result.twice += shown > 1;
+
+                    const auto* loaded = manager.getSector(sector);
+                    const bool isReal = loaded && loaded->state == world::SectorState::Loaded;
+                    if (isReal)
+                    {
+                        CHECK(shown == 0);
+                        continue;
+                    }
+                    const auto coarse = world::sectorToCell(sector, hlod.tiers.back());
+                    const bool isInReach =
+                        distanceTo((static_cast<float>(x) + 0.5f) * kSectorSize, (static_cast<float>(z) + 0.5f) * kSectorSize) >= 5.0f &&
+                        distanceTo((static_cast<float>(coarse.x) + 0.5f) * 4.0f * kSectorSize,
+                                   (static_cast<float>(coarse.z) + 0.5f) * 4.0f * kSectorSize) <= 40.0f;
+                    result.missing += isInReach && shown == 0;
+                }
+            }
+            return result;
+        }
+    };
 }
 
 TEST_SUITE("HLODStreamer")
@@ -322,63 +400,81 @@ TEST_SUITE("HLODStreamer")
         CHECK_FALSE(hasAction(actions, {15, 0, 0}, true));
     }
 
-    TEST_CASE("VK-1594: every cell is claimed by at most one tier")
+    TEST_CASE("VK-1955: one tier shows the ground of each sector")
     {
-        world::WorldSectorManager manager(makeSectorConfig());
-        world::HLODStreamer streamer;
-
-        world::HLODConfig hlod;
-        hlod.enabled = true;
-        hlod.tiers = {
-            {0, 1, 10.0f, 0.10f},
-            {1, 2, 20.0f, 0.03f},
-            {2, 4, 40.0f, 0.01f}};
-        streamer.setConfig(makeStreamConfig(), hlod);
-
-        std::vector<world::StreamingSource> sources{sourceAt(50.0f, 50.0f)};
-        std::vector<world::HLODStreamingAction> actions;
-        streamer.update(sources, manager, makeSectorConfig(), actions);
-
-        // Every loaded cell maps back to a world-space footprint. Two tiers covering the same
-        // ground is the double-draw bug, so assert the annuli are disjoint by distance: a cell's
-        // centre distance must lie in its own tier's band and no other's. Compared squared, the
-        // way the streamer does, so a cell sitting exactly on a boundary cannot fail on a sqrt
-        // rounding difference.
-        const float unloadR = makeStreamConfig().unloadRadius;
-        auto bandSqFor = [&](uint8_t tier)
+        ThreeTiers t;
+        t.lookFrom({sourceAt(50.0f, 50.0f)});
+        const auto check = [&]
         {
-            float lo = unloadR, hi = 10.0f;
-            if (tier == 1) { lo = 10.0f; hi = 20.0f; }
-            else if (tier == 2) { lo = 20.0f; hi = 40.0f; }
-            lo *= kSectorSize;
-            hi *= kSectorSize;
-            return std::pair<float, float>{lo * lo, hi * hi};
+            const auto ground = t.ground();
+            CHECK(ground.twice == 0);
+            CHECK(ground.missing == 0);
         };
-
-        REQUIRE_FALSE(streamer.getLoadedProxies().empty());
-        bool sawTier0 = false, sawTier1 = false, sawTier2 = false;
-        for (const auto& cell : streamer.getLoadedProxies())
+        check();
+        for (uint8_t tier = 0; tier < 3; ++tier)
         {
-            const float cs = (cell.tier == 0) ? 1.0f : (cell.tier == 1 ? 2.0f : 4.0f);
-            const float cx = (static_cast<float>(cell.x) * cs + cs * 0.5f) * kSectorSize;
-            const float cz = (static_cast<float>(cell.z) * cs + cs * 0.5f) * kSectorSize;
-            const float dx = cx - 50.0f;
-            const float dz = cz - 50.0f;
-            const float distSq = dx * dx + dz * dz;
-
-            auto [loSq, hiSq] = bandSqFor(cell.tier);
-            CHECK(distSq >= loSq);
-            CHECK(distSq <= hiSq);
-
-            if (cell.tier == 0) sawTier0 = true;
-            else if (cell.tier == 1) sawTier1 = true;
-            else if (cell.tier == 2) sawTier2 = true;
+            CAPTURE(tier);
+            CHECK(std::ranges::any_of(t.streamer.getLoadedProxies(),
+                                      [&](const world::HLODCellCoord& cell) { return cell.tier == tier; }));
         }
 
-        // All three tiers must actually be exercised, or the disjointness check above is vacuous
-        CHECK(sawTier0);
-        CHECK(sawTier1);
-        CHECK(sawTier2);
+        SUBCASE("on a walk")
+        {
+            for (int i = 1; i <= 60; ++i)
+            {
+                CAPTURE(i);
+                t.lookFrom({sourceAt(50.0f + 23.0f * static_cast<float>(i), 50.0f - 17.0f * static_cast<float>(i))});
+                check();
+            }
+        }
+        SUBCASE("after a jump")
+        {
+            t.lookFrom({sourceAt(-1260.0f, 910.0f)});
+            check();
+        }
+        SUBCASE("around two sources")
+        {
+            t.lookFrom({sourceAt(50.0f, 50.0f), sourceAt(1450.0f, 350.0f)});
+            check();
+            t.lookFrom({sourceAt(90.0f, 50.0f), sourceAt(1300.0f, 350.0f)});
+            check();
+        }
+        SUBCASE("around a sector that stays loaded far away")
+        {
+            t.manager.getOrCreateSector({26, 1}).state = world::SectorState::Loaded; // in a cell of 4 x 4 sectors
+            t.lookFrom({sourceAt(50.0f, 50.0f)});
+            check();
+            t.manager.getSector({26, 1})->state = world::SectorState::Unloaded;
+            t.lookFrom({sourceAt(50.0f, 50.0f)});
+            check();
+            CHECK(t.streamer.getLoadedProxies().contains(world::HLODCellCoord(6, 0, 2)));
+        }
+    }
+
+    TEST_CASE("VK-1955: a finer tier that reaches further than a coarser one is shown alone")
+    {
+        ThreeTiers t;
+        SUBCASE("the middle one never begins") { t.setRadii(30.0f, 20.0f, 40.0f); }
+        SUBCASE("the coarsest one never begins") { t.setRadii(10.0f, 40.0f, 25.0f); }
+        t.lookFrom({sourceAt(50.0f, 50.0f)});
+        CHECK(t.ground().twice == 0);
+        CHECK(t.ground().missing == 0);
+    }
+
+    TEST_CASE("VK-1955: a camera that moves to and fro at the seam of two tiers loads nothing again")
+    {
+        ThreeTiers t;
+        const auto here = sourceAt(50.0f, 50.0f);
+        const auto there = sourceAt(130.0f, 50.0f); // less than a sector
+        t.lookFrom({here});
+        CHECK_FALSE(t.lookFrom({there}).empty());
+        t.lookFrom({here});
+        for (int i = 0; i < 3; ++i)
+        {
+            CAPTURE(i);
+            CHECK(t.lookFrom({there}).empty());
+            CHECK(t.lookFrom({here}).empty());
+        }
     }
 
     TEST_CASE("VK-1594: pulling back hands a cell off from tier 0 to tier 1")
@@ -429,7 +525,7 @@ TEST_SUITE("HLODStreamer")
         CHECK_FALSE(streamer.getLoadedProxies().contains(world::HLODCellCoord(7, 0, 0)));
     }
 
-    TEST_CASE("VK-1594: tier order is taken from displayRadius, not the tier field")
+    TEST_CASE("VK-1594: the order of the tiers in the file does not matter")
     {
         world::WorldSectorManager manager(makeSectorConfig());
         world::HLODStreamer streamer;

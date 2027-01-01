@@ -1,159 +1,143 @@
 #include "HLODGenerator.hpp"
 #include "WorldSectorSerialization.hpp"
-#include "../math/TransformUtils.hpp"
 #include "../resource/MeshStreamHandle.hpp"
 #include "../resource/MeshletTypes.hpp"
 #include "../print/Log.hpp"
 #include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 #include <cfloat>
+#include <cmath>
+#include <exception>
+#include <filesystem>
+#include <iterator>
 
 namespace world
 {
     using json = nlohmann::json;
 
-    static glm::mat4 buildModelMatrix(const json& transformJson)
+    namespace
     {
-        glm::vec3 position{0.0f};
-        glm::vec3 rotation{0.0f};
-        glm::vec3 scale{1.0f};
+        // Unchanged when it lies outside the project, as services::toProjectRelativePath leaves it.
+        std::string relativeToProject(const std::string& path, const std::string& projectRoot)
+        {
+            namespace fs = std::filesystem;
+            if (path.empty() || projectRoot.empty())
+                return path;
 
-        if (transformJson.contains("position"))
-        {
-            auto& p = transformJson["position"];
-            position = {p[0].get<float>(), p[1].get<float>(), p[2].get<float>()};
-        }
-        if (transformJson.contains("rotation"))
-        {
-            auto& r = transformJson["rotation"];
-            rotation = {r[0].get<float>(), r[1].get<float>(), r[2].get<float>()};
-        }
-        if (transformJson.contains("scale"))
-        {
-            auto& s = transformJson["scale"];
-            scale = {s[0].get<float>(), s[1].get<float>(), s[2].get<float>()};
+            std::error_code ec;
+            const fs::path relative = fs::relative(fs::path(path), fs::path(projectRoot), ec);
+            if (ec || relative.empty() || *relative.begin() == "..")
+                return path;
+            return relative.generic_string();
         }
 
-        // VK-1890: the same order as TransformComponent::getMatrix, or the HLOD is turned away from its entity.
-        return math::composeMatrix(position, rotation, scale);
+        // Laid out as in a .vfMesh: the offsets in a meshlet count from the start of its LOD.
+        void appendMeshlets(const std::vector<resource::Vertex>& vertices, const std::vector<uint32_t>& indices,
+                            resource::LODMeshletInfo& lod, resource::SubmeshMeshletData& out)
+        {
+            const size_t maxMeshlets = meshopt_buildMeshletsBound(indices.size(), resource::MAX_MESHLET_VERTICES,
+                                                                  resource::MAX_MESHLET_PRIMITIVES);
+            std::vector<meshopt_Meshlet> built(maxMeshlets);
+            std::vector<unsigned int> builtVertices(maxMeshlets * resource::MAX_MESHLET_VERTICES);
+            std::vector<unsigned char> builtTriangles(maxMeshlets * resource::MAX_MESHLET_PRIMITIVES * 3);
+            const auto* positions = reinterpret_cast<const float*>(vertices.data());
+
+            built.resize(meshopt_buildMeshlets(built.data(), builtVertices.data(), builtTriangles.data(),
+                                               indices.data(), indices.size(),
+                                               positions, vertices.size(), sizeof(resource::Vertex),
+                                               resource::MAX_MESHLET_VERTICES, resource::MAX_MESHLET_PRIMITIVES, 0.0f));
+
+            lod.meshletOffset = static_cast<uint32_t>(out.meshlets.size());
+            lod.vertexDataOffset = static_cast<uint32_t>(out.meshletVertices.size());
+            lod.primitiveDataOffset = static_cast<uint32_t>(out.meshletPrimitives.size());
+            for (const meshopt_Meshlet& source : built)
+            {
+                const unsigned int* meshletVertices = &builtVertices[source.vertex_offset];
+                const unsigned char* triangles = &builtTriangles[source.triangle_offset];
+                const meshopt_Bounds bounds = meshopt_computeMeshletBounds(
+                    meshletVertices, triangles, source.triangle_count, positions, vertices.size(), sizeof(resource::Vertex));
+
+                resource::Meshlet& meshlet = out.meshlets.emplace_back();
+                meshlet.descriptor.vertexOffset = static_cast<uint32_t>(out.meshletVertices.size()) - lod.vertexDataOffset;
+                meshlet.descriptor.primitiveOffset =
+                    static_cast<uint32_t>(out.meshletPrimitives.size()) - lod.primitiveDataOffset;
+                meshlet.descriptor.vertexCount = static_cast<uint8_t>(source.vertex_count);
+                meshlet.descriptor.primitiveCount = static_cast<uint8_t>(source.triangle_count);
+                meshlet.bounds.boundingSphere =
+                    glm::vec4(bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius);
+                meshlet.bounds.cone = glm::vec4(bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2],
+                                                bounds.cone_cutoff);
+
+                out.meshletVertices.insert(out.meshletVertices.end(), meshletVertices,
+                                           meshletVertices + source.vertex_count);
+                for (const unsigned char* t = triangles; t != triangles + source.triangle_count * 3; t += 3)
+                    out.meshletPrimitives.push_back(uint32_t{t[0]} | uint32_t{t[1]} << 8 | uint32_t{t[2]} << 16);
+            }
+            lod.meshletCount = static_cast<uint32_t>(out.meshlets.size()) - lod.meshletOffset;
+            lod.vertexDataCount = static_cast<uint32_t>(out.meshletVertices.size()) - lod.vertexDataOffset;
+            lod.primitiveDataCount = static_cast<uint32_t>(out.meshletPrimitives.size()) - lod.primitiveDataOffset;
+        }
     }
 
-    bool HLODGenerator::collectSectorGeometry(const std::string& sectorFilePath,
-                                               const std::string& workingDirectory,
-                                               std::unordered_map<std::string, MergedSubmesh>& materialGroups)
+    void HLODGenerator::mergeSource(const HLODSourceMesh& source,
+                                    const std::string& projectRoot,
+                                    std::unordered_map<std::string, MergedSubmesh>& materialGroups)
     {
-        std::vector<json> entityData;
-        if (!WorldSectorSerialization::loadSector(sectorFilePath, entityData))
+        const std::string& meshPath = source.mesh.resolve();
+        resource::MeshStreamHandle meshHandle;
+        if (meshPath.empty() || !meshHandle.openStream(meshPath))
         {
-            vfLogWarning("HLODGenerator: Failed to load sector: {}", sectorFilePath);
-            return false;
+            vfLogWarning("HLODGenerator: a mesh is left out because it cannot be read: {}",
+                         meshPath.empty() ? source.mesh.toHexString() : meshPath);
+            return;
         }
 
-        for (const auto& entity : entityData)
+        const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(source.transform)));
+        const auto& meshHeader = meshHandle.getHeader();
+
+        for (uint32_t si = 0; si < meshHeader.numSubmeshes; ++si)
         {
-            if (!entity.contains("components")) continue;
-            const auto& components = entity["components"];
-
-            // Need MeshComponent and TransformComponent
-            if (!components.contains("MeshComponent") || !components.contains("TransformComponent"))
+            if (source.submeshIndex >= 0 && static_cast<uint32_t>(source.submeshIndex) != si)
                 continue;
 
-            const auto& meshComp = components["MeshComponent"];
-            const auto& transformComp = components["TransformComponent"];
+            std::vector<resource::Vertex> vertices;
+            std::vector<uint32_t> indices;
 
-            if (!meshComp.contains("meshRef") || !meshComp["meshRef"].contains("path"))
+            if (!meshHandle.readLODLevel(si, 0, vertices, indices))
                 continue;
 
-            std::string meshPath = meshComp["meshRef"]["path"].get<std::string>();
-            if (meshPath.empty()) continue;
-
-            // Resolve mesh path relative to working directory
-            std::string fullMeshPath = workingDirectory + "/" + meshPath;
-
-            // Get transform
-            glm::mat4 modelMatrix = buildModelMatrix(transformComp);
-            glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(modelMatrix)));
-
-            // Load mesh LOD0
-            resource::MeshStreamHandle meshHandle;
-            if (!meshHandle.openStream(fullMeshPath))
-            {
-                vfLogWarning("HLODGenerator: Failed to open mesh: {}", fullMeshPath);
+            if (vertices.empty() || indices.empty())
                 continue;
-            }
 
-            const auto& meshHeader = meshHandle.getHeader();
-
-            // Determine material per submesh
-            std::string defaultMaterial;
-            std::unordered_map<std::string, std::string> submeshMaterials;
-
-            if (components.contains("MaterialComponent"))
+            for (auto& v : vertices)
             {
-                const auto& matComp = components["MaterialComponent"];
-                if (matComp.contains("defaultMaterialRef") && matComp["defaultMaterialRef"].contains("path"))
-                    defaultMaterial = matComp["defaultMaterialRef"]["path"].get<std::string>();
+                v.position = glm::vec3(source.transform * glm::vec4(v.position, 1.0f));
 
-                if (matComp.contains("subMeshMaterials"))
-                {
-                    for (auto it = matComp["subMeshMaterials"].begin();
-                         it != matComp["subMeshMaterials"].end(); ++it)
-                    {
-                        if (it.value().contains("path"))
-                            submeshMaterials[it.key()] = it.value()["path"].get<std::string>();
-                    }
-                }
+                // A scale of 0 on one axis leaves no normal to transform.
+                const glm::vec3 normal = normalMatrix * v.normal;
+                const float length = glm::length(normal);
+                v.normal = std::isfinite(length) && length > 0.0f ? normal / length : glm::vec3(0.0f, 1.0f, 0.0f);
+
+                // Zero out bone data for proxy meshes
+                v.boneIndices = glm::ivec4(-1);
+                v.boneWeights = glm::vec4(0.0f);
             }
 
-            // Read each submesh LOD0 and merge
-            for (uint32_t si = 0; si < meshHeader.numSubmeshes; ++si)
-            {
-                std::vector<resource::Vertex> vertices;
-                std::vector<uint32_t> indices;
+            const auto ownMaterial = source.submeshMaterials.find(meshHeader.submeshes[si].name);
+            const asset::AssetRef& material =
+                ownMaterial != source.submeshMaterials.end() ? ownMaterial->second : source.defaultMaterial;
 
-                if (!meshHandle.readLODLevel(si, 0, vertices, indices))
-                    continue;
+            const auto [entry, isNew] = materialGroups.try_emplace(material.toHexString());
+            MergedSubmesh& group = entry->second;
+            if (isNew)
+                group.materialPath = relativeToProject(material.resolve(), projectRoot); // empty: no material
 
-                if (vertices.empty() || indices.empty())
-                    continue;
-
-                // Determine material for this submesh
-                std::string material = defaultMaterial;
-                const auto& submeshName = meshHeader.submeshes[si].name;
-                auto matIt = submeshMaterials.find(submeshName);
-                if (matIt != submeshMaterials.end())
-                    material = matIt->second;
-
-                if (material.empty())
-                    material = "default";
-
-                // Transform vertices to world space
-                for (auto& v : vertices)
-                {
-                    glm::vec4 worldPos = modelMatrix * glm::vec4(v.position, 1.0f);
-                    v.position = glm::vec3(worldPos);
-                    v.normal = glm::normalize(normalMatrix * v.normal);
-                    // Zero out bone data for proxy meshes
-                    v.boneIndices = glm::ivec4(-1);
-                    v.boneWeights = glm::vec4(0.0f);
-                }
-
-                // Merge into material group
-                auto& group = materialGroups[material];
-                group.materialPath = material;
-
-                uint32_t baseVertex = static_cast<uint32_t>(group.vertices.size());
-                group.vertices.insert(group.vertices.end(), vertices.begin(), vertices.end());
-                for (uint32_t idx : indices)
-                {
-                    group.indices.push_back(baseVertex + idx);
-                }
-            }
+            const auto baseVertex = static_cast<uint32_t>(group.vertices.size());
+            group.vertices.insert(group.vertices.end(), vertices.begin(), vertices.end());
+            for (const uint32_t idx : indices)
+                group.indices.push_back(baseVertex + idx);
         }
-
-        return true;
     }
 
     void HLODGenerator::simplifySubmesh(std::vector<resource::Vertex>& vertices,
@@ -179,6 +163,10 @@ namespace world
             FLT_MAX,
             nullptr
         );
+
+        // So few triangles are wanted that nothing would be left of the shape, as for a sector with one box in it.
+        if (actualCount == 0)
+            return;
 
         simplified.resize(actualCount);
 
@@ -233,9 +221,8 @@ namespace world
 
         uint32_t totalVertexOffset = 0;
         uint32_t totalIndexOffset = 0;
-        uint32_t totalMeshletOffset = 0;
 
-        for (auto& [matPath, group] : materialGroups)
+        for (auto& [materialGuid, group] : materialGroups)
         {
             if (group.vertices.empty() || group.indices.empty())
                 continue;
@@ -247,7 +234,7 @@ namespace world
                 continue;
 
             HLODSubmeshInfo submeshInfo;
-            submeshInfo.materialPath = matPath;
+            submeshInfo.materialPath = group.materialPath;
 
             // Generate 4 LOD levels from the proxy LOD0
             auto proxyLOD0Verts = group.vertices;
@@ -263,72 +250,20 @@ namespace world
                     simplifySubmesh(lodVerts, lodIndices, proxyLODRatios[lod]);
                 }
 
-                // Build meshlets for this LOD
-                size_t maxMeshlets = meshopt_buildMeshletsBound(
-                    lodIndices.size(),
-                    resource::MAX_MESHLET_VERTICES,
-                    resource::MAX_MESHLET_PRIMITIVES
-                );
-
-                std::vector<meshopt_Meshlet> meshlets(maxMeshlets);
-                std::vector<unsigned int> meshletVerts(maxMeshlets * resource::MAX_MESHLET_VERTICES);
-                std::vector<unsigned char> meshletTris(maxMeshlets * resource::MAX_MESHLET_PRIMITIVES * 3);
-
-                size_t meshletCount = meshopt_buildMeshlets(
-                    meshlets.data(),
-                    meshletVerts.data(),
-                    meshletTris.data(),
-                    lodIndices.data(),
-                    lodIndices.size(),
-                    reinterpret_cast<const float*>(lodVerts.data()),
-                    lodVerts.size(),
-                    sizeof(resource::Vertex),
-                    resource::MAX_MESHLET_VERTICES,
-                    resource::MAX_MESHLET_PRIMITIVES,
-                    0.0f
-                );
-
-                meshlets.resize(meshletCount);
+                appendMeshlets(lodVerts, lodIndices, submeshInfo.meshlets.lodLevels[lod], submeshInfo.meshlets);
 
                 // Record LOD info
                 submeshInfo.lods[lod].vertexOffset = totalVertexOffset;
                 submeshInfo.lods[lod].vertexCount = static_cast<uint32_t>(lodVerts.size());
                 submeshInfo.lods[lod].indexOffset = totalIndexOffset;
                 submeshInfo.lods[lod].indexCount = static_cast<uint32_t>(lodIndices.size());
-                submeshInfo.lods[lod].meshletOffset = totalMeshletOffset;
-                submeshInfo.lods[lod].meshletCount = static_cast<uint32_t>(meshletCount);
 
                 // Append data
                 outData.vertices.insert(outData.vertices.end(), lodVerts.begin(), lodVerts.end());
                 outData.indices.insert(outData.indices.end(), lodIndices.begin(), lodIndices.end());
 
-                // Append meshlet data as raw bytes
-                size_t meshletBlobBytes = meshletCount * sizeof(meshopt_Meshlet);
-                size_t prevSize = outData.meshletData.meshletBlob.size();
-                outData.meshletData.meshletBlob.resize(prevSize + meshletBlobBytes);
-                memcpy(outData.meshletData.meshletBlob.data() + prevSize, meshlets.data(), meshletBlobBytes);
-
-                // Trim meshlet vertex indices
-                size_t totalMeshletVerts = 0;
-                for (size_t m = 0; m < meshletCount; ++m)
-                    totalMeshletVerts += meshlets[m].vertex_count;
-
-                outData.meshletData.meshletVertices.insert(
-                    outData.meshletData.meshletVertices.end(),
-                    meshletVerts.begin(), meshletVerts.begin() + totalMeshletVerts);
-
-                // Trim meshlet triangle indices
-                size_t totalMeshletTris = 0;
-                for (size_t m = 0; m < meshletCount; ++m)
-                    totalMeshletTris += meshlets[m].triangle_count * 3;
-
-                outData.meshletData.meshletPrimitives.insert(
-                    outData.meshletData.meshletPrimitives.end(),
-                    meshletTris.begin(), meshletTris.begin() + totalMeshletTris);
-
                 totalVertexOffset += static_cast<uint32_t>(lodVerts.size());
                 totalIndexOffset += static_cast<uint32_t>(lodIndices.size());
-                totalMeshletOffset += static_cast<uint32_t>(meshletCount);
 
                 // Update bounds from LOD0 only
                 if (lod == 0)
@@ -357,108 +292,62 @@ namespace world
         return outData.header.submeshCount > 0;
     }
 
-    bool HLODGenerator::generateForSector(const SectorCoord& coord,
-                                           const std::string& sectorFilePath,
-                                           const std::string& workingDirectory,
-                                           const HLODTierConfig& tierConfig,
-                                           const std::string& outputFilePath,
-                                           HLODProgressCallback progressCallback)
+    HLODBakeResult HLODGenerator::generateForCell(const HLODCellCoord& cellCoord,
+                                                  const std::vector<std::string>& sectorFilePaths,
+                                                  const std::string& projectRoot,
+                                                  const HLODTierConfig& tierConfig,
+                                                  const std::string& outputFilePath)
     {
-        auto report = [&](float progress, std::string_view stage)
+        try
         {
-            if (progressCallback) progressCallback(progress, stage);
-            vfLogInfo("HLOD Gen [{},{}] {:.0f}%: {}", coord.x, coord.z, progress * 100.0f, stage);
-        };
-
-        report(0.0f, "Collecting geometry");
-        std::unordered_map<std::string, MergedSubmesh> materialGroups;
-        if (!collectSectorGeometry(sectorFilePath, workingDirectory, materialGroups))
-        {
-            vfLogWarning("HLODGenerator: No geometry collected for sector [{},{}]", coord.x, coord.z);
-            return false;
+            return bakeCell(cellCoord, sectorFilePaths, projectRoot, tierConfig, outputFilePath);
         }
-
-        if (materialGroups.empty())
+        catch (const std::exception& e)
         {
-            vfLogWarning("HLODGenerator: No mesh entities in sector [{},{}]", coord.x, coord.z);
-            return false;
+            vfLogError("HLODGenerator: cell [{},{},T{}] could not be baked: {}",
+                       cellCoord.x, cellCoord.z, cellCoord.tier, e.what());
+            return HLODBakeResult::Failed;
         }
-
-        report(0.3f, "Simplifying and building meshlets");
-        HLODFileData fileData;
-        HLODCellCoord cellCoord(coord.x, coord.z, tierConfig.tier);
-
-        if (!buildHLODFileData(cellCoord, tierConfig, materialGroups, fileData))
-        {
-            vfLogError("HLODGenerator: Failed to build HLOD data for sector [{},{}]", coord.x, coord.z);
-            return false;
-        }
-
-        report(0.8f, "Writing file");
-        if (!HLODSerialization::save(outputFilePath, fileData))
-        {
-            vfLogError("HLODGenerator: Failed to save HLOD file: {}", outputFilePath);
-            return false;
-        }
-
-        report(1.0f, "Complete");
-        vfLogInfo("HLOD generated for sector [{},{}]: {} submeshes, {} vertices, {} indices",
-                  coord.x, coord.z, fileData.header.submeshCount,
-                  fileData.header.totalVertexCount, fileData.header.totalIndexCount);
-        return true;
     }
 
-    bool HLODGenerator::generateForCell(const HLODCellCoord& cellCoord,
-                                         const std::vector<std::string>& sectorFilePaths,
-                                         const std::string& workingDirectory,
-                                         const HLODTierConfig& tierConfig,
-                                         const SectorConfig& sectorConfig,
-                                         const std::string& outputFilePath,
-                                         HLODProgressCallback progressCallback)
+    HLODBakeResult HLODGenerator::bakeCell(const HLODCellCoord& cellCoord,
+                                           const std::vector<std::string>& sectorFilePaths,
+                                           const std::string& projectRoot,
+                                           const HLODTierConfig& tierConfig,
+                                           const std::string& outputFilePath)
     {
-        auto report = [&](float progress, std::string_view stage)
-        {
-            if (progressCallback) progressCallback(progress, stage);
-        };
-
-        report(0.0f, "Collecting geometry from sectors");
-
-        std::unordered_map<std::string, MergedSubmesh> materialGroups;
-        float step = 0.6f / static_cast<float>(std::max(sectorFilePaths.size(), size_t(1)));
-        float current = 0.0f;
-
+        std::vector<HLODSourceMesh> sources;
         for (const auto& sectorPath : sectorFilePaths)
         {
-            collectSectorGeometry(sectorPath, workingDirectory, materialGroups);
-            current += step;
-            report(current, "Collecting geometry from sectors");
-        }
+            // Without this sector the bake would have a hole that nobody is told about.
+            std::vector<json> entityData;
+            if (!WorldSectorSerialization::loadSector(sectorPath, entityData))
+            {
+                vfLogError("HLODGenerator: cell [{},{},T{}] is not baked, a sector cannot be read: {}",
+                           cellCoord.x, cellCoord.z, cellCoord.tier, sectorPath);
+                return HLODBakeResult::Failed;
+            }
 
-        if (materialGroups.empty())
-        {
-            vfLogWarning("HLODGenerator: No geometry for cell [{},{},T{}]",
-                         cellCoord.x, cellCoord.z, cellCoord.tier);
-            return false;
+            auto sectorSources = collectHLODSources(entityData);
+            sources.insert(sources.end(), std::make_move_iterator(sectorSources.begin()),
+                           std::make_move_iterator(sectorSources.end()));
         }
+        if (sources.empty())
+            return HLODBakeResult::Empty;
 
-        report(0.6f, "Simplifying and building meshlets");
+        std::unordered_map<std::string, MergedSubmesh> materialGroups;
+        for (const auto& source : sources)
+            mergeSource(source, projectRoot, materialGroups);
+
         HLODFileData fileData;
         if (!buildHLODFileData(cellCoord, tierConfig, materialGroups, fileData))
         {
-            return false;
+            vfLogError("HLODGenerator: cell [{},{},T{}] is not baked, none of its {} meshes has geometry",
+                       cellCoord.x, cellCoord.z, cellCoord.tier, sources.size());
+            return HLODBakeResult::Failed;
         }
 
-        report(0.9f, "Writing file");
-        if (!HLODSerialization::save(outputFilePath, fileData))
-        {
-            return false;
-        }
-
-        report(1.0f, "Complete");
-        vfLogInfo("HLOD generated for cell [{},{},T{}]: {} submeshes, {} vertices",
-                  cellCoord.x, cellCoord.z, cellCoord.tier,
-                  fileData.header.submeshCount, fileData.header.totalVertexCount);
-        return true;
+        return HLODSerialization::save(outputFilePath, fileData) ? HLODBakeResult::Baked : HLODBakeResult::Failed;
     }
 
 } // namespace world

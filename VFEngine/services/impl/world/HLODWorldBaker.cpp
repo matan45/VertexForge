@@ -1,7 +1,7 @@
 #include "HLODWorldBaker.hpp"
 
-#include "world/HLODGenerator.hpp"
 #include "print/Log.hpp"
+#include "resource/AtomicFileReplace.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -116,11 +116,9 @@ namespace services
                 [this,
                  cell = job.cell,
                  tierConfig = job.tierConfig,
-                 firstMember = job.firstMemberCoord,
                  memberFiles = job.memberSectorFiles,
                  outputPath = job.outputPath,
-                 workingDirectory = request.workingDirectory,
-                 sectorConfig = request.sectorConfig,
+                 projectRoot = request.projectRoot,
                  token = cancellation]()
                 {
                     CompletedBake result;
@@ -130,21 +128,9 @@ namespace services
 
                     if (!memberFiles.empty() && (!token || !token->isCancelled()))
                     {
-                        // No progress callback: HLODGenerator's default reporter calls vfLog*,
-                        // which races on global console state across workers.
                         ::world::HLODGenerator generator;
-                        if (cell.tier == 0)
-                        {
-                            result.success = generator.generateForSector(
-                                firstMember, memberFiles.front(), workingDirectory,
-                                tierConfig, result.tempPath, nullptr);
-                        }
-                        else
-                        {
-                            result.success = generator.generateForCell(
-                                cell, memberFiles, workingDirectory, tierConfig,
-                                sectorConfig, result.tempPath, nullptr);
-                        }
+                        result.result = generator.generateForCell(cell, memberFiles, projectRoot,
+                                                                  tierConfig, result.tempPath);
                     }
 
                     std::lock_guard<std::mutex> lock(completedMutex);
@@ -167,43 +153,40 @@ namespace services
 
         for (auto& done : batch)
         {
-            std::error_code ec;
-
-            if (cancelled || !done.success)
+            if (cancelled || done.result == ::world::HLODBakeResult::Failed)
             {
                 // Nothing is published on failure or cancellation - the previous bake, if any,
                 // stays valid because the generator only ever wrote the temp file.
+                std::error_code ec;
                 std::filesystem::remove(done.tempPath, ec);
 
                 if (!cancelled)
                 {
                     ++failedCount;
                     ++doneCount;
-                    vfLogWarning("HLOD bake failed for cell [{},{},T{}]",
+                    vfLogWarning("HLOD bake failed for cell [{},{},T{}]; an earlier bake is kept",
                                  done.cell.x, done.cell.z, done.cell.tier);
                 }
                 continue;
             }
 
-            // Rename last so the .vfHLOD only ever appears complete. std::filesystem::rename
-            // refuses to clobber on some platforms, so drop any previous bake first.
-            std::filesystem::remove(done.outputPath, ec);
-            std::filesystem::rename(done.tempPath, done.outputPath, ec);
+            const bool hasFile = done.result == ::world::HLODBakeResult::Baked;
 
-            if (ec)
+            // Renamed last, so a .vfHLOD only ever appears complete, and the old one stays when this fails.
+            if (hasFile && !resource::replaceFileAtomically(done.tempPath, done.outputPath))
             {
                 ++failedCount;
                 ++doneCount;
-                vfLogWarning("HLOD bake could not publish [{},{},T{}]: {}",
-                             done.cell.x, done.cell.z, done.cell.tier, ec.message());
-                std::error_code cleanup;
-                std::filesystem::remove(done.tempPath, cleanup);
+                vfLogWarning("HLOD bake could not replace [{},{},T{}]; an earlier bake is kept",
+                             done.cell.x, done.cell.z, done.cell.tier);
+                std::error_code ec;
+                std::filesystem::remove(done.tempPath, ec);
                 continue;
             }
 
             ++doneCount;
-            if (onCellBaked)
-                onCellBaked(done.cell, done.outputPath);
+            if (onCellBaked && !onCellBaked(done.cell, hasFile ? done.outputPath : std::string{}))
+                ++failedCount;
         }
     }
 

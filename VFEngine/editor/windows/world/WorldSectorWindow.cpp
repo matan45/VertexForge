@@ -1461,8 +1461,7 @@ namespace windows
                 dispatcher.execute(cmd);
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Bake only cells whose HLOD is missing or was\n"
-                                  "invalidated by a content change (saved dirty sector)");
+                ImGui::SetTooltip("Bake only cells whose HLOD is missing or out of date");
         }
 
         // Refresh the cached status once, on the frame the bake finishes
@@ -1485,6 +1484,14 @@ namespace windows
         ImGui::Separator();
         ImGui::Text("Status");
         ImGui::Text("HLOD Generated: %d / %d sectors", cachedHLODCount, cachedHLODTotal);
+        if (const uint32_t stale = dispatcher.query(events::world::hlod::GetStaleHLODCountQuery{}); stale > 0)
+        {
+            ImGui::Text("Out of date: %u cells", stale);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Their sectors have changed since the bake. The old bake is shown until a new one\n"
+                                  "replaces it. With HLOD enabled that happens by itself after Save World.\n"
+                                  "\"Generate Missing\" bakes those that an earlier session left.");
+        }
         if (!bake.running && bake.cellsTotal > 0)
         {
             ImGui::Text("Last bake: %u cells, %u failed%s", bake.cellsDone, bake.cellsFailed,
