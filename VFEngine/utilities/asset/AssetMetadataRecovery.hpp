@@ -37,11 +37,18 @@ namespace asset
                                       const std::vector<AssetDatabaseEntry>& index,
                                       const std::vector<MetaRecoveryCandidate>& candidates);
 
-    // Call after AssetDatabase::rebuildFromMetaFiles(), with the `unreadable` files it found. Registers what can be
-    // recovered. A .vfmeta that is gone is written again; one that is there stays as it is, because only the user
-    // decides about it (AssetDatabaseMigrator repairs it on request).
+    // Whether recoverAssets() writes a .vfmeta that is gone.
+    enum class MetaWrite
+    {
+        Allowed,
+        No // after a scan that stopped early: the part that was not read may hold the same GUID
+    };
+
+    // Call after AssetDatabase::rebuildFromMetaFiles(), with the problems it found. Registers what can be recovered. A
+    // .vfmeta that is gone is written again; one that is there stays as it is, because only the user decides about it
+    // (AssetDatabaseMigrator repairs it on request).
     MetaRecoveryPlan recoverAssets(const std::string& projectRoot, const std::vector<AssetDatabaseEntry>& index,
-                                   const std::vector<std::string>& unreadable);
+                                   const MetaFileProblems& problems, MetaWrite write);
 
     // Registers the asset at `path`, whose .vfmeta holds `guid`. A file that was copied outside the editor brings the
     // GUID of its original: as long as that one is on disk it keeps the GUID, `path` only leads to it, the pair is

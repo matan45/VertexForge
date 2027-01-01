@@ -608,13 +608,20 @@ namespace asset
                 fs::path assetPath = entry.path();
                 assetPath = assetPath.parent_path() / assetPath.stem();
 
-                if (const auto other = getEntry(metadata->guid))
+                // Left over from an asset that was moved or deleted outside the editor. An error means that nobody can
+                // tell, and the asset counts as there.
+                std::error_code existsError;
+                if (!fs::exists(assetPath, existsError) && !existsError)
                 {
-                    // One of the two .vfmeta files may be all that is left of an asset that was moved.
-                    std::error_code existsError;
-                    if (!fs::exists(assetPath, existsError)) continue;
-                    if (problems && fs::exists(other->path, existsError)) problems->displaced.push_back(*other);
+                    if (problems)
+                    {
+                        problems->orphaned.push_back({metadata->guid, normalizePath(assetPath.string()), metadata->type,
+                                                      metadata->importSourcePath, metadata->pluginTypeId});
+                    }
+                    continue;
                 }
+                if (const auto other = getEntry(metadata->guid); other && problems)
+                    problems->displaced.push_back(*other);
 
                 registerAssetWithGUID(metadata->guid, assetPath.string(),
                                       metadata->type, metadata->importSourcePath,

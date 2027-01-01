@@ -85,6 +85,31 @@ namespace services
                 vfLogInfo("{} assets had no .vfmeta any more and got their IDs back from assetdb.json", missing);
         }
 
+        // VK-1988: one message for all of them, at every open until the user decides.
+        void reportOrphanedMeta(const std::vector<asset::AssetDatabaseEntry>& orphaned, const std::string& projectRoot)
+        {
+            if (orphaned.empty())
+                return;
+
+            std::vector<std::string> names;
+            for (const asset::AssetDatabaseEntry& entry : orphaned)
+            {
+                const fs::path metaPath = asset::AssetMetadataSerializer::getMetaPath(entry.path);
+                const auto inside = launch::lexicallyRelativeInside(fs::path(projectRoot), metaPath);
+                names.push_back(inside ? inside->generic_string() : metaPath.generic_string());
+            }
+            std::ranges::sort(names);
+
+            constexpr size_t shown = 10;
+            std::string list;
+            for (size_t i = 0; i < std::min(names.size(), shown); ++i)
+                list += (i == 0 ? "" : ", ") + names[i];
+            if (names.size() > shown)
+                list += " and " + std::to_string(names.size() - shown) + " more";
+            vfLogWarning(".vfmeta files whose asset is not there: {}. Bring the asset back, for example from version "
+                         "control, or delete the .vfmeta when the asset was moved or removed on purpose.", list);
+        }
+
         // A folder that was copied outside the editor holds the .vfmeta files of its originals. `displaced` comes from
         // AssetDatabase::rebuildFromMetaFiles().
         void settleSharedGuids(std::vector<asset::AssetDatabaseEntry> displaced,
@@ -258,13 +283,17 @@ namespace services
                 return entry->type;
             });
 
+        // Nobody can use an asset whose file is gone. The database may still know it: something refers to it, or the file
+        // was deleted outside the editor.
         auto toEntryData = [](const std::vector<asset::AssetDatabaseEntry>& entries)
         {
             std::vector<events::assetdb::AssetEntryData> result;
             result.reserve(entries.size());
             for (const auto& entry : entries)
             {
-                result.push_back({entry.guid, entry.path, entry.type});
+                std::error_code ec;
+                if (fs::exists(entry.path, ec) || ec)
+                    result.push_back({entry.guid, entry.path, entry.type});
             }
             return result;
         };
@@ -730,8 +759,8 @@ namespace services
         if (projRoot.empty()) return false;
 
         // What the database knows now is newer than the index on disk, unless it never saw all of the project.
-        const auto index = scanIncomplete ? asset::AssetDatabase::readIndex(projRoot)
-                                          : asset::AssetDatabase::instance().getAllAssets();
+        const auto& db = asset::AssetDatabase::instance();
+        const auto index = db.scanWasComplete() ? db.getAllAssets() : asset::AssetDatabase::readIndex(projRoot);
         if (!rebuildFromDisk(projRoot, index)) return false;
 
         finalizeDatabaseRebuild(projRoot);
@@ -743,24 +772,26 @@ namespace services
                                                    const std::vector<asset::AssetDatabaseEntry>& index)
     {
         asset::MetaFileProblems problems;
-        scanIncomplete = true;
-        if (!asset::AssetDatabase::instance().rebuildFromMetaFiles(projectRoot, &problems))
+        const bool complete = asset::AssetDatabase::instance().rebuildFromMetaFiles(projectRoot, &problems);
+        if (!complete)
         {
             vfLogError("Only a part of the project could be scanned, so references to assets may be broken. The scan "
                        "stopped at {}. Correct that, for example by making the path shorter, and open the project "
                        "again. assetdb.json is not changed until then.", problems.failure);
-            return false;
         }
-        scanIncomplete = false;
 
-        reportRecovery(asset::recoverAssets(projectRoot, index, problems.unreadable));
+        // Also after a scan that stopped: an asset without a .vfmeta would get a new GUID as soon as something names it.
+        reportRecovery(asset::recoverAssets(projectRoot, index, problems,
+                                            complete ? asset::MetaWrite::Allowed : asset::MetaWrite::No));
+        reportOrphanedMeta(problems.orphaned, projectRoot);
         settleSharedGuids(std::move(problems.displaced), index);
-        return true;
+        return complete;
     }
 
     bool AssetDatabaseServiceImpl::saveIndex(const std::string& projectRoot) const
     {
-        return !scanIncomplete && asset::AssetDatabase::instance().saveIndex(projectRoot);
+        const auto& db = asset::AssetDatabase::instance();
+        return db.scanWasComplete() && db.saveIndex(projectRoot);
     }
 
     ::events::assetdb::RegenerateMetadataResult AssetDatabaseServiceImpl::regenerateMissingMetadata()
@@ -776,7 +807,7 @@ namespace services
 
         saveMissingMetadata();
         // Else an asset that lost its .vfmeta would get a new ID, although assetdb.json may know the old one.
-        if (scanIncomplete && !rebuildDatabase())
+        if (!asset::AssetDatabase::instance().scanWasComplete() && !rebuildDatabase())
         {
             result.failures.push_back("Only a part of the project could be scanned. The log says where it stopped.");
             return result;

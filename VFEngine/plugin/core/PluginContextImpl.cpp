@@ -234,7 +234,8 @@ namespace plugin {
             std::string entryExt = std::filesystem::path(entry.path).extension().string();
             std::transform(entryExt.begin(), entryExt.end(), entryExt.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (entryExt == ext)
+            std::error_code ec;
+            if (entryExt == ext && (std::filesystem::exists(entry.path, ec) || ec))
                 paths.push_back(db.resolveAssetPath(entry.path));
         }
         return paths;

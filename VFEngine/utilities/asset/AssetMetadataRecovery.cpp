@@ -88,14 +88,14 @@ namespace asset
     }
 
     MetaRecoveryPlan recoverAssets(const std::string& projectRoot, const std::vector<AssetDatabaseEntry>& index,
-                                   const std::vector<std::string>& unreadable)
+                                   const MetaFileProblems& problems, MetaWrite write)
     {
         auto& db = AssetDatabase::instance();
         std::error_code ec;
 
         std::vector<MetaRecoveryCandidate> candidates;
         std::unordered_set<PathKey> handled;
-        for (const std::string& metaText : unreadable)
+        for (const std::string& metaText : problems.unreadable)
         {
             const fs::path metaPath(metaText);
             const std::string assetPath = (metaPath.parent_path() / metaPath.stem()).string();
@@ -113,9 +113,11 @@ namespace asset
             candidates.push_back({assetPath, content.state, content.guidInText});
         }
 
-        const std::vector<AssetDatabaseEntry> known = db.getAllAssets();
+        std::vector<AssetDatabaseEntry> known = db.getAllAssets();
         for (const AssetDatabaseEntry& entry : known)
             handled.insert(keyOf(entry.path));
+        // Their GUIDs are taken as well: the asset may come back to its .vfmeta.
+        known.insert(known.end(), problems.orphaned.begin(), problems.orphaned.end());
 
         const fs::path root(projectRoot);
         for (const AssetDatabaseEntry& entry : index)
@@ -135,7 +137,7 @@ namespace asset
         {
             const AssetDatabaseEntry& entry = asset.entry;
             db.registerAssetWithGUID(entry.guid, entry.path, entry.type, entry.importSource, entry.pluginTypeId);
-            if (asset.state == MetaFileState::Missing &&
+            if (write == MetaWrite::Allowed && asset.state == MetaFileState::Missing &&
                 !AssetMetadataSerializer::save(metadataFromEntry(entry),
                                                AssetMetadataSerializer::getMetaPath(entry.path)))
             {

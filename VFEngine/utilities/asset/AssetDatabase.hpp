@@ -30,6 +30,8 @@ namespace asset
         std::vector<std::string> unreadable; // each .vfmeta that is there but gives no GUID
         // Each asset whose GUID the .vfmeta of another asset holds too. The database gives it to the one read last.
         std::vector<AssetDatabaseEntry> displaced;
+        // What each .vfmeta says whose asset is not there (VK-1988). Not registered: nothing can load it.
+        std::vector<AssetDatabaseEntry> orphaned;
         std::string failure; // where and why the scan stopped, when rebuildFromMetaFiles() returned false
     };
 

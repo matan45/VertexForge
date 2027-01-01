@@ -190,6 +190,13 @@ namespace
         return events::EventDispatcher::instance().execute(command).getValue();
     }
 
+    std::vector<events::assetdb::AssetEntryData> assetsOfType(AssetType type)
+    {
+        events::assetdb::GetAssetsByTypeQuery query;
+        query.type = type;
+        return events::EventDispatcher::instance().query(query);
+    }
+
     // Windows opens a path of more than 260 characters only with the prefix, so the scan of the project stops there.
     class TooDeepFolder
     {
@@ -476,6 +483,181 @@ TEST_SUITE("AssetMetadataRecovery")
         REQUIRE(ownerOf(0xa3).empty());
         CHECK(repo_scan::readFile(metaOf(floor)) == meta);
         CHECK(AssetDatabase::instance().getDependents(guidOf(0xa2)).size() == 1); // Find References still works
+
+        // VK-1976: nor does a later scan of the one asset.
+        publishSaved(floor);
+        CHECK(repo_scan::readFile(metaOf(floor)) == meta);
+
+        deep.remove();
+        project.open();
+        writeText(floor, "{\"albedoTextureRef\": \"" + guidOf(0xa2).toString() + "\"}");
+        publishSaved(floor);
+        CHECK(AssetMetadataSerializer::load(metaOf(floor))->dependencies.size() == 1);
+    }
+
+    TEST_CASE("VK-1976: a container that cannot be read keeps its dependencies")
+    {
+        const Project project("VertexForge_VK1976_UnreadableContainer");
+        const fs::path floor = project.addAsset("floor.vfMat", 0xa1, AssetType::Material);
+        project.addAsset("bark.vfImage", 0xa2, AssetType::Texture);
+        writeText(floor, "{\"albedoTextureRef\": \"" + guidOf(0xa2).toString() + "\"}");
+        project.open();
+        REQUIRE(AssetDatabase::instance().getDependents(guidOf(0xa2)).size() == 1);
+
+        writeText(floor, "{\"albedoTextureRef\": \""); // a write that was cut off
+        publishSaved(floor);
+        CHECK(AssetDatabase::instance().getDependents(guidOf(0xa2)).size() == 1);
+        CHECK(AssetMetadataSerializer::load(metaOf(floor))->dependencies.size() == 1);
+    }
+
+    TEST_CASE("VK-1988: a .vfmeta whose asset is gone")
+    {
+        const Project project("VertexForge_VK1988_Orphan");
+        const std::string text = ".vfmeta files whose asset is not there: ";
+        const size_t warnings = messagesWith(util::LogLevel::Warning, text);
+        const fs::path stone = project.addAsset("stone.vfMat", 0xa1, AssetType::Material);
+        const fs::path rock = project.addAsset("m/rock.vfMat", 0xa2, AssetType::Material);
+        writeText(stone, "{}");
+        fs::remove(rock);
+        const std::string meta = repo_scan::readFile(metaOf(rock));
+        const size_t errors = errorsWith("rock.vfMat");
+        auto& dispatcher = events::EventDispatcher::instance();
+
+        SUBCASE("is not registered, and one warning names it")
+        {
+            project.open();
+            CHECK(AssetDatabase::instance().getAssetCount() == 1);
+            CHECK(ownerOf(0xa2).empty());
+            CHECK(messagesWith(util::LogLevel::Warning, text + "m/rock.vfMat.vfmeta. Bring") == 1);
+            CHECK(messagesWith(util::LogLevel::Warning, text) == warnings + 1);
+            CHECK(errorsWith("rock.vfMat") == errors); // the scan does not try to read it
+            CHECK(dispatcher.query(events::assetdb::GetAllAssetsQuery{}).size() == 1);
+            CHECK(assetsOfType(AssetType::Material).size() == 1);
+            CHECK(repo_scan::readFile(metaOf(rock)) == meta);
+        }
+        SUBCASE("twelve of them give one warning")
+        {
+            for (int i = 10; i < 21; ++i)
+                fs::remove(project.addAsset("z" + std::to_string(i) + ".vfMesh", 0xb0 + static_cast<uint64_t>(i)));
+            project.open();
+            CHECK(messagesWith(util::LogLevel::Warning, text) == warnings + 1);
+            CHECK(messagesWith(util::LogLevel::Warning, "z18.vfMesh.vfmeta and 2 more.") == 1);
+        }
+        SUBCASE("has its GUID again when the asset comes back")
+        {
+            project.open();
+            writeText(rock, "{}");
+            project.open();
+            CHECK(guidInDatabase(rock) == 0xa2);
+            CHECK(messagesWith(util::LogLevel::Warning, text) == warnings + 1); // from the first open
+        }
+        SUBCASE("is found by a reference in the session in which the asset comes back")
+        {
+            project.open();
+            writeText(rock, "{}");
+            CHECK(asset::AssetRef::fromPath(rock.string()).getGUID().getValue() == 0xa2);
+            CHECK(dispatcher.query(events::assetdb::GetAllAssetsQuery{}).size() == 2);
+        }
+        SUBCASE("keeps its GUID from being given to another asset")
+        {
+            const fs::path twin = project.addFile("twin.vfMesh");
+            writeText(project.root / "assetdb.json",
+                      R"({"version":2,"assets":{"00000000000000a2":{"path":"twin.vfMesh","type":"Mesh"}}})");
+            project.open();
+            CHECK(guidInDatabase(twin) == 0);
+            CHECK_FALSE(fs::exists(metaOf(twin)));
+        }
+    }
+
+    TEST_CASE("VK-1988: the lists leave out an asset whose file was deleted outside the editor")
+    {
+        const Project project("VertexForge_VK1988_Listing");
+        const fs::path rock = project.addAsset("rock.vfMesh", 0xa1);
+        project.addAsset("wood.vfMesh", 0xa2);
+        project.open();
+        auto& dispatcher = events::EventDispatcher::instance();
+        REQUIRE(dispatcher.query(events::assetdb::GetAllAssetsQuery{}).size() == 2);
+
+        fs::remove(rock);
+        CHECK(dispatcher.query(events::assetdb::GetAllAssetsQuery{}).size() == 1);
+        const auto meshes = assetsOfType(AssetType::Mesh);
+        REQUIRE(meshes.size() == 1);
+        CHECK((meshes[0].guid == guidOf(0xa2)));
+    }
+
+    TEST_CASE("VK-1976: an editor that writes an asset keeps what its .vfmeta says")
+    {
+        const Project project("VertexForge_VK1976_Refresh");
+        const fs::path rock = project.addAsset("rock.vfMesh", 0xa1);
+        auto& db = AssetDatabase::instance();
+
+        SUBCASE("everything but the type, the source and the time")
+        {
+            auto metadata = AssetMetadataSerializer::load(metaOf(rock)).value();
+            metadata.type = AssetType::COUNT;
+            metadata.pluginTypeId = "stones";
+            metadata.importOptions["scale"] = 2.0f;
+            metadata.dependencies = {guidOf(0xa2)};
+            metadata.fractureData = asset::FractureMetadata{};
+            metadata.fractureData->fragmentCount = 7;
+            REQUIRE(AssetMetadataSerializer::save(metadata, metaOf(rock)));
+            project.open();
+
+            CHECK((asset::refreshAssetMeta(rock.string(), AssetType::Mesh, "editor://rock", guidOf(0xff)) == guidOf(0xa1)));
+            const auto refreshed = AssetMetadataSerializer::load(metaOf(rock)).value();
+            CHECK((refreshed.guid == guidOf(0xa1)));
+            CHECK(refreshed.type == AssetType::Mesh);
+            CHECK(refreshed.importSourcePath == "editor://rock");
+            CHECK_FALSE(refreshed.importTimestamp.empty());
+            CHECK(refreshed.pluginTypeId == "stones");
+            CHECK(refreshed.importOptions.size() == 1);
+            CHECK(refreshed.dependencies.size() == 1);
+            REQUIRE(refreshed.fractureData.has_value());
+            CHECK(refreshed.fractureData->fragmentCount == 7);
+            CHECK(db.getEntry(guidOf(0xa1))->pluginTypeId == "stones");
+        }
+        SUBCASE("a new asset gets the GUID that was made for it, or one of its own")
+        {
+            project.open();
+            const fs::path wood = project.addFile("wood.vfMesh");
+            const fs::path bark = project.addFile("bark.vfMesh");
+            CHECK((asset::refreshAssetMeta(wood.string(), AssetType::Mesh, "", guidOf(0xff)) == guidOf(0xff)));
+            CHECK(guidOnDisk(wood) == 0xff);
+            CHECK(guidInDatabase(wood) == 0xff);
+            const AssetGUID own = asset::refreshAssetMeta(bark.string(), AssetType::Mesh, "");
+            CHECK(own.isValid());
+            CHECK(guidOnDisk(bark) == own.getValue());
+            CHECK((asset::refreshAssetMeta(bark.string(), AssetType::Mesh, "") == own));
+        }
+        SUBCASE("a .vfmeta that cannot be read stays")
+        {
+            project.open();
+            writeText(metaOf(rock), "<<<<");
+            CHECK((asset::refreshAssetMeta(rock.string(), AssetType::Mesh, "") == guidOf(0xa1)));
+            CHECK(repo_scan::readFile(metaOf(rock)) == "<<<<");
+        }
+        SUBCASE("a copy made in Explorer does not take the GUID")
+        {
+            project.open();
+            const fs::path twin = project.addAsset("twin.vfMesh", 0xa1);
+            asset::refreshAssetMeta(twin.string(), AssetType::Mesh, "");
+            CHECK(ownerOf(0xa1) == rock);
+        }
+        SUBCASE("a .vfmeta that cannot be written is written later")
+        {
+            project.open();
+            const fs::path wood = project.addFile("wood.vfMesh");
+            writeText(metaOf(wood), R"({"guid":"0"})");
+            AssetGUID guid;
+            {
+                const HeldForReading held(metaOf(wood));
+                guid = asset::refreshAssetMeta(wood.string(), AssetType::Mesh, "");
+            }
+            CHECK(guid.isValid());
+            CHECK(guidInDatabase(wood) == guid.getValue());
+            events::EventDispatcher::instance().publish(events::scene::SceneSavedNotification{});
+            CHECK(guidOnDisk(wood) == guid.getValue());
+        }
     }
 
     TEST_CASE("VK-1933: the index still fits after the project folder was renamed")

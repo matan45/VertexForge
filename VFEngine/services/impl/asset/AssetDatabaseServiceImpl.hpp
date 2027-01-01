@@ -48,6 +48,5 @@ namespace services
 
         std::vector<::events::SubscriptionToken> subscriptions;
         std::unordered_set<asset::AssetGUID, asset::AssetGUID::Hash> reportedUnsavedMeta;
-        bool scanIncomplete = false;
     };
 }
