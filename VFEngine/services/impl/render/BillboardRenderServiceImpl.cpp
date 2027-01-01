@@ -27,13 +27,6 @@ namespace services
             }
         );
 
-        dispatcher.registerCommandHandler<events::render::SetBillboardMaxDistanceCommand>(
-            [this](const events::render::SetBillboardMaxDistanceCommand& cmd)
-            {
-                provider->setBillboardMaxDistance(cmd.distance);
-            }
-        );
-
         dispatcher.registerQueryHandler<events::render::GetBillboardStatsQuery>(
             [this](const events::render::GetBillboardStatsQuery&) -> BillboardRenderStats
             {

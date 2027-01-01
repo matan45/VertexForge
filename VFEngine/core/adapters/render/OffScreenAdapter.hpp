@@ -56,15 +56,12 @@ namespace core
         std::vector<std::string> getLoadedMeshes() const override;
         void prepareCameras() override;
         std::optional<services::MeshBounds> getMeshBoundingBox(const std::string& meshPath) const override;
-        void prepareFrameMeshes() override;
 
         void removeCamera(services::CameraId id) override;
         void prepareFrameCameraFrustums() override;
         void prepareFrameAudioSpheres() override;
         void prepareFrameLightGizmos() override;
 
-        void prepareFrameBillboards() override;
-        void prepareFrameText() override;
         void setFontFallbackChain(std::span<const std::string> fontPaths) override;
         void invalidateFont(const std::string& fontPath) override;
         void prepareSceneData() override;

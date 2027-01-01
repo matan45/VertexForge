@@ -80,7 +80,7 @@ namespace components
                                                ChildrenComponent, NameComponent, UUIDComponent, PrefabInstanceComponent,
                                                AdditiveSceneComponent, HLODProxyComponent, TerrainColliderComponent,
                                                TerrainTileColliderDebugComponent, UIPreviewTagComponent,
-                                               UIListItemComponent, VegetationComponent, PreviewSandboxTagComponent>;
+                                               UIListItemComponent, PreviewSandboxTagComponent>;
 
     // VK-1825: every engine component type. scene::warmComponentPools creates all their pools on the main thread at
     // startup, so no frame task or render-thread view inserts into the registry's pool map (the VK-1820 crash).

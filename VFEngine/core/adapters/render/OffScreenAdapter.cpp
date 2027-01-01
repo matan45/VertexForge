@@ -157,12 +157,6 @@ namespace core {
         }
     }
 
-    void OffScreenAdapter::prepareFrameMeshes() {
-        if (offScreen) {
-            offScreen->prepareFrameMeshes();
-        }
-    }
-
     void OffScreenAdapter::prepareFrameCameraFrustums() {
         if (offScreen) {
             offScreen->prepareFrameCameraFrustums();
@@ -178,18 +172,6 @@ namespace core {
     void OffScreenAdapter::prepareFrameLightGizmos() {
         if (offScreen) {
             offScreen->prepareFrameLightGizmos();
-        }
-    }
-
-    void OffScreenAdapter::prepareFrameBillboards() {
-        if (offScreen) {
-            offScreen->prepareFrameBillboards();
-        }
-    }
-
-    void OffScreenAdapter::prepareFrameText() {
-        if (offScreen) {
-            offScreen->prepareFrameText();
         }
     }
 

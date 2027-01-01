@@ -343,11 +343,6 @@ namespace render
         }
     }
 
-    void RenderPassHandler::setDecalRenderingEnabled(bool enabled)
-    {
-        decalRenderingEnabled = enabled;
-    }
-
     void RenderPassHandler::setDecalDrawList(const std::vector<services::DecalRenderData>& decals)
     {
         if (decalPipeline)

@@ -14,7 +14,7 @@
 #include "components/Components.hpp"
 #include "components/LightTextComponents.hpp"
 #include "resource/DefaultFont.hpp"
-#include "../../../services/providers/render/IDecalRenderProvider.hpp"
+#include "../../../services/data/DecalRenderData.hpp"
 #include "threading/JobSystem.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
 
@@ -121,20 +121,6 @@ namespace controllers::offscreen
         return textDrawList;
     }
 
-    void FramePreparationSystem::prepareBillboards(const FrameContext& ctx)
-    {
-        auto* renderHandler = ctx.renderHandler;
-        renderHandler->initBillboardPipeline();
-        if (!renderHandler->isBillboardPipelineInitialized())
-        {
-            renderHandler->setBillboardDrawList({});
-            renderHandler->updateBillboards({}, {});
-            return;
-        }
-        renderHandler->setBillboardDrawList(gatherBillboardData(ctx));
-        prepareGPUBillboards(ctx);
-    }
-
     void FramePreparationSystem::prepareGPUBillboards(const FrameContext& ctx)
     {
         // worldMarker billboards are routed through the GPU mesh-shader path
@@ -205,18 +191,6 @@ namespace controllers::offscreen
         }
 
         ctx.renderHandler->updateBillboards(std::move(gpuInstances), gpuTexturePaths);
-    }
-
-    void FramePreparationSystem::prepareText(const FrameContext& ctx)
-    {
-        auto* renderHandler = ctx.renderHandler;
-        renderHandler->initTextPipeline();
-        if (!renderHandler->isTextPipelineInitialized())
-        {
-            renderHandler->setTextDrawList({});
-            return;
-        }
-        renderHandler->setTextDrawList(gatherTextData(ctx));
     }
 
     void FramePreparationSystem::prepareSceneData(const FrameContext& ctx)

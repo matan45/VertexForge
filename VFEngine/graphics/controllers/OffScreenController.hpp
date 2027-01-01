@@ -14,7 +14,6 @@
 #include "cloud/CloudSettings.hpp"
 #include "types/RenderSettings.hpp"
 #include "../render/tools/ImmediateDebugTypes.hpp"
-#include "../../services/providers/render/IDecalRenderProvider.hpp"
 #include <functional>
 #include <memory>
 #include <string_view>
@@ -172,9 +171,6 @@ namespace controllers
         std::optional<services::MeshBounds> getMeshBoundingBox(const std::string& meshPath) const;
 
         void prepareCameras();
-        void prepareFrameMeshes();
-        void prepareFrameBillboards();
-        void prepareFrameText();
         void setFontFallbackChain(std::span<const std::string> fontPaths);
         void invalidateFont(const std::string& fontPath);
         void prepareSceneData();
@@ -188,9 +184,6 @@ namespace controllers
         void setBillboardRenderingEnabled(bool enabled);
         // Zeros while the renderer draws no billboards; renderingEnabled is the renderer's own flag.
         services::BillboardRenderStats getBillboardStats() const;
-
-        void setDecalRenderingEnabled(bool enabled);
-        void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
 
         void setOcclusionCullingEnabled(bool enabled);
 

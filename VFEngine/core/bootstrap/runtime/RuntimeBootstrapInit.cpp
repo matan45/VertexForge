@@ -18,7 +18,6 @@
 #include "../../adapters/render/RenderTextureAdapter.hpp"
 #include "../../adapters/render/DebugDrawAdapter.hpp"
 #include "../../adapters/render/BillboardRenderAdapter.hpp"
-#include "../../adapters/render/DecalRenderAdapter.hpp"
 #include "../../adapters/ai/BehaviorTreeAdapter.hpp"
 #include "../../adapters/ai/EQSAdapter.hpp"
 #include "../../adapters/volumetric/VolumetricNavAdapter.hpp"
@@ -58,7 +57,6 @@ namespace core
         renderTextureAdapter = std::make_unique<RenderTextureAdapter>(offScreen.get());
         debugDrawAdapter = std::make_unique<DebugDrawAdapter>();
         billboardRenderAdapter = std::make_unique<adapters::BillboardRenderAdapter>();
-        decalRenderAdapter = std::make_unique<adapters::DecalRenderAdapter>();
         behaviorTreeAdapter = std::make_unique<BehaviorTreeAdapter>(scriptingAdapter.get());
         // VK-1660: EQS and volumetric navigation existed but were never constructed.
         eqsAdapter = std::make_unique<EQSAdapter>(physicsAdapter.get(), navmeshAdapter.get());
@@ -70,7 +68,6 @@ namespace core
         offScreen->init();
 
         billboardRenderAdapter->setOffScreenController(offScreen.get());
-        decalRenderAdapter->setOffScreenController(offScreen.get());
 
         // Disable editor-only visual aids in runtime
         offScreen->setShowGrid(false);

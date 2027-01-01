@@ -45,7 +45,6 @@
 #include "impl/render/PluginTextureServiceImpl.hpp"
 #include "impl/render/DebugDrawServiceImpl.hpp"
 #include "impl/render/BillboardRenderServiceImpl.hpp"
-#include "impl/render/DecalRenderServiceImpl.hpp"
 #include "impl/render/HLODMeshServiceImpl.hpp"
 #include "impl/render/GIServiceImpl.hpp"
 #include "impl/ai/BehaviorTreeServiceImpl.hpp"
@@ -168,7 +167,6 @@ namespace handlers
         pluginTextureService = std::make_shared<services::PluginTextureServiceImpl>(bootstrap->getPluginTextureProvider());
         debugDrawService = std::make_shared<services::DebugDrawServiceImpl>(bootstrap->getDebugDrawProvider());
         billboardRenderService = std::make_shared<services::BillboardRenderServiceImpl>(bootstrap->getBillboardRenderProvider());
-        decalRenderService = std::make_shared<services::DecalRenderServiceImpl>(bootstrap->getDecalRenderProvider());
         assetLifecycleService = std::make_shared<services::AssetLifecycleServiceImpl>();
         cpuMemoryService = std::make_shared<services::CpuMemoryServiceImpl>();
         hlodMeshService = std::make_shared<services::HLODMeshServiceImpl>(bootstrap->getHLODMeshProvider());
@@ -457,7 +455,6 @@ namespace handlers
         foliageBrushService->registerEventHandlers();
         foliageBrushModeService->registerEventHandlers();
         billboardRenderService->registerEventHandlers();
-        decalRenderService->registerEventHandlers();
         hlodMeshService->registerEventHandlers();
         giService->registerEventHandlers();
         behaviorTreeService->registerEventHandlers();

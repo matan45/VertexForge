@@ -17,49 +17,6 @@
 
 namespace controllers
 {
-    void OffScreenController::prepareFrameMeshes()
-    {
-        offscreen::FrameContext ctx;
-        ctx.renderHandler = offScreen->getRenderPassHandler();
-        ctx.bvhManager = bvhManager.get();
-        ctx.lightBvhManager = lightBvhManager.get();
-        ctx.cameraController = cameraController.get();
-        ctx.playModeActive = playModeActive;
-        ctx.showDebugRendering = showDebugRendering;
-        ctx.showBillboardIcons = showBillboardIcons;
-        ctx.showGrid = showGrid;
-        ctx.deltaTime = static_cast<float>(engineTime::Timer::getDeltaTime());
-
-        framePreparation->prepareMeshes(ctx);
-    }
-
-    void OffScreenController::prepareFrameBillboards()
-    {
-        offscreen::FrameContext ctx;
-        ctx.renderHandler = offScreen->getRenderPassHandler();
-        ctx.bvhManager = bvhManager.get();
-        ctx.lightBvhManager = lightBvhManager.get();
-        ctx.cameraController = cameraController.get();
-        ctx.playModeActive = playModeActive;
-        ctx.showDebugRendering = showDebugRendering;
-        ctx.showBillboardIcons = showBillboardIcons;
-        ctx.showGrid = showGrid;
-
-        framePreparation->prepareBillboards(ctx);
-    }
-
-    void OffScreenController::prepareFrameText()
-    {
-        offscreen::FrameContext ctx;
-        ctx.renderHandler = offScreen->getRenderPassHandler();
-        ctx.bvhManager = bvhManager.get();
-        ctx.lightBvhManager = lightBvhManager.get();
-        ctx.cameraController = cameraController.get();
-        ctx.playModeActive = playModeActive;
-
-        framePreparation->prepareText(ctx);
-    }
-
     void OffScreenController::setFontFallbackChain(std::span<const std::string> fontPaths)
     {
         if (auto* renderHandler = offScreen ? offScreen->getRenderPassHandler() : nullptr)

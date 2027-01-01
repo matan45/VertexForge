@@ -383,22 +383,6 @@ namespace services
         }
     }
 
-    void RuntimeRenderServiceImpl::prepareFrameMeshes()
-    {
-        if (offScreenProvider)
-        {
-            offScreenProvider->prepareFrameMeshes();
-        }
-    }
-
-    void RuntimeRenderServiceImpl::prepareFrameText()
-    {
-        if (offScreenProvider)
-        {
-            offScreenProvider->prepareFrameText();
-        }
-    }
-
     void RuntimeRenderServiceImpl::prepareSceneData()
     {
         if (offScreenProvider)

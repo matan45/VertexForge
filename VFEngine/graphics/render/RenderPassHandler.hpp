@@ -11,7 +11,7 @@
 #include "../../services/data/PostProcessEffectTypes.hpp"
 #include "../../services/data/PluginTextureTypes.hpp"
 #include "../../services/data/PipelineWarmupTypes.hpp"
-#include "../../services/providers/render/IDecalRenderProvider.hpp"
+#include "../../services/data/DecalRenderData.hpp"
 #include "common/SharedCameraUBO.hpp"
 #include "graph/RenderGraphTypes.hpp"
 #include "raytracing/GPUTimestampQueryPool.hpp"
@@ -222,7 +222,6 @@ namespace render
         bool upscaleFirstFrame = true;
 
         std::unique_ptr<decal::DecalPipeline> decalPipeline;
-        bool decalRenderingEnabled = true;
 
         // The switch of the billboard service; world markers only.
         bool billboardRenderingEnabled = true;
@@ -643,7 +642,6 @@ namespace render
         void updateBillboards(std::vector<render::gpudriven::BillboardInstanceGPU> instances,
                               const std::vector<std::string>& texturePaths);
 
-        void setDecalRenderingEnabled(bool enabled);
         void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
 
         occlusion::CameraRenderData* createCamera(occlusion::CameraId id, bool enableOcclusion = true);

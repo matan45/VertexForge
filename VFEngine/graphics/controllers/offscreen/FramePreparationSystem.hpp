@@ -7,7 +7,7 @@
 #include "../../render/mesh/MeshTypes.hpp"
 #include "../../render/billboard/BillboardTypes.hpp"
 #include "../../render/text/TextTypes.hpp"
-#include "../../../services/providers/render/IDecalRenderProvider.hpp"
+#include "../../../services/data/DecalRenderData.hpp"
 #include "terrain/TerrainTypes.hpp" // VK-1573: TileCoord/TileCoordHash for the foliage draw cache key
 #include <string>
 #include <functional>
@@ -119,15 +119,12 @@ namespace controllers::offscreen
     public:
         FramePreparationSystem() = default;
 
-        void prepareMeshes(const FrameContext& ctx);
-        void prepareBillboards(const FrameContext& ctx);
-        void prepareText(const FrameContext& ctx);
-
-        // Parallel variant: runs billboard and text data gathering concurrently
-        // with mesh preparation. Vulkan pipeline init stays on main thread.
+        // Meshes on the calling thread, then billboard and text data concurrently.
+        // Vulkan pipeline init stays on main thread.
         void prepareSceneData(const FrameContext& ctx);
 
     private:
+        void prepareMeshes(const FrameContext& ctx);
         std::vector<render::billboard::BillboardRenderData> gatherBillboardData(const FrameContext& ctx);
         std::vector<render::text::TextRenderData> gatherTextData(const FrameContext& ctx);
         // Phase 2: gather worldMarker billboards and feed the GPU mesh-shader path.

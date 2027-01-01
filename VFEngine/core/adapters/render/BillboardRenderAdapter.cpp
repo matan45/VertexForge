@@ -1,6 +1,5 @@
 #include "BillboardRenderAdapter.hpp"
 #include "../../controllers/OffScreen.hpp"
-#include "../../../services/data/CullingCategories.hpp"
 #include "print/Log.hpp"
 
 namespace core::adapters
@@ -18,15 +17,6 @@ namespace core::adapters
     bool BillboardRenderAdapter::isBillboardRenderingEnabled() const
     {
         return billboardEnabled;
-    }
-
-    void BillboardRenderAdapter::setBillboardMaxDistance(float distance)
-    {
-        maxDistance = distance;
-        if (offScreen)
-        {
-            offScreen->setCategoryDistance(services::CullingCategory::Billboard, distance);
-        }
     }
 
     services::BillboardRenderStats BillboardRenderAdapter::getBillboardStats() const

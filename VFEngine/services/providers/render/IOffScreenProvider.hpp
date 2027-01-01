@@ -258,15 +258,12 @@ namespace services {
         virtual std::vector<std::string> getLoadedMeshes() const = 0;
         virtual void prepareCameras() = 0;
         virtual std::optional<MeshBounds> getMeshBoundingBox(const std::string& meshPath) const = 0;
-        virtual void prepareFrameMeshes() = 0;
 
         virtual void removeCamera(CameraId id) = 0;
         virtual void prepareFrameCameraFrustums() = 0;
         virtual void prepareFrameAudioSpheres() = 0;
         virtual void prepareFrameLightGizmos() = 0;
 
-        virtual void prepareFrameBillboards() = 0;
-        virtual void prepareFrameText() = 0;
         virtual void setFontFallbackChain(std::span<const std::string> fontPaths) = 0;
         // VK-1638: drop the render-side atlas for a reimported .vfFont so the next frame
         // reloads it. Without this the viewport keeps drawing the pre-reimport glyphs

@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <memory>
 #include <string>
-#include "../../../services/providers/render/IDecalRenderProvider.hpp"
+#include "../../../services/data/DecalRenderData.hpp"
 #include "../common/CameraTypes.hpp"
 
 namespace core

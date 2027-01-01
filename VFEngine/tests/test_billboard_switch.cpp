@@ -37,8 +37,8 @@ TEST_SUITE("BillboardSwitch")
     {
         const std::string preparation = graphicsCode("controllers/offscreen/FramePreparationSystemData.cpp");
         CHECK(count(preparation, "setBillboardRenderingEnabled(") == 0);
-        // A frame that gathers no markers tells the renderer so: without a pipeline, in both ways to prepare a frame.
-        CHECK(count(preparation, "updateBillboards({}, {})") == 2);
+        // A frame that gathers no markers, because there is no pipeline, tells the renderer so.
+        CHECK(count(preparation, "updateBillboards({}, {})") == 1);
     }
 
     TEST_CASE("every billboard draw asks for the switch and the markers")

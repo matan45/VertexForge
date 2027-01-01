@@ -18,7 +18,6 @@ namespace services
     class IRenderTextureProvider;
     class IDebugDrawProvider;
     class IBillboardRenderProvider;
-    class IDecalRenderProvider;
     class IBehaviorTreeProvider;
     class IEQSProvider;
     class IVolumetricNavProvider;
@@ -68,7 +67,6 @@ namespace core
     namespace adapters
     {
         class BillboardRenderAdapter;
-        class DecalRenderAdapter;
     }
     class BehaviorTreeAdapter;
     class EQSAdapter;
@@ -98,7 +96,6 @@ namespace core
         std::unique_ptr<RenderTextureAdapter> renderTextureAdapter;
         std::unique_ptr<DebugDrawAdapter> debugDrawAdapter;
         std::unique_ptr<adapters::BillboardRenderAdapter> billboardRenderAdapter;
-        std::unique_ptr<adapters::DecalRenderAdapter> decalRenderAdapter;
         std::unique_ptr<BehaviorTreeAdapter> behaviorTreeAdapter;
         std::unique_ptr<EQSAdapter> eqsAdapter;                   // VK-1660: was never constructed
         std::unique_ptr<VolumetricNavAdapter> volumetricNavAdapter; // VK-1660: was never constructed
@@ -150,8 +147,6 @@ namespace core
         services::IDebugDrawProvider* getDebugDrawProvider();
 
         services::IBillboardRenderProvider* getBillboardRenderProvider();
-
-        services::IDecalRenderProvider* getDecalRenderProvider();
 
         services::IBehaviorTreeProvider* getBehaviorTreeProvider();
 

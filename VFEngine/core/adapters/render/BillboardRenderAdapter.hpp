@@ -14,7 +14,6 @@ namespace core::adapters
     private:
         controllers::OffScreen* offScreen = nullptr;
         bool billboardEnabled = true;
-        float maxDistance = 500.0f;
     public:
         explicit BillboardRenderAdapter() = default;
         ~BillboardRenderAdapter() override = default;
@@ -26,8 +25,6 @@ namespace core::adapters
 
         void setBillboardRenderingEnabled(bool enabled) override;
         bool isBillboardRenderingEnabled() const override;
-
-        void setBillboardMaxDistance(float distance) override;
 
         services::BillboardRenderStats getBillboardStats() const override;
    

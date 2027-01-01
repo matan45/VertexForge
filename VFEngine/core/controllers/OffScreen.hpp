@@ -22,7 +22,6 @@
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "data/RenderHookTypes.hpp"
 #include "../../graphics/render/tools/ImmediateDebugTypes.hpp"
-#include "providers/render/IDecalRenderProvider.hpp"
 
 namespace render
 {
@@ -99,15 +98,12 @@ namespace controllers
         std::vector<std::string> getLoadedMeshes() const;
         void prepareCameras();
         std::optional<services::MeshBounds> getMeshBoundingBox(const std::string& meshPath) const;
-        void prepareFrameMeshes();
 
         void removeCamera(CameraId id);
         void prepareFrameCameraFrustums();
         void prepareFrameAudioSpheres();
         void prepareFrameLightGizmos();
 
-        void prepareFrameBillboards();
-        void prepareFrameText();
         void setFontFallbackChain(std::span<const std::string> fontPaths);
         void invalidateFont(const std::string& fontPath);
         void prepareSceneData();
@@ -192,9 +188,6 @@ namespace controllers
 
         void setBillboardRenderingEnabled(bool enabled);
         services::BillboardRenderStats getBillboardStats() const;
-
-        void setDecalRenderingEnabled(bool enabled);
-        void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
 
         void setUIViewportOffset(const glm::vec2& offset, const glm::vec2& panelSize);
 

@@ -146,11 +146,6 @@ namespace controllers {
 		offScreenController->prepareCameras();
 	}
 
-	void OffScreen::prepareFrameMeshes()
-	{
-		offScreenController->prepareFrameMeshes();
-	}
-
 	void OffScreen::removeCamera(CameraId id)
 	{
 		offScreenController->removeCamera(id);
@@ -169,16 +164,6 @@ namespace controllers {
 	void OffScreen::prepareFrameLightGizmos()
 	{
 		offScreenController->prepareFrameLightGizmos();
-	}
-
-	void OffScreen::prepareFrameBillboards()
-	{
-		offScreenController->prepareFrameBillboards();
-	}
-
-	void OffScreen::prepareFrameText()
-	{
-		offScreenController->prepareFrameText();
 	}
 
 	void OffScreen::setFontFallbackChain(std::span<const std::string> fontPaths)
@@ -480,16 +465,6 @@ namespace controllers {
 	services::BillboardRenderStats OffScreen::getBillboardStats() const
 	{
 		return offScreenController->getBillboardStats();
-	}
-
-	void OffScreen::setDecalRenderingEnabled(bool enabled)
-	{
-		offScreenController->setDecalRenderingEnabled(enabled);
-	}
-
-	void OffScreen::setDecalDrawList(const std::vector<services::DecalRenderData>& decals)
-	{
-		offScreenController->setDecalDrawList(decals);
 	}
 
 	void OffScreen::setTerrainLODBias(float bias)

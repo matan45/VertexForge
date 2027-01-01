@@ -771,7 +771,7 @@ namespace render
                 meshPipeline->endRenderPassGraphManaged(commandBuffer, imageIndex);
             }
 
-            if (decalRenderingEnabled && decalPipeline && decalPipeline->isInitialized() && decalPipeline->hasDecals())
+            if (decalPipeline && decalPipeline->isInitialized() && decalPipeline->hasDecals())
             {
                 decalPipeline->setCameraData(currentView, currentProjection, currentNearPlane, currentFarPlane);
                 decalPipeline->renderGraphManaged(commandBuffer, imageIndex);
@@ -952,7 +952,7 @@ namespace render
         vtScopeEnd(commandBuffer, imageIndex, vtFeedbackScope);
         endVTTimestamps(imageIndex);
 
-        if (decalRenderingEnabled && decalPipeline && decalPipeline->isInitialized() && decalPipeline->hasDecals())
+        if (decalPipeline && decalPipeline->isInitialized() && decalPipeline->hasDecals())
         {
             decalPipeline->setCameraData(currentView, currentProjection, currentNearPlane, currentFarPlane);
             decalPipeline->renderGraphManaged(commandBuffer, imageIndex);

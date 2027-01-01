@@ -13,12 +13,10 @@
 #include "registry/AssetImporter.hpp"
 #include "export/PluginDescriptorEdit.hpp"
 #include "launch/Utf8Path.hpp"
-#include "resource/AtomicFileReplace.hpp"
+#include "resource/AtomicFileWriter.hpp"
 #include <algorithm>
-#include <chrono>
 #include <fstream>
 #include <iterator>
-#include <thread>
 #include <unordered_set>
 #include <cassert>
 #include <glm/glm.hpp>
@@ -113,51 +111,11 @@ namespace plugin {
             return in.bad() ? ReadOutcome::Failed : ReadOutcome::Ok;
         }
 
-        // Replaces `file` with `bytes` through "<file>.tmp" and resource::replaceFileAtomically. The temp
-        // file never outlives a failure. Returns an error message, empty on success.
+        // Returns an error message, empty on success. Bytes, because a descriptor keeps the line ends it has.
         std::string replaceFileContents(const fs::path& file, const std::string& bytes)
         {
-            std::error_code ec;
-            const fs::file_status status = fs::status(file, ec);
-            // MSVC maps FILE_ATTRIBUTE_READONLY to "no write bits"; the replace would only fail later.
-            if (!ec && fs::exists(status) && (status.permissions() & fs::perms::owner_write) == fs::perms::none)
-                return pathToUtf8(file) + " is read-only";
-
-            fs::path tempPath = file;
-            tempPath += ".tmp";
-            const auto removeTemp = [&tempPath]
-            {
-                std::error_code removeError;
-                fs::remove(tempPath, removeError);
-            };
-
-            // A reader holding the file open blocks the replace for a moment: retry, writing the temp
-            // file afresh each time.
-            for (int attempt = 0; attempt < 3; ++attempt)
-            {
-                if (attempt > 0)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-                bool written = false;
-                {
-                    std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
-                    if (out.is_open())
-                    {
-                        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                        out.close();
-                        written = !out.fail();
-                    }
-                }
-                if (!written)
-                {
-                    removeTemp();
-                    return "cannot write " + pathToUtf8(tempPath);
-                }
-                if (::resource::replaceFileAtomically(tempPath, file))
-                    return {};
-                removeTemp();
-            }
-            return "cannot replace " + pathToUtf8(file) + " (is it open in another program?)";
+            std::string error;
+            return ::resource::writeFileAtomically(file, bytes, error) ? std::string{} : error;
         }
 
         const char* rootLabel(PluginRootKind root)

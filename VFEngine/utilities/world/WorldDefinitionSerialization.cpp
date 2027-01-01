@@ -4,7 +4,6 @@
 #include "../serialization/SerializationFileAccess.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -14,20 +13,6 @@ namespace world
 
     namespace
     {
-        // The file has always been written in text mode, and AtomicFileWriter writes bytes.
-        std::string withWindowsLineEnds(std::string_view text)
-        {
-            std::string result;
-            result.reserve(text.size() + text.size() / 16);
-            for (const char c : text)
-            {
-                if (c == '\n')
-                    result += '\r';
-                result += c;
-            }
-            return result;
-        }
-
         // VK-1599: the per-grid blocks, factored out so the primary grid can keep writing into the
         // top-level keys byte-identically while grids 1..N-1 write the same shapes inside "grids".
         json writeSectorConfig(const SectorConfig& config)
@@ -261,11 +246,10 @@ namespace world
             }
 
             // VK-1845: a write that fails half way must leave the old file whole. It lists every sector of the world.
-            resource::AtomicFileWriter writer{std::filesystem::path(filePath)};
-            writer.stream() << withWindowsLineEnds(worldJson.dump(2));
-            if (!writer.commit())
+            std::string error;
+            if (!resource::writeTextFileAtomically(filePath, worldJson.dump(2), error))
             {
-                vfLogError("Failed to save world: {}", writer.error());
+                vfLogError("Failed to save world: {}", error);
                 return false;
             }
 

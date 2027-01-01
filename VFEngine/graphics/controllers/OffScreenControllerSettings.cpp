@@ -615,18 +615,6 @@ namespace controllers
         return stats;
     }
 
-    void OffScreenController::setDecalRenderingEnabled(bool enabled)
-    {
-        auto* rh = offScreen->getRenderPassHandler();
-        if (rh) rh->setDecalRenderingEnabled(enabled);
-    }
-
-    void OffScreenController::setDecalDrawList(const std::vector<services::DecalRenderData>& decals)
-    {
-        auto* rh = offScreen->getRenderPassHandler();
-        if (rh) rh->setDecalDrawList(decals);
-    }
-
     void OffScreenController::setTerrainLODBias(float bias)
     {
         auto* rh = offScreen->getRenderPassHandler();
