@@ -128,6 +128,18 @@ namespace
 
     const std::wstring kHebrewWide = L"שמירה";
 
+    std::string textOf(const fs::path& path)
+    {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    }
+
+    void setWritable(const fs::path& path, bool writable)
+    {
+        fs::permissions(path, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                        writable ? fs::perm_options::add : fs::perm_options::remove);
+    }
+
     struct SavedState
     {
         uint64_t entityUUID;
@@ -147,7 +159,9 @@ namespace
         fs::path root;
         std::vector<std::string> loadedScenes;  // what LoadSceneCommand received, spelled as SaveService spells it
         std::vector<events::save::LoadGameCompletedNotification> completions;
+        std::vector<events::save::SaveGameCompletedNotification> savesDone;
         events::ScopedSubscription completionSubscription;
+        events::ScopedSubscription savedSubscription;
 
         RestoreMockProvider provider;
         std::shared_ptr<scene::SceneGraphSystem> sceneGraph = std::make_shared<scene::SceneGraphSystem>();
@@ -178,6 +192,9 @@ namespace
             completionSubscription = events::ScopedSubscription(
                 dispatcher.subscribe<events::save::LoadGameCompletedNotification>(
                     [this](const events::save::LoadGameCompletedNotification& n) { completions.push_back(n); }));
+            savedSubscription = events::ScopedSubscription(
+                dispatcher.subscribe<events::save::SaveGameCompletedNotification>(
+                    [this](const events::save::SaveGameCompletedNotification& n) { savesDone.push_back(n); }));
 
             scripting = std::make_unique<services::ScriptingServiceImpl>(&provider, sceneGraph);
             saves = std::make_unique<services::SaveService>(sceneGraph, &provider, root);
@@ -198,11 +215,22 @@ namespace
             fs::remove_all(root, ec);
         }
 
+        fs::path slotFolder(const std::string& slot) const { return root / L"saves" / fs::path(slot); }
+
+        std::vector<std::string> dataFolders(const std::string& slot) const
+        {
+            std::vector<std::string> names;
+            for (const auto& entry : fs::directory_iterator(slotFolder(slot)))
+                if (entry.is_directory()) names.push_back(entry.path().filename().string());
+            return names;
+        }
+
         void writeSlot(const std::string& slot, const std::vector<SavedState>& states, const std::string* rawScripts = nullptr)
         {
-            const fs::path slotDir = root / L"saves" / fs::path(slot);
-            fs::create_directories(slotDir);
-            std::ofstream(slotDir / L"scene.vfScene") << "{}";
+            const fs::path dataDir = slotFolder(slot) / L"data1";
+            fs::create_directories(dataDir);
+            std::ofstream(slotFolder(slot) / L"metadata.json") << R"({"slotName": "slot1", "data": "data1"})";
+            std::ofstream(dataDir / L"scene.vfScene") << "{}";
             std::string text;
             if (rawScripts)
             {
@@ -220,7 +248,7 @@ namespace
                 }
                 text += "]}";
             }
-            std::ofstream(slotDir / L"scripts.json") << text;
+            std::ofstream(dataDir / L"scripts.json") << text;
         }
 
         // An entity with one not-yet-loaded script, as a freshly loaded scene has it.
@@ -267,7 +295,7 @@ TEST_SUITE("SaveRestore")
         REQUIRE(f.saves->loadGame("slot1"));
         REQUIRE(f.loadedScenes.size() == 1);
         CHECK(fs::path(f.loadedScenes[0]).lexically_normal() ==
-              (f.root / L"saves" / L"slot1" / L"scene.vfScene").lexically_normal());
+              (f.slotFolder("slot1") / L"data1" / L"scene.vfScene").lexically_normal());
         CHECK(f.completions.empty());
 
         // The editor's order: the scene loads whole, then the next script pass creates the instances.
@@ -479,37 +507,115 @@ TEST_SUITE("SaveRestore")
         CHECK(f.completions[0].success);
     }
 
-    TEST_CASE("VK-1938: a save replaces scripts.json and metadata.json whole, or leaves the old file")
+    TEST_CASE("VK-1938: a save replaces metadata.json whole")
     {
         RestoreFixture f(L"Atomic");
         REQUIRE(f.saves->saveGame("slot1"));
-        const fs::path slot = f.root / L"saves" / L"slot1";
-        const auto textOf = [](const fs::path& path)
-        {
-            std::ifstream file(path, std::ios::binary);
-            return std::string(std::istreambuf_iterator<char>(file), {});
-        };
+        const fs::path metadata = f.slotFolder("slot1") / "metadata.json";
 
-        for (const char* name : {"scripts.json", "metadata.json"})
-        {
-            CAPTURE(std::string(name));
-            std::ofstream(slot / name) << "old";
-            fs::create_hard_link(slot / name, f.root / name); // a second name shows what a save does to the old file
-        }
+        std::ofstream(metadata) << "old";
+        const fs::path secondName = f.root / "metadata.json"; // shows what a save does to the old file
+        fs::create_hard_link(metadata, secondName);
         REQUIRE(f.saves->saveGame("slot1"));
-        for (const char* name : {"scripts.json", "metadata.json"})
-        {
-            CAPTURE(std::string(name));
-            CHECK(textOf(slot / name).find("\r\n}") != std::string::npos);
-            CHECK(textOf(f.root / name) == "old");
-        }
+        CHECK(textOf(metadata).find("\r\n}") != std::string::npos);
+        CHECK(textOf(secondName) == "old");
+        CHECK(textOf(f.slotFolder("slot1") / f.dataFolders("slot1").at(0) / "scripts.json").find("\r\n}") !=
+              std::string::npos);
+    }
 
-        const std::string saved = textOf(slot / "scripts.json");
-        fs::permissions(slot / "scripts.json", fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-                        fs::perm_options::remove);
+    TEST_CASE("VK-1974: a save that fails keeps the slot's old save")
+    {
+        RestoreFixture f(L"Failed");
+        REQUIRE(f.saves->saveGame("slot1"));
+        REQUIRE(f.dataFolders("slot1") == std::vector<std::string>{"data1"});
+        const fs::path metadata = f.slotFolder("slot1") / "metadata.json";
+        const std::string scene = textOf(f.slotFolder("slot1") / "data1" / "scene.vfScene");
+        const std::string scripts = textOf(f.slotFolder("slot1") / "data1" / "scripts.json");
+        REQUIRE_FALSE(scene.empty());
+        f.savesDone.clear();
+
+        f.addScriptedEntity("New", 17260041, "New"); // the next save would write another scene
+        setWritable(metadata, false);
         CHECK_FALSE(f.saves->saveGame("slot1"));
-        CHECK(textOf(slot / "scripts.json") == saved);
-        fs::permissions(slot / "scripts.json", fs::perms::owner_write, fs::perm_options::add);
+        setWritable(metadata, true);
+
+        REQUIRE(f.savesDone.size() == 1);
+        CHECK_FALSE(f.savesDone[0].success);
+        CHECK(f.savesDone[0].errorMessage.find("metadata.json") != std::string::npos);
+        CHECK(f.dataFolders("slot1") == std::vector<std::string>{"data1"});
+        CHECK(textOf(f.slotFolder("slot1") / "data1" / "scene.vfScene") == scene);
+        CHECK(textOf(f.slotFolder("slot1") / "data1" / "scripts.json") == scripts);
+        CHECK(f.saves->loadGame("slot1"));
+    }
+
+    TEST_CASE("VK-1974: what a save that was cut off left is not loaded, and the next save removes it")
+    {
+        RestoreFixture f(L"CutOff");
+        f.writeSlot("slot1", {});
+        fs::create_directories(f.slotFolder("slot1") / "data2");
+        std::ofstream(f.slotFolder("slot1") / "data2" / "scene.vfScene") << "{}";
+        fs::create_directories(f.slotFolder("slot1") / "screenshots"); // not a save's folder
+
+        REQUIRE(f.saves->loadGame("slot1"));
+        REQUIRE(f.loadedScenes.size() == 1);
+        CHECK(fs::path(f.loadedScenes[0]).parent_path().filename() == "data1");
+        f.publishCleared();
+        f.publishCompleted(true);
+
+        REQUIRE(f.saves->saveGame("slot1"));
+        CHECK(f.dataFolders("slot1") == std::vector<std::string>{"data3", "screenshots"});
+        REQUIRE(f.saves->loadGame("slot1"));
+        CHECK(fs::path(f.loadedScenes.back()).parent_path().filename() == "data3");
+    }
+
+    TEST_CASE("VK-1974: a slot without a complete save is refused")
+    {
+        RestoreFixture f(L"Incomplete");
+        f.writeSlot("slot1", {});
+        const fs::path metadata = f.slotFolder("slot1") / "metadata.json";
+
+        // The first is a slot of an older version. The others must not reach a path.
+        for (const char* text : {R"({"slotName": "slot1"})", R"({"data": "../data1"})", R"({"data": "data"})",
+                                 R"({"data": "data1/../data1"})", R"({"data": 1})", "[]", ""})
+        {
+            CAPTURE(std::string(text));
+            std::ofstream(metadata, std::ios::trunc) << text;
+            CHECK_FALSE(f.saves->loadGame("slot1"));
+        }
+        fs::remove(metadata);
+        CHECK_FALSE(f.saves->loadGame("slot1"));
+
+        // Every file of a complete save is there, or it is none.
+        f.writeSlot("slot1", {});
+        fs::remove(f.slotFolder("slot1") / "data1" / "scripts.json");
+        CHECK_FALSE(f.saves->loadGame("slot1"));
+        f.writeSlot("slot1", {});
+        fs::remove(f.slotFolder("slot1") / "data1" / "scene.vfScene");
+        CHECK_FALSE(f.saves->loadGame("slot1"));
+
+        CHECK(f.loadedScenes.empty());
+        CHECK(f.completions.empty());
+    }
+
+    TEST_CASE("VK-1974: saving into a slot that is being loaded keeps the scene that the load needs")
+    {
+        RestoreFixture f(L"SaveWhileLoading");
+        f.writeSlot("slot1", {});
+        REQUIRE(f.saves->loadGame("slot1"));
+
+        REQUIRE(f.saves->saveGame("slot1")); // queued
+        CHECK(fs::exists(f.loadedScenes[0]));
+        f.publishCleared();
+        REQUIRE(f.saves->saveGame("slot1")); // loading
+        CHECK(fs::exists(f.loadedScenes[0]));
+
+        REQUIRE(f.saves->saveGame("SLOT1")); // the same folder on Windows
+        CHECK(fs::exists(f.loadedScenes[0]));
+
+        f.publishCompleted(true);
+        REQUIRE(f.saves->saveGame("slot1"));
+        CHECK_FALSE(fs::exists(f.loadedScenes[0]));
+        CHECK(f.dataFolders("slot1").size() == 1);
     }
 
     TEST_CASE("an unreadable scripts.json refuses the load and keeps the current scene")

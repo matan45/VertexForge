@@ -23,6 +23,7 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -84,6 +85,16 @@ namespace services
                     billboard->animStartTime = static_cast<float>(engineTime::Timer::getShaderTime() - elapsed);
                 }
             }
+        }
+
+        constexpr std::string_view dataFolderPrefix = "data";
+
+        // "data" and a number: the name comes from a file and becomes part of a path.
+        bool isDataFolderName(std::string_view name)
+        {
+            if (!name.starts_with(dataFolderPrefix)) return false;
+            const std::string_view number = name.substr(dataFolderPrefix.size());
+            return !number.empty() && std::ranges::all_of(number, [](char c) { return c >= '0' && c <= '9'; });
         }
     }
 
@@ -243,51 +254,91 @@ namespace services
             return false;
         }
 
-        std::string slotDir = getSlotDirectory(slotName);
-
-        try
-        {
-            fs::create_directories(slotDir);
-        }
-        catch (const std::exception& e)
-        {
-            vfLogError("[SaveService] Failed to create save directory: {}", e.what());
-            return false;
-        }
-
-        auto& dispatcher = ::events::EventDispatcher::instance();
-
-        // 1. Save scene
-        std::string scenePath = slotDir + "/scene.vfScene";
-        bool sceneSuccess = serialization::SceneSerialization::saveScene(*sceneGraph, scenePath);
-        if (!sceneSuccess)
-        {
-            vfLogError("[SaveService] Failed to save scene for slot '{}'", slotName);
-            return false;
-        }
-
-        // 2. Save script states
-        bool scriptsSuccess = saveScriptStates(slotDir);
-
-        // 3. Write metadata
-        writeMetadata(slotDir, slotName);
-
-        bool overallSuccess = sceneSuccess && scriptsSuccess;
-
         ::events::save::SaveGameCompletedNotification notif;
         notif.slotName = slotName;
-        notif.success = overallSuccess;
-        if (!overallSuccess)
-        {
-            notif.errorMessage = "Failed to save script states";
-        }
-        dispatcher.publish(notif);
-
-        if (overallSuccess)
+        notif.success = writeSave(slotName, notif.errorMessage);
+        if (notif.success)
         {
             vfLogInfo("[SaveService] Game saved to slot '{}'", slotName);
         }
-        return overallSuccess;
+        else
+        {
+            vfLogError("[SaveService] Game not saved to slot '{}': {}", slotName, notif.errorMessage);
+        }
+        ::events::EventDispatcher::instance().publish(notif);
+        return notif.success;
+    }
+
+    bool SaveService::writeSave(const std::string& slotName, std::string& error)
+    {
+        const std::string slotDir = getSlotDirectory(slotName);
+        std::error_code folderError;
+        std::string dataFolder;
+        for (int number = 1; dataFolder.empty(); ++number)
+        {
+            std::string name = std::string(dataFolderPrefix) + std::to_string(number);
+            if (fs::create_directories(slotDir + "/" + name, folderError))
+            {
+                dataFolder = std::move(name);
+            }
+            else if (folderError)
+            {
+                error = "the folder " + slotDir + "/" + name + " could not be created: " + folderError.message();
+                return false;
+            }
+        }
+
+        const std::string dataDir = slotDir + "/" + dataFolder;
+        bool saved = serialization::SceneSerialization::saveScene(*sceneGraph, dataDir + "/scene.vfScene");
+        if (!saved)
+        {
+            error = "the scene could not be written (the log says why)";
+        }
+        saved = saved && saveScriptStates(dataDir, error) && commitMetadata(slotDir, slotName, dataFolder, error);
+        if (!saved)
+        {
+            fs::remove_all(dataDir, folderError);
+            return false;
+        }
+
+        removeOldData(slotDir, dataFolder);
+        return true;
+    }
+
+    void SaveService::removeOldData(const std::string& slotDir, const std::string& dataFolder) const
+    {
+        std::vector<fs::path> old;
+        try
+        {
+            for (const auto& entry : fs::directory_iterator(slotDir))
+            {
+                const std::string name = entry.path().filename().string();
+                if (name != dataFolder && isDataFolderName(name) && entry.is_directory())
+                {
+                    old.push_back(entry.path());
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("[SaveService] Old save data in {} was not looked for: {}", slotDir, e.what());
+        }
+
+        const bool sceneStillNeeded = pendingRestore && (pendingRestore->phase == PendingRestore::Phase::Queued ||
+                                                         pendingRestore->phase == PendingRestore::Phase::Loading);
+        for (const fs::path& folder : old)
+        {
+            // The folder of the load, also when the slot is spelled with other capitals now. Kept when that is unknown.
+            std::error_code unknown;
+            if (sceneStillNeeded &&
+                (fs::equivalent(fs::path(pendingRestore->scenePath).parent_path(), folder, unknown) || unknown))
+            {
+                continue;
+            }
+            // What cannot be removed now goes with the next save.
+            std::error_code ignored;
+            fs::remove_all(folder, ignored);
+        }
     }
 
     bool SaveService::loadGame(const std::string& slotName)
@@ -298,13 +349,21 @@ namespace services
             return false;
         }
 
-        std::string slotDir = getSlotDirectory(slotName);
-        std::string scenePath = slotDir + "/scene.vfScene";
+        const std::string slotDir = getSlotDirectory(slotName);
+        std::string error;
+        const std::optional<std::string> dataFolder = currentDataFolder(slotDir, error);
+        if (!dataFolder)
+        {
+            vfLogError("[SaveService] Save slot '{}' cannot be loaded: {}", slotName, error);
+            return false;
+        }
 
+        const std::string dataDir = slotDir + "/" + *dataFolder;
+        const std::string scenePath = dataDir + "/scene.vfScene";
         std::error_code existsError;
         if (!fs::exists(scenePath, existsError))
         {
-            vfLogError("[SaveService] Save slot '{}' does not contain a scene file", slotName);
+            vfLogError("[SaveService] Save slot '{}' cannot be loaded: {} is missing", slotName, scenePath);
             return false;
         }
 
@@ -313,7 +372,7 @@ namespace services
         PendingRestore restore;
         restore.slotName = slotName;
         restore.scenePath = scenePath;
-        if (!readScriptStates(slotDir, restore))
+        if (!readScriptStates(dataDir, restore))
         {
             return false;
         }
@@ -665,10 +724,8 @@ namespace services
         return getSavesDirectory() + "/" + slotName;
     }
 
-    bool SaveService::saveScriptStates(const std::string& slotDir)
+    bool SaveService::saveScriptStates(const std::string& dataDir, std::string& error)
     {
-        if (!scriptingProvider) return false;
-
         try
         {
             json scriptStates;
@@ -710,32 +767,18 @@ namespace services
             scriptStates["instances"] = instancesArray;
             scriptStates["billboards"] = writeBillboardAges();
 
-            std::string error;
-            if (!::resource::writeTextFileAtomically(slotDir + "/scripts.json", scriptStates.dump(2), error))
-            {
-                vfLogError("[SaveService] Script states not saved: {}", error);
-                return false;
-            }
-
-            return true;
+            return ::resource::writeTextFileAtomically(dataDir + "/scripts.json", scriptStates.dump(2), error);
         }
         catch (const std::exception& e)
         {
-            vfLogError("[SaveService] Failed to save script states: {}", e.what());
+            error = std::string("the script states could not be collected: ") + e.what();
             return false;
         }
     }
 
-    bool SaveService::readScriptStates(const std::string& slotDir, PendingRestore& restore)
+    bool SaveService::readScriptStates(const std::string& dataDir, PendingRestore& restore)
     {
-        std::string scriptsPath = slotDir + "/scripts.json";
-        std::error_code existsError;
-        if (!fs::exists(scriptsPath, existsError))
-        {
-            vfLogInfo("[SaveService] No script states to restore");
-            return true;
-        }
-
+        const std::string scriptsPath = dataDir + "/scripts.json";
         try
         {
             json scriptStates = resource::readJsonFile(scriptsPath);
@@ -776,7 +819,41 @@ namespace services
         }
     }
 
-    void SaveService::writeMetadata(const std::string& slotDir, const std::string& slotName)
+    std::optional<std::string> SaveService::currentDataFolder(const std::string& slotDir, std::string& error)
+    {
+        const std::string metaPath = slotDir + "/metadata.json";
+        std::error_code existsError;
+        if (!fs::exists(metaPath, existsError))
+        {
+            error = "it holds no complete save";
+            return std::nullopt;
+        }
+
+        try
+        {
+            const json metadata = resource::readJsonFile(metaPath);
+            const auto data = metadata.find("data");
+            if (metadata.is_object() && data == metadata.end())
+            {
+                error = "an older version of the game saved it, and this version cannot read that save. Save the game "
+                        "into the slot again";
+                return std::nullopt;
+            }
+            if (metadata.is_object() && data->is_string() && isDataFolderName(data->get_ref<const std::string&>()))
+            {
+                return data->get<std::string>();
+            }
+            error = metaPath + " names no data folder";
+        }
+        catch (const std::exception& e)
+        {
+            error = metaPath + " could not be read: " + e.what();
+        }
+        return std::nullopt;
+    }
+
+    bool SaveService::commitMetadata(const std::string& slotDir, const std::string& slotName,
+                                     const std::string& dataFolder, std::string& error)
     {
         try
         {
@@ -792,16 +869,13 @@ namespace services
             metadata["slotName"] = slotName;
             metadata["timestamp"] = oss.str();
             metadata["playtimeSeconds"] = 0.0f;
-
-            std::string error;
-            if (!::resource::writeTextFileAtomically(slotDir + "/metadata.json", metadata.dump(2), error))
-            {
-                vfLogWarning("[SaveService] Metadata not saved: {}", error);
-            }
+            metadata["data"] = dataFolder;
+            return ::resource::writeTextFileAtomically(slotDir + "/metadata.json", metadata.dump(2), error);
         }
         catch (const std::exception& e)
         {
-            vfLogWarning("[SaveService] Failed to write metadata: {}", e.what());
+            error = std::string("metadata.json could not be written: ") + e.what();
+            return false;
         }
     }
 }
