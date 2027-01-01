@@ -5,46 +5,11 @@
 // Hash / noise primitives
 // ──────────────────────────────────────────────────────────────
 
-float hash3D(vec3 p)
-{
-    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return fract((p.x + p.y) * p.z);
-}
-
-vec3 hash3Dvec3(vec3 p)
-{
-    p = vec3(dot(p, vec3(127.1, 311.7, 74.7)),
-             dot(p, vec3(269.5, 183.3, 246.1)),
-             dot(p, vec3(113.5, 271.9, 124.6)));
-    return fract(sin(p) * 43758.5453123);
-}
+#include "tiled_noise.glsl"
 
 // ──────────────────────────────────────────────────────────────
-// Worley noise  (returns distance to closest feature point)
-// ──────────────────────────────────────────────────────────────
-
-float worleyNoise3D(vec3 p)
-{
-    vec3 id = floor(p);
-    vec3 fd = fract(p);
-    float minDist = 1.0;
-
-    for (int x = -1; x <= 1; ++x)
-    for (int y = -1; y <= 1; ++y)
-    for (int z = -1; z <= 1; ++z)
-    {
-        vec3 offset = vec3(x, y, z);
-        vec3 featurePoint = hash3Dvec3(id + offset);
-        vec3 diff = offset + featurePoint - fd;
-        float dist = dot(diff, diff);
-        minDist = min(minDist, dist);
-    }
-    return sqrt(minDist);
-}
-
-// ──────────────────────────────────────────────────────────────
-// Perlin noise (3D, smooth gradient noise)
+// Perlin noise (3D, smooth value noise)
+// Does not repeat: for world positions, not for a texture.
 // ──────────────────────────────────────────────────────────────
 
 float perlinNoise3D(vec3 p)
@@ -71,32 +36,6 @@ float perlinNoise3D(vec3 p)
     float y1 = mix(x2, x3, u.y);
 
     return mix(y0, y1, u.z);
-}
-
-// Perlin-Worley hybrid (used for shape noise)
-float perlinWorley(vec3 p, float freq)
-{
-    float perlin = perlinNoise3D(p * freq);
-    float worley = worleyNoise3D(p * freq);
-    return mix(perlin, 1.0 - worley, 0.5);
-}
-
-// ──────────────────────────────────────────────────────────────
-// FBM (fractal Brownian motion) for Worley
-// ──────────────────────────────────────────────────────────────
-
-float worleyFBM(vec3 p, int octaves)
-{
-    float sum = 0.0;
-    float amp = 0.5;
-    float freq = 1.0;
-    for (int i = 0; i < octaves; ++i)
-    {
-        sum += (1.0 - worleyNoise3D(p * freq)) * amp;
-        freq *= 2.0;
-        amp *= 0.5;
-    }
-    return sum;
 }
 
 // ──────────────────────────────────────────────────────────────

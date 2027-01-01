@@ -27,12 +27,12 @@ void generateShapeNoise()
     vec3 p = vec3(texel) / 128.0;
 
     // R: Perlin-Worley (low frequency shape)
-    float pw = perlinWorley(p, 4.0);
+    float pw = tiledPerlinWorley(p, 4);
 
     // G,B,A: Worley at increasing frequencies for detail erosion
-    float w1 = 1.0 - worleyNoise3D(p * 8.0);
-    float w2 = 1.0 - worleyNoise3D(p * 16.0);
-    float w3 = 1.0 - worleyNoise3D(p * 32.0);
+    float w1 = tiledWorley(p, 8);
+    float w2 = tiledWorley(p, 16);
+    float w3 = tiledWorley(p, 32);
 
     imageStore(shapeNoise, texel, vec4(pw, w1, w2, w3));
 }
@@ -46,9 +46,9 @@ void generateDetailNoise()
     vec3 p = vec3(texel) / 32.0;
 
     // High-frequency Worley for edge erosion
-    float w1 = 1.0 - worleyNoise3D(p * 8.0);
-    float w2 = 1.0 - worleyNoise3D(p * 16.0);
-    float w3 = 1.0 - worleyNoise3D(p * 32.0);
+    float w1 = tiledWorley(p, 8);
+    float w2 = tiledWorley(p, 16);
+    float w3 = tiledWorley(p, 32);
 
     // FBM combination
     float fbm = w1 * 0.625 + w2 * 0.25 + w3 * 0.125;

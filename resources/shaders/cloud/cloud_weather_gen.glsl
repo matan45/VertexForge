@@ -21,15 +21,16 @@ void main()
 
     // Multi-octave Perlin FBM with large spatial features
     // Low frequency = big cloud formations, high frequency = small details
-    float n1 = perlinNoise3D(vec3(uv * 4.0, 0.0));          // very large patches
-    float n2 = perlinNoise3D(vec3(uv * 8.0, 1.7));           // medium patches
-    float n3 = perlinNoise3D(vec3(uv * 16.0, 3.1));          // small detail
-    float n4 = perlinNoise3D(vec3(uv * 32.0, 5.3));          // fine detail
+    // Only x and y repeat: z is a seed, always below its period of 16
+    float n1 = tiledPerlinNoise3D(vec3(uv * 4.0, 0.0), ivec3(0), ivec3(4, 4, 16));      // very large patches
+    float n2 = tiledPerlinNoise3D(vec3(uv * 8.0, 1.7), ivec3(0), ivec3(8, 8, 16));      // medium patches
+    float n3 = tiledPerlinNoise3D(vec3(uv * 16.0, 3.1), ivec3(0), ivec3(16, 16, 16));   // small detail
+    float n4 = tiledPerlinNoise3D(vec3(uv * 32.0, 5.3), ivec3(0), ivec3(32, 32, 16));   // fine detail
 
     float coverage = n1 * 0.5 + n2 * 0.25 + n3 * 0.15 + n4 * 0.1;
 
     // Add Worley for clumpy cloud edges (inverted = peaks at cell centers)
-    float worley = 1.0 - worleyNoise3D(vec3(uv * 6.0, 7.0));
+    float worley = 1.0 - tiledWorleyNoise3D(vec3(uv * 6.0, 7.0), ivec3(6, 6, 16));
     coverage = coverage * 0.6 + worley * 0.4;
 
     // Boost contrast to create clear sky vs cloudy areas
@@ -37,7 +38,7 @@ void main()
     coverage = clamp((coverage - 0.3) * 2.5, 0.0, 1.0);
 
     // Cloud type: separate noise layer
-    float cloudType = perlinNoise3D(vec3(uv * 3.0 + vec2(42.0, 17.0), 9.0));
+    float cloudType = tiledPerlinNoise3D(vec3(uv * 3.0 + vec2(42.0, 17.0), 9.0), ivec3(42, 17, 0), ivec3(3, 3, 16));
     cloudType = clamp(cloudType, 0.0, 1.0);
 
     // Precipitation: only in thick cloud areas

@@ -21,11 +21,11 @@ void main()
     vec3 p = vec3(texel) / 64.0;
 
     // R: Perlin-Worley hybrid (low frequency shape)
-    float pw = perlinWorley(p, 4.0);
+    float pw = tiledPerlinWorley(p, 4);
 
     // G,B: Worley at increasing frequencies
-    float w1 = 1.0 - worleyNoise3D(p * 8.0);
-    float w2 = 1.0 - worleyNoise3D(p * 16.0);
+    float w1 = tiledWorley(p, 8);
+    float w2 = tiledWorley(p, 16);
 
     // A: FBM combination for direct sampling
     float fbm = pw * 0.5 + w1 * 0.35 + w2 * 0.15;
