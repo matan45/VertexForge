@@ -8,6 +8,7 @@
 #include "MeshFileLayout.hpp"
 #include "MeshAuthoredData.hpp"
 #include "FractureProcessor.hpp"
+#include "FracturedMeshPath.hpp"
 #include "FracturedMeshWriter.hpp"
 #include "config/Config.hpp"
 #include "resource/EndianUtils.hpp"
@@ -38,9 +39,9 @@
 
 namespace
 {
-    std::filesystem::path fracturedMeshPath(std::string_view location, std::string_view fileName)
+    std::filesystem::path meshOutputPath(std::string_view location, std::string_view stem)
     {
-        return std::filesystem::path(location) / (std::string(fileName) + "_fractured." + FileExtension::mesh);
+        return std::filesystem::path(location) / (std::string(stem) + "." + FileExtension::mesh);
     }
 
     glm::mat4 convertMatrix(const aiMatrix4x4& m)
@@ -410,6 +411,17 @@ namespace
         return unique;
     }
 
+    // Of the split layout, one per mesh. Whoever writes a mesh and whoever breaks it must get the same name.
+    std::vector<std::string> splitMeshFileStems(std::string_view fileName, const aiScene* scene)
+    {
+        std::vector<std::string> stems;
+        stems.reserve(scene->mNumMeshes);
+        std::unordered_set<std::string> usedLower;
+        for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
+            stems.push_back(makeUniqueMeshFileStem(fileName, scene->mMeshes[i], i, scene->mNumMeshes, usedLower));
+        return stems;
+    }
+
     struct StaticMeshInstance
     {
         const aiMesh* mesh = nullptr;
@@ -679,6 +691,32 @@ namespace
         serializer.writeConvexDecompositionData(outFile, convexData);
     }
 
+    // Throws when the geometry cannot be broken; an earlier `target` stays then.
+    void writeFractured(const std::filesystem::path& target, std::string_view name, types::LODMeshData lod0,
+                        const importConfig::FractureImportConfig& config,
+                        const types::MeshProgressCallback& progressCallback)
+    {
+        if (lod0.vertices.size() < 4 || lod0.indices.size() < 12)
+            throw std::runtime_error("it has fewer than 4 triangles");
+
+        resource::MeshData inputMesh;
+        inputMesh.name = std::string(name);
+        resource::LODLevel lodLevel;
+        lodLevel.vertices = std::move(lod0.vertices);
+        lodLevel.indices = std::move(lod0.indices);
+        inputMesh.lodLevels.push_back(std::move(lodLevel));
+
+        auto fractureResult = types::FractureProcessor::process(
+            inputMesh, config, [&](float progress, std::string_view) { progressCallback(progress); },
+            types::importCancelFlag());
+        types::throwIfImportCancelled();
+
+        if (!fractureResult.success)
+            throw std::runtime_error("the fracture failed (" + fractureResult.errorMessage + ")");
+
+        types::writeFracturedMesh(target, std::move(fractureResult));
+    }
+
     // Mesh decode semaphore: separate from the texture/HDR semaphore in Texture.cpp.
     // Both live in Import.dll but in different TUs, so they are independent permit
     // pools (2+2 max concurrent). Move to a shared Import TU if a unified cap
@@ -762,33 +800,9 @@ namespace types
 
         if (file.config.meshConfig.fractureConfig.generateFractureData)
         {
-            try
-            {
-                generateAndSaveFracturedMesh(location, fileName, scene, file.config,
-                                             combined ? MeshOutputLayout::CombinedStatic : MeshOutputLayout::Split,
-                                             progressCallback, outWrittenFiles);
-            }
-            catch (const ImportCancelled&)
-            {
-                throw;
-            }
-            catch (const AssetWriteError&)
-            {
-                throw;
-            }
-            catch (const std::exception& e)
-            {
-                std::string problem = "'" + std::string(fileName) + "' was imported without a new fractured version: " +
-                    e.what();
-                const std::filesystem::path fractured = fracturedMeshPath(location, fileName);
-                std::error_code ec;
-                if (std::filesystem::exists(fractured, ec))
-                {
-                    problem += ". '" + fractured.string() +
-                        "' is the one of an earlier import and does not match the new mesh";
-                }
-                reportImportProblem(std::move(problem));
-            }
+            saveFracturedMeshes(location, fileName, scene, file.config,
+                                combined ? MeshOutputLayout::CombinedStatic : MeshOutputLayout::Split,
+                                progressCallback, outWrittenFiles);
         }
 
         // Texture extraction — both write into the shared out-pointer, which the
@@ -911,15 +925,12 @@ namespace types
         MeshLODGenerator lodGen;
         MeshSerializer serializer;
 
-        std::unordered_set<std::string> usedStems;
+        const std::vector<std::string> stems = splitMeshFileStems(fileName, scene);
 
         for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
         {
             throwIfImportCancelled();
-            const std::string stem = makeUniqueMeshFileStem(fileName, scene->mMeshes[i], i,
-                                                            scene->mNumMeshes, usedStems);
-            const std::filesystem::path newFileLocation =
-                std::filesystem::path(location) / (stem + "." + FileExtension::mesh);
+            const std::filesystem::path newFileLocation = meshOutputPath(location, stems[i]);
 
             keepAuthoredData(newFileLocation, skeleton);
             resource::AtomicFileWriter writer = openOutput(newFileLocation);
@@ -975,8 +986,7 @@ namespace types
                                      " sections, more than the supported " + std::to_string(kMaxCombinedSections));
         }
 
-        const std::filesystem::path outputPath =
-            std::filesystem::path(location) / (std::string(fileName) + "." + FileExtension::mesh);
+        const std::filesystem::path outputPath = meshOutputPath(location, fileName);
 
         ExtractedSkeleton noBones;
         keepAuthoredData(outputPath, noBones);
@@ -1031,77 +1041,99 @@ namespace types
         vfLogInfo("Combined mesh saved to: {} ({} material section(s))", outputPath.string(), plan.size());
     }
 
-    void Mesh::generateAndSaveFracturedMesh(std::string_view location, std::string_view fileName,
-                                             const aiScene* scene, const importConfig::ImportConfig& config,
-                                             MeshOutputLayout outputLayout,
-                                             MeshProgressCallback progressCallback,
-                                             std::vector<std::string>* outWrittenFiles) const
+    void Mesh::saveFracturedMeshes(std::string_view location, std::string_view fileName, const aiScene* scene,
+                                   const importConfig::ImportConfig& config, MeshOutputLayout outputLayout,
+                                   MeshProgressCallback progressCallback,
+                                   std::vector<std::string>* outWrittenFiles) const
     {
-        if (!scene || scene->mNumMeshes == 0)
-        {
+        if (scene->mNumMeshes == 0)
             return;
-        }
-
-        vfLogInfo("Generating fracture data for mesh: {}", fileName);
 
         const bool combined = outputLayout == MeshOutputLayout::CombinedStatic;
-        LODMeshData lod0;
-        if (combined)
+        const std::vector<std::string> stems =
+            combined ? std::vector{std::string(fileName)} : splitMeshFileStems(fileName, scene);
+        const auto isWrittenMesh = [&](const std::filesystem::path& path)
         {
-            // VK-1844: what saveCombinedStaticMesh wrote, every instance with its node transform. The pieces of the
-            // first mesh alone, in its own coordinates, did not match the combined mesh they replace.
-            const ExtractedSkeleton noBones;
+            const std::string stem = toLowerCopy(path.stem().string());
+            return std::ranges::any_of(stems, [&](const std::string& other) { return toLowerCopy(other) == stem; });
+        };
+        const ExtractedSkeleton skeleton = combined ? ExtractedSkeleton{} : extractSkeleton(scene);
+
+        const auto geometryOf = [&](size_t mesh)
+        {
+            if (!combined)
+                return convertAssimpMesh(scene->mMeshes[mesh], skeleton);
+
+            // VK-1844: what saveCombinedStaticMesh wrote, every instance with its node transform.
+            LODMeshData geometry;
             const auto instances = buildStaticMeshInstances(scene);
             for (const MaterialSection& section : buildSectionPlan(instances, fileName))
             {
                 for (const size_t inst : section.instanceIndices)
                 {
                     throwIfImportCancelled();
-                    LODMeshData part = convertAssimpMesh(instances[inst].mesh, noBones);
+                    LODMeshData part = convertAssimpMesh(instances[inst].mesh, skeleton);
                     applyStaticTransform(part, instances[inst].transform);
-                    appendTransformedInstance(lod0, std::move(part));
+                    appendTransformedInstance(geometry, std::move(part));
                 }
             }
-        }
-        else
+            return geometry;
+        };
+
+        for (size_t i = 0; i < stems.size(); ++i)
         {
-            // The split layout: one .vfMesh per mesh, but one fractured version, that of the first mesh.
-            lod0 = convertAssimpMesh(scene->mMeshes[0], extractSkeleton(scene));
+            throwIfImportCancelled();
+            const std::filesystem::path target = fracturedMeshPathFor(meshOutputPath(location, stems[i]));
+            if (isWrittenMesh(target))
+            {
+                reportImportProblem("'" + stems[i] + "' was imported without a fractured version: '" +
+                                    target.filename().string() + "' is another mesh of the model");
+                continue;
+            }
+
+            vfLogInfo("Generating fracture data for mesh: {}", stems[i]);
+            try
+            {
+                writeFractured(target, stems[i], geometryOf(i), config.meshConfig.fractureConfig, [&](float progress)
+                {
+                    if (progressCallback)
+                    {
+                        const float done = (static_cast<float>(i) + progress) / static_cast<float>(stems.size());
+                        progressCallback(0.85f + done * 0.1f);
+                    }
+                });
+                // The controller then stamps the source and the options into the sidecar, and registers it.
+                if (outWrittenFiles)
+                    outWrittenFiles->push_back(target.string());
+            }
+            catch (const ImportCancelled&)
+            {
+                throw;
+            }
+            catch (const AssetWriteError&)
+            {
+                throw;
+            }
+            catch (const std::exception& e)
+            {
+                std::string problem = "'" + stems[i] + "' was imported without a new fractured version: " + e.what();
+                std::error_code ec;
+                if (std::filesystem::exists(target, ec))
+                {
+                    problem += ". '" + target.string() +
+                        "' is the one of an earlier import and does not match the new mesh";
+                }
+                reportImportProblem(std::move(problem));
+            }
         }
 
-        if (lod0.vertices.size() < 4 || lod0.indices.size() < 12)
-            throw std::runtime_error(combined ? "it has fewer than 4 triangles"
-                                              : "its first mesh has fewer than 4 triangles");
-
-        resource::MeshData inputMesh;
-        inputMesh.name = std::string(fileName);
-        resource::LODLevel lodLevel;
-        lodLevel.vertices = std::move(lod0.vertices);
-        lodLevel.indices = std::move(lod0.indices);
-        inputMesh.lodLevels.push_back(std::move(lodLevel));
-
-        // Run fracture processor
-        auto fractureResult = FractureProcessor::process(
-            inputMesh,
-            config.meshConfig.fractureConfig,
-            [&](float progress, std::string_view stage)
-            {
-                if (progressCallback)
-                {
-                    progressCallback(0.85f + progress * 0.1f);
-                }
-            },
-            importCancelFlag());
-        throwIfImportCancelled();
-
-        if (!fractureResult.success)
-            throw std::runtime_error("the fracture failed (" + fractureResult.errorMessage + ")");
-
-        const std::filesystem::path fracturedPath = fracturedMeshPath(location, fileName);
-        writeFracturedMesh(fracturedPath, std::move(fractureResult));
-
-        // The controller then stamps the source and the options into the sidecar, and registers it.
-        if (outWrittenFiles)
-            outWrittenFiles->push_back(fracturedPath.string());
+        // Before VK-1951 a split import broke only its first mesh, into this file.
+        const std::filesystem::path single = fracturedMeshPathFor(meshOutputPath(location, fileName));
+        std::error_code ec;
+        if (stems.size() > 1 && !isWrittenMesh(single) && std::filesystem::exists(single, ec))
+        {
+            vfLogWarning("'{}' is from an earlier import and was not updated: the meshes of '{}' have fractured "
+                         "versions of their own now", single.string(), fileName);
+        }
     }
 }

@@ -83,12 +83,13 @@ namespace types
                                     MeshProgressCallback progressCallback,
                                     std::vector<std::string>* outWrittenFiles) const;
 
-        // Writes <fileName>_fractured.vfMesh and its .vfmeta with the fragment data. outputLayout: the layout the mesh
-        // itself was written in. Throws, and leaves an earlier one alone, when the mesh cannot be fractured.
-        void generateAndSaveFracturedMesh(std::string_view location, std::string_view fileName,
-                                          const aiScene* scene, const importConfig::ImportConfig& config,
-                                          MeshOutputLayout outputLayout, MeshProgressCallback progressCallback,
-                                          std::vector<std::string>* outWrittenFiles) const;
+        // Writes <mesh>_fractured.vfMesh and its .vfmeta with the fragment data beside every mesh of this import
+        // (VK-1951). outputLayout: the layout they were written in. A mesh that cannot be broken is a problem of the
+        // file, the others go on.
+        void saveFracturedMeshes(std::string_view location, std::string_view fileName, const aiScene* scene,
+                                 const importConfig::ImportConfig& config, MeshOutputLayout outputLayout,
+                                 MeshProgressCallback progressCallback,
+                                 std::vector<std::string>* outWrittenFiles) const;
 
         ExtractedSkeleton extractSkeleton(const aiScene* scene) const;
         LODMeshData convertAssimpMesh(const aiMesh* assimpMesh, const ExtractedSkeleton& skeleton) const;

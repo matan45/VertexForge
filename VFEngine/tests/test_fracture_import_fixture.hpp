@@ -110,15 +110,15 @@ namespace fracture_fixture
     }
 
     // The pieces where the unbroken mesh has them: each lies around its own centre, which the .vfmeta holds.
-    inline Bounds boundsOfPieces(const CubeProject& project)
+    inline Bounds boundsOfPieces(const CubeProject& project, const char* asset = "cube_fractured.vfMesh")
     {
-        const auto metadata = project.meta("cube_fractured.vfMesh");
+        const auto metadata = project.meta(asset);
         REQUIRE(metadata.has_value());
         REQUIRE(metadata->fractureData.has_value());
         std::vector<glm::vec3> centres;
         for (const auto& fragment : metadata->fractureData->fragments)
             centres.push_back(fragment.centerOfMass);
-        return boundsOf(project.fractured(), centres);
+        return boundsOf(project.dir / asset, centres);
     }
 
     inline void checkBounds(const Bounds& bounds, const glm::vec3& min, const glm::vec3& max)

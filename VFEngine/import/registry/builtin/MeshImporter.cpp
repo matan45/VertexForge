@@ -209,7 +209,7 @@ namespace import::builtin
 
             const auto& fracture = mesh.fractureConfig;
             options.push_back(boolOption("generateFractureData", "Generate Fracture Data",
-                "Also write <name>_fractured.vfMesh, the pre-broken version a Destructible uses",
+                "Also write <name>_fractured.vfMesh for every mesh, the pre-broken version a Destructible uses",
                 fracture.generateFractureData));
             options.push_back(intOption("fractureFragmentCount", "Fragment Count",
                 "How many pieces to aim for", fracture.fragmentCount, types::fracturerange::fragmentCount));

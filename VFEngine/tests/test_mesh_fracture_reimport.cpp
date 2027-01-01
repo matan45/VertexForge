@@ -9,11 +9,14 @@
 #include <resource/AssetTypes.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // VK-1847: a mesh import's fracture and convex decomposition settings are importer-declared options, so
 // the .vfmeta records them and a reimport replays them. The fractured mesh's own .vfmeta had GUID 0:
@@ -56,6 +59,62 @@ namespace
   </visual_scene></library_visual_scenes>
   <scene><instance_visual_scene url="#Scene"/></scene>
 </COLLADA>)dae";
+
+    // Objects of one .obj file: the import writes a mesh for each.
+    struct ObjModel
+    {
+        std::string text;
+        int corners = 0;
+
+        // 2 m wide, its centre at `x`.
+        ObjModel& cube(std::string_view name, int x)
+        {
+            begin(name, {{x - 1, -1, -1}, {x + 1, -1, -1}, {x + 1, 1, -1}, {x - 1, 1, -1},
+                         {x - 1, -1, 1}, {x + 1, -1, 1}, {x + 1, 1, 1}, {x - 1, 1, 1}});
+            for (const auto& [a, b, c, d] : {std::array{1, 4, 3, 2}, {5, 6, 7, 8}, {1, 2, 6, 5},
+                                             {4, 8, 7, 3}, {1, 5, 8, 4}, {2, 3, 7, 6}})
+                addFace({a, b, c, d}, corners - 8);
+            return *this;
+        }
+
+        ObjModel& triangle(std::string_view name)
+        {
+            begin(name, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}});
+            addFace({1, 2, 3}, corners - 3);
+            return *this;
+        }
+
+    private:
+        void begin(std::string_view name, const std::vector<std::array<int, 3>>& points)
+        {
+            text += std::format("o {}\n", name);
+            for (const auto& [x, y, z] : points)
+                text += std::format("v {} {} {}\n", x, y, z);
+            corners += static_cast<int>(points.size());
+        }
+
+        // Corners count from 1, `before` are those of the objects before this one.
+        void addFace(const std::vector<int>& face, int before)
+        {
+            text += "f";
+            for (const int corner : face)
+                text += std::format(" {}", before + corner);
+            text += "\n";
+        }
+    };
+
+    // Without the hulls of the pieces: they take seconds each in an unoptimized build.
+    const Options breakIntoSix{{"generateFractureData", true}, {"fractureFragmentCount", int32_t{6}},
+                               {"fractureRandomSeed", int32_t{7}}, {"fractureConvexHulls", false}};
+
+    // The text of the first failure, empty without one.
+    std::string failureText(const controllers::ImportResult& result)
+    {
+        const auto it = std::ranges::find(result.fileResults, false, &controllers::ImportFileResult::success);
+        return it == result.fileResults.end() ? std::string() : it->errorMessage;
+    }
+
+    bool contains(std::string_view text, std::string_view part) { return text.find(part) != std::string_view::npos; }
 }
 
 TEST_SUITE("MeshFractureReimport")
@@ -144,6 +203,58 @@ TEST_SUITE("MeshFractureReimport")
         checkBounds(boundsOf(project.mesh()), {-6.0f, -1.0f, -1.0f}, {11.0f, 1.0f, 1.0f});
         // They were those of the first mesh in its own coordinates: one cube around the origin.
         checkBounds(boundsOfPieces(project), {-6.0f, -1.0f, -1.0f}, {11.0f, 1.0f, 1.0f});
+    }
+
+    // Only the first one was broken, into <model>_fractured.vfMesh.
+    TEST_CASE("VK-1951: every mesh of a model gets its own pieces")
+    {
+        const CubeProject project("VertexForge_VK1951_Split", ObjModel().cube("A", 0).cube("B", 5).text);
+        const auto first = project.import(breakIntoSix);
+        CHECK(first.successCount == 4);
+        CHECK(first.failureCount == 0);
+        CHECK_FALSE(fs::exists(project.fractured()));
+        checkBounds(boundsOfPieces(project, "cube_A_fractured.vfMesh"), {-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+        checkBounds(boundsOfPieces(project, "cube_B_fractured.vfMesh"), {4.0f, -1.0f, -1.0f}, {6.0f, 1.0f, 1.0f});
+
+        const auto pieces = project.meta("cube_B_fractured.vfMesh");
+        REQUIRE(pieces.has_value());
+        CHECK(pieces->guid.isValid());
+        CHECK(pieces->importSourcePath == project.source.string());
+
+        CHECK(project.import(breakIntoSix).successCount == 4);
+        const auto again = project.meta("cube_B_fractured.vfMesh");
+        REQUIRE(again.has_value());
+        CHECK(again->guid == pieces->guid);
+    }
+
+    TEST_CASE("VK-1951: a mesh that cannot be broken does not keep the others from it")
+    {
+        const CubeProject project("VertexForge_VK1951_Leaf", ObjModel().triangle("Leaf").cube("A", 0).cube("B", 5).text);
+        const auto result = project.import(breakIntoSix);
+        CHECK(result.successCount == 3 + 2);
+        CHECK(result.failureCount == 1);
+        const std::string failure = failureText(result);
+        CHECK_MESSAGE(contains(failure, "'cube_Leaf' was imported without"), failure);
+        CHECK_MESSAGE(contains(failure, "fewer than 4 triangles"), failure);
+        CHECK(fs::exists(project.dir / "cube_Leaf.vfMesh"));
+        CHECK_FALSE(fs::exists(project.dir / "cube_Leaf_fractured.vfMesh"));
+        CHECK(fs::exists(project.dir / "cube_A_fractured.vfMesh"));
+        CHECK(fs::exists(project.dir / "cube_B_fractured.vfMesh"));
+    }
+
+    TEST_CASE("VK-1951: the pieces of a mesh never replace another mesh of the model")
+    {
+        const CubeProject project("VertexForge_VK1951_Name", ObjModel().cube("A", 0).cube("a_Fractured", 5).text);
+        const auto result = project.import(breakIntoSix);
+        CHECK(result.successCount == 2 + 1);
+        CHECK(result.failureCount == 1);
+        const std::string failure = failureText(result);
+        CHECK_MESSAGE(contains(failure, "is another mesh of the model"), failure);
+        checkBounds(boundsOf(project.dir / "cube_a_Fractured.vfMesh"), {4.0f, -1.0f, -1.0f}, {6.0f, 1.0f, 1.0f});
+        const auto metadata = project.meta("cube_a_Fractured.vfMesh");
+        REQUIRE(metadata.has_value());
+        CHECK_FALSE(metadata->fractureData.has_value());
+        CHECK(fs::exists(project.dir / "cube_a_Fractured_fractured.vfMesh"));
     }
 
     TEST_CASE("VK-1847: a default import records fracture as off and writes no fractured mesh")
