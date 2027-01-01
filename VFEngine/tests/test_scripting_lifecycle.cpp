@@ -342,6 +342,502 @@ TEST_SUITE("ScriptingLifecycle")
         destroyEntity(e);
     }
 
+    TEST_CASE("deleting an entity ends each of its scripts")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+        service.registerEventHandlers();
+        services::HierarchyService hierarchy(sceneGraph);
+        hierarchy.registerEventHandlers(dispatcher);
+        services::EntityStateService state(sceneGraph); // answers what is selected
+        state.registerEventHandlers(dispatcher);
+
+        const uint64_t ids[] = {1448020, 1448021, 1448022};
+        auto entity = makeScriptedEntity("DeletedWithThreeScripts", ids[0], /*enabled*/ true, /*started*/ true);
+        auto& scripts = entity.getComponent<components::ScriptComponent>().scripts;
+        for (const uint64_t id : {ids[1], ids[2]})
+        {
+            components::ScriptEntry entry;
+            entry.scriptPath = "test://script" + std::to_string(id);
+            entry.started = true;
+            entry.instanceId = id;
+            scripts.push_back(entry);
+        }
+        sceneGraph->addChild(sceneGraph->GetRoot(), entity);
+
+        events::scene::DeleteEntityCommand command;
+        command.entity = services::internal::toHandle(entity.getHandle());
+        CHECK(dispatcher.execute(command));
+        for (const uint64_t id : ids)
+        {
+            CAPTURE(id);
+            const int destroyed = provider.indexOf("onDestroy", id);
+            CHECK(destroyed >= 0);
+            CHECK(provider.indexOf("unload", id) > destroyed);
+        }
+        CHECK_FALSE(entity.isAlive());
+        dispatcher.clear();
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
+    TEST_CASE("an onDestroy that changes the deleted entity decides what goes with it")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+        service.registerEventHandlers();
+        services::HierarchyService hierarchy(sceneGraph);
+        hierarchy.registerEventHandlers(dispatcher);
+        services::EntityStateService state(sceneGraph);
+        state.registerEventHandlers(dispatcher);
+
+        constexpr uint64_t ID = 1448030;
+        auto parent = makeScriptedEntity("DeletedParent", ID, /*enabled*/ true, /*started*/ true);
+        scene::Entity rescued("Rescued");
+        scene::Entity doomed("Doomed");
+        sceneGraph->addChild(sceneGraph->GetRoot(), parent);
+        sceneGraph->addChild(parent, rescued);
+        sceneGraph->addChild(parent, doomed);
+        const services::EntityHandle parentHandle = services::internal::toHandle(parent.getHandle());
+
+        std::vector<services::EntityHandle> deleted;
+        const events::ScopedSubscription listener(dispatcher.subscribe<events::scene::EntityDeletedNotification>(
+            [&deleted](const events::scene::EntityDeletedNotification& n) { deleted.push_back(n.entity); }));
+        const auto deleteParent = [&]
+        {
+            events::scene::DeleteEntityCommand command;
+            command.entity = parentHandle;
+            return dispatcher.execute(command);
+        };
+
+        std::vector<services::EntityHandle> expected{parentHandle, services::internal::toHandle(doomed.getHandle())};
+        bool rescues = false;
+        SUBCASE("moves a child out and makes another")
+        {
+            rescues = true;
+            provider.script = [&](const std::string& method, uint64_t)
+            {
+                if (method != "onDestroy") return;
+                sceneGraph->moveEntity(rescued, sceneGraph->GetRoot());
+                expected.push_back(hierarchy.createEntity("MadeInOnDestroy", parentHandle));
+            };
+        }
+        SUBCASE("deletes the entity itself")
+        {
+            expected.push_back(services::internal::toHandle(rescued.getHandle()));
+            provider.script = [&](const std::string& method, uint64_t)
+            {
+                if (method == "onDestroy") CHECK(deleteParent());
+            };
+        }
+        CHECK(deleteParent());
+
+        // Each that goes is announced once, and nothing else is.
+        CHECK(provider.count("onDestroy", ID) == 1);
+        CHECK(deleted.size() == expected.size());
+        for (const services::EntityHandle entity : expected)
+        {
+            CHECK(std::count(deleted.begin(), deleted.end(), entity) == 1);
+            CHECK_FALSE(scene::EntityRegistry::getRegistry().valid(services::internal::fromHandle(entity)));
+        }
+        CHECK(rescued.isAlive() == rescues);
+
+        provider.script = nullptr;
+        dispatcher.clear();
+        sceneGraph->clearScene();
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
+    TEST_CASE("a script that an onDestroy brings into the deleted entity ends with it")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+        service.registerEventHandlers();
+        services::HierarchyService hierarchy(sceneGraph);
+        hierarchy.registerEventHandlers(dispatcher);
+        services::EntityStateService state(sceneGraph);
+        state.registerEventHandlers(dispatcher);
+
+        constexpr uint64_t FIRST_ID = 1448040;
+        auto parent = makeScriptedEntity("DeletedParent", FIRST_ID, /*enabled*/ true, /*started*/ true);
+        sceneGraph->addChild(sceneGraph->GetRoot(), parent);
+        int announced = 0;
+        const events::ScopedSubscription listener(dispatcher.subscribe<events::scene::EntityDeletedNotification>(
+            [&announced](const events::scene::EntityDeletedNotification&) { ++announced; }));
+
+        // Every onDestroy moves the next running unit into the entity that goes.
+        std::vector<entt::entity> units{parent.getHandle()};
+        size_t wanted = 0;
+        provider.script = [&](const std::string& method, uint64_t)
+        {
+            if (method != "onDestroy" || units.size() == wanted) return;
+            auto unit = makeScriptedEntity("Unit", FIRST_ID + units.size(), /*enabled*/ true, /*started*/ true);
+            units.push_back(unit.getHandle());
+            sceneGraph->addChild(parent, unit);
+        };
+        size_t ended = 0;
+        SUBCASE("three of them")
+        {
+            wanted = 3;
+            ended = 3;
+        }
+        SUBCASE("without end: the delete gives up, and the last one goes without onDestroy")
+        {
+            wanted = 1000;
+            ended = 32;
+        }
+        events::scene::DeleteEntityCommand command;
+        command.entity = services::internal::toHandle(parent.getHandle());
+        CHECK(dispatcher.execute(command));
+
+        CHECK(units.size() == std::min(wanted, ended + 1));
+        for (size_t i = 0; i < units.size(); ++i)
+        {
+            CAPTURE(i);
+            CHECK(provider.count("onDestroy", FIRST_ID + i) == (i < ended ? 1 : 0));
+            CHECK_FALSE(scene::EntityRegistry::getRegistry().valid(units[i]));
+        }
+        CHECK(announced == static_cast<int>(units.size()));
+
+        provider.script = nullptr;
+        dispatcher.clear();
+        sceneGraph->clearScene();
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
+    TEST_CASE("a script may destroy its own entity in every hook")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+        service.registerEventHandlers();
+        services::HierarchyService hierarchy(sceneGraph);
+        hierarchy.registerEventHandlers(dispatcher);
+        services::EntityStateService state(sceneGraph);
+        state.registerEventHandlers(dispatcher);
+
+        // Two scripts on each of three entities; the first script of the middle one destroys its entity.
+        constexpr uint64_t FIRST = 1448040;
+        constexpr uint64_t DESTROYER = FIRST + 2;
+        constexpr uint64_t BESIDE = FIRST + 3;
+        std::vector<scene::Entity> entities;
+        for (uint64_t i = 0; i < 3; ++i)
+        {
+            auto entity = makeScriptedEntity("SelfDestroy" + std::to_string(i), FIRST + 2 * i, true, true);
+            auto& scripts = entity.getComponent<components::ScriptComponent>().scripts;
+            scripts.push_back(scripts[0]);
+            scripts[1].scriptPath += "/second";
+            scripts[1].instanceId = FIRST + 2 * i + 1;
+            for (auto& entry : scripts)
+                entry.playbackState = services::ScriptPlaybackState::Playing;
+            sceneGraph->addChild(sceneGraph->GetRoot(), entity);
+            entities.push_back(entity);
+        }
+        const services::EntityHandle doomed = services::internal::toHandle(entities[1].getHandle());
+        auto& destroyer = entities[1].getComponent<components::ScriptComponent>().scripts[0];
+        const auto destroyEntityOf = [&dispatcher](services::EntityHandle entity)
+        {
+            events::scene::DeleteEntityCommand command;
+            command.entity = entity;
+            dispatcher.execute(command);
+        };
+
+        std::string hook;
+        std::function<void()> run;
+        bool destroyerStarted = true; // a script that has not finished onStart gets no onDestroy
+        SUBCASE("onStart of a loaded script")
+        {
+            hook = "onStart";
+            destroyer.instanceId = 0;
+            destroyer.started = false;
+            destroyer.playbackState = services::ScriptPlaybackState::Stopped;
+            destroyer.scriptPath = "C:/VertexForgeTest/Script.mt"; // a relative path would ask for the project
+            provider.loadAs = DESTROYER;
+            destroyerStarted = false;
+            run = [&] { service.updateScripts(0.016f); };
+        }
+        SUBCASE("onStart of a stopped script")
+        {
+            hook = "onStart";
+            destroyer.started = false;
+            destroyer.playbackState = services::ScriptPlaybackState::Stopped;
+            destroyerStarted = false;
+            run = [&] { service.updateScripts(0.016f); };
+        }
+        SUBCASE("onEnable")
+        {
+            hook = "onEnable";
+            destroyer.started = false;
+            run = [&] { service.updateScripts(0.016f); };
+        }
+        SUBCASE("onUpdate")
+        {
+            hook = "onUpdate";
+            run = [&] { service.updateScripts(0.016f); };
+        }
+        SUBCASE("onFixedUpdate")
+        {
+            hook = "onFixedUpdate";
+            run = [&] { service.fixedUpdateScripts(0.02f); };
+        }
+        SUBCASE("onLateUpdate")
+        {
+            hook = "onLateUpdate";
+            run = [&] { service.lateUpdateScripts(0.016f); };
+        }
+        SUBCASE("onDestroy of a delete")
+        {
+            hook = "onDestroy";
+            run = [&] { destroyEntityOf(doomed); };
+        }
+        SUBCASE("onDisable at Stop")
+        {
+            hook = "onDisable";
+            run = [&] { service.stopAllScripts(); };
+        }
+        SUBCASE("onDestroy at Stop")
+        {
+            hook = "onDestroy";
+            run = [&] { service.stopAllScripts(); };
+        }
+        CAPTURE(hook);
+        int destroyed = 0;
+        provider.script = [&](const std::string& method, uint64_t id)
+        {
+            if (method != hook || id != DESTROYER) return;
+            REQUIRE(++destroyed == 1);
+            destroyEntityOf(doomed);
+        };
+        run();
+
+        CHECK(destroyed == 1);
+        CHECK_FALSE(entities[1].isAlive());
+        CHECK(entities[0].isAlive());
+        CHECK(entities[2].isAlive());
+        CHECK(provider.count("onDestroy", DESTROYER) == (destroyerStarted ? 1 : 0));
+        CHECK(provider.count("onDestroy", BESIDE) == 1);
+        // Nothing is called on a script after its end.
+        for (const uint64_t id : {DESTROYER, BESIDE})
+        {
+            const int end = provider.indexOf(id == BESIDE || destroyerStarted ? "onDestroy" : "unload", id);
+            REQUIRE(end >= 0);
+            for (size_t i = static_cast<size_t>(end) + 1; i < provider.calls.size(); ++i)
+                CHECK((provider.calls[i].instanceId != id || provider.calls[i].method == "unload"));
+        }
+        // The hook still reaches the scripts of the other entities, but for the delete, which is not theirs.
+        const bool atStop = provider.count("onDisable", FIRST) == 1;
+        for (const uint64_t id : {FIRST, FIRST + 1, FIRST + 4, FIRST + 5})
+        {
+            CAPTURE(id);
+            if (hook == "onUpdate" || hook == "onFixedUpdate" || hook == "onLateUpdate" || hook == "onDisable")
+                CHECK(provider.count(hook, id) == 1);
+            CHECK(provider.count("onDestroy", id) == (atStop ? 1 : 0));
+        }
+
+        provider.script = nullptr;
+        dispatcher.clear();
+        destroyEntity(entities[0]);
+        destroyEntity(entities[2]);
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
+    TEST_CASE("a script that is detached in its onDisable at Stop ends once, and so does the one beside it")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+
+        constexpr uint64_t DETACHED = 1448060;
+        constexpr uint64_t BESIDE = DETACHED + 1;
+        auto entity = makeScriptedEntity("DetachedAtStop", DETACHED, true, true);
+        auto& scripts = entity.getComponent<components::ScriptComponent>().scripts;
+        const std::string path = scripts[0].scriptPath;
+        scripts.push_back(scripts[0]);
+        scripts[1].scriptPath += "/second";
+        scripts[1].instanceId = BESIDE;
+        provider.script = [&](const std::string& method, uint64_t id)
+        {
+            if (method == "onDisable" && id == DETACHED)
+                service.detachScript(services::internal::toHandle(entity.getHandle()), path);
+        };
+
+        service.stopAllScripts();
+        for (const uint64_t id : {DETACHED, BESIDE})
+        {
+            CAPTURE(id);
+            CHECK(provider.count("onDisable", id) == 1);
+            CHECK(provider.count("onDestroy", id) == 1);
+        }
+        destroyEntity(entity);
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
+    TEST_CASE("the scripts of an entity that goes away without a delete are unloaded, after a pending scene load")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+        constexpr uint64_t ID = 1448050;
+        auto entity = makeScriptedEntity("OfTheOldScene", ID, true, true);
+
+        SUBCASE("a scene load waits: the old scripts hear of it first")
+        {
+            bool pending = true;
+            dispatcher.registerQueryHandler<events::scene::IsSceneLoadPendingQuery>(
+                [&pending](const events::scene::IsSceneLoadPendingQuery&) { return pending; });
+            destroyEntity(entity);
+            service.updateScripts(0.016f);
+            CHECK(provider.count("unload", ID) == 0);
+            pending = false;
+            service.updateScripts(0.016f);
+            CHECK(provider.count("unload", ID) == 1);
+        }
+        SUBCASE("no scene service")
+        {
+            destroyEntity(entity);
+            CHECK(provider.count("unload", ID) == 0); // not inside the registry's own destroy
+            service.updateScripts(0.016f);
+            CHECK(provider.count("unload", ID) == 1);
+        }
+        service.updateScripts(0.016f);
+        CHECK(provider.count("unload", ID) == 1);
+        CHECK(provider.count("onDestroy", ID) == 0);
+
+        // Stop starts the instance ids again: an id from before it must not end a new script.
+        auto beforeStop = makeScriptedEntity("BeforeStop", ID + 1, true, true);
+        destroyEntity(beforeStop);
+        service.stopAllScripts();
+        service.updateScripts(0.016f);
+        CHECK(provider.count("unload", ID + 1) == 0);
+
+        dispatcher.clear();
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
+    // The bridge in Core turns the two notifications into onDamageReceived and onDestroyed. Tests does not link Core,
+    // so subscribers stand in for it.
+    TEST_CASE("the last hit reaches a script as damage, then as destroyed, and only then it ends")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        auto& dispatcher = events::EventDispatcher::instance();
+        dispatcher.clear();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+        service.registerEventHandlers();
+        services::HierarchyService hierarchy(sceneGraph);
+        hierarchy.registerEventHandlers(dispatcher);
+        services::EntityStateService state(sceneGraph);
+        state.registerEventHandlers(dispatcher);
+        dispatcher.registerCommandHandler<events::physics::RemoveRigidBodyCommand>(
+            [](const events::physics::RemoveRigidBodyCommand&) {});
+        services::DestructionServiceImpl destruction;
+        destruction.registerEventHandlers();
+
+        const uint64_t ID = 1448030;
+        auto entity = makeScriptedEntity("BreaksWithAScript", ID, /*enabled*/ true, /*started*/ true);
+        entity.addComponent<components::DestructibleComponent>();
+        sceneGraph->addChild(sceneGraph->GetRoot(), entity);
+        const services::EntityHandle handle = services::internal::toHandle(entity.getHandle());
+
+        events::destruction::ApplyDamageCommand hit;
+        hit.entity = handle;
+        hit.amount = 1000.0f;
+
+        std::function<void()> react = [] {};
+        std::optional<scene::Entity> loaded;
+        int ends = 1;
+        SUBCASE("the script does nothing") {}
+        SUBCASE("the script destroys its entity")
+        {
+            react = [&]
+            {
+                events::scene::DeleteEntityCommand command;
+                command.entity = handle;
+                CHECK(dispatcher.execute(command));
+            };
+        }
+        SUBCASE("the script damages and breaks it again")
+        {
+            react = [&]
+            {
+                dispatcher.execute(hit);
+                events::destruction::TriggerDestructionCommand command;
+                command.entity = handle;
+                dispatcher.execute(command);
+            };
+        }
+        SUBCASE("the script repairs its entity and breaks it again")
+        {
+            react = [&]
+            {
+                auto& destructible = entity.getComponent<components::DestructibleComponent>();
+                destructible.isDestroyed = false; // as Destruction.repair
+                destructible.currentHealth = destructible.maxHealth;
+                events::destruction::TriggerDestructionCommand command;
+                command.entity = handle;
+                dispatcher.execute(command);
+            };
+        }
+        SUBCASE("the script loads another scene")
+        {
+            react = [&]
+            {
+                sceneGraph->clearScene();
+                dispatcher.publish(events::scene::SceneClearedNotification{});
+                loaded = scene::Entity("OfTheNextScene");
+                sceneGraph->addChild(sceneGraph->GetRoot(), *loaded);
+            };
+            ends = 0; // clearing a scene ends no script
+        }
+
+        bool hadScript = false;
+        bool wasActive = true;
+        events::ScopedSubscription damaged(dispatcher.subscribe<events::destruction::DamageAppliedNotification>(
+            [&](const events::destruction::DamageAppliedNotification&)
+            {
+                provider.calls.push_back({"onDamageReceived", ID, 0.0f});
+            }));
+        events::ScopedSubscription destroyed(dispatcher.subscribe<events::destruction::DestructionTriggeredNotification>(
+            [&](const events::destruction::DestructionTriggeredNotification& n)
+            {
+                CHECK(n.entity.id == handle.id);
+                hadScript = entity.isAlive() && entity.hasComponent<components::ScriptComponent>();
+                wasActive = hadScript && entity.getComponent<components::NameComponent>().isActive;
+                provider.calls.push_back({"onDestroyed", ID, 0.0f});
+                react();
+            }));
+
+        dispatcher.execute(hit);
+        CHECK(hadScript);
+        CHECK_FALSE(wasActive); // hidden already: its pieces take its place
+        CHECK_FALSE(entity.isAlive());
+        CHECK((!loaded || loaded->isAlive()));
+
+        std::vector<std::string> expected{"onDamageReceived", "onDestroyed"};
+        for (int i = 0; i < ends; ++i)
+            expected.insert(expected.end(), {"onDestroy", "unload"});
+        std::vector<std::string> methods;
+        for (const Recorded& call : provider.calls)
+            methods.push_back(call.method);
+        CHECK((methods == expected));
+
+        dispatcher.clear();
+        if (loaded) destroyEntity(*loaded);
+        destroyEntity(sceneGraph->GetRoot());
+    }
+
     TEST_CASE("onUpdate precedes onLateUpdate when both run within a frame")
     {
         MockScriptingProvider provider;

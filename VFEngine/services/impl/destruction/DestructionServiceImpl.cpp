@@ -331,6 +331,18 @@ namespace services
             return;
         }
 
+        // isDestroyed is not enough: a script may repair its entity in onDestroyed and damage it again.
+        if (!breakingEntities.insert(entity.id).second)
+        {
+            return;
+        }
+        struct Breaking
+        {
+            std::unordered_set<uint64_t>& entities;
+            uint64_t id;
+            ~Breaking() { entities.erase(id); }
+        } breaking{breakingEntities, entity.id};
+
         destructible.isDestroyed = true;
 
         vfLogInfo("Destruction: triggering destruction for entity {}", entity.id);
@@ -553,15 +565,22 @@ namespace services
         removeRbCmd.entity = entity;
         dispatcher.execute(removeRbCmd);
 
-        ::events::scene::DeleteEntityCommand deleteCmd;
-        deleteCmd.entity = entity;
-        dispatcher.execute(deleteCmd);
+        // Before the notification, whose scripts may load another scene.
         effectsManager->onDestructionTriggered(effectsSnapshot, impactPoint, impactDir);
+
+        // Before the delete, which ends the entity's scripts: their onDestroyed would never run.
         ::events::destruction::DestructionTriggeredNotification notification;
         notification.entity = entity;
         notification.impactPoint = impactPoint;
         notification.impactDirection = impactDir;
         dispatcher.publish(notification);
+
+        if (isValidHandle(entity, scene::EntityRegistry::getRegistry()))
+        {
+            ::events::scene::DeleteEntityCommand deleteCmd;
+            deleteCmd.entity = entity;
+            dispatcher.execute(deleteCmd);
+        }
         vfLogInfo("Destruction: queued {} fragments for entity {}", fragmentCount, entity.id);
     }
 }

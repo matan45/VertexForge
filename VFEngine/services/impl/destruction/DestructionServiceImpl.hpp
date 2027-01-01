@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace services
 {
@@ -60,6 +61,8 @@ namespace services
         // VK-1844: the name of each broken entity by its id. The entity is deleted when it breaks, and its pieces keep
         // only the id. At maxSourceNames, the names no piece refers to any more are dropped.
         std::unordered_map<uint64_t, std::string> sourceNames;
+        // The entities whose break is running, scripts' onDestroyed included. Each breaks once.
+        std::unordered_set<uint64_t> breakingEntities;
 
         void registerCollisionHandler();
         // VK-1828: on SceneClearedNotification. The clear destroyed every fragment, pooled fragment and decal, so
