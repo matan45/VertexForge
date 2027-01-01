@@ -88,6 +88,24 @@ namespace services
             }
         }
 
+        // A loop that lost its component never ends. An open prefab survives a clear of the scene, and so does its sound.
+        void endSceneSounds(internal::SoundsToEnd which)
+        {
+            const auto& registry = scene::EntityRegistry::getRegistry();
+            std::vector<EntityHandle> sources;
+            const auto collect = [&](const auto& view)
+            {
+                for (const entt::entity entity : view)
+                {
+                    if (!scene::isInEditorSandbox(registry, entity))
+                        sources.push_back(internal::toHandle(entity));
+                }
+            };
+            collect(registry.view<const components::AudioSource2DComponent>());
+            collect(registry.view<const components::AudioSource3DComponent>());
+            internal::endSounds(sources, which);
+        }
+
         // VK-1660: a new scene, or a scene read from disk, must not inherit the previous scene's navmesh; a loaded
         // scene brings its own back in finishLoad (root NavmeshComponent). A Play -> Stop snapshot restore keeps it.
         // Without a navmesh service (some tests) there is no handler.
@@ -336,6 +354,8 @@ namespace services
             [this](const events::scene::CancelPendingSceneLoadsCommand&)
             {
                 cancelPendingLoads();
+                // Only Stop sends this, after every onDestroy, which may still use its sound or start one.
+                endSceneSounds(internal::SoundsToEnd::All);
             });
 
         // Play/Stop in-memory snapshot (Phase 3)
@@ -513,6 +533,7 @@ namespace services
         clearNavmeshForSceneChange();
         unloadVolumetricNavForSceneChange();
 
+        endSceneSounds(internal::SoundsToEnd::Loops);
         sceneGraph->clearScene();
 
         // VK-1687: clearScene keeps the root entity, so without this a new scene saved to disk would
@@ -910,6 +931,7 @@ namespace services
         clearNavmeshForSceneChange();
         unloadVolumetricNavForSceneChange();
 
+        endSceneSounds(internal::SoundsToEnd::Loops);
         sceneGraph->clearScene();
 
         if (entityStateService)

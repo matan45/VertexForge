@@ -3,7 +3,11 @@
 #include "events/EventDispatcher.hpp"
 #include "events/audio/AudioSettingsEvents.hpp"
 #include "events/audio/VoiceCaptureEvents.hpp"
+#include "events/scene/EntityTransformEvents.hpp"
+#include "data/EntityConversion.hpp"
 #include "impl/audio/AudioServiceImpl.hpp"
+#include "components/Components.hpp"
+#include "scene/EntityRegistry.hpp"
 
 #include <cctype>
 #include <string>
@@ -13,14 +17,16 @@
 
 // VK-1818: AudioServiceImpl turns the votes of the Audio Debug window and of the agent into calls to the audio
 // provider (the votes alone: test_voice_capture_owners), and the agent's vote ends with the MCP server.
+// At the end: the sounds of an entity that is deleted (those of a whole scene: test_scene_sounds).
 namespace
 {
-    // No audio device: only isInitialized() and setVoiceDebugEnabled() matter here.
+    // No audio device: only isInitialized(), setVoiceDebugEnabled() and the ends of sounds matter here.
     class FakeAudioProvider : public services::IAudioProvider
     {
     public:
         bool deviceOpen = true;
         std::vector<bool> captureCalls;
+        std::vector<services::AudioHandleId> ended;
 
         bool isInitialized() const override { return deviceOpen; }
         void setVoiceDebugEnabled(bool enabled) override { captureCalls.push_back(enabled); }
@@ -36,8 +42,8 @@ namespace
             return 0;
         }
 
-        void stopSound(services::AudioHandleId) override {}
-        void fadeOutAndRelease(services::AudioHandleId, float) override {}
+        void stopSound(services::AudioHandleId handle) override { ended.push_back(handle); }
+        void fadeOutAndRelease(services::AudioHandleId handle, float) override { ended.push_back(handle); }
         void pauseSound(services::AudioHandleId) override {}
         void resumeSound(services::AudioHandleId) override {}
         bool isPlaying(services::AudioHandleId) const override { return false; }
@@ -226,5 +232,53 @@ TEST_SUITE("AudioVoiceCaptureService")
         REQUIRE(hostStops != std::string::npos);
         REQUIRE(audioGone != std::string::npos);
         CHECK(hostStops < audioGone);
+    }
+}
+
+TEST_SUITE("SoundsOfDeletedEntities")
+{
+    TEST_CASE("a delete ends the loops of the entity and lets its other sounds finish")
+    {
+        CaptureFixture fixture;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity entity = registry.create();
+        auto& flat = registry.emplace<components::AudioSource2DComponent>(entity);
+        auto& placed = registry.emplace<components::AudioSource3DComponent>(entity);
+        flat.activeHandle = 11;
+        placed.activeHandle = 12;
+        flat.isPlaying = placed.isPlaying = true;
+
+        std::vector<services::AudioHandleId> expected;
+        SUBCASE("both loop")
+        {
+            flat.loop = placed.loop = true;
+            expected = {11, 12};
+        }
+        SUBCASE("only the 2D sound loops")
+        {
+            flat.loop = true;
+            expected = {11};
+        }
+        SUBCASE("only the 3D sound loops")
+        {
+            placed.loop = true;
+            expected = {12};
+        }
+        SUBCASE("an explosion that deletes its entity is heard to its end") {}
+        SUBCASE("a loop that does not play")
+        {
+            flat.loop = placed.loop = true;
+            flat.activeHandle = placed.activeHandle = 0;
+        }
+
+        events::scene::EntityDeletedNotification deleted;
+        deleted.entity = services::internal::toHandle(entity);
+        events::EventDispatcher::instance().publish(deleted);
+        events::EventDispatcher::instance().publish(deleted);
+        CHECK(fixture.provider.ended == expected); // once
+
+        registry.destroy(entity);
+        events::EventDispatcher::instance().publish(deleted);
+        CHECK(fixture.provider.ended == expected);
     }
 }

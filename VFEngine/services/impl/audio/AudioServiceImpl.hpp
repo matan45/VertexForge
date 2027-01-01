@@ -1,6 +1,7 @@
 #pragma once
 #include "../../interfaces/audio/IAudioService.hpp"
 #include "../../providers/audio/IAudioProvider.hpp"
+#include "../../events/EventDispatcher.hpp"
 #include "../../events/audio/AudioEvents.hpp"
 #include "VoiceCaptureOwners.hpp"
 
@@ -84,6 +85,8 @@ namespace services {
         ::events::audio::ListenerState cachedListener;
 
         VoiceCaptureOwners voiceCapture;
+
+        ::events::ScopedSubscription entityDeleted;
     };
 
 }

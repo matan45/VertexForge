@@ -6,6 +6,8 @@
 #include "../../events/audio/AudioSnapshotEvents.hpp"
 #include "../../events/audio/VoiceCaptureEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "../../events/scene/EntityTransformEvents.hpp"
+#include "../SceneSubtreeUtils.hpp"
 #include <cassert>
 
 namespace services {
@@ -29,6 +31,11 @@ namespace services {
 
     void AudioServiceImpl::registerEventHandlers() {
         auto& dispatcher = ::events::EventDispatcher::instance();
+
+        entityDeleted = ::events::ScopedSubscription(dispatcher.subscribe<::events::scene::EntityDeletedNotification>(
+            [](const ::events::scene::EntityDeletedNotification& deleted) {
+                internal::endSounds({deleted.entity}, internal::SoundsToEnd::Loops);
+            }));
 
         // Listener Commands
         dispatcher.registerCommandHandler<events::audio::SetListenerPositionCommand>(
