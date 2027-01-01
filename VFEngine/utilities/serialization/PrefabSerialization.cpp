@@ -9,6 +9,33 @@
 
 namespace serialization
 {
+    namespace
+    {
+        // The names stay: a prefab's references find the nearest entity with the name.
+        void dropEntityIds(json& components)
+        {
+            const auto drop = [&components](const char* component, const char* key)
+            {
+                if (const auto it = components.find(component); it != components.end())
+                    it->erase(key);
+            };
+            drop("renderTexture", "sourceCameraUUID");
+            drop("uiImage", "renderTextureSourceUUID");
+            drop("billboard", "renderTextureSourceUUID");
+            drop("material", "renderTextureSlotSourceIds");
+            drop("socketAttachment", "parentEntityUUID");
+
+            const auto tree = components.find("behaviorTree");
+            if (tree == components.end() || !tree->contains("initialValues"))
+                return;
+            for (json& initial : (*tree)["initialValues"])
+            {
+                if (initial["value"].is_object())
+                    initial["value"].erase("uuid");
+            }
+        }
+    }
+
     void PrefabSerialization::serializeRenderComponents(const scene::Entity& entity, json& out)
     {
         if (entity.hasComponent<components::CameraComponent>())
@@ -226,13 +253,8 @@ namespace serialization
 
         if (entity.hasComponent<components::SocketAttachmentComponent>())
         {
-            auto socketJson = SceneSerialization::serializeSocketAttachment(
+            out["socketAttachment"] = SceneSerialization::serializeSocketAttachment(
                 entity.getComponent<components::SocketAttachmentComponent>());
-            // VK-1590: prefab instantiation re-mints UUIDs, so a baked scene UUID would either
-            // dangle or (worse) alias the original scene entity across every instance.
-            // Prefab-internal attachments resolve by name via the ancestor walk.
-            socketJson.erase("parentEntityUUID");
-            out["socketAttachment"] = std::move(socketJson);
         }
 
         if (entity.hasComponent<components::SocketOverrideComponent>())
@@ -440,11 +462,15 @@ namespace serialization
         return componentsJson;
     }
 
-    json PrefabSerialization::serializeEntityTree(const scene::Entity& entity)
+    json PrefabSerialization::serializeEntityTree(const scene::Entity& entity, EntityIds ids)
     {
         json entityJson;
 
         entityJson["name"] = entity.getName();
+        if (ids == EntityIds::Keep)
+        {
+            entityJson["uuid"] = scene::uuidOf(scene::EntityRegistry::getRegistry(), entity.getHandle());
+        }
 
         // Active state. VK-1435 / VK-1433 Phase 4: the UI Layer Builder and Prefab Rig Preview
         // sandbox roots are held inactive in the live registry (so the main passes skip them);
@@ -466,7 +492,12 @@ namespace serialization
                 entity.getComponent<components::TransformComponent>());
         }
 
-        entityJson["components"] = serializeEntityTreeComponents(entity);
+        json componentsJson = serializeEntityTreeComponents(entity);
+        if (ids == EntityIds::Drop)
+        {
+            dropEntityIds(componentsJson);
+        }
+        entityJson["components"] = std::move(componentsJson);
 
         json childrenJson = json::array();
         for (const auto& child : entity.getChildren())
@@ -477,7 +508,7 @@ namespace serialization
             {
                 continue;
             }
-            childrenJson.push_back(serializeEntityTree(child));
+            childrenJson.push_back(serializeEntityTree(child, ids));
         }
         entityJson["children"] = childrenJson;
 
@@ -824,6 +855,39 @@ namespace serialization
         scene::Entity& parent,
         scene::SceneGraphSystem& sceneGraph)
     {
+        const auto roots = deserializeEntityTrees({&entityJson, 1}, parent, sceneGraph);
+        return roots.empty() ? scene::Entity{} : roots.front();
+    }
+
+    std::vector<scene::Entity> PrefabSerialization::deserializeEntityTrees(
+        std::span<const json> trees,
+        scene::Entity& parent,
+        scene::SceneGraphSystem& sceneGraph,
+        EntityIds ids)
+    {
+        std::vector<scene::Entity> roots;
+        std::vector<entt::entity> created;
+        scene::CopiedEntities copies;
+        for (const json& tree : trees)
+        {
+            const scene::Entity root = createEntityTree(tree, parent, sceneGraph, ids, created, copies);
+            if (root.isValid())
+            {
+                roots.push_back(root);
+            }
+        }
+        scene::relinkCopies(scene::EntityRegistry::getRegistry(), created, copies);
+        return roots;
+    }
+
+    scene::Entity PrefabSerialization::createEntityTree(
+        const json& entityJson,
+        scene::Entity& parent,
+        scene::SceneGraphSystem& sceneGraph,
+        EntityIds ids,
+        std::vector<entt::entity>& created,
+        scene::CopiedEntities& copies)
+    {
         std::string entityName = entityJson.value("name", "Prefab");
         scene::Entity entity(entityName);
 
@@ -831,6 +895,19 @@ namespace serialization
         {
             vfLogError("Failed to create entity '{}' during prefab load", entityName);
             return entity;
+        }
+
+        created.push_back(entity.getHandle());
+        const auto original = entityJson.find("uuid");
+        if (original != entityJson.end() && original->is_number_unsigned() && *original != 0u)
+        {
+            const uint64_t uuid = original->get<uint64_t>();
+            copies[uuid] = entity.getHandle();
+            if (ids == EntityIds::Keep &&
+                scene::entityWithUUID(scene::EntityRegistry::getRegistry(), uuid) == entt::null)
+            {
+                entity.addOrReplaceComponent<components::UUIDComponent>(uuid);
+            }
         }
 
         sceneGraph.addChild(parent, entity);
@@ -864,7 +941,7 @@ namespace serialization
                     vfLogWarning("Skipping invalid child entry in prefab (not an object)");
                     continue;
                 }
-                deserializeEntityTree(childJson, entity, sceneGraph);
+                createEntityTree(childJson, entity, sceneGraph, ids, created, copies);
             }
         }
 

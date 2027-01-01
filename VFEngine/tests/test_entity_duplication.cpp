@@ -35,8 +35,9 @@ TEST_SUITE("EntityDuplication")
 
         auto& img = src.addComponent<components::UIImageComponent>();
         img.colorTint = {0.5f, 0.5f, 0.5f, 1.0f};
-        img.renderTextureSourceName = "RT_Source";                // authored - must keep
-        img.renderTextureSource = static_cast<entt::entity>(123); // runtime - must reset
+        img.renderTextureSourceName = "RT_Source";
+        img.renderTextureSource = static_cast<entt::entity>(123); // kept: scene::relinkCopies reads it (VK-1963)
+        img.externalTextureKey = "__plugintex_7__";               // runtime - must reset
 
         // A non-UI optional component to prove coverage beyond UI.
         auto& light = src.addComponent<components::PointLightComponent>();
@@ -67,11 +68,8 @@ TEST_SUITE("EntityDuplication")
         CHECK(dBtn.currentDisplayColor.r == doctest::Approx(dBtn.normalColor.r));
         CHECK(dBtn.currentDisplayColor.g == doctest::Approx(dBtn.normalColor.g));
         CHECK(dBtn.currentDisplayColor.b == doctest::Approx(dBtn.normalColor.b));
-        // Compare outside CHECK: doctest's expression decomposition is ambiguous against
-        // entt's operator==(entity, null_t).
-        const bool renderTextureSourceReset =
-            dst.getComponent<components::UIImageComponent>().renderTextureSource == entt::null;
-        CHECK(renderTextureSourceReset);
+        CHECK(dst.getComponent<components::UIImageComponent>().externalTextureKey.empty());
+        CHECK(dst.getComponent<components::UIImageComponent>().renderTextureSource == static_cast<entt::entity>(123));
 
         scene::EntityRegistry::getRegistry().destroy(src.getHandle());
         scene::EntityRegistry::getRegistry().destroy(dst.getHandle());

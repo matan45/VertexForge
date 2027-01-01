@@ -1,8 +1,8 @@
 #include "SceneSerialization.hpp"
 #include "JsonConverters.hpp"
 #include "../components/Components.hpp"
+#include "../scene/EntityReference.hpp"
 #include "../scene/EntityRegistry.hpp"
-#include <unordered_map>
 
 namespace {
     using json = nlohmann::json;
@@ -52,10 +52,11 @@ namespace serialization
         j["enabled"] = rtt.enabled;
         j["renderShadows"] = rtt.renderShadows;
         j["tonemap"] = rtt.tonemap;
-        // VK-1414: only the source-camera identity (name) is serialized; the runtime handle is
-        // resolved on load via resolveRenderTextureSourceNames.
+        // VK-1414: the runtime handle is resolved on load via resolveRenderTextureSourceNames.
         if (!rtt.sourceCameraName.empty())
             j["sourceCameraName"] = rtt.sourceCameraName;
+        if (rtt.sourceCameraUUID != 0)
+            j["sourceCameraUUID"] = rtt.sourceCameraUUID;
         return j;
     }
 
@@ -71,8 +72,9 @@ namespace serialization
         rtt.renderShadows = j.value("renderShadows", false);
         // Default TRUE so legacy scenes (no key) tonemap and match the main viewport.
         rtt.tonemap = j.value("tonemap", true);
-        // VK-1414: source-camera name is serialized; the handle is runtime-only and resolved later.
+        // VK-1414: the handle is runtime-only and resolved later.
         rtt.sourceCameraName = j.value("sourceCameraName", std::string{});
+        rtt.sourceCameraUUID = j.value("sourceCameraUUID", static_cast<uint64_t>(0));
         rtt.sourceCamera = entt::null;
         // textureId is runtime-only, not serialized
         rtt.textureId = rendertexture::INVALID_RENDER_TEXTURE_ID;
@@ -81,96 +83,20 @@ namespace serialization
     void SceneSerialization::resolveRenderTextureSourceNames()
     {
         auto& registry = scene::EntityRegistry::getRegistry();
-
-        // Build name → entity map for entities that have RenderTextureComponent
-        std::unordered_map<std::string, entt::entity> rttEntityMap;
-        auto rttView = registry.view<components::RenderTextureComponent, components::NameComponent>();
-        for (auto entity : rttView)
+        const auto resolveIn = [&registry](const auto& referrers)
         {
-            const auto& name = rttView.get<components::NameComponent>(entity).name;
-            if (!name.empty())
+            for (auto [entity, component] : referrers.each())
             {
-                rttEntityMap[name] = entity;
-            }
-        }
-
-        // VK-1414: resolve RenderTextureComponent.sourceCameraName → a CAMERA entity. This must run
-        // even when no RTT entity has a name (rttEntityMap empty), so it is placed BEFORE the guard
-        // below and uses a separate camera-name map (the source is a camera, not another RTT).
-        std::unordered_map<std::string, entt::entity> cameraNameMap;
-        auto cameraView = registry.view<components::CameraComponent, components::NameComponent>();
-        for (auto entity : cameraView)
-        {
-            const auto& name = cameraView.get<components::NameComponent>(entity).name;
-            if (!name.empty())
-            {
-                cameraNameMap[name] = entity;
-            }
-        }
-
-        auto rttSourceView = registry.view<components::RenderTextureComponent>();
-        for (auto entity : rttSourceView)
-        {
-            auto& rtt = rttSourceView.get<components::RenderTextureComponent>(entity);
-            if (!rtt.sourceCameraName.empty() && rtt.sourceCamera == entt::null)
-            {
-                auto it = cameraNameMap.find(rtt.sourceCameraName);
-                if (it != cameraNameMap.end())
+                scene::forEachReference(component, [&registry, from = entity]<typename... Required>(
+                    entt::type_list<Required...>, entt::entity& handle, uint64_t& uuid, std::string& name)
                 {
-                    rtt.sourceCamera = it->second;
-                }
+                    scene::resolveReference<Required...>(registry, from, handle, uuid, name);
+                });
             }
-        }
-
-        if (rttEntityMap.empty())
-            return;
-
-        // Resolve UIImageComponent references
-        auto uiImageView = registry.view<components::UIImageComponent>();
-        for (auto entity : uiImageView)
+        };
+        [&]<typename... Referrers>(entt::type_list<Referrers...>)
         {
-            auto& image = uiImageView.get<components::UIImageComponent>(entity);
-            if (!image.renderTextureSourceName.empty() && image.renderTextureSource == entt::null)
-            {
-                auto it = rttEntityMap.find(image.renderTextureSourceName);
-                if (it != rttEntityMap.end())
-                {
-                    image.renderTextureSource = it->second;
-                }
-            }
-        }
-
-        // Resolve BillboardComponent references
-        auto bbView = registry.view<components::BillboardComponent>();
-        for (auto entity : bbView)
-        {
-            auto& billboard = bbView.get<components::BillboardComponent>(entity);
-            if (!billboard.renderTextureSourceName.empty() && billboard.renderTextureSource == entt::null)
-            {
-                auto it = rttEntityMap.find(billboard.renderTextureSourceName);
-                if (it != rttEntityMap.end())
-                {
-                    billboard.renderTextureSource = it->second;
-                }
-            }
-        }
-
-        // VK-1418: resolve MaterialComponent per-slot RTT bindings (albedo/emission) by name.
-        auto matView = registry.view<components::MaterialComponent>();
-        for (auto entity : matView)
-        {
-            auto& material = matView.get<components::MaterialComponent>(entity);
-            for (auto& [slotKey, binding] : material.renderTextureSlotBindings)
-            {
-                if (!binding.sourceName.empty() && binding.source == entt::null)
-                {
-                    auto it = rttEntityMap.find(binding.sourceName);
-                    if (it != rttEntityMap.end())
-                    {
-                        binding.source = it->second;
-                    }
-                }
-            }
-        }
+            (resolveIn(registry.view<Referrers>()), ...);
+        }(scene::RenderTextureReferrers{});
     }
 }

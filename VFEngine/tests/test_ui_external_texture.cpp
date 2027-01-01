@@ -56,7 +56,6 @@ TEST_CASE("VK-1488: cloning a UIImageComponent drops the runtime plugin-texture 
     components::resetClonedRuntimeState<components::UIImageComponent>(comp);
 
     CHECK(comp.externalTextureKey.empty());
-    // Extra parens: stop doctest decomposing the ==, which collides with entt's
-    // custom operator==(entity, null_t) and is otherwise ambiguous.
-    CHECK((comp.renderTextureSource == entt::null));
+    // Kept: scene::relinkCopies reads it, and points it at the copy of that entity (VK-1963).
+    CHECK((comp.renderTextureSource == static_cast<entt::entity>(17)));
 }

@@ -13,8 +13,8 @@ namespace services
     struct BehaviorTreeInitialValueData
     {
         std::string key;
-        // Entity values are live handles: what the stored reference resolves to now (UUID first, then
-        // the first entity with the stored name), invalid when it resolves to nothing.
+        // Entity values are live handles: what the stored reference resolves to now (UUID first, then, without
+        // a world, the nearest entity with the stored name), invalid when it resolves to nothing.
         behaviortree::BlackboardValue value = 0.0f;
         // Entity values only. Get: the stored reference. Set: used when `value` is an invalid handle, so
         // a Get -> Set round trip (undo) keeps a reference that resolves to nothing; a valid handle is

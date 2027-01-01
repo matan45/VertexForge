@@ -1,6 +1,7 @@
 #include "RenderTextureComponentService.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../data/EntityConversion.hpp"
@@ -74,8 +75,7 @@ namespace services {
         data.enabled = comp.enabled;
         data.renderShadows = comp.renderShadows;
         data.tonemap = comp.tonemap;
-        // VK-1414: source-camera reference. The name is the serialized identity; the handle mirrors
-        // the resolved entt entity (mirrors BillboardComponentService renderTextureSource mapping).
+        // VK-1414: source-camera reference: its name and the resolved entity.
         data.sourceCameraName = comp.sourceCameraName;
         if (comp.sourceCamera != entt::null)
             data.sourceCamera = EntityHandle{static_cast<uint64_t>(comp.sourceCamera)};
@@ -107,19 +107,10 @@ namespace services {
         comp.enabled = renderTextureData.enabled;
         comp.renderShadows = renderTextureData.renderShadows;
         comp.tonemap = renderTextureData.tonemap;
-        // VK-1414: persist the source-camera name and eager-resolve it to a CAMERA entity handle.
         // textureId is intentionally NOT touched here (runtime-owned).
-        comp.sourceCameraName = renderTextureData.sourceCameraName;
-        comp.sourceCamera = entt::null;
-        if (!comp.sourceCameraName.empty()) {
-            auto camView = registry.view<components::NameComponent, components::CameraComponent>();
-            for (auto e : camView) {
-                if (camView.get<components::NameComponent>(e).name == comp.sourceCameraName) {
-                    comp.sourceCamera = e;
-                    break;
-                }
-            }
-        }
+        scene::setReference<components::CameraComponent, components::TransformComponent>(
+            registry, sceneEntity.getHandle(), internal::fromHandle(renderTextureData.sourceCamera),
+            renderTextureData.sourceCameraName, comp.sourceCamera, comp.sourceCameraUUID, comp.sourceCameraName);
         return true;
     }
 

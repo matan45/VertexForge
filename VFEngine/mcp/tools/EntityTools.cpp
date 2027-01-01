@@ -213,7 +213,8 @@ namespace mcp::tools
             tool.title = "Delete entity";
             tool.description =
                 "Delete an entity together with all of its children. Their ids become invalid. Undoable: undo "
-                "re-creates the subtree with NEW ids (undo/redo report them in remappedEntities) and fresh UUIDs. "
+                "re-creates the subtree with NEW ids (undo/redo report them in remappedEntities) and its old UUIDs, so "
+                "what pointed at one of these entities points at it again. "
                 "Refused for terrains and their tiles (or a subtree containing one): use terrain_delete. Refused for "
                 "the ocean (or a subtree containing it): ocean_enable {enabled:false} hides it, {enabled:false, "
                 "remove:true} deletes it. Water bodies (lakes, pools) are deleted here like any entity. In World mode a "

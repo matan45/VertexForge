@@ -35,11 +35,13 @@ namespace services
 
         // VK-1660: writes the component's per-entity blackboard start values into the runtime that just
         // attached. The tree is the expanded one the runtime ticks, so SubTree keys count. A value whose
-        // key the tree lacks, whose type differs from the key's, or whose entity cannot be found is
-        // skipped with one warning.
-        void applyInitialValues(IBehaviorTreeProvider& provider, const entt::registry& registry, entt::entity entity,
-                                const components::BehaviorTreeComponent& component)
+        // key the tree lacks or whose type differs from the key's is skipped with one warning. Returns the
+        // values whose entity cannot be found.
+        std::vector<behaviortree::BlackboardInitialValue> applyInitialValues(
+            IBehaviorTreeProvider& provider, const entt::registry& registry, entt::entity entity,
+            const components::BehaviorTreeComponent& component)
         {
+            std::vector<behaviortree::BlackboardInitialValue> missing;
             const EntityHandle handle = internal::toHandle(entity);
             const std::string label = entityLabel(registry, entity);
             const behaviortree::BTRuntimeState state = provider.getRuntimeState(handle);
@@ -47,7 +49,7 @@ namespace services
             {
                 vfLogWarning("[BT] {}: {} blackboard start value(s) not applied - the runtime reports no tree",
                              label, component.initialValues.size());
-                return;
+                return missing;
             }
 
             for (const auto& initial : component.initialValues)
@@ -69,16 +71,22 @@ namespace services
                     continue;
                 }
 
-                const std::optional<behaviortree::BlackboardValue> value = resolveInitialValue(registry, initial.value);
-                if (!value)
-                {
-                    const auto& ref = std::get<behaviortree::BlackboardEntityRef>(initial.value);
-                    vfLogWarning("[BT] {}: blackboard start value '{}' skipped - entity '{}' (UUID {}) not found",
-                                 label, initial.key, ref.name, ref.uuid);
-                    continue;
-                }
-                provider.setBlackboardValue(handle, initial.key, *value);
+                const std::optional<behaviortree::BlackboardValue> value =
+                    resolveInitialValue(registry, entity, initial.value);
+                if (value)
+                    provider.setBlackboardValue(handle, initial.key, *value);
+                else
+                    missing.push_back(initial);
             }
+            return missing;
+        }
+
+        void reportMissing(const entt::registry& registry, entt::entity entity,
+                           const behaviortree::BlackboardInitialValue& initial)
+        {
+            const auto& ref = std::get<behaviortree::BlackboardEntityRef>(initial.value);
+            vfLogWarning("[BT] {}: blackboard start value '{}' skipped - entity '{}' (UUID {}) not found",
+                         entityLabel(registry, entity), initial.key, ref.name, ref.uuid);
         }
     }
 

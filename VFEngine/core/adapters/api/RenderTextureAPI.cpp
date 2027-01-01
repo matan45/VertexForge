@@ -10,6 +10,7 @@
 #include "NativeHelpers.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/render/RenderTextureEvents.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/CoreComponents.hpp"
 #include "data/EntityConversion.hpp"
@@ -333,6 +334,7 @@ namespace core::api
                 {
                     rttComp.sourceCamera = entt::null;
                     rttComp.sourceCameraName.clear();
+                    rttComp.sourceCameraUUID = 0;
                     return value::Value(std::monostate{});
                 }
 
@@ -346,6 +348,7 @@ namespace core::api
                 // Persistent: set the component fields (re-read every frame by the play-mode handler),
                 // not a one-shot view/proj push like _native_rtt_setCamera.
                 rttComp.sourceCamera = camEntity;
+                rttComp.sourceCameraUUID = scene::uuidOf(registry, camEntity);
                 rttComp.sourceCameraName = registry.all_of<components::NameComponent>(camEntity)
                     ? registry.get<components::NameComponent>(camEntity).name
                     : std::string{};

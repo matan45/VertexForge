@@ -1,10 +1,10 @@
 // CPU-only coverage for VK-1418: per-entity binding of the albedo material texture
 // slot to a live Render Texture.
 //
-// Mirrors the BillboardComponent renderTextureSource by-name re-resolve pattern:
-//   - Only the source *name* is serialized; the entity handle is runtime-only.
-//   - On scene load, deserializeMaterial clears the handle and stores the name;
-//     resolveRenderTextureSourceNames re-binds the handle from the name.
+// Mirrors the BillboardComponent renderTextureSource re-resolve pattern (scene/EntityReference.hpp):
+//   - The source's name and uuid are serialized; the entity handle is runtime-only.
+//   - On scene load, deserializeMaterial clears the handle and stores the two;
+//     resolveRenderTextureSourceNames re-binds the handle from them.
 //   - The MaterialComponentService get/set DTO conversion round-trips the binding
 //     and resolves the source entity from its name on set.
 //   - The renderer reads the binding through boundAlbedoRenderTexture (VK-1899: until then only the object streaming
@@ -172,11 +172,11 @@ namespace
 
 TEST_SUITE("MaterialRttSlotBinding")
 {
-    TEST_CASE("serialize/deserialize round-trips slot bindings by name, resetting the handle")
+    TEST_CASE("serialize/deserialize round-trips slot bindings by name and uuid, resetting the handle")
     {
         components::MaterialComponent mat;
-        // A stray runtime handle must NOT be serialized; only the name persists.
-        mat.renderTextureSlotBindings["albedo"] = {"MonitorFeed", static_cast<entt::entity>(123)};
+        // A stray runtime handle must NOT be serialized.
+        mat.renderTextureSlotBindings["albedo"] = {"MonitorFeed", static_cast<entt::entity>(123), 77};
 
         nlohmann::json j = serialization::SceneSerialization::serializeMaterial(mat);
 
@@ -191,6 +191,13 @@ TEST_SUITE("MaterialRttSlotBinding")
         // The handle is runtime-only — it must come back as null, resolved later by name.
         // Extra parens force eager bool eval, avoiding the doctest/EnTT operator== ambiguity.
         CHECK((loaded.renderTextureSlotBindings["albedo"].source == entt::null));
+        CHECK(loaded.renderTextureSlotBindings["albedo"].sourceUUID == 77);
+
+        // A prefab, or a file from before VK-1963.
+        j.erase("renderTextureSlotSourceIds");
+        serialization::SceneSerialization::deserializeMaterial(j, loaded);
+        CHECK(loaded.renderTextureSlotBindings["albedo"].sourceName == "MonitorFeed");
+        CHECK(loaded.renderTextureSlotBindings["albedo"].sourceUUID == 0);
     }
 
     TEST_CASE("empty-name bindings are not serialized")

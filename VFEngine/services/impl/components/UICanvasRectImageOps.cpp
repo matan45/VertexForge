@@ -1,5 +1,6 @@
 #include "UIComponentService.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../data/EntityConversion.hpp"
@@ -376,24 +377,16 @@ namespace services {
         auto& comp = sceneEntity.getComponent<components::UIImageComponent>();
         comp.textureRef = imageData.textureRef;
         comp.colorTint = imageData.colorTint;
-        comp.renderTextureSourceName = imageData.renderTextureSourceName;
         comp.externalTextureKey = imageData.externalTextureKey; // VK-1488
         comp.imageType = static_cast<components::UIImageType>(imageData.imageType);
         comp.border = imageData.border;
         comp.sourceWidth = imageData.sourceWidth;
         comp.sourceHeight = imageData.sourceHeight;
 
-        // Resolve renderTextureSourceName → entity handle
-        comp.renderTextureSource = entt::null;
-        if (!comp.renderTextureSourceName.empty()) {
-            auto nameView = registry.view<components::NameComponent, components::RenderTextureComponent>();
-            for (auto e : nameView) {
-                if (nameView.get<components::NameComponent>(e).name == comp.renderTextureSourceName) {
-                    comp.renderTextureSource = e;
-                    break;
-                }
-            }
-        }
+        scene::setReference<components::RenderTextureComponent>(
+            registry, sceneEntity.getHandle(), internal::fromHandle(imageData.renderTextureSource),
+            imageData.renderTextureSourceName, comp.renderTextureSource, comp.renderTextureSourceUUID,
+            comp.renderTextureSourceName);
         return true;
     }
 

@@ -115,44 +115,8 @@ namespace serialization
 
 		try
 		{
-			const auto& rootJson = snapshot["root"];
-
-			if (rootJson.contains("children") && rootJson["children"].is_array())
-			{
-				size_t totalEntities = 0;
-				for (const auto& childJson : rootJson["children"])
-				{
-					totalEntities += SceneSerialization::countEntities(childJson);
-				}
-
-				size_t entitiesLoaded = 0;
-				DeserializeEntityContext ctx{sceneGraph, false, progressCallback,
-				                             entitiesLoaded, totalEntities, filename};
-
-				for (const auto& childJson : rootJson["children"])
-				{
-					if (!childJson.is_object()) continue;
-
-					std::string childName = childJson.value("name", "Unnamed");
-					scene::Entity child(childName);
-
-					if (!child.isValid())
-					{
-						vfLogError("Failed to create entity '{}' during additive binary scene load", childName);
-						continue;
-					}
-
-					sceneGraph.addChild(containerParent, child);
-					SceneSerialization::deserializeEntity(childJson, child, ctx);
-				}
-			}
-
-			if (rootJson.contains("components"))
-			{
-				SceneSerialization::deserializeEntityComponents(rootJson["components"], containerParent,
-				                                                    filename);
-			}
-
+			SceneSerialization::deserializeAdditive(snapshot["root"], sceneGraph, containerParent, filename,
+			                                        progressCallback);
 			return true;
 		}
 		catch (const std::exception& e)

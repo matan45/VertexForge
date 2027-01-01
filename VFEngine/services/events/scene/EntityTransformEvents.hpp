@@ -31,6 +31,14 @@ namespace events::scene {
         std::string_view getName() const override { return "DuplicateEntity"; }
     };
 
+    // As one group (VK-1963): references between these entities, and between what is below them, point at the copies.
+    // Returns the new roots.
+    struct DuplicateEntitiesCommand : ICommand<std::vector<services::EntityHandle>> {
+        std::vector<services::EntityHandle> entities;
+
+        std::string_view getName() const override { return "DuplicateEntities"; }
+    };
+
     // ============================================
     // Hierarchy Commands
     // ============================================

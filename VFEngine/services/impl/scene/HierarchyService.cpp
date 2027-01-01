@@ -1,6 +1,7 @@
 #include "HierarchyService.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/ComponentClone.hpp"
@@ -38,6 +39,12 @@ namespace services
             [this](const events::scene::DuplicateEntityCommand& cmd)
             {
                 return duplicateEntity(cmd.entity);
+            });
+
+        dispatcher.registerCommandHandler<events::scene::DuplicateEntitiesCommand>(
+            [this](const events::scene::DuplicateEntitiesCommand& cmd)
+            {
+                return duplicateEntities(cmd.entities);
             });
 
         dispatcher.registerCommandHandler<events::scene::ReparentEntityCommand>(
@@ -179,28 +186,29 @@ namespace services
 
     EntityHandle HierarchyService::duplicateEntity(EntityHandle entity)
     {
+        const std::vector<EntityHandle> copies = duplicateEntities({entity});
+        return copies.empty() ? EntityHandle::invalid() : copies.front();
+    }
+
+    std::vector<EntityHandle> HierarchyService::duplicateEntities(const std::vector<EntityHandle>& entities)
+    {
         auto& registry = scene::EntityRegistry::getRegistry();
-        if (!internal::isValidHandle(entity, registry))
-        {
-            return EntityHandle::invalid();
-        }
-
-        scene::Entity& root = sceneGraph->GetRoot();
-        if (internal::fromHandle(entity) == root.getHandle())
-        {
-            vfLogWarning("Cannot duplicate root entity");
-            return EntityHandle::invalid();
-        }
-
-        scene::Entity original(internal::fromHandle(entity));
         auto& dispatcher = events::EventDispatcher::instance();
 
-        std::function<EntityHandle(scene::Entity&, std::optional<EntityHandle>)> duplicateRecursive =
-            [&](scene::Entity& orig, std::optional<EntityHandle> parentHandle) -> EntityHandle
+        std::vector<entt::entity> created;
+        scene::CopiedEntities copies;
+        std::vector<events::scripting::AttachScriptCommand> scripts;
+
+        std::function<EntityHandle(scene::Entity&, const std::string&, std::optional<EntityHandle>)> duplicateRecursive =
+            [&](scene::Entity& orig, const std::string& newName, std::optional<EntityHandle> parentHandle) -> EntityHandle
         {
-            std::string newName = orig.getName() + " (Copy)";
             auto newHandle = createEntity(newName, parentHandle);
             scene::Entity newEntity(internal::fromHandle(newHandle));
+            created.push_back(newEntity.getHandle());
+            if (const uint64_t originalId = scene::uuidOf(registry, orig.getHandle()); originalId != 0)
+            {
+                copies[originalId] = newEntity.getHandle();
+            }
 
             if (orig.hasComponent<components::TransformComponent>())
             {
@@ -238,7 +246,8 @@ namespace services
             }
 
             // ScriptComponent: reattach via the scripting system (instantiates runtime script
-            // instances) rather than value-copying the component.
+            // instances) rather than value-copying the component. Later: a script that starts at
+            // once finds its whole group, linked.
             if (orig.hasComponent<components::ScriptComponent>())
             {
                 auto& origScripts = orig.getComponent<components::ScriptComponent>();
@@ -255,32 +264,61 @@ namespace services
                     cmd.data.updateInterval = entry.updateInterval;
                     cmd.data.tickSignificance = entry.tickSignificance;
                     cmd.data.pinFullRate = entry.pinFullRate;
-                    dispatcher.execute(cmd);
+                    scripts.push_back(std::move(cmd));
                 }
             }
 
+            // The children keep their names: components find a child by its name (UITooltipComponent::panelChildName).
             for (auto& child : orig.getChildren())
             {
-                duplicateRecursive(child, newHandle);
+                duplicateRecursive(child, child.getName(), newHandle);
             }
 
             return newHandle;
         };
 
-        std::optional<EntityHandle> parent;
-        if (original.hasComponent<components::ParentComponent>())
+        std::vector<events::scene::EntityDuplicatedNotification> duplicated;
+        for (const EntityHandle entity : entities)
         {
-            parent = internal::toHandle(original.getComponent<components::ParentComponent>().parent);
+            if (!internal::isValidHandle(entity, registry))
+            {
+                continue;
+            }
+
+            scene::Entity original(internal::fromHandle(entity));
+            if (original.getHandle() == sceneGraph->GetRoot().getHandle())
+            {
+                vfLogWarning("Cannot duplicate root entity");
+                continue;
+            }
+
+            std::optional<EntityHandle> parent;
+            if (original.hasComponent<components::ParentComponent>())
+            {
+                parent = internal::toHandle(original.getComponent<components::ParentComponent>().parent);
+            }
+
+            events::scene::EntityDuplicatedNotification notification;
+            notification.originalEntity = entity;
+            notification.duplicatedEntity = duplicateRecursive(original, original.getName() + " (Copy)", parent);
+            duplicated.push_back(notification);
         }
 
-        auto duplicatedHandle = duplicateRecursive(original, parent);
+        scene::relinkCopies(registry, created, copies);
 
-        events::scene::EntityDuplicatedNotification notification;
-        notification.originalEntity = entity;
-        notification.duplicatedEntity = duplicatedHandle;
-        dispatcher.publish(notification);
+        for (const auto& script : scripts)
+        {
+            dispatcher.execute(script);
+        }
 
-        return duplicatedHandle;
+        std::vector<EntityHandle> newRoots;
+        newRoots.reserve(duplicated.size());
+        for (const auto& notification : duplicated)
+        {
+            newRoots.push_back(notification.duplicatedEntity);
+            dispatcher.publish(notification);
+        }
+        return newRoots;
     }
 
     bool HierarchyService::reparentEntity(EntityHandle entity, EntityHandle newParent)

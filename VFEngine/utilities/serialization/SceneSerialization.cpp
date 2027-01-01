@@ -2,6 +2,7 @@
 #include "BinarySceneSerialization.hpp"
 #include "../print/Log.hpp"
 #include "JsonConverters.hpp"
+#include "../scene/EntityReference.hpp"
 #include "../scene/SceneGraphSystem.hpp"
 #include "../components/Components.hpp"
 #include "../resource/AtomicFileWriter.hpp"
@@ -11,6 +12,34 @@
 
 namespace serialization
 {
+    namespace
+    {
+        // Below an entity, but no content of the scene: list-view items (rebuilt from the item template on load, so
+        // baking them would duplicate items), the prefab or UI layer that an editor window has open (VK-1435), and HLOD
+        // proxies. A proxy came back from a scene file as an ordinary mesh that nobody removed (VK-1950).
+        bool isEngineMade(const scene::Entity& child)
+        {
+            return child.hasComponent<components::UIListItemComponent>() ||
+                   child.hasComponent<components::UIPreviewTagComponent>() ||
+                   child.hasComponent<components::PreviewSandboxTagComponent>() ||
+                   child.hasComponent<components::HLODProxyComponent>();
+        }
+
+        void addCopy(LoadedCopies& copies, scene::Entity& entity, const json& entityJson)
+        {
+            copies.created.push_back(entity.getHandle());
+            const auto uuidJson = entityJson.find("uuid");
+            if (uuidJson == entityJson.end() || !uuidJson->is_number_unsigned())
+                return;
+            const uint64_t uuid = uuidJson->get<uint64_t>();
+            if (uuid == 0)
+                return;
+            copies.byFileUUID.emplace(uuid, entity.getHandle());
+            if (copies.takeFreeUUIDs && scene::entityWithUUID(scene::EntityRegistry::getRegistry(), uuid) == entt::null)
+                entity.addOrReplaceComponent<components::UUIDComponent>(uuid);
+        }
+    }
+
     json SceneSerialization::serializeEntity(scene::Entity& entity)
     {
         return serializeEntityImpl(entity, false, {});
@@ -108,7 +137,11 @@ namespace serialization
                 continue;
             }
 
-            if (childJson.contains("uuid") && childJson["uuid"].is_number_unsigned())
+            if (ctx.copies)
+            {
+                addCopy(*ctx.copies, child, childJson);
+            }
+            else if (childJson.contains("uuid") && childJson["uuid"].is_number_unsigned())
             {
                 uint64_t uuidValue = childJson["uuid"].get<uint64_t>();
                 child.addOrReplaceComponent<components::UUIDComponent>(uuidValue);
@@ -116,10 +149,33 @@ namespace serialization
 
             ctx.sceneGraph.addChild(parent, child);
 
-            DeserializeEntityContext childCtx{ctx.sceneGraph, false, ctx.progressCallback,
-                                              ctx.entitiesLoaded, ctx.totalEntities, ctx.sourceFilename};
+            DeserializeEntityContext childCtx{ctx.sceneGraph, false, ctx.progressCallback, ctx.entitiesLoaded,
+                                              ctx.totalEntities, ctx.sourceFilename, ctx.copies};
             deserializeEntity(childJson, child, childCtx);
         }
+    }
+
+    void SceneSerialization::deserializeAdditive(const json& rootJson, scene::SceneGraphSystem& sceneGraph,
+                                                 scene::Entity& container, std::string_view filename,
+                                                 SceneLoadProgressCallback progressCallback)
+    {
+        LoadedCopies copies;
+        copies.takeFreeUUIDs = !scene::hasWorld(scene::EntityRegistry::getRegistry());
+        if (rootJson.contains("children") && rootJson["children"].is_array())
+        {
+            size_t entitiesLoaded = 0;
+            DeserializeEntityContext ctx{sceneGraph, false, std::move(progressCallback), entitiesLoaded,
+                                         countEntities(rootJson) - 1, filename, &copies};
+            deserializeChildren(rootJson["children"], container, ctx);
+        }
+
+        // The settings of the file belong to the main scene. The components of its root (IBL, camera) do not.
+        if (rootJson.contains("components"))
+            deserializeEntityComponents(rootJson["components"], container, filename);
+
+        addCopy(copies, container, rootJson);
+        scene::relinkCopies(scene::EntityRegistry::getRegistry(), copies.created, copies.byFileUUID);
+        resolveRenderTextureSourceNames();
     }
 
     void SceneSerialization::deserializeEntitySelf(const json& entityJson, scene::Entity& entity,
@@ -510,50 +566,7 @@ namespace serialization
 
         try
         {
-            const auto& rootJson = sceneJson["root"];
-
-            // Skip scene settings (physics/audio/render) - those belong to the main scene.
-            // Only deserialize entity children from the root into the container.
-
-            if (rootJson.contains("children") && rootJson["children"].is_array())
-            {
-                size_t totalEntities = 0;
-                for (const auto& childJson : rootJson["children"])
-                {
-                    totalEntities += countEntities(childJson);
-                }
-
-                size_t entitiesLoaded = 0;
-                DeserializeEntityContext ctx{sceneGraph, false, progressCallback,
-                                             entitiesLoaded, totalEntities, filename};
-
-                for (const auto& childJson : rootJson["children"])
-                {
-                    if (!childJson.is_object()) continue;
-
-                    std::string childName = childJson.value("name", "Unnamed");
-                    scene::Entity child(childName); // Generates new UUID
-
-                    if (!child.isValid())
-                    {
-                        vfLogError("Failed to create entity '{}' during additive scene load", childName);
-                        continue;
-                    }
-
-                    sceneGraph.addChild(containerParent, child);
-                    deserializeEntity(childJson, child, ctx);
-                }
-            }
-
-            // Also deserialize root-level components (IBL, camera, etc.) onto the container
-            // if the source scene root had them
-            if (rootJson.contains("components"))
-            {
-                deserializeEntityComponents(rootJson["components"], containerParent, filename);
-            }
-
-            resolveRenderTextureSourceNames();
-
+            deserializeAdditive(sceneJson["root"], sceneGraph, containerParent, filename, progressCallback);
             return true;
         }
         catch (const std::exception& e)

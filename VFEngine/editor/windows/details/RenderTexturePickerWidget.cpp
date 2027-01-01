@@ -2,6 +2,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/project/SceneEvents.hpp"
 #include <imgui.h>
+#include <algorithm>
 
 namespace windows::details
 {
@@ -18,7 +19,7 @@ namespace windows::details
         {
             refresh(filter);
             needsRefresh = false;
-            syncSelection(renderTextureSourceName);
+            syncSelection(renderTextureSourceName, renderTextureSource);
         }
 
         const char* preview = selectedIdx >= 0 && selectedIdx < static_cast<int>(candidateNames.size())
@@ -53,6 +54,7 @@ namespace windows::details
             for (int i = 0; i < static_cast<int>(candidates.size()); ++i)
             {
                 bool isSelected = (i == selectedIdx);
+                ImGui::PushID(i); // names can be equal
                 if (ImGui::Selectable(candidateNames[i].c_str(), isSelected))
                 {
                     selectedIdx = i;
@@ -64,6 +66,7 @@ namespace windows::details
                 {
                     ImGui::SetItemDefaultFocus();
                 }
+                ImGui::PopID();
             }
             ImGui::EndCombo();
         }
@@ -76,7 +79,7 @@ namespace windows::details
         if (ImGui::Button("Refresh##RTTPicker"))
         {
             refresh(filter);
-            syncSelection(renderTextureSourceName);
+            syncSelection(renderTextureSourceName, renderTextureSource);
         }
 
         ImGui::PopID();
@@ -113,10 +116,11 @@ namespace windows::details
         }
     }
 
-    void RenderTexturePickerWidget::syncSelection(const std::string& currentName)
+    void RenderTexturePickerWidget::syncSelection(const std::string& currentName, services::EntityHandle current)
     {
-        selectedIdx = -1;
-        if (!currentName.empty())
+        const auto selected = std::ranges::find(candidates, current);
+        selectedIdx = selected != candidates.end() ? static_cast<int>(selected - candidates.begin()) : -1;
+        if (selectedIdx < 0 && !currentName.empty())
         {
             for (int i = 0; i < static_cast<int>(candidateNames.size()); ++i)
             {

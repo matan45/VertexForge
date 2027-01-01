@@ -687,18 +687,9 @@ namespace windows
         batchCmd.description = "Duplicate Entities";
         dispatcher.execute(batchCmd);
 
-        std::vector<services::EntityHandle> duplicated;
-        duplicated.reserve(topLevelSelection.size());
-        for (const auto& handle : topLevelSelection)
-        {
-            events::scene::DuplicateEntityCommand cmd;
-            cmd.entity = handle;
-            auto newHandle = dispatcher.execute(cmd);
-            if (newHandle.isValid())
-            {
-                duplicated.push_back(newHandle);
-            }
-        }
+        events::scene::DuplicateEntitiesCommand cmd;
+        cmd.entities = std::move(topLevelSelection);
+        std::vector<services::EntityHandle> duplicated = dispatcher.execute(cmd);
 
         dispatcher.execute(events::undoredo::EndBatchCommand{});
 
@@ -775,19 +766,10 @@ namespace windows
             }
         }
 
-        std::vector<services::EntityHandle> pasted;
-        pasted.reserve(clipboardEntities.size());
-        for (const auto& jsonText : clipboardEntities)
-        {
-            events::scene::InstantiateEntityFromJsonCommand cmd;
-            cmd.jsonText = jsonText;
-            cmd.parent = pasteParent;
-            auto newHandle = dispatcher.execute(cmd);
-            if (newHandle.has_value() && newHandle->isValid())
-            {
-                pasted.push_back(*newHandle);
-            }
-        }
+        events::scene::InstantiateEntitiesFromJsonCommand cmd;
+        cmd.jsonTexts = clipboardEntities;
+        cmd.parent = pasteParent;
+        std::vector<services::EntityHandle> pasted = dispatcher.execute(cmd);
 
         if (!pasted.empty())
         {

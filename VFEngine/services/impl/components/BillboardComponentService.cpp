@@ -1,6 +1,7 @@
 #include "BillboardComponentService.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "resource/AssetLifecycleHelpers.hpp"
@@ -135,7 +136,6 @@ namespace services {
                                    [&] { comp.textureRef = billboardData.textureRef; });
         comp.size = billboardData.size;
         comp.colorTint = billboardData.colorTint;
-        comp.renderTextureSourceName = billboardData.renderTextureSourceName;
         comp.flipbookColumns = billboardData.flipbookColumns;
         comp.flipbookRows = billboardData.flipbookRows;
         comp.flipbookFrameRate = billboardData.flipbookFrameRate;
@@ -146,17 +146,10 @@ namespace services {
         comp.spinSpeed = billboardData.spinSpeed;
         comp.loopAnimation = billboardData.loopAnimation;
         comp.worldMarker = billboardData.worldMarker;
-        // Resolve renderTextureSourceName → entity handle
-        comp.renderTextureSource = entt::null;
-        if (!comp.renderTextureSourceName.empty()) {
-            auto nameView = registry.view<components::NameComponent, components::RenderTextureComponent>();
-            for (auto e : nameView) {
-                if (nameView.get<components::NameComponent>(e).name == comp.renderTextureSourceName) {
-                    comp.renderTextureSource = e;
-                    break;
-                }
-            }
-        }
+        scene::setReference<components::RenderTextureComponent>(
+            registry, sceneEntity.getHandle(), internal::fromHandle(billboardData.renderTextureSource),
+            billboardData.renderTextureSourceName, comp.renderTextureSource, comp.renderTextureSourceUUID,
+            comp.renderTextureSourceName);
         return true;
     }
 

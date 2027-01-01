@@ -2,6 +2,7 @@
 #include "SectorEntitySubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
@@ -502,12 +503,14 @@ namespace services
 
         // VK-1590: streamed entities never went through a scene/prefab load, so nothing ever
         // resolved their render-texture source names (camera / RTT entity / material slot
-        // bindings) — they were stuck at entt::null for the session. The sweep is idempotent
-        // (it only fills handles that are still null); gate it so it costs at most one pass per
-        // frame, and only in frames where a sector actually completed.
+        // bindings) — they were stuck at entt::null for the session. A target that came in with this
+        // sector is found by its uuid (VK-1963). Gate it so it costs at most one pass per frame, and
+        // only in frames where a sector actually completed.
         if (anySectorBecameLoaded)
         {
             serialization::SceneSerialization::resolveRenderTextureSourceNames();
+            // The ledger above does not know a socket that was attached after the world was opened.
+            scene::relinkRestoredSockets(scene::EntityRegistry::getRegistry());
         }
 
         // VK-1846: after the Loading -> Loaded transitions, so an entity that waited for a sector

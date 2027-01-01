@@ -785,6 +785,7 @@ namespace mcp::undo
         events::scene::InstantiateEntityFromJsonCommand command;
         command.jsonText = snapshotJson;
         command.parent = parentHandle;
+        command.restoresDeleted = true;
         std::optional<services::EntityHandle> created = dispatcher.execute(command);
         if (!created.has_value() || !created->isValid())
         {

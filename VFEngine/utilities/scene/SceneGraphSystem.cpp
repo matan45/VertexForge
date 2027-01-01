@@ -1,4 +1,6 @@
 #include "SceneGraphSystem.hpp"
+#include "EditorSandbox.hpp"
+#include "HierarchyOrder.hpp"
 #include "../print/Log.hpp"
 #include "../components/MediaComponents.hpp"
 #include "../threading/JobSystem.hpp"
@@ -118,20 +120,22 @@ namespace scene
 
     std::vector<scene::Entity> SceneGraphSystem::findAllEntitiesByName(std::string_view name) const
     {
-        std::vector<Entity> foundEntities;
+        std::vector<entt::entity> found;
 
-        auto view = EntityRegistry::getRegistry().view<components::NameComponent>();
+        const auto& registry = EntityRegistry::getRegistry();
+        auto view = registry.view<const components::NameComponent>();
 
         for (auto entityHandle : view)
         {
-            const auto& entityName = view.get<components::NameComponent>(entityHandle).name;
+            const auto& entityName = view.get<const components::NameComponent>(entityHandle).name;
             if (entityName == name)
             {
-                foundEntities.emplace_back(entityHandle);
+                found.push_back(entityHandle);
             }
         }
 
-        return foundEntities;
+        sortByHierarchy(registry, found, root.getHandle());
+        return {found.begin(), found.end()};
     }
 
     void SceneGraphSystem::updateWorldTransforms()

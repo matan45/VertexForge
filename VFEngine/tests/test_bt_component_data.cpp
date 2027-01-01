@@ -281,7 +281,7 @@ TEST_SUITE("BTComponentData")
             {"target", bt::BlackboardEntityRef{916690, "VK1660 Twin"}}, // e.g. re-minted by a prefab instance
         };
 
-        // Duplicate names resolve to the lowest entity index, whatever the creation order.
+        // These two are below no scene root, where the order is that of the indices.
         const entt::entity lowest =
             entt::to_entity(twinA.get()) < entt::to_entity(twinB.get()) ? twinA.get() : twinB.get();
         auto back = get(guard.entityHandle());
@@ -298,7 +298,7 @@ TEST_SUITE("BTComponentData")
         REQUIRE(back.has_value());
         CHECK(std::get<services::EntityHandle>(back->initialValues[0].value) == twinB.entityHandle());
 
-        CHECK(services::resolveBlackboardEntityRef(registry(), bt::BlackboardEntityRef{}) ==
+        CHECK(services::resolveBlackboardEntityRef(registry(), guard.get(), bt::BlackboardEntityRef{}) ==
               services::EntityHandle::invalid());
     }
 

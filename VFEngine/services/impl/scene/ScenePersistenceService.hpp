@@ -115,7 +115,11 @@ namespace services
         // Editor copy/paste of entity subtrees (prefab-format JSON, in-memory)
         std::string copyEntityToJson(EntityHandle entity) const;
         std::optional<EntityHandle> instantiateEntityFromJson(const std::string& jsonText,
-                                                              std::optional<EntityHandle> parent);
+                                                              std::optional<EntityHandle> parent,
+                                                              bool restoresDeleted = false);
+        std::vector<EntityHandle> instantiateEntitiesFromJson(const std::vector<std::string>& jsonTexts,
+                                                              std::optional<EntityHandle> parent,
+                                                              bool restoresDeleted = false);
 
         // Additive scene management
         bool loadSceneAdditive(const std::string& scenePath, const std::string& sceneName);

@@ -84,6 +84,10 @@ namespace serialization {
         {
             j["renderTextureSourceName"] = image.renderTextureSourceName;
         }
+        if (image.renderTextureSourceUUID != 0)
+        {
+            j["renderTextureSourceUUID"] = image.renderTextureSourceUUID;
+        }
         if (image.imageType != components::UIImageType::Simple)
         {
             j["imageType"] = static_cast<int>(image.imageType);
@@ -105,6 +109,7 @@ namespace serialization {
         image.textureRef = readAssetRef(j, "textureRef", "texturePath");
         readVec4(j, "colorTint", image.colorTint);
         image.renderTextureSourceName = j.value("renderTextureSourceName", std::string(""));
+        image.renderTextureSourceUUID = j.value("renderTextureSourceUUID", static_cast<uint64_t>(0));
         image.renderTextureSource = entt::null; // Resolved post-load
         image.imageType = static_cast<components::UIImageType>(j.value("imageType", 0));
         readVec4(j, "border", image.border);

@@ -53,8 +53,9 @@ namespace components
 
         asset::AssetRef textureRef; // .vfImage asset (invalid = use atlas icon)
 
-        entt::entity renderTextureSource = entt::null;
+        entt::entity renderTextureSource = entt::null; // an entity reference, see scene/EntityReference.hpp
         std::string renderTextureSourceName;
+        uint64_t renderTextureSourceUUID = 0;
 
         // --- Animation (Phase 1). Defaults below render identically to a static billboard. ---
         uint32_t flipbookColumns = 1;   // sprite-sheet columns (1 = no flipbook)

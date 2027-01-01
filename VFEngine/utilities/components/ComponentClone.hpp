@@ -11,7 +11,8 @@
 // Duplicating an entity used to hand-copy a fixed component list, silently dropping UI and
 // other registered components. This facility folds over components::OptionalComponents (the
 // single component inventory) and value-copies every present component, resetting runtime-only
-// fields to match serialization deserialize semantics.
+// fields to match serialization deserialize semantics. References to other entities still name the
+// originals: the caller runs scene::relinkCopies once its whole group is copied (VK-1963).
 //
 // ScriptComponent is intentionally excluded - the caller reattaches scripts through the
 // scripting system so runtime script instances are created. Dispatcher-dependent side-effects
@@ -43,18 +44,7 @@ namespace components
     template <>
     inline void resetClonedRuntimeState<UIImageComponent>(UIImageComponent& c)
     {
-        c.renderTextureSource = entt::null; // keep renderTextureSourceName for later resolution
-        c.externalTextureKey.clear();       // VK-1488: a clone must not inherit the source's live plugin-texture binding
-    }
-
-    template <>
-    inline void resetClonedRuntimeState<MaterialComponent>(MaterialComponent& c)
-    {
-        // VK-1418: keep sourceName (resolved later) but drop the stale source handle on clone.
-        for (auto& [slotKey, binding] : c.renderTextureSlotBindings)
-        {
-            binding.source = entt::null;
-        }
+        c.externalTextureKey.clear(); // VK-1488: a clone must not inherit the source's live plugin-texture binding
     }
 
     template <>

@@ -1,6 +1,7 @@
 #include "MaterialComponentService.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../data/EntityConversion.hpp"
@@ -12,6 +13,7 @@
 #include <material/MaterialAsset.hpp>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 
 namespace services {
 
@@ -190,23 +192,16 @@ namespace services {
         comp.subMeshMaterials = material.subMeshMaterials;
         comp.parameterOverrides = material.parameterOverrides;
 
-        // VK-1418: apply per-slot RTT bindings. Store the source name and resolve the runtime
-        // entity handle from it (mirrors BillboardComponentService); empty names drop the binding.
-        comp.renderTextureSlotBindings.clear();
+        // VK-1418: apply per-slot RTT bindings; empty names drop the binding.
+        auto previous = std::exchange(comp.renderTextureSlotBindings, {});
         for (const auto& [slotKey, in] : material.renderTextureSlotBindings) {
             if (in.sourceName.empty()) {
                 continue;
             }
-            components::MaterialComponent::RenderTextureSlotBinding binding;
-            binding.sourceName = in.sourceName;
-            binding.source = entt::null;
-            auto nameView = registry.view<components::NameComponent, components::RenderTextureComponent>();
-            for (auto e : nameView) {
-                if (nameView.get<components::NameComponent>(e).name == binding.sourceName) {
-                    binding.source = e;
-                    break;
-                }
-            }
+            auto binding = std::move(previous[slotKey]);
+            scene::setReference<components::RenderTextureComponent>(
+                registry, sceneEntity.getHandle(), internal::fromHandle(in.source), in.sourceName, binding.source,
+                binding.sourceUUID, binding.sourceName);
             comp.renderTextureSlotBindings[slotKey] = std::move(binding);
         }
         return true;

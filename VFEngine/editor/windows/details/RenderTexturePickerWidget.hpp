@@ -18,7 +18,7 @@ namespace windows::details
 
     private:
         void refresh(services::ComponentTypeId filter);
-        void syncSelection(const std::string& currentName);
+        void syncSelection(const std::string& currentName, services::EntityHandle current);
 
         std::vector<services::EntityHandle> candidates;
         std::vector<std::string> candidateNames;

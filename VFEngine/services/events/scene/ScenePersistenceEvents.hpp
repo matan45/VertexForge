@@ -101,8 +101,20 @@ namespace events::scene {
     struct InstantiateEntityFromJsonCommand : ICommand<std::optional<services::EntityHandle>> {
         std::string jsonText;
         std::optional<services::EntityHandle> parent;  // nullopt = add to scene root
+        // VK-1963: the undo of a delete. The entities get their UUIDs back, unless a living one has it, so everything
+        // that named one of them finds it again. Not for a paste: the original may be in an unloaded sector.
+        bool restoresDeleted = false;
 
         std::string_view getName() const override { return "InstantiateEntityFromJson"; }
+    };
+
+    // The same for several subtrees, as one group (VK-1963): references between them point at the new entities. A text
+    // that is no entity is logged and left out. Returns the new roots.
+    struct InstantiateEntitiesFromJsonCommand : ICommand<std::vector<services::EntityHandle>> {
+        std::vector<std::string> jsonTexts;
+        std::optional<services::EntityHandle> parent;  // nullopt = add to scene root
+
+        std::string_view getName() const override { return "InstantiateEntitiesFromJson"; }
     };
 
     // ============================================

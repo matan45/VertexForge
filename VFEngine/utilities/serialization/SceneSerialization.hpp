@@ -5,6 +5,8 @@
 #include <shared_mutex>
 #include <filesystem>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "../scene/Entity.hpp"
@@ -32,6 +34,16 @@ namespace serialization
 
     using SceneLoadProgressCallback = std::function<void(const std::string&, size_t, size_t)>;
 
+    // The entities that were made from a scene file which is loaded next to the open scene. Each takes its uuid of the
+    // file, by which a save slot finds its scripts again, unless a living entity has it: the open scene, or the same file
+    // loaded before. In a world nobody takes one: it may belong to a sector that is not loaded.
+    struct LoadedCopies
+    {
+        std::vector<entt::entity> created;
+        std::unordered_map<uint64_t, entt::entity> byFileUUID;
+        bool takeFreeUUIDs = false;
+    };
+
     #pragma warning(push)
     #pragma warning(disable: 4251)
     struct VF_SERIALIZATION_API DeserializeEntityContext
@@ -42,6 +54,7 @@ namespace serialization
         size_t& entitiesLoaded;
         size_t totalEntities;
         std::string_view sourceFilename;
+        LoadedCopies* copies = nullptr; // nullptr: the entities get the uuids of the file
     };
     #pragma warning(pop)
 
@@ -200,6 +213,12 @@ namespace serialization
 
         static void deserializeChildren(const json& childrenJson, scene::Entity& parent,
                                         DeserializeEntityContext& ctx);
+
+        // The content of a scene file next to the open scene, below `container`. References inside it lead to the new
+        // entities.
+        static void deserializeAdditive(const json& rootJson, scene::SceneGraphSystem& sceneGraph,
+                                        scene::Entity& container, std::string_view filename,
+                                        SceneLoadProgressCallback progressCallback);
 
         // The non-recursive part of deserializeEntity (name, active flag, progress,
         // root uuid, transform, components). Children are handled by the caller so

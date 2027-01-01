@@ -264,10 +264,10 @@ namespace components
 
         // VK-1414: pull the RTT view from a SEPARATE camera entity (security cam / portal) instead
         // of requiring a CameraComponent on this same entity. entt::null (default) preserves the
-        // legacy RTT-is-camera behavior. Only sourceCameraName is serialized; the handle is
-        // re-resolved by name on scene load and on inspector edit.
+        // legacy RTT-is-camera behavior. An entity reference, see scene/EntityReference.hpp.
         entt::entity sourceCamera = entt::null;
         std::string sourceCameraName;
+        uint64_t sourceCameraUUID = 0;
     };
 
     struct MeshComponent
@@ -295,12 +295,12 @@ namespace components
         std::map<std::string, material::ParameterValue> parameterOverrides;
 
         // VK-1418: per-entity binding of a material texture slot to a live RTT. Key = slot name
-        // ("albedo" | "emission"). Only sourceName is serialized; source is re-resolved by name on
-        // scene load (mirrors BillboardComponent renderTextureSource/renderTextureSourceName).
+        // ("albedo" | "emission"). An entity reference, see scene/EntityReference.hpp.
         struct RenderTextureSlotBinding
         {
             std::string sourceName;
             entt::entity source = entt::null;
+            uint64_t sourceUUID = 0;
         };
         std::map<std::string, RenderTextureSlotBinding> renderTextureSlotBindings;
 

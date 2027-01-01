@@ -335,8 +335,9 @@ NodeSpec := {type*, name? (default = type), id?, position? [x, y],
 - Per-entity start values: `bt_assign {blackboard}` and `bt_set_blackboard {entity, values}` store values on the
   entity's BehaviorTree component (one undo step each); they are applied when Play starts. An Entity value is given as
   an entity id (or {entity: id}), reported as {entity, name}, and stored as the target's UUID plus its name: when Play
-  starts it resolves by UUID first, then to the first entity with that name. A value whose key the tree lacks, or
-  whose type differs, is skipped (the component's warnings and bt_get_blackboard's staleValues show it).
+  starts it resolves by UUID first, then to the nearest entity in the hierarchy with that name. With a world open only
+  the UUID counts: the target may be in a sector that is not loaded. A value whose key the tree lacks, or whose type
+  differs, is skipped (the component's warnings and bt_get_blackboard's staleValues show it).
 - Live values: `bt_set_blackboard {entity, values, live: true}` writes the running tree's blackboard in Play mode;
   `bt_debug_state` shows it. Scripts use `Blackboard::getFloat / getInt / getBool / getString / getVec3 / getEntity`
   (-1 when unset) and the matching `set*` (assets/scripts/lib/engine/Blackboard.mt).

@@ -228,7 +228,7 @@ namespace services
                 if (!registry.valid(entity)) return std::nullopt;
                 const auto* bt = registry.try_get<components::BehaviorTreeComponent>(entity);
                 if (!bt) return std::nullopt;
-                return makeBehaviorTreeComponentData(registry, *bt);
+                return makeBehaviorTreeComponentData(registry, entity, *bt);
             });
 
         dispatcher.registerCommandHandler<::events::ai::SetBehaviorTreeComponentDataCommand>(

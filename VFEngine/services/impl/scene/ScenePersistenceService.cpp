@@ -3,6 +3,7 @@
 #include "EntityStateService.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/BillboardAnimation.hpp"
 #include "components/Components.hpp"
@@ -232,7 +233,13 @@ namespace services
         dispatcher.registerCommandHandler<events::scene::InstantiateEntityFromJsonCommand>(
             [this](const events::scene::InstantiateEntityFromJsonCommand& cmd)
             {
-                return instantiateEntityFromJson(cmd.jsonText, cmd.parent);
+                return instantiateEntityFromJson(cmd.jsonText, cmd.parent, cmd.restoresDeleted);
+            });
+
+        dispatcher.registerCommandHandler<events::scene::InstantiateEntitiesFromJsonCommand>(
+            [this](const events::scene::InstantiateEntitiesFromJsonCommand& cmd)
+            {
+                return instantiateEntitiesFromJson(cmd.jsonTexts, cmd.parent);
             });
 
         dispatcher.registerQueryHandler<events::scene::GetPhysicsSettingsQuery>(
@@ -1285,22 +1292,38 @@ namespace services
         }
 
         scene::Entity sceneEntity(internal::fromHandle(entity));
-        return serialization::PrefabSerialization::serializeEntityTree(sceneEntity).dump();
+        return serialization::PrefabSerialization::serializeEntityTree(
+            sceneEntity, serialization::PrefabSerialization::EntityIds::Keep).dump();
     }
 
     std::optional<EntityHandle> ScenePersistenceService::instantiateEntityFromJson(
-        const std::string& jsonText, std::optional<EntityHandle> parent)
+        const std::string& jsonText, std::optional<EntityHandle> parent, bool restoresDeleted)
     {
-        if (!sceneGraph || jsonText.empty())
+        const std::vector<EntityHandle> roots = instantiateEntitiesFromJson({jsonText}, parent, restoresDeleted);
+        return roots.empty() ? std::nullopt : std::optional(roots.front());
+    }
+
+    std::vector<EntityHandle> ScenePersistenceService::instantiateEntitiesFromJson(
+        const std::vector<std::string>& jsonTexts, std::optional<EntityHandle> parent, bool restoresDeleted)
+    {
+        if (!sceneGraph)
         {
-            return std::nullopt;
+            return {};
         }
 
-        nlohmann::json entityJson = nlohmann::json::parse(jsonText, nullptr, false);
-        if (entityJson.is_discarded() || !entityJson.is_object())
+        std::vector<nlohmann::json> trees;
+        trees.reserve(jsonTexts.size());
+        for (const std::string& jsonText : jsonTexts)
         {
-            vfLogError("instantiateEntityFromJson: invalid entity JSON");
-            return std::nullopt;
+            nlohmann::json tree = nlohmann::json::parse(jsonText, nullptr, false);
+            if (tree.is_object())
+            {
+                trees.push_back(std::move(tree));
+            }
+            else
+            {
+                vfLogError("Instantiate entities from JSON: a text is not the JSON of an entity");
+            }
         }
 
         scene::Entity parentEntity = sceneGraph->GetRoot();
@@ -1313,27 +1336,34 @@ namespace services
             }
         }
 
-        scene::Entity instantiated = serialization::PrefabSerialization::deserializeEntityTree(
-            entityJson, parentEntity, *sceneGraph);
-        if (!instantiated.isValid())
+        using serialization::PrefabSerialization;
+        std::vector<scene::Entity> roots = PrefabSerialization::deserializeEntityTrees(
+            trees, parentEntity, *sceneGraph,
+            restoresDeleted ? PrefabSerialization::EntityIds::Keep : PrefabSerialization::EntityIds::Drop);
+        if (restoresDeleted)
         {
-            return std::nullopt;
+            serialization::SceneSerialization::resolveRenderTextureSourceNames();
+            scene::relinkRestoredSockets(scene::EntityRegistry::getRegistry());
         }
 
-        acquireAndNotifyResources(instantiated);
+        std::vector<EntityHandle> handles;
+        for (scene::Entity& instantiated : roots)
+        {
+            acquireAndNotifyResources(instantiated);
 
-        const EntityHandle handle = internal::toHandle(instantiated.getHandle());
-        reconcileUIListViews(handle);
+            const EntityHandle handle = internal::toHandle(instantiated.getHandle());
+            reconcileUIListViews(handle);
+            handles.push_back(handle);
 
-        // VK-1846: a paste or an undo re-creates entities without HierarchyService::createEntity, so nothing else
-        // tells the world service that this root needs a sector.
-        events::scene::EntityCreatedNotification created;
-        created.entity = handle;
-        created.name = instantiated.getName();
-        created.parent = internal::toHandle(parentEntity.getHandle());
-        events::EventDispatcher::instance().publish(created);
-
-        return handle;
+            // VK-1846: a paste or an undo re-creates entities without HierarchyService::createEntity, so nothing else
+            // tells the world service that this root needs a sector.
+            events::scene::EntityCreatedNotification created;
+            created.entity = handle;
+            created.name = instantiated.getName();
+            created.parent = internal::toHandle(parentEntity.getHandle());
+            events::EventDispatcher::instance().publish(created);
+        }
+        return handles;
     }
 
     bool ScenePersistenceService::loadSceneAdditive(const std::string& scenePath, const std::string& sceneName)

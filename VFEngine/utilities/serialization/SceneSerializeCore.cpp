@@ -188,13 +188,15 @@ namespace serialization
 
         j["parameterOverrides"] = serializeParameterOverrides(material.parameterOverrides);
 
-        // VK-1418: serialize per-slot RTT bindings by source name only (the entity handle is
-        // runtime-only and resolved on load via resolveRenderTextureSourceNames).
+        // VK-1418: per-slot RTT bindings (the entity handle is runtime-only and resolved on load
+        // via resolveRenderTextureSourceNames).
         for (const auto& [slotKey, binding] : material.renderTextureSlotBindings)
         {
             if (!binding.sourceName.empty())
             {
                 j["renderTextureSlotBindings"][slotKey] = binding.sourceName;
+                if (binding.sourceUUID != 0)
+                    j["renderTextureSlotSourceIds"][slotKey] = binding.sourceUUID;
             }
         }
 
@@ -273,7 +275,7 @@ namespace serialization
             deserializeParameterOverrides(*it, material.parameterOverrides);
         }
 
-        // VK-1418: read per-slot RTT bindings (source entity resolved post-load by name).
+        // VK-1418: read per-slot RTT bindings (source entity resolved post-load).
         if (auto it = j.find("renderTextureSlotBindings"); it != j.end() && it->is_object())
         {
             material.renderTextureSlotBindings.clear();
@@ -284,6 +286,11 @@ namespace serialization
                     components::MaterialComponent::RenderTextureSlotBinding binding;
                     binding.sourceName = value.get<std::string>();
                     binding.source = entt::null;
+                    if (const auto ids = j.find("renderTextureSlotSourceIds"); ids != j.end() && ids->is_object())
+                    {
+                        if (const auto id = ids->find(slotKey); id != ids->end() && id->is_number_unsigned())
+                            binding.sourceUUID = id->get<uint64_t>();
+                    }
                     material.renderTextureSlotBindings[slotKey] = std::move(binding);
                 }
             }
@@ -399,6 +406,10 @@ namespace serialization
         {
             j["renderTextureSourceName"] = billboard.renderTextureSourceName;
         }
+        if (billboard.renderTextureSourceUUID != 0)
+        {
+            j["renderTextureSourceUUID"] = billboard.renderTextureSourceUUID;
+        }
         j["flipbookColumns"] = billboard.flipbookColumns;
         j["flipbookRows"] = billboard.flipbookRows;
         j["flipbookFrameRate"] = billboard.flipbookFrameRate;
@@ -432,6 +443,7 @@ namespace serialization
         billboard.selectable = j.value("selectable", true);
         billboard.textureRef = readAssetRef(j, "textureRef");
         billboard.renderTextureSourceName = j.value("renderTextureSourceName", std::string(""));
+        billboard.renderTextureSourceUUID = j.value("renderTextureSourceUUID", static_cast<uint64_t>(0));
         billboard.renderTextureSource = entt::null; // Resolved post-load
         billboard.flipbookColumns = j.value("flipbookColumns", 1u);
         billboard.flipbookRows = j.value("flipbookRows", 1u);

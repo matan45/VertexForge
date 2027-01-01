@@ -1,6 +1,6 @@
 #include "BehaviorTreeInitialValues.hpp"
 #include "../../data/EntityConversion.hpp"
-#include "scene/EntityRegistry.hpp"
+#include "scene/EntityReference.hpp"
 #include "components/Components.hpp"
 
 #include <type_traits>
@@ -33,33 +33,13 @@ namespace services
         return ref;
     }
 
-    EntityHandle resolveBlackboardEntityRef(const entt::registry& registry, const bt::BlackboardEntityRef& ref)
+    EntityHandle resolveBlackboardEntityRef(const entt::registry& registry, entt::entity from,
+                                            const bt::BlackboardEntityRef& ref)
     {
-        if (ref.uuid != 0)
-        {
-            const entt::entity found = scene::EntityRegistry::findByUUID(ref.uuid);
-            if (found != entt::null && registry.valid(found))
-            {
-                const auto* uuid = registry.try_get<components::UUIDComponent>(found);
-                if (uuid && uuid->id.getValue() == ref.uuid)
-                    return internal::toHandle(found);
-            }
-        }
-
-        if (!ref.name.empty())
-        {
-            entt::entity best = entt::null;
-            for (const auto [entity, name] : registry.view<components::NameComponent>().each())
-            {
-                if (name.name != ref.name)
-                    continue;
-                if (best == entt::null || entt::to_entity(entity) < entt::to_entity(best))
-                    best = entity;
-            }
-            if (best != entt::null)
-                return internal::toHandle(best);
-        }
-        return EntityHandle::invalid();
+        entt::entity target = scene::entityWithUUID(registry, ref.uuid);
+        if (target == entt::null && scene::mayGuessByName(registry, ref.uuid))
+            target = scene::findNearestNamed<>(registry, from, ref.name).entity;
+        return target == entt::null ? EntityHandle::invalid() : internal::toHandle(target);
     }
 
     bt::BlackboardValueType initialValueType(const bt::BlackboardInitialData& value)
@@ -67,17 +47,17 @@ namespace services
         return static_cast<bt::BlackboardValueType>(value.index());
     }
 
-    std::optional<bt::BlackboardValue> resolveInitialValue(const entt::registry& registry,
+    std::optional<bt::BlackboardValue> resolveInitialValue(const entt::registry& registry, entt::entity from,
                                                           const bt::BlackboardInitialData& value)
     {
-        return std::visit([&registry](const auto& stored) -> std::optional<bt::BlackboardValue>
+        return std::visit([&registry, from](const auto& stored) -> std::optional<bt::BlackboardValue>
         {
             using T = std::decay_t<decltype(stored)>;
             if constexpr (std::is_same_v<T, bt::BlackboardEntityRef>)
             {
                 if (stored.empty())
                     return bt::BlackboardValue{EntityHandle::invalid()};
-                const EntityHandle handle = resolveBlackboardEntityRef(registry, stored);
+                const EntityHandle handle = resolveBlackboardEntityRef(registry, from, stored);
                 if (!handle.isValid())
                     return std::nullopt;
                 return bt::BlackboardValue{handle};
@@ -89,20 +69,20 @@ namespace services
         }, value);
     }
 
-    BehaviorTreeInitialValueData makeInitialValueData(const entt::registry& registry,
+    BehaviorTreeInitialValueData makeInitialValueData(const entt::registry& registry, entt::entity from,
                                                       const bt::BlackboardInitialValue& stored)
     {
         BehaviorTreeInitialValueData data;
         data.key = stored.key;
         if (const auto* ref = std::get_if<bt::BlackboardEntityRef>(&stored.value))
         {
-            const EntityHandle handle = resolveBlackboardEntityRef(registry, *ref);
+            const EntityHandle handle = resolveBlackboardEntityRef(registry, from, *ref);
             data.value = handle;
             data.entityRef = *ref;
             data.unresolved = !ref->empty() && !handle.isValid();
             return data;
         }
-        data.value = *resolveInitialValue(registry, stored.value); // non-Entity values always convert
+        data.value = *resolveInitialValue(registry, from, stored.value); // non-Entity values always convert
         return data;
     }
 
@@ -128,7 +108,7 @@ namespace services
         return stored;
     }
 
-    BehaviorTreeComponentData makeBehaviorTreeComponentData(const entt::registry& registry,
+    BehaviorTreeComponentData makeBehaviorTreeComponentData(const entt::registry& registry, entt::entity entity,
                                                             const components::BehaviorTreeComponent& component)
     {
         BehaviorTreeComponentData data;
@@ -137,7 +117,7 @@ namespace services
         data.enabled = component.enabled;
         data.initialValues.reserve(component.initialValues.size());
         for (const auto& stored : component.initialValues)
-            data.initialValues.push_back(makeInitialValueData(registry, stored));
+            data.initialValues.push_back(makeInitialValueData(registry, entity, stored));
         return data;
     }
 }

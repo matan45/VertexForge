@@ -1,6 +1,7 @@
 #include "SocketAttachmentUpdater.hpp"
 #include "AnimationDataCache.hpp"
 #include "AnimationLayerStack.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
@@ -222,28 +223,17 @@ namespace animation
             }
         }
 
-        // 3. Global name scan. Unlike the old code this does NOT break on the first match:
-        //    knowing whether the name was unique is what makes the UUID back-fill below safe.
-        //    Cold path (once per attachment per arm), and the full pass costs the same order
-        //    as the old early-exit scan's worst case.
+        // 3. The nearest other entity with the name. Knowing whether it was the only one that near is
+        //    what makes the UUID back-fill below safe. Cold path (once per attachment per arm).
+        //    In a world a parent with a UUID is waited for: its sector links it again.
         bool nameWasAmbiguous = false;
-        if (found == entt::null && !attachment.parentEntityName.empty())
+        if (found == entt::null && !attachment.parentEntityName.empty() &&
+            scene::mayGuessByName(registry, attachment.parentEntityUUID))
         {
-            auto nameView = registry.view<components::NameComponent>();
-            for (auto candidate : nameView)
-            {
-                if (nameView.get<components::NameComponent>(candidate).name != attachment.parentEntityName)
-                    continue;
-                if (found == entt::null)
-                {
-                    found = candidate;
-                }
-                else
-                {
-                    nameWasAmbiguous = true;
-                    break;
-                }
-            }
+            const auto nearest =
+                scene::findNearestNamed<>(registry, attachedEntity, attachment.parentEntityName, attachedEntity);
+            found = nearest.entity;
+            nameWasAmbiguous = nearest.ambiguous;
             if (nameWasAmbiguous)
             {
                 vfLogWarning("[Socket] Parent name '{}' matches multiple entities; binding the "
