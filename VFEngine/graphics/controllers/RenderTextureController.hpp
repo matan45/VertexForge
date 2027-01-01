@@ -33,6 +33,8 @@ namespace controllers
         float farPlane = 1000.0f;
         uint32_t cullingMask = 0xFFFFFFFFu; // VK-1415: render-layer mask of this RTT's camera
         bool enabled = true;
+        bool active = true;
+        bool hasCamera = false; // the matrices above are a view of the whole scene until then
         bool renderRequested = false;
         float timeSinceLastRender = 0.0f;
         void* lastRenderedHandle = nullptr;
@@ -55,12 +57,15 @@ namespace controllers
 
         void* render(render::RenderPassHandler* mainPassHandler);
 
+        // Throws when the GPU has no room for the new images. Then nothing has changed.
         void resize(uint32_t w, uint32_t h);
 
         uint32_t getWidth() const { return desc.width; }
         uint32_t getHeight() const { return desc.height; }
         bool isEnabled() const { return enabled; }
         void setEnabled(bool e) { enabled = e; }
+        void setActive(bool a) { active = a; }
+        bool isDrawn() const { return enabled && active && hasCamera; }
         void setUpdateMode(rendertexture::UpdateMode mode) { desc.updateMode = mode; }
         rendertexture::UpdateMode getUpdateMode() const { return desc.updateMode; }
         void setPriority(uint32_t priority) { desc.priority = priority; }
@@ -87,5 +92,9 @@ namespace controllers
         vk::Sampler getTextureSampler() const;
         vk::Semaphore getLastRenderCompleteSemaphore() const;
         bool didSubmitLastRender() const;
+
+    private:
+        // All or nothing: a throw leaves nothing behind.
+        std::unique_ptr<render::RenderTextureViewPort> makeViewport(uint32_t width, uint32_t height) const;
     };
 }

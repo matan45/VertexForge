@@ -136,7 +136,7 @@ namespace core::api
                 rttComp.enabled = enabled; // also for a texture that the end of this frame makes
                 if (rttComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
                 {
-                    // The engine skipped it while it was disabled, and asks again only when something arrives.
+                    // At once, not at the end of the frame: the script's next line may ask for a render.
                     if (enabled)
                         createTexture(registry, entity, rttComp.width, rttComp.height, rttComp.updateMode);
                     return value::Value(std::monostate{});
@@ -216,7 +216,7 @@ namespace core::api
                     return value::Value(std::monostate{});
 
                 auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
-                rttComp.enabled = false; // or the next loaded scene or sector would bring it back
+                rttComp.enabled = false; // or the end of this frame would bring it back
                 if (rttComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
                     return value::Value(std::monostate{});
 
@@ -252,17 +252,18 @@ namespace core::api
                     return value::Value(std::monostate{});
                 }
 
-                auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
-                rttComp.width = static_cast<uint32_t>(w);
-                rttComp.height = static_cast<uint32_t>(h);
-                if (rttComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
-                    return value::Value(std::monostate{});
-
                 services::events::rendertexture::ResizeRenderTextureCommand cmd;
-                cmd.textureId = rttComp.textureId;
-                cmd.width = rttComp.width;
-                cmd.height = rttComp.height;
-                dispatcher.execute(cmd);
+                cmd.textureId = registry.get<components::RenderTextureComponent>(entity).textureId;
+                cmd.width = static_cast<uint32_t>(w);
+                cmd.height = static_cast<uint32_t>(h);
+                // The component follows a live texture only when that got its new size: a failure throws to the script,
+                // and the texture stays as it was.
+                if (cmd.textureId != rendertexture::INVALID_RENDER_TEXTURE_ID)
+                    dispatcher.execute(cmd);
+
+                auto& rttComp = registry.get<components::RenderTextureComponent>(entity);
+                rttComp.width = cmd.width;
+                rttComp.height = cmd.height;
 
                 return value::Value(std::monostate{});
             }});

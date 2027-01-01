@@ -6,6 +6,7 @@
 #include "../core/SwapChain.hpp"
 #include "print/Log.hpp"
 #include "rendertexture/RenderTextureRequest.hpp"
+#include <utility>
 
 namespace controllers
 {
@@ -26,12 +27,26 @@ namespace controllers
     void RenderTextureController::init(const rendertexture::RenderTextureDesc& description)
     {
         desc = description;
+        viewport = makeViewport(desc.width, desc.height);
+    }
 
-        viewport = std::make_unique<render::RenderTextureViewPort>(device, swapChain);
-        viewport->setClearColor(desc.clearColor);
-        viewport->setRenderShadows(desc.renderShadows);
-        viewport->setTonemap(desc.tonemap);
-        viewport->init(desc.width, desc.height);
+    std::unique_ptr<render::RenderTextureViewPort> RenderTextureController::makeViewport(uint32_t width,
+                                                                                         uint32_t height) const
+    {
+        auto made = std::make_unique<render::RenderTextureViewPort>(device, swapChain);
+        made->setClearColor(desc.clearColor);
+        made->setRenderShadows(desc.renderShadows);
+        made->setTonemap(desc.tonemap);
+        try
+        {
+            made->init(width, height);
+        }
+        catch (...)
+        {
+            made->cleanUp();
+            throw;
+        }
+        return made;
     }
 
     void RenderTextureController::cleanUp()
@@ -53,11 +68,12 @@ namespace controllers
         nearPlane = nearVal;
         farPlane = farVal;
         cullingMask = mask;
+        hasCamera = true;
     }
 
     void* RenderTextureController::render(render::RenderPassHandler* mainPassHandler)
     {
-        if (!viewport || !enabled)
+        if (!viewport || !isDrawn())
             return nullptr;
 
         vk::DescriptorSet result = viewport->render(
@@ -104,7 +120,7 @@ namespace controllers
 
     bool RenderTextureController::shouldRenderThisFrame(float deltaTime)
     {
-        if (!enabled)
+        if (!isDrawn())
             return false;
 
         switch (desc.updateMode)
@@ -138,13 +154,20 @@ namespace controllers
 
     void RenderTextureController::resize(uint32_t w, uint32_t h)
     {
+        if (!viewport)
+        {
+            desc.width = w;
+            desc.height = h;
+            return;
+        }
+
+        // The new images first (VK-1964): a throw leaves the old ones, their size and their descriptors in use.
+        auto resized = makeViewport(w, h);
+        viewport->cleanUp(); // waits for the GPU
+        viewport = std::move(resized);
         desc.width = w;
         desc.height = h;
         rendered = false; // the new images are empty
-
-        if (viewport)
-        {
-            viewport->resize(w, h);
-        }
+        lastRenderedHandle = nullptr;
     }
 }

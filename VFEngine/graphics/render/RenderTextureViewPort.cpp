@@ -63,30 +63,6 @@ namespace render
         initialized = true;
     }
 
-    void RenderTextureViewPort::resize(uint32_t newWidth, uint32_t newHeight)
-    {
-        if (newWidth == width && newHeight == height)
-            return;
-
-        device.getLogicalDevice().waitIdle();
-
-        width = newWidth;
-        height = newHeight;
-
-        if (ImGui::GetCurrentContext())
-        {
-            for (auto const& resources : offscreenResources.colorImages)
-            {
-                if (resources.descriptorSet)
-                {
-                    ImGui_ImplVulkan_RemoveTexture(resources.descriptorSet);
-                }
-            }
-        }
-
-        cleanupOffscreenResources();
-        createOffscreenResources();
-    }
 
     vk::DescriptorSet RenderTextureViewPort::render(
         RenderPassHandler* mainPassHandler,

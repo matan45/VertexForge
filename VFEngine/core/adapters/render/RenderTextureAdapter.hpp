@@ -66,6 +66,7 @@ namespace core
 
         void resize(rendertexture::RenderTextureId id, uint32_t w, uint32_t h) override;
         void setEnabled(rendertexture::RenderTextureId id, bool enabled) override;
+        void setActive(rendertexture::RenderTextureId id, bool active) override;
         void setUpdateMode(rendertexture::RenderTextureId id,
                            rendertexture::UpdateMode mode) override;
         void requestRender(rendertexture::RenderTextureId id) override;

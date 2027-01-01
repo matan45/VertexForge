@@ -66,9 +66,9 @@ namespace windows
 
                     ImGui::TableNextRow();
 
-                    if (!info.enabled)
+                    if (!info.drawn)
                     {
-                        // Whole row greyed for disabled controllers.
+                        // Whole row greyed for a texture that costs nothing.
                         ImGui::TableNextColumn();
                         ImGui::TextDisabled("%zu", i);
                         ImGui::TableNextColumn();

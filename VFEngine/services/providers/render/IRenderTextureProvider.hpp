@@ -30,6 +30,9 @@ namespace services {
 
         virtual void resize(rendertexture::RenderTextureId id, uint32_t w, uint32_t h) = 0;
         virtual void setEnabled(rendertexture::RenderTextureId id, bool enabled) = 0;
+        // Whether its entity is active in the scene. setEnabled is the switch of the scripts. A texture is drawn when
+        // both are on and it has got a camera.
+        virtual void setActive(rendertexture::RenderTextureId id, bool active) = 0;
         virtual void setUpdateMode(rendertexture::RenderTextureId id,
                                    rendertexture::UpdateMode mode) = 0;
         virtual void requestRender(rendertexture::RenderTextureId id) = 0;

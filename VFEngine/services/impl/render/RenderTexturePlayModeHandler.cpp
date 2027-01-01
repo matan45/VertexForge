@@ -16,6 +16,25 @@
 
 namespace services
 {
+    namespace
+    {
+        // Switched on, active in the scene, with a camera to draw from, and without a texture.
+        bool lacksTexture(const entt::registry& registry, entt::entity entity)
+        {
+            const auto* texture = registry.try_get<components::RenderTextureComponent>(entity);
+            if (!texture || !texture->enabled || texture->textureId != rendertexture::INVALID_RENDER_TEXTURE_ID)
+                return false;
+
+            // Its own camera, or a separate camera entity (VK-1414).
+            const auto isCamera = [&registry](entt::entity camera)
+            {
+                return registry.valid(camera) &&
+                    registry.all_of<components::CameraComponent, components::TransformComponent>(camera);
+            };
+            return (isCamera(entity) || isCamera(texture->sourceCamera)) && scene::isActiveInScene(registry, entity);
+        }
+    }
+
     RenderTexturePlayModeHandler::RenderTexturePlayModeHandler(IRenderTextureProvider* provider)
         : provider(provider)
     {
@@ -37,14 +56,14 @@ namespace services
             }));
 
         // Only noted here: the source cameras are resolved later, and a prefab may come from a script task.
-        const auto requestTextures = [this](const auto&) { createPending = true; };
-        tokens.push_back(dispatcher.subscribe<::events::scene::SceneLoadedNotification>(requestTextures));
-        tokens.push_back(dispatcher.subscribe<::events::scene::AdditiveSceneLoadedNotification>(requestTextures));
-        tokens.push_back(dispatcher.subscribe<::events::world::SectorLoadedNotification>(requestTextures));
-        tokens.push_back(dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(requestTextures));
-        tokens.push_back(dispatcher.subscribe<::events::scene::EntityDuplicatedNotification>(requestTextures));
+        const auto noteArrival = [this](const auto&) { arrived = true; };
+        tokens.push_back(dispatcher.subscribe<::events::scene::SceneLoadedNotification>(noteArrival));
+        tokens.push_back(dispatcher.subscribe<::events::scene::AdditiveSceneLoadedNotification>(noteArrival));
+        tokens.push_back(dispatcher.subscribe<::events::world::SectorLoadedNotification>(noteArrival));
+        tokens.push_back(dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(noteArrival));
+        tokens.push_back(dispatcher.subscribe<::events::scene::EntityDuplicatedNotification>(noteArrival));
         // A paste, and the undo of a delete.
-        tokens.push_back(dispatcher.subscribe<::events::scene::EntityCreatedNotification>(requestTextures));
+        tokens.push_back(dispatcher.subscribe<::events::scene::EntityCreatedNotification>(noteArrival));
     }
 
     void RenderTexturePlayModeHandler::unsubscribeFromEvents()
@@ -75,49 +94,33 @@ namespace services
         if (!provider)
             return;
 
+        arrived = true;
         createMissing();
         rttActive = true;
     }
 
     void RenderTexturePlayModeHandler::createMissing()
     {
-        createPending = false;
-
-        // Prefabs, copies and pastes come with the name of a source camera, and of the texture that an image shows.
-        serialization::SceneSerialization::resolveRenderTextureSourceNames();
+        if (arrived)
+        {
+            arrived = false;
+            // Prefabs, copies and pastes come with the name of a source camera, and of the texture that an image shows.
+            serialization::SceneSerialization::resolveRenderTextureSourceNames();
+        }
 
         auto& registry = scene::EntityRegistry::getRegistry();
+        std::erase_if(failed, [&registry](entt::entity entity)
+        {
+            return !registry.valid(entity) || !lacksTexture(registry, entity);
+        });
 
-        // Iterate every RTT entity (not just self-camera RTTs): an RTT may render from a SEPARATE
-        // camera entity referenced via sourceCamera (VK-1414), so a view that requires a co-located
-        // CameraComponent would silently skip those.
         auto view = registry.view<components::RenderTextureComponent>();
-
         for (auto entity : view)
         {
+            if (!lacksTexture(registry, entity) || failed.contains(entity))
+                continue;
+
             auto& rtComp = view.get<components::RenderTextureComponent>(entity);
-
-            if (!rtComp.enabled || rtComp.textureId != rendertexture::INVALID_RENDER_TEXTURE_ID)
-                continue;
-
-            if (registry.all_of<components::NameComponent>(entity))
-            {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive)
-                    continue;
-            }
-            if (scene::isInEditorSandbox(registry, entity))
-                continue;
-
-            // Need either this entity's own camera+transform, or a valid source-camera entity.
-            const bool hasOwnCamera =
-                registry.all_of<components::CameraComponent, components::TransformComponent>(entity);
-            const bool hasSourceCamera =
-                rtComp.sourceCamera != entt::null && registry.valid(rtComp.sourceCamera) &&
-                registry.all_of<components::CameraComponent, components::TransformComponent>(rtComp.sourceCamera);
-            if (!hasOwnCamera && !hasSourceCamera)
-                continue;
-
             rendertexture::RenderTextureDesc desc;
             desc.width = rtComp.width;
             desc.height = rtComp.height;
@@ -135,6 +138,7 @@ namespace services
             }
             catch (const std::exception& e)
             {
+                failed.insert(entity);
                 vfLogError("A {}x{} render texture could not be created: {}", desc.width, desc.height, e.what());
             }
         }
@@ -146,6 +150,7 @@ namespace services
             return;
 
         rttActive = false;
+        failed.clear();
 
         auto view = scene::EntityRegistry::getRegistry().view<components::RenderTextureComponent>();
         for (auto entity : view)
@@ -170,7 +175,7 @@ namespace services
         // In Edit mode too: a script's onDestroy can make a texture after exitPlayMode ran.
         releaseUnowned();
 
-        if (rttActive && createPending)
+        if (rttActive)
             createMissing();
     }
 
@@ -205,6 +210,11 @@ namespace services
         {
             const auto& rtComp = registry.get<components::RenderTextureComponent>(entity);
             if (rtComp.textureId == rendertexture::INVALID_RENDER_TEXTURE_ID)
+                continue;
+            // Switched off, it is not drawn and keeps its last picture.
+            const bool active = scene::isActiveInScene(registry, entity);
+            provider->setActive(rtComp.textureId, active);
+            if (!active)
                 continue;
 
             // Render from the referenced source camera (VK-1414) when it is valid; otherwise fall

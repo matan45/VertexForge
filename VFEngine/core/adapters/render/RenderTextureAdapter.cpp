@@ -117,7 +117,7 @@ namespace core
 
         for (auto& [id, ctrl] : controllers)
         {
-            if (ctrl && ctrl->isEnabled())
+            if (ctrl && ctrl->isDrawn())
             {
                 drawn.emplace_back(id, ctrl.get());
 
@@ -234,9 +234,9 @@ namespace core
         if (!controller || (w == controller->getWidth() && h == controller->getHeight()))
             return;
 
-        // resize() goes first: it waits for the GPU (never for an unchanged size, hence the return above), and a frame
-        // in flight may still use the descriptor sets and bindless slots dropped below. They point at the old, freed
-        // views, so they must go too: showLatestImages registers the new views.
+        // resize() goes first: it waits for the GPU before it frees the old images, and a frame in flight may still use
+        // the descriptor sets and bindless slots dropped below. They point at the old, freed views, so they must go too:
+        // showLatestImages registers the new views. When it throws, nothing was freed and they stay.
         controller->resize(w, h);
         releaseDescriptors(id);
     }
@@ -248,6 +248,16 @@ namespace core
         if (controller)
         {
             controller->setEnabled(enabled);
+        }
+    }
+
+    void RenderTextureAdapter::setActive(rendertexture::RenderTextureId id, bool active)
+    {
+        std::lock_guard lock(controllersMutex);
+        auto* controller = getController(id);
+        if (controller)
+        {
+            controller->setActive(active);
         }
     }
 
@@ -301,6 +311,7 @@ namespace core
             info.updateMode = static_cast<uint8_t>(ctrl->getUpdateMode());
             info.priority = ctrl->getPriority();
             info.enabled = ctrl->isEnabled();
+            info.drawn = ctrl->isDrawn();
             info.hasRendered = ctrl->hasRendered();
             info.submittedLastFrame =
                 std::find(submittedLastFrame.begin(), submittedLastFrame.end(), id) != submittedLastFrame.end();

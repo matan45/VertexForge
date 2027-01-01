@@ -158,6 +158,7 @@ namespace
         bool isValid(rendertexture::RenderTextureId) const override { return true; }
         void resize(rendertexture::RenderTextureId, uint32_t, uint32_t) override {}
         void setEnabled(rendertexture::RenderTextureId, bool) override {}
+        void setActive(rendertexture::RenderTextureId, bool) override {}
         void setUpdateMode(rendertexture::RenderTextureId, rendertexture::UpdateMode) override {}
         void requestRender(rendertexture::RenderTextureId) override {}
         std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override

@@ -83,7 +83,7 @@ namespace render
 
         // VK-1419: optional tonemap pass so a render texture showing the lit scene matches the main
         // viewport instead of sampling raw clipped HDR. Lazily allocated in createOffscreenResources()
-        // only when `tonemap` is true; torn down in cleanupOffscreenResources(); recreated on resize().
+        // only when `tonemap` is true; torn down in cleanupOffscreenResources().
         // The pass reads the HDR colorImages[i], writes a scratch image of its own, then
         // copies the scratch back into colorImages[i], so downstream consumers keep sampling colorImages.
         std::unique_ptr<render::postprocess::ToneMappingEffect> tonemapEffect;
@@ -98,8 +98,8 @@ namespace render
         RenderTextureViewPort(const RenderTextureViewPort&) = delete;
         RenderTextureViewPort& operator=(const RenderTextureViewPort&) = delete;
 
+        // Another size is another viewport. After a throw cleanUp() frees what is there.
         void init(uint32_t width, uint32_t height);
-        void resize(uint32_t newWidth, uint32_t newHeight);
         void cleanUp();
 
         void setClearColor(const glm::vec4& color) { clearColor = color; }
@@ -135,7 +135,7 @@ namespace render
         bool didSubmitLastRender() const { return lastRenderSubmitted; }
 
         // VK-1334 minimap flicker fix: returns the view for the slot most recently rendered.
-        // Cold slots are pre-cleared to clearColor at create/resize time, so this is always a
+        // Cold slots are pre-cleared to clearColor when they are made, so this is always a
         // safe-to-sample image even before any render() call.
         vk::ImageView getLatestImageView() const { return getImageView(lastRenderedImageIndex); }
 

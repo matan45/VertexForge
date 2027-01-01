@@ -429,6 +429,7 @@ namespace mcp::tools::subsystemdebug
                     {"updateMode", updateModeName(texture.updateMode)},
                     {"priority", texture.priority},
                     {"enabled", texture.enabled},
+                    {"drawn", texture.drawn},
                     {"state", services::rttdebug::stateName(texture)}
                 };
             })}

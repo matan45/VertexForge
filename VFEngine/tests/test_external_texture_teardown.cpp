@@ -68,10 +68,16 @@ TEST_SUITE("ExternalTextureTeardown")
                      {"passHandler->unregisterExternalTexture(rendertexture::textureKey(id));", "gpu->releaseRenderTexture(id);"});
         CHECK(adapter.find("unregisterExternalTexture(") == adapter.rfind("unregisterExternalTexture("));
 
+        // VK-1964: the new images first. When they cannot be made, the old ones are still there, with their size.
+        const std::string controller = compactSource("graphics/controllers/RenderTextureController.cpp");
+        const std::string resize = bodyOf(controller, "voidRenderTextureController::resize(", "lastRenderedHandle=nullptr;");
+        checkInOrder(resize.substr(resize.find("return;}")),
+                     {"autoresized=makeViewport(w,h);", "viewport->cleanUp();", "viewport=std::move(resized);",
+                      "desc.width=w;desc.height=h;", "rendered=false;"});
+        checkInOrder(bodyOf(controller, "RenderTextureController::makeViewport(", "returnmade;"),
+                     {"made->init(width,height);", "catch(...){made->cleanUp();throw;}"});
+
         const std::string viewport = compactSource("graphics/render/RenderTextureViewPort.cpp");
-        checkInOrder(bodyOf(viewport, "voidRenderTextureViewPort::resize(", "RenderTextureViewPort::render("),
-                     {"if(newWidth==width&&newHeight==height)return;", "device.getLogicalDevice().waitIdle();",
-                      "cleanupOffscreenResources();"});
         const size_t cleanUp = viewport.find("voidRenderTextureViewPort::cleanUp(){");
         REQUIRE(cleanUp != std::string::npos);
         checkInOrder(viewport.substr(cleanUp), {"if(initialized)device.getLogicalDevice().waitIdle();",

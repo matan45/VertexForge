@@ -452,6 +452,7 @@ namespace services
         uint8_t updateMode = 0; // 0=EveryFrame, 1=OnDemand, 2=FixedInterval
         uint32_t priority = 0;
         bool enabled = false;
+        bool drawn = false;             // enabled, its entity is active in the scene, and it has a camera
         bool hasRendered = false;       // has produced at least one frame at its current size
         bool submittedLastFrame = false; // the last RenderTextureAdapter::renderAll() drew it
     };

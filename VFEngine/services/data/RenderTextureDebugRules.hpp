@@ -15,7 +15,7 @@ namespace services::rttdebug
         int count = 0;
         for (const RenderTextureDebugInfo& info : infos)
         {
-            if (info.enabled && info.updateMode == 0)
+            if (info.drawn && info.updateMode == 0)
                 ++count;
         }
         return count;

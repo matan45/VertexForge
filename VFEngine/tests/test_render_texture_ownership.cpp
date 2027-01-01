@@ -54,11 +54,14 @@ namespace
         std::vector<RenderTextureId> destroyed;
         std::map<RenderTextureId, glm::vec3> cameras; // the position of the last updateCamera
         std::map<RenderTextureId, uint32_t> priorities;
+        std::map<RenderTextureId, bool> active;
         RenderTextureId nextId = 1;
         bool fails = false;
+        int creations = 0; // the failed ones too
 
         RenderTextureId createRenderTexture(const rendertexture::RenderTextureDesc& desc) override
         {
+            ++creations;
             if (fails) throw std::runtime_error("out of memory");
             live[nextId] = desc;
             return nextId++;
@@ -78,8 +81,14 @@ namespace
         uint32_t getWidth(RenderTextureId) const override { return 0; }
         uint32_t getHeight(RenderTextureId) const override { return 0; }
         bool isValid(RenderTextureId id) const override { return live.contains(id); }
-        void resize(RenderTextureId, uint32_t, uint32_t) override {}
+        void resize(RenderTextureId id, uint32_t width, uint32_t height) override
+        {
+            if (fails) throw std::runtime_error("out of memory");
+            live.at(id).width = width;
+            live.at(id).height = height;
+        }
         void setEnabled(RenderTextureId, bool) override {}
+        void setActive(RenderTextureId id, bool isActive) override { active[id] = isActive; }
         void setUpdateMode(RenderTextureId id, rendertexture::UpdateMode mode) override { live.at(id).updateMode = mode; }
         void requestRender(RenderTextureId) override {}
         std::vector<services::RenderTextureDebugInfo> getActiveRenderTextures() const override
@@ -298,9 +307,11 @@ TEST_SUITE("RenderTextureOwnership")
         game.handler.syncWithComponents();
         CHECK(game.textures.destroyed.size() == 4);
         CHECK(std::set<RenderTextureId>(game.textures.destroyed.begin(), game.textures.destroyed.end()) == gone);
-        CHECK(game.textures.live.size() == 1);
         CHECK(game.textures.live.contains(keptTexture));
         CHECK(game.textureOf(kept) == keptTexture);
+        // The replaced component has a camera and no texture: it gets a new one.
+        CHECK(game.textures.live.size() == 2);
+        CHECK(game.textures.live.contains(game.textureOf(replaced)));
     }
 
     TEST_CASE("a texture made after Play ended goes too")
@@ -371,18 +382,78 @@ TEST_SUITE("RenderTextureOwnership")
         }
         CHECK(game.textures.destroyed.empty());
 
-        // Without an arrival nothing is made: a script may want to make the texture itself.
-        const auto later = game.addScreen();
-        game.handler.syncWithComponents();
-        CHECK(game.textureOf(later) == INVALID_RENDER_TEXTURE_ID);
-
         // One that the game destroyed on purpose stays away (_native_rtt_destroy clears both).
         const auto closed = game.addScreen();
         game.component(closed).enabled = false;
         dispatcher.publish(events::world::SectorLoadedNotification{});
         game.handler.syncWithComponents();
         CHECK(game.textureOf(closed) == INVALID_RENDER_TEXTURE_ID);
-        CHECK(game.textureOf(later) != INVALID_RENDER_TEXTURE_ID);
+    }
+
+    TEST_CASE("VK-1964: an entity that is switched on during Play gets its texture, also below a parent")
+    {
+        Game game;
+        const auto panel = game.entities.emplace_back(game.registry.create());
+        game.registry.emplace<components::NameComponent>(panel).isActive = false;
+        const auto inPanel = game.addScreen();
+        game.registry.emplace<components::ParentComponent>(inPanel).parent = panel;
+        const auto off = game.addScreen();
+        game.registry.emplace<components::NameComponent>(off).isActive = false;
+        const auto disabled = game.addScreen();
+        game.component(disabled).enabled = false;
+        game.play();
+        game.handler.syncWithComponents();
+        CHECK(game.textures.live.empty());
+
+        // Nobody publishes any of these.
+        game.registry.get<components::NameComponent>(panel).isActive = true;
+        game.handler.syncWithComponents();
+        CHECK(game.textures.live.size() == 1);
+        const auto texture = game.textureOf(inPanel);
+        CHECK(texture != INVALID_RENDER_TEXTURE_ID);
+
+        game.registry.get<components::NameComponent>(off).isActive = true;
+        game.component(disabled).enabled = true; // in the inspector
+        const auto added = game.addScreen();
+        game.handler.syncWithComponents();
+        CHECK(game.textureOf(off) != INVALID_RENDER_TEXTURE_ID);
+        CHECK(game.textureOf(disabled) != INVALID_RENDER_TEXTURE_ID);
+        CHECK(game.textureOf(added) != INVALID_RENDER_TEXTURE_ID);
+
+        // Switched off and on again it keeps the one it has.
+        game.registry.get<components::NameComponent>(panel).isActive = false;
+        game.handler.syncWithComponents();
+        game.registry.get<components::NameComponent>(panel).isActive = true;
+        game.handler.syncWithComponents();
+        CHECK(game.textureOf(inPanel) == texture);
+        CHECK(game.textures.creations == 4);
+        CHECK(game.textures.destroyed.empty());
+    }
+
+    TEST_CASE("VK-1964: a texture that cannot be made is not tried every frame")
+    {
+        Game game;
+        const auto screen = game.addScreen();
+        game.registry.emplace<components::NameComponent>(screen);
+        game.textures.fails = true;
+        game.play();
+        for (int frame = 0; frame < 3; ++frame) game.handler.syncWithComponents();
+        CHECK(game.textures.creations == 1);
+
+        // Another one is not held up by it.
+        game.textures.fails = false;
+        const auto other = game.addScreen();
+        game.handler.syncWithComponents();
+        CHECK(game.textureOf(other) != INVALID_RENDER_TEXTURE_ID);
+        CHECK(game.textureOf(screen) == INVALID_RENDER_TEXTURE_ID);
+
+        // Off once: whoever switches it on wants it to be tried again.
+        game.registry.get<components::NameComponent>(screen).isActive = false;
+        game.handler.syncWithComponents();
+        game.registry.get<components::NameComponent>(screen).isActive = true;
+        game.handler.syncWithComponents();
+        CHECK(game.textureOf(screen) != INVALID_RENDER_TEXTURE_ID);
+        CHECK(game.textures.creations == 3);
     }
 
     TEST_CASE("an entity that knows only the name of its source camera gets its texture")
@@ -489,22 +560,55 @@ TEST_SUITE("RenderTextureOwnership")
         CHECK(game.textures.live.empty());
     }
 
-    TEST_CASE("a texture that cannot be made does not end the frame, and is tried again with the next arrival")
+    TEST_CASE("a texture that cannot be made does not end the frame, and spawns do not try it again")
     {
         Game game;
         const auto screen = game.addScreen();
         game.textures.fails = true;
-        game.play();
-        CHECK(game.textureOf(screen) == INVALID_RENDER_TEXTURE_ID);
-        events::EventDispatcher::instance().publish(events::scene::SceneLoadedNotification{});
-        CHECK_NOTHROW(game.handler.syncWithComponents());
+        CHECK_NOTHROW(game.play());
+        CHECK(game.textures.creations == 1);
+
+        // Every spawned entity is an arrival, and each try waits for memory and writes a log line.
+        for (int spawn = 0; spawn < 3; ++spawn)
+        {
+            events::EventDispatcher::instance().publish(events::scene::EntityCreatedNotification{});
+            CHECK_NOTHROW(game.handler.syncWithComponents());
+        }
+        CHECK(game.textures.creations == 1);
 
         game.textures.fails = false;
-        game.handler.syncWithComponents();
-        CHECK(game.textures.live.empty());
-        events::EventDispatcher::instance().publish(events::scene::SceneLoadedNotification{});
-        game.handler.syncWithComponents();
+        game.stop();
+        game.play();
         CHECK(game.textureOf(screen) != INVALID_RENDER_TEXTURE_ID);
+    }
+
+    TEST_CASE("VK-1964: the texture of an entity that is switched off is not drawn")
+    {
+        Game game;
+        const auto panel = game.entities.emplace_back(game.registry.create());
+        game.registry.emplace<components::NameComponent>(panel);
+        const auto monitor = game.addScreen();
+        game.registry.emplace<components::ParentComponent>(monitor).parent = panel;
+        const auto other = game.addScreen();
+        game.play();
+        game.handler.update(0.0f);
+        const auto texture = game.textureOf(monitor);
+        CHECK(game.textures.active[texture]);
+        CHECK(game.textures.active[game.textureOf(other)]);
+
+        game.registry.get<components::NameComponent>(panel).isActive = false;
+        game.textures.cameras.clear();
+        game.handler.syncWithComponents();
+        game.handler.update(0.0f);
+        CHECK_FALSE(game.textures.active[texture]);
+        CHECK(game.textures.active[game.textureOf(other)]);
+        CHECK_FALSE(game.textures.cameras.contains(texture));
+        CHECK(game.textureOf(monitor) == texture); // with its last picture
+
+        game.registry.get<components::NameComponent>(panel).isActive = true;
+        game.handler.update(0.0f);
+        CHECK(game.textures.active[texture]);
+        CHECK(game.textures.cameras.contains(texture));
     }
 
     TEST_CASE("a copy of an entity keeps its render texture settings, not the texture")
@@ -554,6 +658,18 @@ TEST_SUITE("RenderTextureOwnership")
         CHECK(textures.live.at(id).updateMode == rendertexture::UpdateMode::OnDemand);
         CHECK(textures.live.at(id).priority == 9u);
 
+        // VK-1964: a resize without room reaches the script, which leaves the component's size alone then.
+        rtt::ResizeRenderTextureCommand resize;
+        resize.textureId = id;
+        resize.width = 1024;
+        resize.height = 256;
+        dispatcher.execute(resize);
+        CHECK(textures.live.at(id).width == 1024u);
+        resize.width = 16384;
+        textures.fails = true;
+        CHECK_THROWS_AS(dispatcher.execute(resize), std::runtime_error);
+        CHECK(textures.live.at(id).width == 1024u);
+
         dispatcher.unregisterCommandHandler<rtt::CreateRenderTextureCommand>();
         dispatcher.unregisterCommandHandler<rtt::DestroyRenderTextureCommand>();
         dispatcher.unregisterCommandHandler<rtt::UpdateRenderTextureCameraCommand>();
@@ -579,7 +695,7 @@ TEST_SUITE("RenderTextureOwnership")
         CHECK(occurrences(native("create", "destroy"), "createTexture(registry,entity,") == 1);
         CHECK(occurrences(bodyOf(api, "voidcreateTexture(", "voidRenderTextureAPI::registerAPI("),
                           "created->enabled=true;") == 1);
-        // One that was disabled at its arrival has no texture, and nothing else asks for it again.
+        // At once, so that the script can ask for a render in its next line.
         CHECK(occurrences(native("setEnabled", "isEnabled"),
                           "if(enabled)createTexture(registry,entity,rttComp.width,rttComp.height,rttComp.updateMode);") == 1);
         CHECK(occurrences(native("destroy", "resize"), "rttComp.enabled=false;") == 1);
@@ -594,13 +710,20 @@ TEST_SUITE("RenderTextureOwnership")
         REQUIRE(narrow != std::string::npos);
         CHECK(check < narrow);
 
+        // VK-1964: a live texture first. When it cannot change, the component keeps the size that the images have.
+        const size_t change = resize.find("if(cmd.textureId!=rendertexture::INVALID_RENDER_TEXTURE_ID)dispatcher.execute(cmd);");
+        const size_t write = resize.find("rttComp.width=cmd.width;rttComp.height=cmd.height;");
+        REQUIRE(change != std::string::npos);
+        REQUIRE(write != std::string::npos);
+        CHECK(change < write);
+        CHECK(occurrences(resize, "auto&rttComp=registry.get<components::RenderTextureComponent>(entity);") == 1);
+        CHECK(resize.find("auto&rttComp=") > change); // no reference is kept across the command
+
         // Written also while the entity waits for its texture: the RenderTextures stage makes it from the component.
         const std::string noTexture = "if(rttComp.textureId==rendertexture::INVALID_RENDER_TEXTURE_ID)";
         const std::pair<std::string, const char*> writes[] = {
             {native("setEnabled", "isEnabled"), "rttComp.enabled=enabled;"},
             {native("destroy", "resize"), "rttComp.enabled=false;"},
-            {resize, "rttComp.width=static_cast<uint32_t>(w);"},
-            {resize, "rttComp.height=static_cast<uint32_t>(h);"},
         };
         for (const auto& [body, write] : writes)
         {

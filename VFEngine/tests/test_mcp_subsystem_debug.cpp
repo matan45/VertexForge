@@ -98,7 +98,7 @@ namespace
         info.textureId = id;
         info.priority = priority;
         info.updateMode = updateMode;
-        info.enabled = enabled;
+        info.enabled = info.drawn = enabled;
         return info;
     }
 
@@ -550,6 +550,12 @@ TEST_SUITE("McpSubsystemDebug")
         out = dbg::renderTexturesJson(state, 32);
         CHECK(out.at("everyFrame").at("active") == 4);
         CHECK(contains(noteOf(out), "4 EveryFrame"));
+
+        state.textures.back().enabled = true; // its entity is switched off: nothing is rendered
+        out = dbg::renderTexturesJson(state, 32);
+        CHECK(out.at("everyFrame").at("active") == 4);
+        CHECK(out.at("textures").at("items").back().at("enabled") == true);
+        CHECK(out.at("textures").at("items").back().at("drawn") == false);
 
         CHECK(contains(noteOf(dbg::renderTexturesJson({}, 32)), "play_start"));
     }
