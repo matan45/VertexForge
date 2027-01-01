@@ -37,9 +37,7 @@ namespace render::vt
 
     void VTPageTable::cleanup()
     {
-        if (!initialized)
-            return;
-
+        // Also after an init() that failed half way.
         destroyBuffers();
         cpuTable.clear();
         freeBlocks.clear();

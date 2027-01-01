@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../GPUDrivenTypes.hpp"
+#include "../RefusalPause.hpp"
 #include "TerrainMeshBuffer.hpp"
 #include "resource/MeshletTypes.hpp"
 #include "terrain/TerrainLayerVisibility.hpp"
@@ -150,6 +151,8 @@ namespace render::gpudriven
         // never reused for different geometry, not even across clear().
         uint64_t nextUploadRevision_ = 0;
 
+        RefusalPause roomPause; // by vertex count
+
         void populateGPUTile(TerrainTileGPUData& gpuTile,
                              const TerrainTileAllocation& alloc,
                              const terrain::TerrainTile& tile,
@@ -165,6 +168,8 @@ namespace render::gpudriven
         TerrainTileAllocation* uploadTile(const terrain::TerrainTile& tile);
 
         bool uploadTileAddLOD(const terrain::TerrainTile& tile, uint32_t lodLevel);
+        // False for a moment after a LOD or cave mesh that is no larger found no room.
+        [[nodiscard]] bool mayHaveRoomFor(const terrain::TileLODData& lod) const;
 
         bool uploadWeightMap(const terrain::TerrainTile& tile);
 

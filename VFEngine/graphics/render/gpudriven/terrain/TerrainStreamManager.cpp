@@ -53,6 +53,7 @@ namespace render::gpudriven
                 tileMap_[{tile->coord.x, tile->coord.z}] = tile;
 
         loadPutOff = false;
+        uploadPutOff = false;
         pollCompletions();
 
         std::vector<TileWithDistance> sortedTiles;
@@ -72,7 +73,8 @@ namespace render::gpudriven
         streamingSettled = isTerrainStreamingSettled({.uploaded = stats.uploadsThisFrame != 0,
                                                       .loadsInFlight = !pendingLoads.empty(),
                                                       .evicted = currentMemoryUsage != memoryBeforeEvictions,
-                                                      .loadPutOff = loadPutOff});
+                                                      .loadPutOff = loadPutOff,
+                                                      .uploadPutOff = uploadPutOff});
         tileMap_.clear();
     }
 
@@ -102,6 +104,13 @@ namespace render::gpudriven
         }
         std::sort(outSorted.begin(), outSorted.end(),
                   [](const TileWithDistance& a, const TileWithDistance& b) { return a.distance < b.distance; });
+    }
+
+    bool TerrainStreamManager::uploadMissingLOD(const terrain::TerrainTile& tile, uint8_t lodLevel)
+    {
+        if (adapter.mayHaveRoomFor(tile.lodLevels[lodLevel]) && adapter.uploadTileAddLOD(tile, lodLevel)) return true;
+        uploadPutOff = true;
+        return false;
     }
 
     void TerrainStreamManager::updateFallbackLODs(const std::vector<TileWithDistance>& sortedTiles)
@@ -138,7 +147,7 @@ namespace render::gpudriven
                     submitAsyncLoad(key, LOD_MEMORY_ESTIMATE[FALLBACK_LOD]);
                 continue;
             }
-            if (adapter.uploadTileAddLOD(*tile, FALLBACK_LOD))
+            if (uploadMissingLOD(*tile, FALLBACK_LOD))
             {
                 infoIt->second.setLODLoaded(FALLBACK_LOD);
                 if (infoIt->second.currentLoadedLOD == 255) infoIt->second.currentLoadedLOD = FALLBACK_LOD;
@@ -191,6 +200,7 @@ namespace render::gpudriven
                         stats.uploadsThisFrame++;
                         stats.bytesUploadedThisFrame += mem;
                     }
+                    else uploadPutOff = true;
                 }
                 tile->clearLODGPUDirty(lod);
             }
@@ -247,7 +257,7 @@ namespace render::gpudriven
                 tile->caveGPUDirty = false;
                 continue;
             }
-            if (adapter.uploadCaveMesh(*tile))
+            if (adapter.mayHaveRoomFor(tile->caveLOD) && adapter.uploadCaveMesh(*tile))
                 tile->caveGPUDirty = false;
         }
     }
@@ -281,7 +291,7 @@ namespace render::gpudriven
                     submitAsyncLoad(entry.key, lodMemory);
                 continue;
             }
-            if (adapter.uploadTileAddLOD(*tile, entry.targetLOD))
+            if (uploadMissingLOD(*tile, entry.targetLOD))
             {
                 infoIt->second.setLODLoaded(entry.targetLOD);
                 if (entry.targetLOD < infoIt->second.currentLoadedLOD) infoIt->second.currentLoadedLOD = entry.targetLOD;
@@ -501,9 +511,10 @@ namespace render::gpudriven
                 if (tile->lodLevels[lod].isEmpty()) continue;
                 auto infoIt = tileInfos.find(result.key);
                 if (infoIt == tileInfos.end()) continue;
-                if (infoIt->second.hasLODLoaded(lod))
+                const bool isReplaced = infoIt->second.hasLODLoaded(lod);
+                if (isReplaced)
                     evictTileLOD(result.key, lod);
-                if (adapter.uploadTileAddLOD(*tile, lod))
+                if (isReplaced ? adapter.uploadTileAddLOD(*tile, lod) : uploadMissingLOD(*tile, lod))
                 {
                     infoIt->second.setLODLoaded(lod);
                     if (lod < infoIt->second.currentLoadedLOD || infoIt->second.currentLoadedLOD == 255)

@@ -36,9 +36,6 @@ namespace render::gpudriven
         cpuObjectData.resize(maxObjectCount);
         cpuInstanceTransforms.resize(maxInstanceCount);
 
-        vertexAllocator.reset(maxVertexCount);
-        indexAllocator.reset(maxIndexCount);
-
         createBuffers();
 
         if (!materialChangeCallbackId)
@@ -65,7 +62,7 @@ namespace render::gpudriven
 
         initialized = true;
 
-        vfLogInfo("MergedMeshBuffer initialized: {} max vertices, {} max indices, {} max objects",
+        vfLogInfo("MergedMeshBuffer initialized: up to {} vertices, {} indices, {} objects",
                    maxVertexCount, maxIndexCount, maxObjectCount);
     }
 
@@ -113,33 +110,17 @@ namespace render::gpudriven
 
     void MergedMeshBuffer::createGeometryBuffers()
     {
-        const auto& logicalDevice = device.getLogicalDevice();
-        const auto& physicalDevice = device.getPhysicalDevice();
-        auto& memManager = device.getMemoryManager();
+        const vk::BufferUsageFlags read = vk::BufferUsageFlagBits::eStorageBuffer |
+            vk::BufferUsageFlagBits::eShaderDeviceAddress |
+            vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
+        const auto replaced = [this] { if (onGeometryReplaced) onGeometryReplaced(); };
 
-        {
-            core::BufferInfoRequest request(logicalDevice, physicalDevice);
-            request.size = maxVertexCount * vertexStride;
-            request.usage = vk::BufferUsageFlagBits::eVertexBuffer |
-                vk::BufferUsageFlagBits::eTransferDst |
-                vk::BufferUsageFlagBits::eStorageBuffer |
-                vk::BufferUsageFlagBits::eShaderDeviceAddress |
-                vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, vertexBuffer, vertexBufferAllocation, memManager);
-        }
-
-        {
-            core::BufferInfoRequest request(logicalDevice, physicalDevice);
-            request.size = maxIndexCount * sizeof(uint32_t);
-            request.usage = vk::BufferUsageFlagBits::eIndexBuffer |
-                vk::BufferUsageFlagBits::eTransferDst |
-                vk::BufferUsageFlagBits::eStorageBuffer |
-                vk::BufferUsageFlagBits::eShaderDeviceAddress |
-                vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, indexBuffer, indexBufferAllocation, memManager);
-        }
+        vertexAllocator.init(device, *transferManager,
+                             {"mesh vertices", vertexStride, maxVertexCount, read | vk::BufferUsageFlagBits::eVertexBuffer},
+                             replaced);
+        indexAllocator.init(device, *transferManager,
+                            {"mesh indices", sizeof(uint32_t), maxIndexCount, read | vk::BufferUsageFlagBits::eIndexBuffer},
+                            replaced);
     }
 
     void MergedMeshBuffer::createObjectBuffers()
@@ -237,8 +218,8 @@ namespace render::gpudriven
         core::BufferUtilities::destroyBuffer(logicalDevice, activeIndexBuffer, activeIndexBufferAllocation, memManager);
         core::BufferUtilities::destroyBuffer(logicalDevice, instanceTransformBuffer, instanceTransformBufferAllocation, memManager);
         core::BufferUtilities::destroyBuffer(logicalDevice, objectBuffer, objectBufferAllocation, memManager);
-        core::BufferUtilities::destroyBuffer(logicalDevice, indexBuffer, indexBufferAllocation, memManager);
-        core::BufferUtilities::destroyBuffer(logicalDevice, vertexBuffer, vertexBufferAllocation, memManager);
+        indexAllocator.cleanup();
+        vertexAllocator.cleanup();
     }
 
     void MergedMeshBuffer::uploadObjects(vk::CommandBuffer cmd)

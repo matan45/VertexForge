@@ -447,6 +447,12 @@ namespace windows
                     vt.svtPoolBudgetMB = static_cast<uint32_t>(svtMB < 64 ? 64 : svtMB);
                     markDirty();
                 }
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip(
+                        "At most 512 MB is used, however high this is set: one atlas of up to 256 MB\n"
+                        "for color maps and one for linear maps.");
+                }
                 // VK-1480: page linear (Unorm) maps through a second BC7-Unorm atlas. Off = only
                 // sRGB albedo/emission is paged; normal/ORM/height stay plain bindless (restart).
                 if (ImGui::Checkbox("Page Linear Maps (normal/ORM via Unorm atlas)", &vt.svtPageLinearMaps))

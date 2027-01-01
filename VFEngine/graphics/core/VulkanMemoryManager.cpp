@@ -429,23 +429,12 @@ namespace core
 	{
 		std::lock_guard lock(managerMutex);
 		updateGlobalStats();
-		queryVramBudget();
 		buildSnapshot();
 	}
 
-	void VulkanMemoryManager::queryVramBudget() const
+	void VulkanMemoryManager::refreshVramBudget() const
 	{
-		if (!memoryBudgetChecked) {
-			memoryBudgetSupported = ownerDevice.isMemoryBudgetSupported();
-			memoryBudgetChecked = true;
-		}
-
-		// Throttle the driver round-trip: it enumerates heaps and is comparatively
-		// expensive. The already-published vram* atomics stay valid between queries.
-		if (vramBudgetQueryCounter++ % kVramBudgetQueryInterval != 0)
-			return;
-
-		if (memoryBudgetSupported) {
+		if (ownerDevice.isMemoryBudgetSupported()) {
 			// Real driver budget/usage (accounts for other processes + driver reserve).
 			auto chain = physicalDevice.getMemoryProperties2<
 				vk::PhysicalDeviceMemoryProperties2,
@@ -466,16 +455,15 @@ namespace core
 		}
 
 		// Fallback: largest device-local heap as the budget, our own tracked bytes
-		// (block capacity + dedicated) as the usage.
-		auto memProps = physicalDevice.getMemoryProperties();
+		// (block capacity + dedicated, without system RAM) as the usage.
 		uint64_t budget = 0;
-		for (uint32_t i = 0; i < memProps.memoryHeapCount; ++i) {
-			if (memProps.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
-				budget = std::max<uint64_t>(budget, memProps.memoryHeaps[i].size);
+		for (uint32_t i = 0; i < memoryProperties.memoryHeapCount; ++i) {
+			if (memoryProperties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+				budget = std::max<uint64_t>(budget, memoryProperties.memoryHeaps[i].size);
 			}
 		}
 		uint64_t usage = memory::GpuAllocationStats::deviceLocalCapacityBytes.load(std::memory_order_relaxed)
-			+ memory::GpuAllocationStats::dedicatedAllocatedBytes.load(std::memory_order_relaxed);
+			+ memory::GpuAllocationStats::dedicatedDeviceLocalBytes.load(std::memory_order_relaxed);
 		memory::GpuAllocationStats::vramBudgetBytes.store(budget, std::memory_order_relaxed);
 		memory::GpuAllocationStats::vramUsageBytes.store(usage, std::memory_order_relaxed);
 	}

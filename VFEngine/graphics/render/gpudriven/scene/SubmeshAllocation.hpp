@@ -1,6 +1,5 @@
 #pragma once
 
-#include "../FreeListAllocator.hpp"
 #include "../GPUDrivenTypes.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -11,8 +10,9 @@ namespace render::gpudriven
 {
     // Gives the geometry ranges of a submesh back. An empty LOD shares the ranges of the LOD before it
     // (MergedMeshBuffer::allocateLODSpace), and a range that is freed twice is handed out to two meshes.
-    inline void freeSubmeshGeometry(const SubmeshLocation& location, FreeListAllocator& vertices,
-                                    FreeListAllocator& indices)
+    // Ranges: GeometryArena, or a FreeListAllocator in the tests.
+    template <typename Ranges>
+    void freeSubmeshGeometry(const SubmeshLocation& location, Ranges& vertices, Ranges& indices)
     {
         for (uint32_t lod = 0; lod < LOD_LEVEL_COUNT; ++lod)
         {

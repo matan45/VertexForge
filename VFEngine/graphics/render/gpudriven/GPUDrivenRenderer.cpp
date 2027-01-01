@@ -64,6 +64,7 @@ namespace render::gpudriven
         cachedDepthFormat = depthFormat;
 
         mergedBuffer = std::make_unique<MergedMeshBuffer>(device);
+        mergedBuffer->onGeometryReplaced = [this] { rewriteGeometryDescriptors(); };
         mergedBuffer->init();
 
         selectionMaskPipeline = std::make_unique<SelectionMaskPipeline>(device, swapChain);
@@ -125,6 +126,7 @@ namespace render::gpudriven
         if (meshShaderSupported)
         {
             meshletBuffer = std::make_unique<MeshletBuffer>(device);
+            meshletBuffer->onGeometryReplaced = [this] { rewriteGeometryDescriptors(); };
             meshletBuffer->init();
 
             boneMatrixManager = std::make_unique<BoneMatrixManager>(device);
@@ -187,13 +189,14 @@ namespace render::gpudriven
             toonProfileTable->init();
             ToonProfileGpuTable::setActive(toonProfileTable.get());
 
+            ensureSVTManager(); // VK-1209
             meshShaderPipeline = std::make_unique<MeshShaderPipeline>(device, swapChain);
-            if (vtCache.svtEnabled) meshShaderPipeline->setSVTSampleEnabled(true); // VK-1209
+            if (svtManager) meshShaderPipeline->setSVTSampleEnabled(true);
             meshShaderPipeline->init(pipelineInfo);
 
             pipelineInfo.transparentMode = true;
             transparentMeshShaderPipeline = std::make_unique<MeshShaderPipeline>(device, swapChain);
-            if (vtCache.svtEnabled) transparentMeshShaderPipeline->setSVTSampleEnabled(true); // VK-1209
+            if (svtManager) transparentMeshShaderPipeline->setSVTSampleEnabled(true);
             transparentMeshShaderPipeline->init(pipelineInfo);
 
             // Bind the toon profile table (set-1 binding 6) on the opaque + transparent
@@ -217,8 +220,7 @@ namespace render::gpudriven
                 meshStreamManager->setMeshletBuffer(meshletBuffer.get());
             }
 
-            if (vtCache.svtEnabled)
-                ensureSVTManager(); // VK-1209: create the material SVT + register its atlas in bindless
+            wireSVTPipelines();
 
             initTerrainSubsystems(iblDescriptorSetLayout, colorFormats, depthFormat);
             initWaterSubsystems(iblDescriptorSetLayout, colorFormats, depthFormat, sceneDepthView);
@@ -292,7 +294,7 @@ namespace render::gpudriven
         // VK-1209 finding #3: compile SVT_ENABLED + set-1 bindings into WBOIT when SVT is already on,
         // mirroring the opaque/transparent pipelines — otherwise translucent meshes using an SVT-paged
         // texture get a bit-31-tagged index the non-SVT shader rejects and render untextured.
-        if (vtCache.svtEnabled) wboitMeshShaderPipeline->setSVTSampleEnabled(true);
+        if (svtManager) wboitMeshShaderPipeline->setSVTSampleEnabled(true);
         wboitMeshShaderPipeline->init({
             .iblLayout = cachedIBLLayout,
             .bindlessTextureLayout = bindlessTextures->getDescriptorSetLayout(),
@@ -319,10 +321,8 @@ namespace render::gpudriven
         if (wboitCausticLayout)
             wboitMeshShaderPipeline->updateCausticDescriptor(water.causticsResources->getDescriptorSet());
 
-        // VK-1209 finding #3: populate WBOIT's set-1 SVT bindings (3/4/5) if SVT is active — creates the
-        // manager if this ran before the opaque path did, then wires all pipelines including WBOIT.
-        if (vtCache.svtEnabled)
-            ensureSVTManager();
+        // VK-1209 finding #3: populate WBOIT's set-1 SVT bindings (3/4/5) if SVT is active.
+        wireSVTPipelines();
 
         // VK-1493: bind the toon profile table on the freshly-created WBOIT pipeline
         // (re-wires opaque/transparent too, harmless — the buffer handle is stable).

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../GPUDrivenTypes.hpp"
-#include "../FreeListAllocator.hpp"
+#include "../GeometryArena.hpp"
 #include "SubmeshAllocation.hpp"
 #include "../../material/MaterialPBRExtractor.hpp"
 #include "../../../core/RenderManager.hpp"
@@ -82,11 +82,6 @@ namespace render::gpudriven
         core::Device& device;
         std::unique_ptr<core::TransferManager> transferManager;
 
-        vk::Buffer vertexBuffer;
-        core::VulkanAllocation vertexBufferAllocation;
-        vk::Buffer indexBuffer;
-        core::VulkanAllocation indexBufferAllocation;
-
         vk::Buffer objectBuffer;
         core::VulkanAllocation objectBufferAllocation;
 
@@ -148,8 +143,8 @@ namespace render::gpudriven
 
         bool initialized = false;
 
-        FreeListAllocator vertexAllocator;
-        FreeListAllocator indexAllocator;
+        GeometryArena vertexAllocator;
+        GeometryArena indexAllocator;
 
         std::unordered_map<std::string, mesh::ExtractedPBRValues> pbrCache;
         std::unordered_map<std::string, std::string> instanceToParentCache;
@@ -210,8 +205,9 @@ namespace render::gpudriven
         void uploadObjects(vk::CommandBuffer cmd);
         void uploadInstances(vk::CommandBuffer cmd);
 
-        vk::Buffer getVertexBuffer() const { return vertexBuffer; }
-        vk::Buffer getIndexBuffer() const { return indexBuffer; }
+        // Another buffer after a reservation that made it grow (onGeometryReplaced).
+        vk::Buffer getVertexBuffer() const { return vertexAllocator.getBuffer(); }
+        vk::Buffer getIndexBuffer() const { return indexAllocator.getBuffer(); }
         vk::Buffer getObjectBuffer() const { return objectBuffer; }
         vk::Buffer getInstanceTransformBuffer() const { return instanceTransformBuffer; }
         const std::vector<GPUObjectData>& getCPUObjectData() const { return cpuObjectData; }
@@ -253,6 +249,9 @@ namespace render::gpudriven
                            uint32_t submeshIndex, const SubmeshLocation& loc)> onSubmeshLOD0Ready;
         std::function<void(const std::string& meshPath, const std::string& submeshName,
                            uint32_t submeshIndex)> onSubmeshRemoved;
+
+        // Called after a geometry buffer was replaced by a larger one: descriptor sets that hold it must be written again.
+        std::function<void()> onGeometryReplaced;
 
         MergedMeshInfo* reserveMesh(const std::string& meshPath,
                                     const resource::MeshStreamHeader& header);

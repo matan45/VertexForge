@@ -63,7 +63,12 @@ namespace render::vt
         // straight to shader-read as before (SVT seeds neutral tiles separately).
         {
             const auto& logicalDevice = device.getLogicalDevice();
-            auto cmd = core::Utilities::beginSingleTimeCommands(logicalDevice, device.getStagingCommandPool());
+            // A pool of its own: an SVT atlas is created in the middle of a frame, when other threads may record uploads
+            // from the staging pool.
+            const vk::UniqueCommandPool commandPool = logicalDevice.createCommandPoolUnique(vk::CommandPoolCreateInfo{
+                vk::CommandPoolCreateFlagBits::eTransient,
+                device.getQueueFamilyIndices().graphicsAndComputeFamily.value()});
+            auto cmd = core::Utilities::beginSingleTimeCommands(logicalDevice, commandPool.get());
             const bool usageAllowsClear =
                 static_cast<bool>(desc.usage & vk::ImageUsageFlagBits::eTransferDst);
 
@@ -134,11 +139,10 @@ namespace render::vt
 
     void VTPhysicalPool::cleanup()
     {
-        if (!initialized)
-            return;
-
         const auto& logicalDevice = device.getLogicalDevice();
-        logicalDevice.waitIdle();
+        // The GPU has never used what a failed init() left behind.
+        if (initialized)
+            logicalDevice.waitIdle();
 
         if (sampler)
         {
@@ -176,7 +180,7 @@ namespace render::vt
         planes.reserve(desc.planeFormats.size());
         for (vk::Format fmt : desc.planeFormats)
         {
-            Plane plane;
+            Plane& plane = planes.emplace_back(); // at once, so cleanup() finds it when a call below throws
             plane.format = fmt;
 
             core::ImageInfoRequest imageInfo(
@@ -190,8 +194,6 @@ namespace render::vt
                 logicalDevice, plane.image, fmt,
                 vk::ImageAspectFlagBits::eColor, vk::ImageViewType::e2D, 1, 1);
             core::ImageUtilities::createImageView(viewInfo, plane.view);
-
-            planes.push_back(plane);
         }
     }
 

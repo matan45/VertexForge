@@ -233,7 +233,6 @@ namespace render::mesh
             state.updatesUntilRetry = openRetryUpdates;
             return;
         }
-        state.headerParsed = true;
 
         if (meshletBuffer && file->hasMeshletData())
         {
@@ -257,14 +256,17 @@ namespace render::mesh
                     }
                 }
             }
-            else
+            else if (std::ranges::any_of(header.submeshes, &resource::SubmeshStreamInfo::hasMeshletData))
             {
-                vfLogWarning(
-                    "MeshStreamManager: Failed to reserve meshlet space for {}, mesh shader rendering will use fallback",
-                    meshPath);
+                // The GPU-driven renderer draws nothing of a mesh without its meshlets, so all of it waits.
+                vfLogError("MeshStreamManager: Failed to reserve meshlet space for {}", meshPath);
+                mergedBuffer.freeMesh(meshPath);
+                state.updatesUntilRetry = openRetryUpdates;
+                return;
             }
         }
 
+        state.headerParsed = true;
         state.file = file;
         scheduleInitialLODs(meshPath, state.generation, file);
     }

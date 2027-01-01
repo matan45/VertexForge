@@ -74,11 +74,10 @@ namespace render::vt
 
     void VTFeedbackReadback::cleanup()
     {
-        if (!initialized)
-            return;
-
         const auto& logicalDevice = device.getLogicalDevice();
-        logicalDevice.waitIdle();
+        // The GPU has never used what a failed init() left behind.
+        if (initialized)
+            logicalDevice.waitIdle();
 
         auto& memManager = device.getMemoryManager();
         staging.destroy();

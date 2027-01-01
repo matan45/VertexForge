@@ -98,6 +98,8 @@ TEST_SUITE("TerrainStreamPolicy")
         CHECK_FALSE(isTerrainStreamingSettled({.evicted = true}));
         // A tile that a terrain save made wait would stay coarse until the camera moves.
         CHECK_FALSE(isTerrainStreamingSettled({.loadPutOff = true}));
+        // VK-1985: so would one whose LOD the GPU had no memory for.
+        CHECK_FALSE(isTerrainStreamingSettled({.uploadPutOff = true}));
     }
 
     TEST_CASE("VK-1743: failed, non-resident and over-budget loads are dropped as before")

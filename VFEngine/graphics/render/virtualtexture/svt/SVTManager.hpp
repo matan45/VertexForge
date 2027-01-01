@@ -149,12 +149,18 @@ namespace render::gpudriven
         // Each pool's atlas is registered once in the bindless heap (UE5-style); its slot is baked into
         // every owning image's info (pad0) so the shader samples bindlessTextures[atlasIndex].
         void setAtlasBindlessIndex(uint32_t poolId, uint32_t idx);
+        // 0 = not registered yet.
+        [[nodiscard]] uint32_t getAtlasBindlessIndex(uint32_t poolId) const
+        {
+            return poolId < pools.size() ? pools[poolId].atlasBindlessIndex : 0u;
+        }
 
         // Shader binding.
         [[nodiscard]] vk::Buffer getPageTableBuffer() const { return pageTable ? pageTable->getBuffer() : nullptr; }
         [[nodiscard]] vk::Buffer getFeedbackBuffer() const { return feedback ? feedback->getBuffer() : nullptr; }
         [[nodiscard]] vk::Buffer getImageInfoBuffer() const { return imageInfoBuffer; }
         [[nodiscard]] uint32_t poolCount() const { return static_cast<uint32_t>(pools.size()); }
+        // Null until the first texture is paged into it.
         [[nodiscard]] const vt::VTPhysicalPool* getPool(uint32_t poolId) const
         {
             return poolId < pools.size() ? pools[poolId].pool.get() : nullptr;
@@ -187,11 +193,14 @@ namespace render::gpudriven
         };
 
         // One physical atlas + its own tile residency + its bindless slot. Pool 0 = sRGB, 1 = Unorm.
+        // The atlas is created with the first texture paged into it: two empty ones held 512 MB (VK-1985).
         struct Pool
         {
             std::unique_ptr<vt::VTPhysicalPool> pool;
             vt::VTResidencyCore residency;
             uint32_t atlasBindlessIndex = 0;
+            uint32_t budgetMB = 0;
+            bool failed = false; // no memory for the atlas: the textures stay plain bindless
         };
 
         // A tile a worker job extracted from disk, waiting for the render thread to upload it.
@@ -233,6 +242,7 @@ namespace render::gpudriven
             uint32_t framesLeft = 0;
         };
 
+        bool ensurePool(uint32_t poolId); // false when the atlas cannot be created
         void createImageInfoBuffer();
         void createImageInfoStaging(uint32_t capacity);
         void uploadImageInfo(vk::CommandBuffer cmd);

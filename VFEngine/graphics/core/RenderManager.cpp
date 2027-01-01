@@ -194,16 +194,16 @@ namespace core {
 		// Reclaim GPU memory blocks that are now completely empty.
 		// Throttled: scans every memory type under the manager mutex, and empty
 		// blocks only appear after large unloads — once a second is plenty.
+		// The driver's VRAM figures go with it: the status bar and memory_get always show them.
 		if ((globalFrameCounter % 64) == 0)
 		{
 			device.getMemoryManager().reclaimEmptyBlocks();
+			device.getMemoryManager().refreshVramBudget();
 		}
 
-		// Refresh the memory-diagnostics snapshot + real VRAM budget a few times a
-		// second so the editor window stays live without touching the alloc hot path.
-		// Gated on the diagnostics window being open: the snapshot copy takes the
-		// allocator mutex and the VRAM query hits the driver, both pure waste when the
-		// window (the only consumer) is closed.
+		// Refresh the memory-diagnostics snapshot a few times a second so the editor
+		// window stays live without touching the alloc hot path. Gated on the window
+		// being open: the copy takes the allocator mutex, and nothing else reads it.
 		if ((globalFrameCounter % 16) == 0 &&
 		    memory::GpuAllocationStats::diagnosticsActive.load(std::memory_order_relaxed))
 		{

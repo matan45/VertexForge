@@ -36,6 +36,7 @@ namespace render::gpudriven
         syncTerrainRVTWorldHeight();
 
         terrain.meshBuffer = std::make_unique<TerrainMeshBuffer>(device);
+        terrain.meshBuffer->onGeometryReplaced = [this] { rewriteGeometryDescriptors(); };
         terrain.meshBuffer->init(terrain.rvtWorldHeight);
 
         terrain.adapter = std::make_unique<TerrainGPUAdapter>(*terrain.meshBuffer);
@@ -185,6 +186,52 @@ namespace render::gpudriven
             shadowSystem->getShadowDataLayout(),
             shadowSystem->getShadowTextureLayout(),
             cachedColorFormats, cachedDepthFormat);
+    }
+
+    bool GPUDrivenRenderer::createTerrainRVT(const std::vector<terrain::TerrainTile*>& visibleTiles)
+    {
+        if (!terrainRVTPause.mayTry(vtCache.rvtPoolBudgetMB, RefusalPause::Clock::now()))
+            return false;
+
+        // VK-1620: capture the AUTHORED vertical range once, here, alongside the world
+        // bounds — every tile in a terrain shares one TerrainTileConfig, so any visible
+        // tile answers for all of them. Reading it from tile AABBs instead would make the
+        // basis drift with streaming and silently corrupt every already-baked page.
+        if (terrain.rvtWorldHeight && !visibleTiles.empty() && visibleTiles.front())
+        {
+            const auto& cfg = visibleTiles.front()->config;
+            rvtHeightMin = cfg.minHeight;
+            rvtHeightRange = glm::max(cfg.maxHeight - cfg.minHeight, 0.001f);
+        }
+
+        TerrainRVTManager::Config cfg;
+        cfg.poolBudgetMB = vtCache.rvtPoolBudgetMB;
+        cfg.texelsPerMeter = vtCache.rvtTexelsPerMeter;
+        cfg.pagesPerFrame = vtCache.pagesPerFrame;
+        cfg.evictionAgeFrames = vtCache.evictionAgeFrames;
+        cfg.detailMaps = terrain.detailMaps;
+        cfg.worldHeight = terrain.rvtWorldHeight;
+        try
+        {
+            auto created = std::make_unique<TerrainRVTManager>(device);
+            created->init(cfg, rvtWorldMin, rvtWorldMax);
+            terrainRVT = std::move(created);
+        }
+        catch (const std::exception& e)
+        {
+            terrainRVTPause.refused(vtCache.rvtPoolBudgetMB, RefusalPause::Clock::now());
+            vfLogWarning("Terrain RVT: not created, the terrain is drawn without it for now: {}", e.what());
+        }
+        return terrainRVT != nullptr;
+    }
+
+    void GPUDrivenRenderer::syncTerrainRVTSampling()
+    {
+        const bool sampled = terrainRVT != nullptr;
+        if (terrain.pipeline->isRVTSampleEnabled() == sampled)
+            return;
+        terrain.pipeline->setRVTSampleEnabled(sampled);
+        recreateTerrainPipelineForRVT();
     }
 
     void GPUDrivenRenderer::syncTerrainCompositePermutation()
@@ -339,12 +386,13 @@ namespace render::gpudriven
                                                            terrain.rvtWorldHeight);
         TerrainRVTFrameStats out;
         out.active = terrainRVT->isInitialized();
-        out.poolDim = geo.poolDim;
         out.planeCount = geo.planeCount;
         out.bytesPerTexel = geo.bytesPerTexel;
         out.budgetMB = vtCache.rvtPoolBudgetMB;
-        // The pool is the authority on capacity; geo only mirrors the math that sized it.
-        out.capacityPages = terrainRVT->getPool() ? terrainRVT->getPool()->maxTiles() : geo.capacityPages;
+        // The pool is the authority on its size: it is smaller than the budget when the terrain has few pages.
+        const vt::VTPhysicalPool* pool = terrainRVT->getPool();
+        out.poolDim = pool ? pool->getPoolDim() : geo.poolDim;
+        out.capacityPages = pool ? pool->maxTiles() : geo.capacityPages;
         out.residentPages = terrainRVT->residentPageCount();
         out.requestedPages = cpu.requestedPages;
         out.allocatedPages = cpu.allocatedPages;
@@ -565,7 +613,7 @@ namespace render::gpudriven
         // thrashes, and this flag moves it without the MB budget changing.
         const auto geo = ::terrain::terrainRVTPoolGeometry(vtCache.rvtPoolBudgetMB, terrain.detailMaps,
                                                            effective);
-        vfLogInfo("VK-1620 terrain RVT world-height plane: {}; RVT pool {}x{} = {} pages at {} B/texel "
+        vfLogInfo("VK-1620 terrain RVT world-height plane: {}; RVT pool up to {}x{} = {} pages at {} B/texel "
                   "from a {} MB budget",
                   effective ? "ON" : "OFF", geo.poolDim, geo.poolDim, geo.capacityPages,
                   geo.bytesPerTexel, vtCache.rvtPoolBudgetMB);
@@ -627,7 +675,7 @@ namespace render::gpudriven
             // plane layout even though the MB budget did not - so say it out loud.
             const auto geo = ::terrain::terrainRVTPoolGeometry(vtCache.rvtPoolBudgetMB, effective,
                                                                terrain.rvtWorldHeight);
-            vfLogInfo("VK-1610 terrain detail maps: {} (setting allows: {}); RVT pool {}x{} = {} pages "
+            vfLogInfo("VK-1610 terrain detail maps: {} (setting allows: {}); RVT pool up to {}x{} = {} pages "
                       "at {} B/texel from a {} MB budget",
                       effective ? "ON" : "OFF", terrain.detailMapsAllowed ? "yes" : "no",
                       geo.poolDim, geo.poolDim, geo.capacityPages, geo.bytesPerTexel,
@@ -978,36 +1026,17 @@ namespace render::gpudriven
         auto uploadEnd = std::chrono::high_resolution_clock::now();
         terrain.uploadTileDataUs = std::chrono::duration<float, std::micro>(uploadEnd - uploadStart).count();
 
-        // VK-1209: bring up the terrain RVT once bounds are known, then keep its sample resources
-        // bound. Only active when config enabled RVT and the pipeline compiled RVT_ENABLED.
-        if (vtCache.rvtEnabled && terrain.pipeline->isRVTSampleEnabled())
+        // VK-1209: bring up the terrain RVT once bounds are known, then keep its sample resources bound.
+        if (vtCache.rvtEnabled)
         {
             rvtWorldMin = terrainGridWorldMin;
             rvtWorldMax = terrainGridWorldMax;
             const bool boundsValid = (rvtWorldMax.x > rvtWorldMin.x) && (rvtWorldMax.y > rvtWorldMin.y);
-            if (boundsValid && !terrainRVT)
+            const bool created = boundsValid && !terrainRVT && createTerrainRVT(visibleTiles);
+            if (boundsValid)
+                syncTerrainRVTSampling();
+            if (created)
             {
-                // VK-1620: capture the AUTHORED vertical range once, here, alongside the world
-                // bounds — every tile in a terrain shares one TerrainTileConfig, so any visible
-                // tile answers for all of them. Reading it from tile AABBs instead would make the
-                // basis drift with streaming and silently corrupt every already-baked page.
-                if (terrain.rvtWorldHeight && !visibleTiles.empty() && visibleTiles.front())
-                {
-                    const auto& cfg = visibleTiles.front()->config;
-                    rvtHeightMin = cfg.minHeight;
-                    rvtHeightRange = glm::max(cfg.maxHeight - cfg.minHeight, 0.001f);
-                }
-
-                terrainRVT = std::make_unique<TerrainRVTManager>(device);
-                TerrainRVTManager::Config cfg;
-                cfg.poolBudgetMB = vtCache.rvtPoolBudgetMB;
-                cfg.texelsPerMeter = vtCache.rvtTexelsPerMeter;
-                cfg.pagesPerFrame = vtCache.pagesPerFrame;
-                cfg.evictionAgeFrames = vtCache.evictionAgeFrames;
-                cfg.detailMaps = terrain.detailMaps;
-                cfg.worldHeight = terrain.rvtWorldHeight;
-                terrainRVT->init(cfg, rvtWorldMin, rvtWorldMax);
-
                 if (const auto* pool = terrainRVT->getPool())
                 {
                     struct alignas(16) RVTParamsCPU
@@ -1054,6 +1083,7 @@ namespace render::gpudriven
                 rvtInvalidateAll = false;
             }
         }
+        terrain.pipeline->retryRefusedBuild(cachedColorFormats, cachedDepthFormat);
 
         terrain.updateUs = std::chrono::duration<float, std::micro>(uploadEnd - frameStart).count();
     }

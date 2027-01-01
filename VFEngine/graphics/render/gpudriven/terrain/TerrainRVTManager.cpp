@@ -57,8 +57,11 @@ namespace render::gpudriven
         // Budget the heterogeneous plane set by its aggregate bytes/texel (8 B legacy,
         // 20 B with RGBA8 normal + RGBA16F emission, +2 B with the VK-1620 world-height plane).
         const TerrainRVTLayout layout = terrainRVTLayout(config.detailMaps, config.worldHeight);
-        const uint32_t poolDim = vtPoolDimForBudget(
-            config.poolBudgetMB, /*planes*/ 1, layout.bytesPerTexel);
+        // A small terrain has fewer pages than the budget pays for (VK-1985).
+        const uint32_t totalEntries = image.blockEntryCount();
+        const uint32_t poolDim = std::min(
+            vtPoolDimForBudget(config.poolBudgetMB, /*planes*/ 1, layout.bytesPerTexel),
+            vtPoolDimForPages(totalEntries));
         VTPoolDesc poolDesc;
         poolDesc.poolDim = poolDim;
         poolDesc.planeFormats = layout.planeFormats;
@@ -71,7 +74,6 @@ namespace render::gpudriven
         pool = std::make_unique<VTPhysicalPool>(device);
         pool->init(poolDesc);
 
-        const uint32_t totalEntries = image.blockEntryCount();
         pageTable = std::make_unique<VTPageTable>(device);
         pageTable->init(totalEntries);
         const uint32_t base = pageTable->allocateBlock(image.pagesX0, image.pagesY0, image.mipCount);
@@ -85,8 +87,8 @@ namespace render::gpudriven
         scheduledBakes.clear();
 
         initialized = true;
-        vfLogInfo("TerrainRVTManager: {}x{} mip-0 pages, {} mips, pool {}x{} ({} tiles, {} planes @ {} B/texel "
-                  "from {} MB), world {:.0f}x{:.0f} m @ {:.1f} texels/m",
+        vfLogInfo("TerrainRVTManager: {}x{} mip-0 pages, {} mips, pool {}x{} ({} tiles, {} planes @ {} B/texel, "
+                  "budget {} MB), world {:.0f}x{:.0f} m @ {:.1f} texels/m",
                   image.pagesX0, image.pagesY0, image.mipCount, poolDim, poolDim,
                   pool->maxTiles(), layout.planeFormats.size(), layout.bytesPerTexel,
                   config.poolBudgetMB, worldExtent.x, worldExtent.y, density);
@@ -96,7 +98,7 @@ namespace render::gpudriven
         // from 1024 tiles to 400. A pool too small to hold the camera's footprint evicts and
         // re-bakes every frame, and the only symptom is GPU time inside the bake scope. Say so at
         // init rather than leaving it to be discovered as "the terrain got slower".
-        if (pool->maxTiles() < ::terrain::TERRAIN_RVT_MIN_HEALTHY_PAGES)
+        if (pool->maxTiles() < ::terrain::TERRAIN_RVT_MIN_HEALTHY_PAGES && pool->maxTiles() < totalEntries)
         {
             vfLogWarning("TerrainRVTManager: only {} resident pages fit in {} MB at {} B/texel. Expect "
                          "page thrash (constant re-bakes) as the camera moves; raise the RVT pool budget "

@@ -2,11 +2,12 @@
 
 #include "../GPUDrivenTypes.hpp"
 #include "../MeshletBufferTypes.hpp"
-#include "../FreeListAllocator.hpp"
+#include "../GeometryArena.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -90,45 +91,18 @@ namespace render::gpudriven
         core::Device& device_;
         std::unique_ptr<core::TransferManager> transferManager_;
 
-        vk::Buffer vertexBuffer_;
-        core::VulkanAllocation vertexBufferAllocation_;
-        vk::Buffer indexBuffer_;
-        core::VulkanAllocation indexBufferAllocation_;
+        GeometryArena weightMapAllocator_; // In uint32 elements (4 bytes each)
 
-        vk::Buffer meshletBuffer_;
-        core::VulkanAllocation meshletBufferAllocation_;
-        vk::Buffer meshletVertexBuffer_;
-        core::VulkanAllocation meshletVertexBufferAllocation_;
-        vk::Buffer meshletPrimitiveBuffer_;
-        core::VulkanAllocation meshletPrimitiveBufferAllocation_;
-
-        vk::Buffer weightMapBuffer_;
-        core::VulkanAllocation weightMapBufferAllocation_;
-
-        // VK-1620 per-tile terrain heights. Null unless the world-height plane is enabled.
-        vk::Buffer heightFieldBuffer_;
-        core::VulkanAllocation heightFieldBufferAllocation_;
-
-        uint32_t maxVertexCount_ = 0;
-        uint32_t maxIndexCount_ = 0;
-        uint32_t maxMeshletCount_ = 0;
-        uint32_t maxMeshletVertexCount_ = 0;
-        uint32_t maxMeshletPrimitiveCount_ = 0;
-
-        uint32_t maxWeightMapElements_ = 0;     // In uint32 elements (4 bytes each)
-        FreeListAllocator weightMapAllocator_;
-
-        // VK-1620. Half the weight arena's element count for the same tile capacity: a tile spends
-        // 8 bytes/texel on splat weights but only 4 on a height.
-        uint32_t maxHeightFieldElements_ = 0;   // In float elements (4 bytes each)
-        FreeListAllocator heightFieldAllocator_;
+        // VK-1620 per-tile terrain heights, in float elements (4 bytes each). Has no buffer unless the
+        // world-height plane is enabled.
+        GeometryArena heightFieldAllocator_;
         bool heightFieldEnabled_ = false;
 
-        FreeListAllocator vertexAllocator_;
-        FreeListAllocator indexAllocator_;
-        FreeListAllocator meshletAllocator_;
-        FreeListAllocator meshletVertexAllocator_;
-        FreeListAllocator meshletPrimitiveAllocator_;
+        GeometryArena vertexAllocator_;
+        GeometryArena indexAllocator_;
+        GeometryArena meshletAllocator_;
+        GeometryArena meshletVertexAllocator_;
+        GeometryArena meshletPrimitiveAllocator_;
 
         std::unordered_map<std::string, TerrainTileGeometry> tileAllocations_;
 
@@ -143,14 +117,14 @@ namespace render::gpudriven
         TerrainMeshBuffer(const TerrainMeshBuffer&) = delete;
         TerrainMeshBuffer& operator=(const TerrainMeshBuffer&) = delete;
 
-        // Initialize with capacity for terrain
-        // Default: 15M vertices (~960MB), 60M indices (~240MB), 1.5M meshlets (~48MB)
-        // Total ~1.5GB GPU memory - suitable for medium terrain scenes
+        // The maxima. The buffers start at a sixteenth of them (~100 MB together) and grow with the terrain.
+        // Default: 15M vertices (~960MB), 60M indices (~240MB), 1.5M meshlets (~72MB)
+        // Total ~1.6GB GPU memory - suitable for medium terrain scenes
         // Note: For very large terrains, per-LOD streaming should upload only needed LOD
         //
         // VK-1620: `worldHeightField` creates the per-tile heightfield arena the RVT bake samples
-        // to write its world-height plane. It is a separate 64 MB buffer and is only worth paying
-        // for when that plane exists, so it is a required argument rather than a default - the
+        // to write its world-height plane. It is a separate buffer of up to 64 MB and is only worth
+        // paying for when that plane exists, so it is a required argument rather than a default - the
         // caller has already resolved the flag and there must be exactly one answer.
         void init(bool worldHeightField,
                   uint32_t maxVertices = 15000000,
@@ -212,20 +186,20 @@ namespace render::gpudriven
         bool uploadHeightFieldData(const std::string& tileKey, const void* data, uint32_t sizeBytes);
         bool isHeightFieldEnabled() const { return heightFieldEnabled_; }
 
-        vk::Buffer getVertexBuffer() const { return vertexBuffer_; }
-        vk::Buffer getIndexBuffer() const { return indexBuffer_; }
-        vk::Buffer getMeshletBuffer() const { return meshletBuffer_; }
-        vk::Buffer getMeshletVertexBuffer() const { return meshletVertexBuffer_; }
-        vk::Buffer getMeshletPrimitiveBuffer() const { return meshletPrimitiveBuffer_; }
-        vk::Buffer getWeightMapBuffer() const { return weightMapBuffer_; }
-        vk::Buffer getHeightFieldBuffer() const { return heightFieldBuffer_; } // VK-1620, null when off
+        // Called after a geometry buffer was replaced by a larger one: descriptor sets that hold it must be written again.
+        std::function<void()> onGeometryReplaced;
+
+        vk::Buffer getVertexBuffer() const { return vertexAllocator_.getBuffer(); }
+        vk::Buffer getIndexBuffer() const { return indexAllocator_.getBuffer(); }
+        vk::Buffer getMeshletBuffer() const { return meshletAllocator_.getBuffer(); }
+        vk::Buffer getMeshletVertexBuffer() const { return meshletVertexAllocator_.getBuffer(); }
+        vk::Buffer getMeshletPrimitiveBuffer() const { return meshletPrimitiveAllocator_.getBuffer(); }
+        vk::Buffer getWeightMapBuffer() const { return weightMapAllocator_.getBuffer(); }
+        vk::Buffer getHeightFieldBuffer() const { return heightFieldAllocator_.getBuffer(); } // VK-1620, null when off
 
         bool isInitialized() const { return initialized_; }
 
     private:
-        void createBuffers();
-        void destroyBuffers();
-
         void uploadVertexDataAt(uint32_t offset, const void* data, uint32_t vertexCount);
         void uploadIndexDataAt(uint32_t offset, const uint32_t* data, uint32_t indexCount);
         void uploadMeshletDataAt(uint32_t offset, const GPUMeshlet* data, uint32_t count);

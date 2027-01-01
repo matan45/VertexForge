@@ -139,6 +139,7 @@ namespace render::gpudriven
         {
             vfLogError("TerrainGPUAdapter: Failed to allocate LOD {} for tile ({}, {})",
                        lodLevel, key.coordX, key.coordZ);
+            roomPause.refused(lodData.vertices.size(), RefusalPause::Clock::now());
             return false;
         }
 
@@ -219,6 +220,11 @@ namespace render::gpudriven
         return true;
     }
 
+    bool TerrainGPUAdapter::mayHaveRoomFor(const terrain::TileLODData& lod) const
+    {
+        return roomPause.mayTry(lod.vertices.size(), RefusalPause::Clock::now());
+    }
+
     void TerrainGPUAdapter::removeTileLOD(const TerrainTileKey& key, uint32_t lodLevel)
     {
         if (lodLevel >= TERRAIN_LOD_LEVEL_COUNT) return;
@@ -264,6 +270,7 @@ namespace render::gpudriven
             terrainBuffer_.freeTile(tileKey);
         }
         allocations_.clear();
+        roomPause = {};
         cachedGPUTileData_.clear();
         lastVisibleKeys.clear();
         gpuTileDataDirty_ = true;
@@ -605,6 +612,8 @@ namespace render::gpudriven
         {
             vfLogError("TerrainGPUAdapter: Failed to allocate cave mesh for tile ({}, {})",
                        key.coordX, key.coordZ);
+            roomPause.refused(caveLOD.vertices.size(), RefusalPause::Clock::now());
+            releaseCaveMesh(tile); // its old mesh was freed above, and others may use that range now
             return false;
         }
 

@@ -4,6 +4,8 @@
 #include <core/BufferUtilities.hpp>
 #include <core/ImageUtilities.hpp>
 #include <core/VulkanMemoryManager.hpp>
+#include <core/TransferManager.hpp>
+#include <render/gpudriven/GeometryArena.hpp>
 #include <core/Shader.hpp>
 #include <core/PipelineUtilities.hpp>
 #include <memory/GpuAllocationStats.hpp>
@@ -76,6 +78,14 @@ TEST_CASE("GPU: headless device initializes") {
     CHECK(dev->getStagingCommandPool());
 }
 
+TEST_CASE("GPU: the driver says how much VRAM the process may use (VK-1985)") {
+    using Stats = memory::GpuAllocationStats;
+    ensureGPU();
+    Stats::vramBudgetBytes.store(0);
+    gpuFixture->device->getMemoryManager().refreshVramBudget();
+    CHECK(Stats::vramBudgetBytes.load() > 0);
+}
+
 TEST_CASE("GPU: storage buffer create and readback") {
     ensureGPU();
     auto& dev = *gpuFixture->device;
@@ -110,6 +120,64 @@ TEST_CASE("GPU: storage buffer create and readback") {
     }
 
     core::BufferUtilities::destroyBuffer(vkDevice, buffer, allocation, memManager);
+}
+
+TEST_CASE("GPU: a geometry arena keeps its elements when it grows (VK-1985)") {
+    using render::gpudriven::FreeListAllocator;
+    using render::gpudriven::GeometryArena;
+    ensureGPU();
+    core::Device& dev = *gpuFixture->device;
+    const vk::Device vkDevice = dev.getLogicalDevice();
+    core::TransferManager uploads(dev, dev.getQueueFamilyIndices().transferFamily.value());
+
+    uint32_t replaced = 0;
+    GeometryArena arena;
+    CHECK_FALSE(arena.getBuffer());
+    CHECK(arena.allocate(1) == FreeListAllocator::ALLOCATION_FAILED);
+    arena.init(dev, uploads, {"test", sizeof(uint32_t), 1600, vk::BufferUsageFlagBits::eStorageBuffer},
+               [&replaced] { ++replaced; });
+    REQUIRE(arena.getBuffer());
+    CHECK(arena.getCapacity() == 100);
+
+    std::vector<uint32_t> first(100);
+    for (uint32_t i = 0; i < first.size(); ++i) first[i] = 0xA5000000u + i;
+    REQUIRE(arena.allocate(100) == 0);
+    arena.markUsed(100);
+    CHECK(replaced == 0);
+    // Not waited for: the growth has to do that.
+    uploads.copyToBufferAsync(arena.getBuffer(), first.data(), first.size() * sizeof(uint32_t));
+
+    const vk::Buffer before = arena.getBuffer();
+    REQUIRE(arena.allocate(300) == 100);
+    arena.markUsed(300);
+    CHECK(arena.getCapacity() == 400);
+    CHECK(replaced == 1);
+    CHECK(arena.getBuffer() != before);
+
+    CHECK(arena.allocate(1201) == FreeListAllocator::ALLOCATION_FAILED); // above the maximum
+    CHECK(replaced == 1);
+    CHECK(arena.getCapacity() == 400);
+
+    vk::Buffer readback;
+    core::VulkanAllocation readbackAllocation;
+    core::BufferInfoRequest request(vkDevice, dev.getPhysicalDevice());
+    request.size = first.size() * sizeof(uint32_t);
+    request.usage = vk::BufferUsageFlagBits::eTransferDst;
+    request.properties = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+    core::BufferUtilities::createBuffer(request, readback, readbackAllocation, dev.getMemoryManager());
+    {
+        const auto cmd = core::Utilities::beginSingleTimeCommands(vkDevice, dev.getStagingCommandPool());
+        cmd->copyBuffer(arena.getBuffer(), readback, vk::BufferCopy{0, 0, request.size});
+        core::Utilities::endSingleTimeCommands(dev, cmd);
+    }
+    std::vector<uint32_t> kept(first.size());
+    std::memcpy(kept.data(), readbackAllocation.mappedPtr, request.size);
+    CHECK(kept == first);
+
+    core::BufferUtilities::destroyBuffer(vkDevice, readback, readbackAllocation, dev.getMemoryManager());
+    arena.cleanup();
+    CHECK_FALSE(arena.getBuffer());
+    CHECK(arena.allocate(1) == FreeListAllocator::ALLOCATION_FAILED);
 }
 
 TEST_CASE("GPU: compute shader dispatch and readback") {

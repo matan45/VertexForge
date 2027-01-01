@@ -64,8 +64,9 @@ namespace mcp::tools
                 "allocations, the load queue and the undo history, as the Memory Diagnostics window shows them. All sizes "
                 "are MB (1024*1024 bytes). cpu.usedMB = decoded assets + reservations of loads in progress; over budget the "
                 "gate closes and loads wait. cpu.transientMB = import scratch and upload staging, outside the budget. "
-                "gpu.vram (the driver's own numbers) is null unless the Memory Diagnostics window is open. assets are listed "
-                "by assets_lifecycle_get.";
+                "gpu.allocatedMB = deviceLocal.usedMB + hostVisible.usedMB + dedicated.MB; dedicated.deviceLocalMB is the part of "
+                "dedicated in VRAM. gpu.vram = the driver's own numbers for this process, null in the first second and not "
+                "renewed while nothing is drawn. assets are listed by assets_lifecycle_get.";
             tool.inputSchema = closedObject(nlohmann::json::object());
             tool.readOnly = true;
             tool.handler = [](const nlohmann::json& args) -> ToolResult

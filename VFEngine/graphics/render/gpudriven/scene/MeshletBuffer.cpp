@@ -1,7 +1,6 @@
 #include "print/Log.hpp"
 #include "MeshletBuffer.hpp"
 #include "../../../core/Device.hpp"
-#include "../../../core/BufferUtilities.hpp"
 #include "../../../core/TransferManager.hpp"
 #include "resource/MeshletTypes.hpp"
 #include "resource/MeshStreamHandle.hpp"
@@ -29,22 +28,18 @@ namespace render::gpudriven
             return;
         }
 
-        maxMeshletCount = maxMeshlets;
-        maxVertexIndexCount = maxVertexIndices;
-        maxPrimitiveCount = maxPrimitives;
-
-        meshletAllocator.reset(maxMeshletCount);
-        vertexIndexAllocator.reset(maxVertexIndexCount);
-        primitiveAllocator.reset(maxPrimitiveCount);
-
-        createBuffers();
+        const vk::BufferUsageFlags usage = vk::BufferUsageFlagBits::eStorageBuffer;
+        const auto replaced = [this] { if (onGeometryReplaced) onGeometryReplaced(); };
+        meshletAllocator.init(device, *transferManager, {"meshlets", sizeof(GPUMeshlet), maxMeshlets, usage}, replaced);
+        vertexIndexAllocator.init(device, *transferManager,
+                                  {"meshlet vertex indices", sizeof(uint32_t), maxVertexIndices, usage}, replaced);
+        primitiveAllocator.init(device, *transferManager,
+                                {"meshlet primitives", sizeof(uint32_t), maxPrimitives, usage}, replaced);
 
         initialized = true;
 
-        vfLogInfo("MeshletBuffer: Initialized with {} meshlets, {} vertex indices, {} primitives",
-                  maxMeshletCount, maxVertexIndexCount, maxPrimitiveCount);
-        vfLogInfo("MeshletBuffer: Total buffer size: {} MB",
-                  getTotalBufferSize() / (1024 * 1024));
+        vfLogInfo("MeshletBuffer: Initialized for up to {} meshlets, {} vertex indices, {} primitives",
+                  maxMeshlets, maxVertexIndices, maxPrimitives);
     }
 
     void MeshletBuffer::cleanup()
@@ -58,80 +53,15 @@ namespace render::gpudriven
         allocationKeyToIndex.clear();
         freeAllocationSlots.clear();
 
-        destroyBuffers();
+        primitiveAllocator.cleanup();
+        vertexIndexAllocator.cleanup();
+        meshletAllocator.cleanup();
 
         currentMeshletCount = 0;
         currentVertexIndexCount = 0;
         currentPrimitiveCount = 0;
 
         initialized = false;
-    }
-
-    void MeshletBuffer::createBuffers()
-    {
-        auto logicalDevice = device.getLogicalDevice();
-
-        core::BufferUtilities::createBuffer(
-            core::BufferInfoRequest{
-                logicalDevice, device.getPhysicalDevice(),
-                getMeshletBufferSize(),
-                vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
-                vk::MemoryPropertyFlagBits::eDeviceLocal
-            },
-            meshletBuffer,
-            meshletBufferAllocation, device.getMemoryManager()
-        );
-
-        core::BufferUtilities::createBuffer(
-            core::BufferInfoRequest{
-                logicalDevice, device.getPhysicalDevice(),
-                getMeshletVertexBufferSize(),
-                vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
-                vk::MemoryPropertyFlagBits::eDeviceLocal
-            },
-            meshletVertexBuffer,
-            meshletVertexBufferAllocation, device.getMemoryManager()
-        );
-
-        core::BufferUtilities::createBuffer(
-            core::BufferInfoRequest{
-                logicalDevice, device.getPhysicalDevice(),
-                getMeshletPrimitiveBufferSize(),
-                vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
-                vk::MemoryPropertyFlagBits::eDeviceLocal
-            },
-            meshletPrimitiveBuffer,
-            meshletPrimitiveBufferAllocation, device.getMemoryManager()
-        );
-    }
-
-    void MeshletBuffer::destroyBuffers()
-    {
-        auto logicalDevice = device.getLogicalDevice();
-
-        if (meshletBuffer)
-        {
-            logicalDevice.destroyBuffer(meshletBuffer);
-            meshletBuffer = nullptr;
-        }
-        device.getMemoryManager().free(meshletBufferAllocation);
-        meshletBufferAllocation = {};
-
-        if (meshletVertexBuffer)
-        {
-            logicalDevice.destroyBuffer(meshletVertexBuffer);
-            meshletVertexBuffer = nullptr;
-        }
-        device.getMemoryManager().free(meshletVertexBufferAllocation);
-        meshletVertexBufferAllocation = {};
-
-        if (meshletPrimitiveBuffer)
-        {
-            logicalDevice.destroyBuffer(meshletPrimitiveBuffer);
-            meshletPrimitiveBuffer = nullptr;
-        }
-        device.getMemoryManager().free(meshletPrimitiveBufferAllocation);
-        meshletPrimitiveBufferAllocation = {};
     }
 
     MeshletAllocation* MeshletBuffer::reserveMeshlets(const std::string& meshPath,
@@ -399,36 +329,36 @@ namespace render::gpudriven
     {
         if (!data || count == 0) return;
 
-        assert(offset + count <= maxMeshletCount && "Meshlet upload exceeds buffer bounds");
+        assert(offset + count <= meshletAllocator.getCapacity() && "Meshlet upload exceeds buffer bounds");
 
         size_t dataSize = count * sizeof(GPUMeshlet);
         size_t dstOffset = offset * sizeof(GPUMeshlet);
 
-        transferManager->copyToBufferAsync(meshletBuffer, data, dataSize, dstOffset);
+        transferManager->copyToBufferAsync(meshletAllocator.getBuffer(), data, dataSize, dstOffset);
     }
 
     void MeshletBuffer::uploadVertexIndicesAt(uint32_t offset, const uint32_t* data, uint32_t count)
     {
         if (!data || count == 0) return;
 
-        assert(offset + count <= maxVertexIndexCount && "Vertex index upload exceeds buffer bounds");
+        assert(offset + count <= vertexIndexAllocator.getCapacity() && "Vertex index upload exceeds buffer bounds");
 
         size_t dataSize = count * sizeof(uint32_t);
         size_t dstOffset = offset * sizeof(uint32_t);
 
-        transferManager->copyToBufferAsync(meshletVertexBuffer, data, dataSize, dstOffset);
+        transferManager->copyToBufferAsync(vertexIndexAllocator.getBuffer(), data, dataSize, dstOffset);
     }
 
     void MeshletBuffer::uploadPrimitivesAt(uint32_t offset, const uint32_t* data, uint32_t count)
     {
         if (!data || count == 0) return;
 
-        assert(offset + count <= maxPrimitiveCount && "Primitive upload exceeds buffer bounds");
+        assert(offset + count <= primitiveAllocator.getCapacity() && "Primitive upload exceeds buffer bounds");
 
         size_t dataSize = count * sizeof(uint32_t);
         size_t dstOffset = offset * sizeof(uint32_t);
 
-        transferManager->copyToBufferAsync(meshletPrimitiveBuffer, data, dataSize, dstOffset);
+        transferManager->copyToBufferAsync(primitiveAllocator.getBuffer(), data, dataSize, dstOffset);
     }
 
     const MeshletAllocation* MeshletBuffer::getAllocation(const std::string& meshPath,

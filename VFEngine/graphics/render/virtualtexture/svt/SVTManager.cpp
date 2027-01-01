@@ -54,7 +54,7 @@ namespace render::gpudriven
         initialPagesPerFrame = config.pagesPerFrame; // the staging ring is sized from this
 
         // Two pools (sRGB + Unorm) share one page table + feedback. When linear maps aren't paged the
-        // sRGB pool takes the whole budget and the Unorm pool is not created.
+        // sRGB pool takes the whole budget and there is no Unorm pool.
         const uint32_t poolCount = config.pageLinearMaps ? 2u : 1u;
         std::array<uint32_t, 2> budgets{config.poolBudgetMB, 0u};
         if (poolCount == 2u)
@@ -62,25 +62,11 @@ namespace render::gpudriven
             const VTPoolBudgetSplit split = vtSplitPoolBudget(config.poolBudgetMB);
             budgets = {split.firstMB, split.secondMB};
         }
-        static const std::array<vk::Format, 2> poolFormats{
-            vk::Format::eBc7SrgbBlock, vk::Format::eBc7UnormBlock};
 
         pools.clear();
         pools.resize(poolCount);
         for (uint32_t p = 0; p < poolCount; ++p)
-        {
-            if (vtPoolBudgetClamped(budgets[p], /*planes*/ 1, /*bytesPerTexel*/ 1))
-                vfLogWarning("SVTManager: pool {} budget {}MB exceeds the {}px atlas cap — the excess "
-                             "buys no extra tiles", p, budgets[p], VT_MAX_POOL_DIM);
-
-            VTPoolDesc poolDesc;
-            poolDesc.poolDim = vtPoolDimForBudget(budgets[p], /*planes*/ 1, /*bytesPerTexel*/ 1); // BC7 ~1 B/texel
-            poolDesc.planeFormats = {poolFormats[p]};
-            poolDesc.usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
-            pools[p].pool = std::make_unique<VTPhysicalPool>(device);
-            pools[p].pool->init(poolDesc);
-            pools[p].residency.clear();
-        }
+            pools[p].budgetMB = budgets[p];
 
         totalPageTableEntries = kMaxPageTableEntries;
         pageTable = std::make_unique<VTPageTable>(device);
@@ -107,15 +93,13 @@ namespace render::gpudriven
         currentStagingFrame = 0;
 
         initialized = true;
-        vfLogInfo("SVTManager: {} BC7 pool(s) (budget {}MB), page table {} entries",
+        vfLogInfo("SVTManager: up to {} BC7 pool(s) (budget {}MB), page table {} entries",
                   poolCount, config.poolBudgetMB, totalPageTableEntries);
     }
 
     void SVTManager::cleanup()
     {
-        if (!initialized)
-            return;
-
+        // Also after an init() that failed half way: every step copes with what is not there.
         // Stop async I/O first: bump epoch so any in-flight result is dropped, cancel unstarted jobs,
         // and wait the running ones (they only touch the shared_ptr handle + completed queue, both of
         // which outlive this via shared_ptr, so waiting is sufficient before destroying GPU resources).
@@ -159,6 +143,37 @@ namespace render::gpudriven
         requestedPages.clear();
         cpuStats = {};
         initialized = false;
+    }
+
+    bool SVTManager::ensurePool(uint32_t poolId)
+    {
+        Pool& target = pools[poolId];
+        if (target.pool)
+            return true;
+        if (target.failed)
+            return false;
+
+        if (vtPoolBudgetClamped(target.budgetMB, /*planes*/ 1, /*bytesPerTexel*/ 1))
+            vfLogWarning("SVTManager: pool {} budget {}MB exceeds the {}px atlas cap — the excess "
+                         "buys no extra tiles", poolId, target.budgetMB, VT_MAX_POOL_DIM);
+
+        VTPoolDesc poolDesc;
+        poolDesc.poolDim = vtPoolDimForBudget(target.budgetMB, /*planes*/ 1, /*bytesPerTexel*/ 1); // BC7 ~1 B/texel
+        poolDesc.planeFormats = {poolId == 0u ? vk::Format::eBc7SrgbBlock : vk::Format::eBc7UnormBlock};
+        poolDesc.usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+        try
+        {
+            auto created = std::make_unique<VTPhysicalPool>(device);
+            created->init(poolDesc);
+            target.pool = std::move(created);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("SVTManager: no {}x{} atlas for pool {}, its textures are not paged: {}",
+                         poolDesc.poolDim, poolDesc.poolDim, poolId, e.what());
+            target.failed = true;
+        }
+        return !target.failed;
     }
 
     void SVTManager::createImageInfoBuffer()
@@ -228,6 +243,9 @@ namespace render::gpudriven
                          path, pinCount, VT_MAX_PIN_PAGES);
             return VT_INVALID_TILE;
         }
+
+        if (!ensurePool(poolId))
+            return VT_INVALID_TILE;
 
         const uint32_t base = pageTable->allocateBlock(desc.pagesX0, desc.pagesY0, desc.mipCount);
         if (base == VT_INVALID_TILE)
@@ -631,6 +649,8 @@ namespace render::gpudriven
         for (uint32_t p = 0; p < pools.size(); ++p)
         {
             Pool& P = pools[p];
+            if (!P.pool)
+                continue; // nothing was paged into it yet
             const uint32_t freeTiles = P.pool->freeTileCount();
             const uint32_t freeForPlan = freeTiles > inflightPerPool[p] ? freeTiles - inflightPerPool[p] : 0u;
             const VTResidencyPlan plan = P.residency.planFrame(poolReq[p], frame, freeForPlan,
@@ -748,7 +768,7 @@ namespace render::gpudriven
         for (uint32_t i = 0; i < imageInfoCpu.size() && i < images.size(); ++i)
         {
             const uint32_t poolId = images[i].poolId;
-            if (poolId < pools.size())
+            if (poolId < pools.size() && pools[poolId].pool) // a released image names pool 0
             {
                 imageInfoCpu[i].pad0 = pools[poolId].atlasBindlessIndex;
                 imageInfoCpu[i].poolDim = pools[poolId].pool->getPoolDim();

@@ -61,12 +61,12 @@ namespace mcp::tools::memtool
                 .fragmentationX100 = Stats::hostVisibleFragPercent.load(relaxed)
             };
             gpu.dedicatedBytes = Stats::dedicatedAllocatedBytes.load(relaxed);
+            gpu.dedicatedDeviceLocalBytes = Stats::dedicatedDeviceLocalBytes.load(relaxed);
             gpu.dedicatedCount = Stats::dedicatedAllocationCount.load(relaxed);
             gpu.ringSizeBytes = Stats::stagingRingSize.load(relaxed);
             gpu.ringUsedBytes = Stats::stagingRingUsed.load(relaxed);
             gpu.ringPendingTransfers = Stats::stagingPendingTransfers.load(relaxed);
             gpu.ringOverflows = Stats::stagingOverflowCount.load(relaxed);
-            gpu.vramIsFresh = Stats::diagnosticsActive.load(relaxed);
             gpu.vramBudgetBytes = Stats::vramBudgetBytes.load(relaxed);
             gpu.vramUsageBytes = Stats::vramUsageBytes.load(relaxed);
             return gpu;
@@ -100,7 +100,7 @@ namespace mcp::tools::memtool
         nlohmann::json gpuJson(const GpuMemory& gpu)
         {
             nlohmann::json vram;
-            if (gpu.vramIsFresh)
+            if (gpu.vramBudgetBytes > 0)
             {
                 vram = {{"budgetMB", toMB(gpu.vramBudgetBytes)}, {"usageMB", toMB(gpu.vramUsageBytes)}};
             }
@@ -110,7 +110,11 @@ namespace mcp::tools::memtool
                 {"allocations", gpu.allocations},
                 {"deviceLocal", poolJson(gpu.deviceLocal)},
                 {"hostVisible", poolJson(gpu.hostVisible)},
-                {"dedicated", {{"MB", toMB(gpu.dedicatedBytes)}, {"count", gpu.dedicatedCount}}},
+                {"dedicated", {
+                    {"MB", toMB(gpu.dedicatedBytes)},
+                    {"deviceLocalMB", toMB(gpu.dedicatedDeviceLocalBytes)},
+                    {"count", gpu.dedicatedCount}
+                }},
                 {"stagingRing", {
                     {"sizeMB", toMB(gpu.ringSizeBytes)},
                     {"usedMB", toMB(gpu.ringUsedBytes)},

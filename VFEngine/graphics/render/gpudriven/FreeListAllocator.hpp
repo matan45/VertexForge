@@ -14,9 +14,13 @@ namespace render::gpudriven {
 
         FreeListAllocator() = default;
 
-        void reset(uint32_t maxCapacity) {
+        void reset(uint32_t maxCapacity) { reset(maxCapacity, maxCapacity); }
+
+        // Starts with less than the maximum: the owner asks capacityFor() after a refusal and calls grow().
+        void reset(uint32_t startCapacity, uint32_t maxCapacity) {
             std::lock_guard<std::mutex> lock(mtx);
-            capacity = maxCapacity;
+            capacity = std::min(startCapacity, maxCapacity);
+            maximum = maxCapacity;
             usedCount = 0;
             reservedCount = 0;
             freeList.clear();
@@ -41,7 +45,7 @@ namespace render::gpudriven {
             }
 
             // No free block found, allocate from end if space available
-            if (usedCount + reservedCount + count <= capacity) {
+            if (static_cast<uint64_t>(usedCount) + reservedCount + count <= capacity) {
                 uint32_t offset = usedCount + reservedCount;
                 reservedCount += count;
                 return offset;
@@ -86,6 +90,24 @@ namespace render::gpudriven {
             }
         }
 
+        // The capacity to grow to so that `count` more elements fit behind the last one: half as much again as now, or
+        // more when that is too little, but never above the maximum. 0 when even the maximum has no room.
+        uint32_t capacityFor(uint32_t count) const {
+            std::lock_guard<std::mutex> lock(mtx);
+            const uint64_t needed = static_cast<uint64_t>(usedCount) + reservedCount + count;
+            if (needed > maximum) return 0;
+            const uint64_t larger = static_cast<uint64_t>(capacity) + capacity / 2;
+            return static_cast<uint32_t>(std::min<uint64_t>(maximum, std::max(needed, larger)));
+        }
+
+        void grow(uint32_t newCapacity) {
+            std::lock_guard<std::mutex> lock(mtx);
+            capacity = std::clamp(newCapacity, capacity, maximum);
+        }
+
+        // No element from here on was ever handed out.
+        uint32_t getEnd() const { std::lock_guard<std::mutex> lock(mtx); return usedCount + reservedCount; }
+
         uint32_t getUsedCount() const { std::lock_guard<std::mutex> lock(mtx); return usedCount; }
         uint32_t getReservedCount() const { std::lock_guard<std::mutex> lock(mtx); return reservedCount; }
         uint32_t getCapacity() const { std::lock_guard<std::mutex> lock(mtx); return capacity; }
@@ -101,6 +123,7 @@ namespace render::gpudriven {
         std::vector<FreeBlock> freeList; // sorted by offset, and no two blocks touch
         mutable std::mutex mtx;
         uint32_t capacity = 0;
+        uint32_t maximum = 0;
         uint32_t usedCount = 0;
         uint32_t reservedCount = 0;
     };

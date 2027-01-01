@@ -136,8 +136,15 @@ namespace core {
 		for (const auto& op : localPending)
 			fences.push_back(op.fence);
 
-		if (!fences.empty())
+		try {
 			(void)device.waitForFences(fences, VK_TRUE, UINT64_MAX);
+		}
+		catch (...) {
+			// They may still run: the next wait has to cover them.
+			std::lock_guard lock(transferMutex);
+			pendingTransfers.insert(pendingTransfers.begin(), localPending.begin(), localPending.end());
+			throw;
+		}
 
 		for (auto& op : localPending)
 			cleanupTransfer(op);

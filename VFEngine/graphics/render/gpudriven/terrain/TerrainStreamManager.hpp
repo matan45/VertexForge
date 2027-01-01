@@ -174,6 +174,7 @@ namespace render::gpudriven
         size_t lastVisibleTileCount = 0;
         bool streamingSettled = false;
         bool loadPutOff = false; // in this pass, a tile could not be loaded yet
+        bool uploadPutOff = false; // in this pass, the GPU had no room for a LOD
 
         static constexpr uint8_t FALLBACK_LOD = TERRAIN_LOD_LEVEL_COUNT - 1;
 
@@ -223,6 +224,9 @@ namespace render::gpudriven
         void evictTileLOD(const TerrainTileKey& key, uint8_t lodLevel);
 
         size_t estimateLODMemory(const terrain::TerrainTile& tile, uint8_t lodLevel) const;
+
+        // Uploads a LOD that is not on the GPU. Does not try it while there is no room for one of its size.
+        bool uploadMissingLOD(const terrain::TerrainTile& tile, uint8_t lodLevel);
 
         void pollCompletions();
         void submitAsyncLoad(const TerrainTileKey& key, size_t memEstimate);

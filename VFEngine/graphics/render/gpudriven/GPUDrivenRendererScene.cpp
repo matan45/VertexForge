@@ -656,39 +656,49 @@ namespace render::gpudriven
 
     void GPUDrivenRenderer::ensureSVTManager()
     {
-        if (!vtCache.svtEnabled || !bindlessTextures)
+        if (!vtCache.svtEnabled || !bindlessTextures || svtManager)
             return;
 
-        if (!svtManager)
+        SVTManager::Config cfg;
+        cfg.poolBudgetMB = vtCache.svtPoolBudgetMB;
+        cfg.pagesPerFrame = vtCache.pagesPerFrame;
+        cfg.evictionAgeFrames = vtCache.evictionAgeFrames;
+        cfg.pageLinearMaps = vtCache.svtPageLinearMaps; // VK-1480: create the Unorm pool too
+        try
         {
-            svtManager = std::make_unique<SVTManager>(device);
-            SVTManager::Config cfg;
-            cfg.poolBudgetMB = vtCache.svtPoolBudgetMB;
-            cfg.pagesPerFrame = vtCache.pagesPerFrame;
-            cfg.evictionAgeFrames = vtCache.evictionAgeFrames;
-            cfg.pageLinearMaps = vtCache.svtPageLinearMaps; // VK-1480: create the Unorm pool too
-            svtManager->init(cfg);
-
-            // UE5-style: each pool's BC7 atlas lives in the bindless heap; its slot is baked into
-            // every owning image's info (pad0). Pool 0 = sRGB (albedo/emission), 1 = Unorm (data maps).
-            for (uint32_t p = 0; p < svtManager->poolCount(); ++p)
-            {
-                const vt::VTPhysicalPool* pool = svtManager->getPool(p);
-                if (!pool)
-                    continue;
-                const char* atlasKey = (p == 0) ? "__svt_atlas_srgb__" : "__svt_atlas_unorm__";
-                const uint32_t atlasIdx = bindlessTextures->registerTexture(
-                    atlasKey, pool->planeView(0), pool->getSampler());
-                // VK-1482 finding #1: registerTexture dedups by path and returns the pre-existing slot
-                // WITHOUT re-writing the descriptor. On an SVT disable->re-enable the old atlas view was
-                // destroyed, so force the slot onto the freshly-created pool's view/sampler (safe here —
-                // the SVT toggle runs at the pipeline-recreate/idle point).
-                bindlessTextures->updateTexture(atlasIdx, pool->planeView(0), pool->getSampler());
-                svtManager->setAtlasBindlessIndex(p, atlasIdx);
-            }
+            auto created = std::make_unique<SVTManager>(device);
+            created->init(cfg);
+            svtManager = std::move(created);
         }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("SVT: not created, material textures are not paged until it is switched on again: {}", e.what());
+        }
+    }
 
-        wireSVTPipelines();
+    bool GPUDrivenRenderer::registerSVTAtlas(uint32_t poolId)
+    {
+        if (svtManager->getAtlasBindlessIndex(poolId) != 0u)
+            return true;
+        const vt::VTPhysicalPool* pool = svtManager->getPool(poolId);
+        if (!pool)
+            return false;
+
+        // UE5-style: each pool's BC7 atlas lives in the bindless heap; its slot is baked into
+        // every owning image's info (pad0). Pool 0 = sRGB (albedo/emission), 1 = Unorm (data maps).
+        const char* atlasKey = (poolId == 0) ? "__svt_atlas_srgb__" : "__svt_atlas_unorm__";
+        const uint32_t atlasIdx = bindlessTextures->registerTexture(
+            atlasKey, pool->planeView(0), pool->getSampler());
+        if (atlasIdx == INVALID_TEXTURE_INDEX)
+            return false;
+        // VK-1482 finding #1: registerTexture dedups by path and returns the pre-existing slot
+        // WITHOUT re-writing the descriptor. On an SVT disable->re-enable the old atlas view was
+        // destroyed, so force the slot onto the freshly-created pool's view/sampler. Safe here: no
+        // image names the slot before its pool has an atlas, and the last of the old frames ended
+        // when the toggle recreated the pipelines.
+        bindlessTextures->updateTexture(atlasIdx, pool->planeView(0), pool->getSampler());
+        svtManager->setAtlasBindlessIndex(poolId, atlasIdx);
+        return true;
     }
 
     void GPUDrivenRenderer::wireSVTPipelines()
@@ -935,7 +945,8 @@ namespace render::gpudriven
         if (!initialized || !meshShaderPipeline)
             return;
 
-        const bool enable = vtCache.svtEnabled;
+        ensureSVTManager();
+        const bool enable = vtCache.svtEnabled && svtManager;
         meshShaderPipeline->setSVTSampleEnabled(enable);
         if (transparentMeshShaderPipeline) transparentMeshShaderPipeline->setSVTSampleEnabled(enable);
         if (wboitMeshShaderPipeline) wboitMeshShaderPipeline->setSVTSampleEnabled(enable);
@@ -944,7 +955,7 @@ namespace render::gpudriven
 
         if (enable)
         {
-            ensureSVTManager();
+            wireSVTPipelines();
             materials.registeredMaterials.clear(); // they offer their textures to SVT when they register again
         }
         else
@@ -1130,26 +1141,22 @@ namespace render::gpudriven
 
         bool hasMeshes = mergedBuffer->getObjectCount() > 0;
 
+        rewriteGeometryDescriptors();
+
         if (meshShaderPipeline)
         {
-            meshShaderPipeline->updateMeshletDescriptors(*meshletBuffer);
-            meshShaderPipeline->updateVertexDescriptors(*mergedBuffer);
             meshShaderPipeline->updateInstanceTransformDescriptor(mergedBuffer->getInstanceTransformBuffer());
             meshShaderPipeline->updateObjectBufferDescriptor(mergedBuffer->getObjectBuffer());
         }
 
         if (transparentMeshShaderPipeline)
         {
-            transparentMeshShaderPipeline->updateMeshletDescriptors(*meshletBuffer);
-            transparentMeshShaderPipeline->updateVertexDescriptors(*mergedBuffer);
             transparentMeshShaderPipeline->updateInstanceTransformDescriptor(mergedBuffer->getInstanceTransformBuffer());
             transparentMeshShaderPipeline->updateObjectBufferDescriptor(mergedBuffer->getObjectBuffer());
         }
 
         if (wboitMeshShaderPipeline)
         {
-            wboitMeshShaderPipeline->updateMeshletDescriptors(*meshletBuffer);
-            wboitMeshShaderPipeline->updateVertexDescriptors(*mergedBuffer);
             wboitMeshShaderPipeline->updateInstanceTransformDescriptor(mergedBuffer->getInstanceTransformBuffer());
             wboitMeshShaderPipeline->updateObjectBufferDescriptor(mergedBuffer->getObjectBuffer());
         }
@@ -1231,10 +1238,6 @@ namespace render::gpudriven
         if (terrain.renderingEnabled && terrain.pipeline && terrain.meshBuffer &&
             terrain.meshBuffer->isInitialized())
         {
-            terrain.pipeline->updateTerrainBufferDescriptors(*terrain.meshBuffer);
-            terrain.pipeline->updateWeightMapDescriptor(terrain.meshBuffer->getWeightMapBuffer(),
-                                                        terrain.meshBuffer->getHeightFieldBuffer());
-
             auto [hiZView, hiZSampler] = getHiZViewSampler();
             if (hiZView && hiZSampler)
                 terrain.pipeline->updateHiZDescriptor(hiZView, hiZSampler);
@@ -1244,6 +1247,25 @@ namespace render::gpudriven
         {
             shadowSystem->updateCameraDescriptor(cameraBuffer->getBuffer(),
                                                   static_cast<vk::DeviceSize>(sizeof(GPUCameraData)));
+        }
+    }
+
+    void GPUDrivenRenderer::rewriteGeometryDescriptors()
+    {
+        for (MeshShaderPipeline* pipeline : {meshShaderPipeline.get(), transparentMeshShaderPipeline.get(),
+                                             wboitMeshShaderPipeline.get()})
+        {
+            if (!pipeline) continue;
+            pipeline->updateMeshletDescriptors(*meshletBuffer);
+            pipeline->updateVertexDescriptors(*mergedBuffer);
+        }
+
+        if (terrain.renderingEnabled && terrain.pipeline && terrain.meshBuffer &&
+            terrain.meshBuffer->isInitialized())
+        {
+            terrain.pipeline->updateTerrainBufferDescriptors(*terrain.meshBuffer);
+            terrain.pipeline->updateWeightMapDescriptor(terrain.meshBuffer->getWeightMapBuffer(),
+                                                        terrain.meshBuffer->getHeightFieldBuffer());
         }
     }
 
@@ -1272,7 +1294,12 @@ namespace render::gpudriven
         if (slot == INVALID_TEXTURE_INDEX) return false;
         if (!mayPage) return true;
 
-        const uint32_t tagged = svtManager->registerTexture(key.path(), key.srgb());
+        uint32_t tagged = svtManager->registerTexture(key.path(), key.srgb());
+        if (tagged != INVALID_TEXTURE_INDEX && !registerSVTAtlas(key.srgb() ? 0u : 1u))
+        {
+            svtManager->unregisterTexture(key.path(), key.srgb());
+            tagged = INVALID_TEXTURE_INDEX;
+        }
         if (tagged != INVALID_TEXTURE_INDEX)
         {
             svtTaggedIndices[key] = tagged;

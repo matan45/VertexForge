@@ -835,9 +835,20 @@ namespace render::gpudriven
         layoutCreateInfo.pPushConstantRanges = &pushConstantRange;
 
         pipelineLayout = vkDevice.createPipelineLayout(layoutCreateInfo);
+        buildGraphicsPipeline(colorFormats, depthFormat);
+    }
 
+    void TerrainMeshShaderPipeline::retryRefusedBuild(const std::vector<vk::Format>& colorFormats, vk::Format depthFormat)
+    {
+        // No layout: the shaders did not compile, and trying again does not help.
+        if (graphicsPipeline || !pipelineLayout || !buildPause.mayTry(0, RefusalPause::Clock::now())) return;
+        buildGraphicsPipeline(colorFormats, depthFormat);
+    }
+
+    void TerrainMeshShaderPipeline::buildGraphicsPipeline(const std::vector<vk::Format>& colorFormats, vk::Format depthFormat)
+    {
         core::MeshShaderPipelineConfig config{
-            .device = vkDevice,
+            .device = device.getLogicalDevice(),
             .extent = swapChain.getSwapchainExtent(),
             .colorAttachmentFormats = colorFormats,
             .depthAttachmentFormat = depthFormat,
@@ -859,6 +870,7 @@ namespace render::gpudriven
         catch (const std::exception& e)
         {
             vfLogError("TerrainMeshShaderPipeline: Failed to create pipeline - {}", e.what());
+            buildPause.refused(0, RefusalPause::Clock::now());
         }
     }
 

@@ -1,9 +1,10 @@
 #pragma once
 
 #include "../MeshletBufferTypes.hpp"
-#include "../FreeListAllocator.hpp"
+#include "../GeometryArena.hpp"
 #include "../../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -58,26 +59,13 @@ namespace render::gpudriven
         core::Device& device;
         std::unique_ptr<core::TransferManager> transferManager;
         
-        vk::Buffer meshletBuffer; // GPUMeshlet[] - meshlet descriptors + bounds
-        core::VulkanAllocation meshletBufferAllocation;
-
-        vk::Buffer meshletVertexBuffer; // uint32_t[] - local to global vertex mapping
-        core::VulkanAllocation meshletVertexBufferAllocation;
-
-        vk::Buffer meshletPrimitiveBuffer; // uint32_t[] - packed triangle indices
-        core::VulkanAllocation meshletPrimitiveBufferAllocation;
-        
-        uint32_t maxMeshletCount = 0;
-        uint32_t maxVertexIndexCount = 0;
-        uint32_t maxPrimitiveCount = 0;
-        
         uint32_t currentMeshletCount = 0;
         uint32_t currentVertexIndexCount = 0;
         uint32_t currentPrimitiveCount = 0;
         
-        FreeListAllocator meshletAllocator;
-        FreeListAllocator vertexIndexAllocator;
-        FreeListAllocator primitiveAllocator;
+        GeometryArena meshletAllocator;     // GPUMeshlet[] - meshlet descriptors + bounds
+        GeometryArena vertexIndexAllocator; // uint32_t[] - local to global vertex mapping
+        GeometryArena primitiveAllocator;   // uint32_t[] - packed triangle indices
         
         std::vector<MeshletAllocation> allocations;
         std::unordered_map<std::string, size_t> allocationKeyToIndex;
@@ -116,24 +104,16 @@ namespace render::gpudriven
         
         void freeAllMeshlets(const std::string& meshPath);
 
-        vk::Buffer getMeshletBuffer() const { return meshletBuffer; }
-        vk::Buffer getMeshletVertexBuffer() const { return meshletVertexBuffer; }
-        vk::Buffer getMeshletPrimitiveBuffer() const { return meshletPrimitiveBuffer; }
+        // Called after a geometry buffer was replaced by a larger one: descriptor sets that hold it must be written again.
+        std::function<void()> onGeometryReplaced;
+
+        vk::Buffer getMeshletBuffer() const { return meshletAllocator.getBuffer(); }
+        vk::Buffer getMeshletVertexBuffer() const { return vertexIndexAllocator.getBuffer(); }
+        vk::Buffer getMeshletPrimitiveBuffer() const { return primitiveAllocator.getBuffer(); }
         
         void flushPendingTransfers();
 
     private:
-        size_t getMeshletBufferSize() const { return maxMeshletCount * sizeof(GPUMeshlet); }
-        size_t getMeshletVertexBufferSize() const { return maxVertexIndexCount * sizeof(uint32_t); }
-        size_t getMeshletPrimitiveBufferSize() const { return maxPrimitiveCount * sizeof(uint32_t); }
-        size_t getTotalBufferSize() const
-        {
-            return getMeshletBufferSize() + getMeshletVertexBufferSize() + getMeshletPrimitiveBufferSize();
-        }
-
-        void createBuffers();
-        void destroyBuffers();
-        
         void uploadMeshletDataAt(uint32_t offset, const GPUMeshlet* data, uint32_t count);
         void uploadVertexIndicesAt(uint32_t offset, const uint32_t* data, uint32_t count);
         void uploadPrimitivesAt(uint32_t offset, const uint32_t* data, uint32_t count);

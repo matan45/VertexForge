@@ -403,6 +403,7 @@ namespace
         sample.gpu.deviceLocal = {3000 * MB, 3584 * MB, 3100 * MB, 14, 312};
         sample.gpu.hostVisible = {200 * MB, 256 * MB, 210 * MB, 4, 100};
         sample.gpu.dedicatedBytes = 700 * MB;
+        sample.gpu.dedicatedDeviceLocalBytes = 640 * MB;
         sample.gpu.dedicatedCount = 9;
         sample.gpu.ringSizeBytes = 63 * MB;
         sample.gpu.ringUsedBytes = 5 * MB;
@@ -953,12 +954,14 @@ TEST_CASE("VK-1817: every memory number is reported under its own key")
     CHECK(number(gpu["hostVisible"]["usedMB"]) == doctest::Approx(200.0));
     CHECK(number(gpu["hostVisible"]["fragmentationPercent"]) == doctest::Approx(1.0));
     CHECK(number(gpu["dedicated"]["MB"]) == doctest::Approx(700.0));
+    CHECK(number(gpu["dedicated"]["deviceLocalMB"]) == doctest::Approx(640.0));
     CHECK(gpu["dedicated"]["count"] == 9);
     CHECK(number(gpu["stagingRing"]["sizeMB"]) == doctest::Approx(63.0));
     CHECK(number(gpu["stagingRing"]["usedMB"]) == doctest::Approx(5.0));
     CHECK(gpu["stagingRing"]["pendingTransfers"] == 6);
     CHECK(gpu["stagingRing"]["overflows"] == 7);
-    CHECK(gpu["vram"].is_null()); // the numbers are stale while the diagnostics window is closed
+    CHECK(number(gpu["vram"]["budgetMB"]) == doctest::Approx(11000.0));
+    CHECK(number(gpu["vram"]["usageMB"]) == doctest::Approx(4500.0));
 
     CHECK(report["loads"]["pending"] == 21);
     CHECK(report["loads"]["inFlight"] == 22);
@@ -971,12 +974,11 @@ TEST_CASE("VK-1817: every memory number is reported under its own key")
     CHECK(number(report["undo"]["maxMB"]) == doctest::Approx(256.0));
     CHECK(report["warnings"].empty());
 
-    sample.gpu.vramIsFresh = true;
+    sample.gpu.vramBudgetBytes = 0; // the driver was not asked yet
     sample.loads.reset();
     sample.undo.reset();
     const json other = memtool::memoryJson(sample);
-    CHECK(number(other["gpu"]["vram"]["budgetMB"]) == doctest::Approx(11000.0));
-    CHECK(number(other["gpu"]["vram"]["usageMB"]) == doctest::Approx(4500.0));
+    CHECK(other["gpu"]["vram"].is_null());
     CHECK(other["loads"].is_null());
     CHECK(other["undo"].is_null());
 }

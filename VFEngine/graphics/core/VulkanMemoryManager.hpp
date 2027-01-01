@@ -89,11 +89,13 @@ namespace core
 		// Call at a safe point when no GPU work is in flight (e.g., after device idle).
 		void reclaimEmptyBlocks();
 
-		// Refresh the heavier diagnostics consumed by the editor memory window:
-		// queries the real VRAM budget (throttled) and assembles the per-block
-		// occupancy snapshot. Call periodically (a few times per second), not in
-		// the allocation hot path.
+		// Assembles the per-block occupancy snapshot of the editor memory window. Call
+		// periodically (a few times per second), not in the allocation hot path.
 		void refreshDiagnostics() const;
+
+		// Asks the driver how much VRAM this process may use and does use, for
+		// GpuAllocationStats. The query is not cheap: about once a second is enough.
+		void refreshVramBudget() const;
 
 		struct MemoryTypeStats
 		{
@@ -137,14 +139,6 @@ namespace core
 		};
 		std::unordered_map<VkDeviceMemory, DedicatedAllocation> dedicatedAllocations;
 
-		// VK_EXT_memory_budget query throttle (refreshDiagnostics runs often; the
-		// syscall need not). The driver query runs once every kVramBudgetQueryInterval
-		// calls; the published vram* atomics are reused in between.
-		mutable bool memoryBudgetSupported = false;
-		mutable bool memoryBudgetChecked = false;
-		mutable uint32_t vramBudgetQueryCounter = 0;
-		static constexpr uint32_t kVramBudgetQueryInterval = 4;
-
 		uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const;
 		bool isHostVisible(uint32_t memoryTypeIndex) const;
 		vk::DeviceSize getBlockSizeForType(uint32_t memoryTypeIndex) const;
@@ -159,7 +153,6 @@ namespace core
 			bool hostVisible, bool deviceAddress, vk::DeviceSize blockSize,
 			GpuResourceType resourceType);
 
-		void queryVramBudget() const;       // fills GpuAllocationStats vram* atomics
 		void buildSnapshot() const;         // publishes GpuMemorySnapshot
 		// Fills GpuAllocationStats from the blocks and the dedicated allocations. Caller holds managerMutex.
 		void updateGlobalStats() const;

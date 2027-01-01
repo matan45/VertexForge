@@ -48,12 +48,13 @@ namespace render::gpudriven
         bool loadsInFlight = false;
         bool evicted = false;    // the freed budget may allow uploads in the next pass
         bool loadPutOff = false; // a tile could not be loaded yet, for example during a terrain save
+        bool uploadPutOff = false; // the GPU had no room for a LOD, and memory can come back at any time
     };
 
     // After such a pass nothing changes until the camera moves or a tile does, so the next passes are skipped.
     [[nodiscard]] constexpr bool isTerrainStreamingSettled(const TerrainStreamPass& pass) noexcept
     {
-        return !pass.uploaded && !pass.loadsInFlight && !pass.evicted && !pass.loadPutOff;
+        return !pass.uploaded && !pass.loadsInFlight && !pass.evicted && !pass.loadPutOff && !pass.uploadPutOff;
     }
 
     // What pollCompletions knows when an async LOD load (from the .vfTerrain on disk) finishes.

@@ -74,6 +74,27 @@ TEST_CASE("VT pool sizing: budget -> pool dim -> tile count")
     CHECK(bytes == (128ull << 20));
 }
 
+TEST_CASE("VK-1985: a pool for few pages is no larger than they need")
+{
+    CHECK(vtPoolDimForPages(0) == 128);
+    CHECK(vtPoolDimForPages(1) == 128);
+    CHECK(vtPoolDimForPages(2) == 256);
+    CHECK(vtPoolDimForPages(1024) == 4096);
+    CHECK(vtPoolDimForPages(1669) == 5248); // 41 x 41 = 1681 tiles
+
+    for (uint32_t pages = 1; pages <= 5000; ++pages)
+    {
+        CAPTURE(pages);
+        const uint32_t side = vtTilesPerSide(vtPoolDimForPages(pages));
+        REQUIRE(side * side >= pages);
+        REQUIRE((side - 1) * (side - 1) < pages);
+    }
+
+    // 128 x 128 tiles are the most an atlas can hold.
+    CHECK(vtPoolDimForPages(16384) == VT_MAX_POOL_DIM);
+    CHECK(vtPoolDimForPages(0xFFFFFFFFu) == VT_MAX_POOL_DIM);
+}
+
 TEST_CASE("Terrain RVT layout: detail maps add normal and HDR emission planes")
 {
     const auto legacyLayout = render::gpudriven::terrainRVTLayout(false, /*worldHeight*/ false);

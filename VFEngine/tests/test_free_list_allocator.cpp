@@ -163,6 +163,80 @@ TEST_SUITE("FreeListAllocator")
         CHECK(full.pool.allocate(1) == failed);
     }
 
+    TEST_CASE("VK-1985: a pool grows by half, by what is needed, and never above its maximum")
+    {
+        FreeListAllocator pool;
+        pool.reset(100, 1000);
+        CHECK(pool.getCapacity() == 100);
+        CHECK(pool.capacityFor(1) == 150);
+        CHECK(pool.capacityFor(150) == 150);
+        CHECK(pool.capacityFor(400) == 400);
+        CHECK(pool.capacityFor(1000) == 1000);
+        CHECK(pool.capacityFor(1001) == 0);
+
+        REQUIRE(pool.allocate(80) == 0);
+        CHECK(pool.capacityFor(100) == 180); // reserved elements count too
+        pool.markUsed(80);
+        CHECK(pool.capacityFor(100) == 180);
+        CHECK(pool.capacityFor(920) == 1000);
+        CHECK(pool.capacityFor(921) == 0);
+
+        pool.grow(900);
+        CHECK(pool.getCapacity() == 900);
+        CHECK(pool.capacityFor(1) == 1000); // half more would be 1350
+        pool.grow(500);
+        CHECK(pool.getCapacity() == 900);
+        pool.grow(5000);
+        CHECK(pool.getCapacity() == 1000);
+    }
+
+    TEST_CASE("VK-1985: what a full pool refused fits after it grew, and the earlier ranges stay")
+    {
+        FreeListAllocator pool;
+        pool.reset(100, 1000);
+        REQUIRE(pool.allocate(90) == 0);
+        pool.markUsed(90);
+        CHECK(pool.allocate(20) == failed);
+        CHECK(pool.getEnd() == 90); // a refusal takes nothing
+
+        pool.grow(pool.capacityFor(20));
+        CHECK(pool.getCapacity() == 150);
+        CHECK(pool.allocate(20) == 90);
+        CHECK(pool.getEnd() == 110); // reserved, not yet used
+        pool.markUsed(20);
+        CHECK(pool.getEnd() == 110);
+
+        // A range that came back is used before the pool has to grow again.
+        pool.free(0, 90);
+        CHECK(pool.allocate(60) == 0);
+        CHECK(pool.getEnd() == 110);
+    }
+
+    TEST_CASE("VK-1985: a pool of a fixed size does not grow")
+    {
+        FullPool full;
+        CHECK(full.pool.capacityFor(1) == 0);
+        full.pool.grow(200);
+        CHECK(full.pool.getCapacity() == 100);
+
+        FreeListAllocator empty;
+        CHECK(empty.capacityFor(1) == 0);
+        CHECK(empty.allocate(1) == failed);
+    }
+
+    TEST_CASE("VK-1985: counts near the end of 32 bits do not wrap around")
+    {
+        FreeListAllocator pool;
+        pool.reset(100, 0xFFFFFFFEu);
+        REQUIRE(pool.allocate(50) == 0);
+        pool.markUsed(50);
+        CHECK(pool.allocate(0xFFFFFFF0u) == failed); // 50 more than that is 34 in 32 bits
+        CHECK(pool.capacityFor(0xFFFFFFF0u) == 0);
+
+        pool.grow(0xF0000000u);
+        CHECK(pool.capacityFor(1) == 0xFFFFFFFEu);
+    }
+
     TEST_CASE("a long random run gives the same offsets as a simple model")
     {
         struct Range

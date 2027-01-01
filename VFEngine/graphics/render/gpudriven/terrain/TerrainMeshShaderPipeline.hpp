@@ -7,6 +7,7 @@
 #include <vector>
 #include <array>
 #include "../GPUDrivenTypes.hpp"
+#include "../RefusalPause.hpp"
 #include "TerrainCompositePermutation.hpp"
 #include "TerrainDrawCanary.hpp"
 #include "TerrainParallaxParams.hpp"
@@ -66,6 +67,7 @@ namespace render::gpudriven
         std::unique_ptr<core::Shader> terrainShader;
         vk::Pipeline graphicsPipeline;
         vk::PipelineLayout pipelineLayout;
+        RefusalPause buildPause; // by time only, always with size 0
 
         // VK-1614: the surface mask's image, sampler and params UBO live here because this class owns
         // the terrain-data set (set 1), and bindings 5/6 must be written before it is ever bound. Declared after
@@ -273,6 +275,10 @@ namespace render::gpudriven
                       vk::DescriptorSetLayout shadowDataLayout,
                       vk::DescriptorSetLayout shadowTextureLayout,
                       const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
+
+        // Every frame. Builds the pipeline again when the GPU refused it, or the terrain would stay invisible until the
+        // next change that calls recreate(). Needs neither the shader compiler nor a wait for the device.
+        void retryRefusedBuild(const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
 
         void setWireframeMode(bool enabled) { wireframeMode = enabled; }
 
@@ -587,6 +593,8 @@ namespace render::gpudriven
                                            vk::DescriptorSetLayout shadowDataLayout,
                                            vk::DescriptorSetLayout shadowTextureLayout,
                                            const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
+        // The last step: uses the shaders and the layout that createTerrainGraphicsPipeline made.
+        void buildGraphicsPipeline(const std::vector<vk::Format>& colorFormats, vk::Format depthFormat);
         bool loadTerrainShaders();
         // True when any RT shadow type is online and bound to the shared set 13. Kept in one place so
         // the shader-macro path (loadTerrainShaders) and the pipeline-layout path stay in lockstep.

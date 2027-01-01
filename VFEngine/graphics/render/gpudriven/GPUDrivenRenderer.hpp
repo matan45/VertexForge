@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GPUDrivenTypes.hpp"
+#include "RefusalPause.hpp"
 #include "CullingStatsSnapshot.hpp"
 // VK-1443: the 8 private subsystem-state structs live here (render::gpudriven::detail).
 // Including it also transitively provides the terrain/water/vegetation/billboard manager
@@ -272,9 +273,11 @@ namespace render::gpudriven
         // mesh pipelines' svtSampleEnabled flag (runtime SVT toggle). Creates/tears down SVTManager.
         void applySVTToggle();
         void recreateScenePipelinesForSVT(); // rebuild scene mesh pipelines with current SVT flag
-        // Create the SVT manager (if absent), register its BC7 atlas in the bindless heap, and point
-        // the mesh pipelines' set-1 SVT bindings at it. Safe to call repeatedly.
+        // Create the SVT manager (if absent). It stays null when the GPU has no room for it: a mesh pipeline may be
+        // compiled with SVT only while the manager exists, or its set-1 SVT bindings are not written.
         void ensureSVTManager();
+        // Give the pool's BC7 atlas its bindless slot, once it exists. False when no slot is left.
+        bool registerSVTAtlas(uint32_t poolId);
         // Point every SVT-enabled mesh pipeline's set-1 bindings (3/4/5) at the manager's current
         // buffers. Also called after the image-info SSBO grows (finding #2) to rebind the new handle.
         void wireSVTPipelines();
@@ -309,6 +312,7 @@ namespace render::gpudriven
         // VK-1209 terrain RVT (created lazily in updateTerrain once bounds are known and
         // vtCache.rvtEnabled). Null = inactive; all frame hooks below no-op.
         std::unique_ptr<TerrainRVTManager> terrainRVT;
+        RefusalPause terrainRVTPause; // by the budget in MB
         std::unique_ptr<TerrainRVTBaker> terrainRVTBaker;
         glm::vec2 rvtWorldMin{0.0f};
         glm::vec2 rvtWorldMax{0.0f};
@@ -912,6 +916,8 @@ namespace render::gpudriven
         BoneOffsetResolver updateAnimationBones();
         void updateClusterGrid(const glm::mat4& projection, float nearPlane, float farPlane);
         void updatePipelineDescriptors();
+        // Writes the sets that hold a buffer of a GeometryArena. Also called right after an arena got a larger buffer.
+        void rewriteGeometryDescriptors();
         void updateAllPipelinesHiZ();
         std::pair<vk::ImageView, vk::Sampler> getHiZViewSampler() const;
 
@@ -922,6 +928,11 @@ namespace render::gpudriven
         // VK-1209: rebuild the terrain pipeline so set 5 + RVT_ENABLED match rvtSampleEnabled
         // (used when the RVT config is toggled at runtime). Gathers the same layouts as init.
         void recreateTerrainPipelineForRVT();
+        // False when the GPU has no room for the RVT. Then nothing of it stays, and a later frame tries again.
+        bool createTerrainRVT(const std::vector<terrain::TerrainTile*>& visibleTiles);
+        // The terrain pipeline samples the RVT only while it exists: without it, set 5 is not written and the pipeline
+        // draws no terrain. The other pipeline composites the layers directly.
+        void syncTerrainRVTSampling();
         // Derive the generated composite's content-driven macros and, if any of them changed,
         // recompile the terrain pipeline AND rebuild the RVT baker so the live composite and the
         // baked pages stay in lockstep. Cheap no-op when nothing moved.

@@ -211,6 +211,14 @@ namespace core
             graphicsAndComputeQueue.waitIdle();
         }
 
+        // Afterwards no submitted graphics or async compute work is left. Uploads: TransferManager::waitAll().
+        void waitRenderQueuesIdle() const
+        {
+            std::lock_guard lock(graphicsQueueMutex); // async compute submits take it too
+            graphicsAndComputeQueue.waitIdle();
+            if (hasAsyncComputeQueue()) asyncComputeQueue.waitIdle();
+        }
+
         void submitTransfer(const vk::SubmitInfo& submitInfo, vk::Fence fence = nullptr) const
         {
             auto& mtx = queueFamilyIndices.hasDedicatedTransferQueue() ? transferQueueMutex : graphicsQueueMutex;

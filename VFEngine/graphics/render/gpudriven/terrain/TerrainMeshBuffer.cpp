@@ -1,7 +1,6 @@
 #include "print/Log.hpp"
 #include "TerrainMeshBuffer.hpp"
 #include "../../../core/Device.hpp"
-#include "../../../core/BufferUtilities.hpp"
 #include "../../../core/TransferManager.hpp"
 #include "resource/Types.hpp"
 
@@ -29,36 +28,38 @@ namespace render::gpudriven
             return;
         }
 
-        maxVertexCount_ = maxVertices;
-        maxIndexCount_ = maxIndices;
-        maxMeshletCount_ = maxMeshlets;
-        maxMeshletVertexCount_ = maxMeshletVertices;
-        maxMeshletPrimitiveCount_ = maxMeshletPrimitives;
-
         // 32M uint32 elements = 128MB for weight maps
-        maxWeightMapElements_ = 32 * 1024 * 1024;
+        constexpr uint32_t maxWeightMapElements = 32 * 1024 * 1024;
 
         // VK-1620: 16M float elements = 64MB, sized to hold heights for the same tile count the
         // weight arena holds weights for (a tile spends 8 bytes/texel on splat weights, 4 on a
-        // height). Zero when the world-height plane is off, so nothing is allocated.
+        // height). Without the world-height plane the arena is never initialized, so nothing is allocated.
+        constexpr uint32_t maxHeightFieldElements = 16 * 1024 * 1024;
         heightFieldEnabled_ = worldHeightField;
-        maxHeightFieldElements_ = worldHeightField ? (16 * 1024 * 1024) : 0;
 
-        vertexAllocator_.reset(maxVertexCount_);
-        indexAllocator_.reset(maxIndexCount_);
-        meshletAllocator_.reset(maxMeshletCount_);
-        meshletVertexAllocator_.reset(maxMeshletVertexCount_);
-        meshletPrimitiveAllocator_.reset(maxMeshletPrimitiveCount_);
-        weightMapAllocator_.reset(maxWeightMapElements_);
-        heightFieldAllocator_.reset(maxHeightFieldElements_);
-
-        createBuffers();
+        const vk::BufferUsageFlags storage = vk::BufferUsageFlagBits::eStorageBuffer;
+        const vk::BufferUsageFlags geometry = storage | vk::BufferUsageFlagBits::eShaderDeviceAddress |
+            vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
+        const auto create = [this](GeometryArena& arena, const GeometryArena::Info& info)
+        {
+            arena.init(device_, *transferManager_, info, [this] { if (onGeometryReplaced) onGeometryReplaced(); });
+        };
+        create(vertexAllocator_,
+               {"terrain vertices", VERTEX_STRIDE, maxVertices, geometry | vk::BufferUsageFlagBits::eVertexBuffer});
+        create(indexAllocator_,
+               {"terrain indices", sizeof(uint32_t), maxIndices, geometry | vk::BufferUsageFlagBits::eIndexBuffer});
+        create(meshletAllocator_, {"terrain meshlets", sizeof(GPUMeshlet), maxMeshlets, storage});
+        create(meshletVertexAllocator_, {"terrain meshlet vertices", sizeof(uint32_t), maxMeshletVertices, storage});
+        create(meshletPrimitiveAllocator_,
+               {"terrain meshlet primitives", sizeof(uint32_t), maxMeshletPrimitives, storage});
+        create(weightMapAllocator_, {"terrain weights", sizeof(uint32_t), maxWeightMapElements, storage});
+        if (heightFieldEnabled_)
+            create(heightFieldAllocator_, {"terrain heights", sizeof(float), maxHeightFieldElements, storage});
 
         initialized_ = true;
 
-        vfLogInfo("TerrainMeshBuffer initialized: {}M vertices, {}M indices, {}K meshlets, {}M meshlet verts/prims",
-                  maxVertexCount_ / 1000000, maxIndexCount_ / 1000000, maxMeshletCount_ / 1000,
-                  maxMeshletPrimitiveCount_ / 1000000);
+        vfLogInfo("TerrainMeshBuffer initialized: up to {}M vertices, {}M indices, {}K meshlets, {}M meshlet verts/prims",
+                  maxVertices / 1000000, maxIndices / 1000000, maxMeshlets / 1000, maxMeshletPrimitives / 1000000);
     }
 
     void TerrainMeshBuffer::cleanup()
@@ -69,103 +70,13 @@ namespace render::gpudriven
         transferManager_.reset();
 
         tileAllocations_.clear();
-        destroyBuffers();
+        for (GeometryArena* arena : {&heightFieldAllocator_, &weightMapAllocator_, &meshletPrimitiveAllocator_,
+                                     &meshletVertexAllocator_, &meshletAllocator_, &indexAllocator_, &vertexAllocator_})
+        {
+            arena->cleanup();
+        }
 
         initialized_ = false;
-    }
-
-    void TerrainMeshBuffer::createBuffers()
-    {
-        vk::Device vkDevice = device_.getLogicalDevice();
-        vk::PhysicalDevice physicalDevice = device_.getPhysicalDevice();
-        auto& memManager = device_.getMemoryManager();
-
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxVertexCount_ * VERTEX_STRIDE;
-            request.usage = vk::BufferUsageFlagBits::eVertexBuffer |
-                            vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst |
-                            vk::BufferUsageFlagBits::eShaderDeviceAddress |
-                            vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, vertexBuffer_, vertexBufferAllocation_, memManager);
-        }
-
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxIndexCount_ * sizeof(uint32_t);
-            request.usage = vk::BufferUsageFlagBits::eIndexBuffer |
-                            vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst |
-                            vk::BufferUsageFlagBits::eShaderDeviceAddress |
-                            vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, indexBuffer_, indexBufferAllocation_, memManager);
-        }
-
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxMeshletCount_ * sizeof(GPUMeshlet);
-            request.usage = vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, meshletBuffer_, meshletBufferAllocation_, memManager);
-        }
-
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxMeshletVertexCount_ * sizeof(uint32_t);
-            request.usage = vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, meshletVertexBuffer_, meshletVertexBufferAllocation_, memManager);
-        }
-
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxMeshletPrimitiveCount_ * sizeof(uint32_t);
-            request.usage = vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, meshletPrimitiveBuffer_, meshletPrimitiveBufferAllocation_, memManager);
-        }
-
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxWeightMapElements_ * sizeof(uint32_t);
-            request.usage = vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, weightMapBuffer_, weightMapBufferAllocation_, memManager);
-        }
-
-        // VK-1620 per-tile terrain heights for the RVT world-height bake. Skipped entirely when the
-        // plane is off — this is the whole reason the arena is a separate buffer rather than extra
-        // room in the weight arena.
-        if (maxHeightFieldElements_ > 0)
-        {
-            core::BufferInfoRequest request(vkDevice, physicalDevice);
-            request.size = maxHeightFieldElements_ * sizeof(float);
-            request.usage = vk::BufferUsageFlagBits::eStorageBuffer |
-                            vk::BufferUsageFlagBits::eTransferDst;
-            request.properties = vk::MemoryPropertyFlagBits::eDeviceLocal;
-            core::BufferUtilities::createBuffer(request, heightFieldBuffer_, heightFieldBufferAllocation_, memManager);
-        }
-    }
-
-    void TerrainMeshBuffer::destroyBuffers()
-    {
-        vk::Device vkDevice = device_.getLogicalDevice();
-        auto& memManager = device_.getMemoryManager();
-
-        core::BufferUtilities::destroyBuffer(vkDevice, heightFieldBuffer_, heightFieldBufferAllocation_, memManager);
-        core::BufferUtilities::destroyBuffer(vkDevice, weightMapBuffer_, weightMapBufferAllocation_, memManager);
-        core::BufferUtilities::destroyBuffer(vkDevice, meshletPrimitiveBuffer_, meshletPrimitiveBufferAllocation_, memManager);
-        core::BufferUtilities::destroyBuffer(vkDevice, meshletVertexBuffer_, meshletVertexBufferAllocation_, memManager);
-        core::BufferUtilities::destroyBuffer(vkDevice, meshletBuffer_, meshletBufferAllocation_, memManager);
-        core::BufferUtilities::destroyBuffer(vkDevice, indexBuffer_, indexBufferAllocation_, memManager);
-        core::BufferUtilities::destroyBuffer(vkDevice, vertexBuffer_, vertexBufferAllocation_, memManager);
     }
 
     TerrainTileGeometry* TerrainMeshBuffer::allocateTile(
@@ -398,35 +309,35 @@ namespace render::gpudriven
     {
         vk::DeviceSize byteOffset = offset * VERTEX_STRIDE;
         vk::DeviceSize byteSize = vertexCount * VERTEX_STRIDE;
-        transferManager_->copyToBufferAsync(vertexBuffer_, data, byteSize, byteOffset);
+        transferManager_->copyToBufferAsync(vertexAllocator_.getBuffer(), data, byteSize, byteOffset);
     }
 
     void TerrainMeshBuffer::uploadIndexDataAt(uint32_t offset, const uint32_t* data, uint32_t indexCount)
     {
         vk::DeviceSize byteOffset = offset * sizeof(uint32_t);
         vk::DeviceSize byteSize = indexCount * sizeof(uint32_t);
-        transferManager_->copyToBufferAsync(indexBuffer_, data, byteSize, byteOffset);
+        transferManager_->copyToBufferAsync(indexAllocator_.getBuffer(), data, byteSize, byteOffset);
     }
 
     void TerrainMeshBuffer::uploadMeshletDataAt(uint32_t offset, const GPUMeshlet* data, uint32_t count)
     {
         vk::DeviceSize byteOffset = offset * sizeof(GPUMeshlet);
         vk::DeviceSize byteSize = count * sizeof(GPUMeshlet);
-        transferManager_->copyToBufferAsync(meshletBuffer_, data, byteSize, byteOffset);
+        transferManager_->copyToBufferAsync(meshletAllocator_.getBuffer(), data, byteSize, byteOffset);
     }
 
     void TerrainMeshBuffer::uploadMeshletVerticesAt(uint32_t offset, const uint32_t* data, uint32_t count)
     {
         vk::DeviceSize byteOffset = offset * sizeof(uint32_t);
         vk::DeviceSize byteSize = count * sizeof(uint32_t);
-        transferManager_->copyToBufferAsync(meshletVertexBuffer_, data, byteSize, byteOffset);
+        transferManager_->copyToBufferAsync(meshletVertexAllocator_.getBuffer(), data, byteSize, byteOffset);
     }
 
     void TerrainMeshBuffer::uploadMeshletPrimitivesAt(uint32_t offset, const uint32_t* data, uint32_t count)
     {
         vk::DeviceSize byteOffset = offset * sizeof(uint32_t);
         vk::DeviceSize byteSize = count * sizeof(uint32_t);
-        transferManager_->copyToBufferAsync(meshletPrimitiveBuffer_, data, byteSize, byteOffset);
+        transferManager_->copyToBufferAsync(meshletPrimitiveAllocator_.getBuffer(), data, byteSize, byteOffset);
     }
 
     void TerrainMeshBuffer::freeTile(const std::string& tileKey)
@@ -575,11 +486,8 @@ namespace render::gpudriven
 
         uint32_t elementCount = (sizeBytes + 3) / 4; // Round up to uint32 alignment
         uint32_t offset = weightMapAllocator_.allocate(elementCount);
-        if (offset == FreeListAllocator::ALLOCATION_FAILED)
-        {
-            vfLogError("TerrainMeshBuffer: Failed to allocate {} bytes weight map for {}", sizeBytes, tileKey);
-            return FreeListAllocator::ALLOCATION_FAILED;
-        }
+        // Asked again in every frame: the adapter reports it, once per tile.
+        if (offset == FreeListAllocator::ALLOCATION_FAILED) return offset;
 
         tile.weightMapOffset = offset;
         tile.weightMapSize = elementCount;
@@ -596,7 +504,7 @@ namespace render::gpudriven
         if (it == tileAllocations_.end() || !it->second.weightMapAllocated) return false;
 
         vk::DeviceSize byteOffset = static_cast<vk::DeviceSize>(it->second.weightMapOffset) * sizeof(uint32_t);
-        transferManager_->copyToBufferAsync(weightMapBuffer_, data, sizeBytes, byteOffset);
+        transferManager_->copyToBufferAsync(weightMapAllocator_.getBuffer(), data, sizeBytes, byteOffset);
         return true;
     }
 
@@ -625,11 +533,7 @@ namespace render::gpudriven
         }
 
         uint32_t offset = heightFieldAllocator_.allocate(elementCount);
-        if (offset == FreeListAllocator::ALLOCATION_FAILED)
-        {
-            vfLogError("TerrainMeshBuffer: Failed to allocate {} bytes height field for {}", sizeBytes, tileKey);
-            return FreeListAllocator::ALLOCATION_FAILED;
-        }
+        if (offset == FreeListAllocator::ALLOCATION_FAILED) return offset; // reported like the weight map's
 
         tile.heightFieldOffset = offset;
         tile.heightFieldSize = elementCount;
@@ -646,7 +550,7 @@ namespace render::gpudriven
         if (it == tileAllocations_.end() || !it->second.heightFieldAllocated) return false;
 
         vk::DeviceSize byteOffset = static_cast<vk::DeviceSize>(it->second.heightFieldOffset) * sizeof(float);
-        transferManager_->copyToBufferAsync(heightFieldBuffer_, data, sizeBytes, byteOffset);
+        transferManager_->copyToBufferAsync(heightFieldAllocator_.getBuffer(), data, sizeBytes, byteOffset);
         return true;
     }
 

@@ -33,13 +33,13 @@ namespace render::gpudriven
     void MergedMeshBuffer::uploadVertexDataAt(uint32_t offset, const void* data, uint32_t vertexCount)
     {
         if (!data || vertexCount == 0) return;
-        transferManager->copyToBufferAsync(vertexBuffer, data, vertexCount * vertexStride, offset * vertexStride);
+        transferManager->copyToBufferAsync(vertexAllocator.getBuffer(), data, vertexCount * vertexStride, offset * vertexStride);
     }
 
     void MergedMeshBuffer::uploadIndexDataAt(uint32_t offset, const uint32_t* data, uint32_t indexCount)
     {
         if (!data || indexCount == 0) return;
-        transferManager->copyToBufferAsync(indexBuffer, data, indexCount * sizeof(uint32_t), offset * sizeof(uint32_t));
+        transferManager->copyToBufferAsync(indexAllocator.getBuffer(), data, indexCount * sizeof(uint32_t), offset * sizeof(uint32_t));
     }
 
     bool MergedMeshBuffer::allocateLODSpace(SubmeshLocation& loc, uint32_t lodLevel,

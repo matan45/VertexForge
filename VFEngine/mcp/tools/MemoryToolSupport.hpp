@@ -40,13 +40,13 @@ namespace mcp::tools::memtool
         GpuPool deviceLocal;
         GpuPool hostVisible;
         uint64_t dedicatedBytes = 0;
+        uint64_t dedicatedDeviceLocalBytes = 0;
         uint32_t dedicatedCount = 0;
         uint64_t ringSizeBytes = 0;
         uint64_t ringUsedBytes = 0;
         uint32_t ringPendingTransfers = 0;
         uint32_t ringOverflows = 0;
-        // The driver's numbers, which the renderer refreshes only while the Memory Diagnostics window is open.
-        bool vramIsFresh = false;
+        // The driver's numbers for this process. 0 until the renderer's first query, 64 frames after the start.
         uint64_t vramBudgetBytes = 0;
         uint64_t vramUsageBytes = 0;
     };

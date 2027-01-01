@@ -114,7 +114,15 @@ namespace windows
                     }
                 }
 
-                cachedVramMB = memory::GpuAllocationStats::deviceLocalUsedBytes.load() / (1024 * 1024);
+                // The driver's figure for this process. Until its first query: what the engine allocated itself.
+                using GpuStats = memory::GpuAllocationStats;
+                uint64_t vramBytes = GpuStats::vramUsageBytes.load(std::memory_order_relaxed);
+                if (vramBytes == 0)
+                {
+                    vramBytes = GpuStats::deviceLocalCapacityBytes.load(std::memory_order_relaxed) +
+                        GpuStats::dedicatedDeviceLocalBytes.load(std::memory_order_relaxed);
+                }
+                cachedVramMB = vramBytes / (1024 * 1024);
 
                 if (refreshHz == 0)
                 {

@@ -155,6 +155,16 @@ namespace render::vt
         return dim;
     }
 
+    // The smallest atlas edge (multiple of VT_PAGE_SIZE, <= VT_MAX_POOL_DIM) that holds `pages` tiles at once.
+    // A larger pool would never be filled.
+    inline uint32_t vtPoolDimForPages(uint32_t pages)
+    {
+        uint32_t tilesPerSide = 1;
+        while (tilesPerSide < VT_MAX_POOL_DIM / VT_PAGE_SIZE && tilesPerSide * tilesPerSide < pages)
+            ++tilesPerSide;
+        return tilesPerSide * VT_PAGE_SIZE;
+    }
+
     // True when vtPoolDimForBudget(...) had to clamp the edge to VT_MAX_POOL_DIM —
     // i.e. the requested budget exceeds what the largest hardware-safe atlas holds,
     // so part of the budget silently buys nothing. Callers should warn loudly.

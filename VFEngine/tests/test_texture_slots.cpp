@@ -326,6 +326,106 @@ TEST_SUITE("TextureSlots")
                        "if(inTexIndex<" + std::to_string(core::MAX_BINDLESS_TEXTURES) + "u)"));
     }
 
+    TEST_CASE("VK-1985: an SVT atlas is created with the first texture paged into it")
+    {
+        const std::string svt = compactFile("VFEngine/graphics/render/virtualtexture/svt/SVTManager.cpp");
+        CHECK_FALSE(contains(bodyOf(svt, "voidSVTManager::init(", "voidSVTManager::"), "VTPhysicalPool"));
+        // A texture that is refused for another reason creates no atlas, and one without an atlas takes no page-table block.
+        checkInOrder(bodyOf(svt, "uint32_tSVTManager::registerTexture(", "SVTManager::"),
+                     {"pinCount>VT_MAX_PIN_PAGES", "if(!ensurePool(poolId))returnVT_INVALID_TILE;",
+                      "pageTable->allocateBlock(", "pools[poolId].pool->getPoolDim();"});
+        // Nobody else may assume that a pool has its atlas.
+        checkInOrder(bodyOf(svt, "voidSVTManager::submitReadJobs(", "SVTManager::"),
+                     {"if(!P.pool)continue;", "P.pool->freeTileCount();"});
+        CHECK(contains(svt, "if(poolId<pools.size()&&pools[poolId].pool)"));
+
+        // The slot is asked for when the table may be full already. An image without it would sample slot 0xFFFFFFFF.
+        const std::string scene = compactFile(GPU_DRIVEN + "GPUDrivenRendererScene.cpp");
+        checkInOrder(bodyOf(scene, "boolGPUDrivenRenderer::registerSVTAtlas(", "GPUDrivenRenderer::"),
+                     {"bindlessTextures->registerTexture(", "if(atlasIdx==INVALID_TEXTURE_INDEX)returnfalse;",
+                      "bindlessTextures->updateTexture(atlasIdx,", "svtManager->setAtlasBindlessIndex(poolId,atlasIdx);"});
+        checkInOrder(bodyOf(scene, "boolGPUDrivenRenderer::registerMaterialTexture(", "GPUDrivenRenderer::"),
+                     {"svtManager->registerTexture(", "!registerSVTAtlas(key.srgb()?0u:1u)", "svtManager->unregisterTexture(",
+                      "tagged=INVALID_TEXTURE_INDEX;", "svtTaggedIndices[key]=tagged;"});
+    }
+
+    TEST_CASE("VK-1985: the terrain is drawn without the RVT while the GPU has no room for it")
+    {
+        const std::string code = compactFile(GPU_DRIVEN + "GPUDrivenRendererTerrain.cpp");
+        const std::string create = "std::make_unique<TerrainRVTManager>(device)";
+        REQUIRE(contains(code, create));
+        CHECK(code.find(create) == code.rfind(create));
+        checkInOrder(bodyOf(code, "boolGPUDrivenRenderer::createTerrainRVT(", "GPUDrivenRenderer::"),
+                     {"if(!terrainRVTPause.mayTry(vtCache.rvtPoolBudgetMB,", "try{autocreated=std::make_unique<TerrainRVTManager>(device);",
+                      "created->init(", "terrainRVT=std::move(created);}catch(conststd::exception&e){",
+                      "terrainRVTPause.refused(vtCache.rvtPoolBudgetMB,"});
+
+        // The pipeline follows in every frame, also while the pause lasts. The descriptors need the manager.
+        checkInOrder(bodyOf(code, "voidGPUDrivenRenderer::updateTerrain(", "voidGPUDrivenRenderer::"),
+                     {"constboolcreated=boundsValid&&!terrainRVT&&createTerrainRVT(visibleTiles);",
+                      "if(boundsValid)syncTerrainRVTSampling();", "if(created){",
+                      "terrain.pipeline->updateRVTSampleResources(", "applyRVTBlendToggle();}"});
+        checkInOrder(bodyOf(code, "voidGPUDrivenRenderer::syncTerrainRVTSampling(", "voidGPUDrivenRenderer::"),
+                     {"constboolsampled=terrainRVT!=nullptr;", "if(terrain.pipeline->isRVTSampleEnabled()==sampled)return;",
+                      "terrain.pipeline->setRVTSampleEnabled(sampled);", "recreateTerrainPipelineForRVT();"});
+    }
+
+    TEST_CASE("VK-1985: a terrain pipeline that the GPU refused is built again")
+    {
+        // A refused RVT rebuilds the pipeline exactly when memory is short, and the old one is gone by then.
+        const std::string pipeline = compactFile(GPU_DRIVEN + "terrain/TerrainMeshShaderPipeline.cpp");
+        const std::string next = "TerrainMeshShaderPipeline::";
+        checkInOrder(bodyOf(pipeline, "voidTerrainMeshShaderPipeline::retryRefusedBuild(", next),
+                     {"if(graphicsPipeline||!pipelineLayout||!buildPause.mayTry(0,RefusalPause::Clock::now()))return;",
+                      "buildGraphicsPipeline(colorFormats,depthFormat);"});
+        checkInOrder(bodyOf(pipeline, "voidTerrainMeshShaderPipeline::buildGraphicsPipeline(", next),
+                     {"try{", "graphicsPipeline=result.pipeline;", "catch(conststd::exception&e){", "buildPause.refused(0,"});
+        // The layout tells a refused build from shaders that did not compile, which a retry would compile for ever.
+        checkInOrder(bodyOf(pipeline, "voidTerrainMeshShaderPipeline::createTerrainGraphicsPipeline(", next),
+                     {"if(!loadTerrainShaders())return;", "pipelineLayout=vkDevice.createPipelineLayout(",
+                      "buildGraphicsPipeline(colorFormats,depthFormat);"});
+        checkInOrder(bodyOf(pipeline, "voidTerrainMeshShaderPipeline::recreate(", next),
+                     {"graphicsPipeline=nullptr;", "pipelineLayout=nullptr;", "createTerrainGraphicsPipeline("});
+
+        // After the last thing in the frame that may rebuild it, with the RVT on or off.
+        checkInOrder(bodyOf(compactFile(GPU_DRIVEN + "GPUDrivenRendererTerrain.cpp"), "voidGPUDrivenRenderer::updateTerrain(",
+                            "voidGPUDrivenRenderer::"),
+                     {"syncTerrainRVTSampling();", "applyRVTBlendToggle();}",
+                      "rvtInvalidateAll=false;}}terrain.pipeline->retryRefusedBuild(cachedColorFormats,cachedDepthFormat);"});
+    }
+
+    TEST_CASE("VK-1985: the mesh pipelines sample SVT only when its manager was created")
+    {
+        const std::string scene = compactFile(GPU_DRIVEN + "GPUDrivenRendererScene.cpp");
+        checkInOrder(bodyOf(scene, "voidGPUDrivenRenderer::ensureSVTManager(", "GPUDrivenRenderer::"),
+                     {"try{autocreated=std::make_unique<SVTManager>(device);", "created->init(",
+                      "svtManager=std::move(created);}catch(conststd::exception&e){"});
+        checkInOrder(bodyOf(scene, "voidGPUDrivenRenderer::applySVTToggle(", "GPUDrivenRenderer::"),
+                     {"ensureSVTManager();", "constboolenable=vtCache.svtEnabled&&svtManager;",
+                      "recreateScenePipelinesForSVT();", "if(enable){wireSVTPipelines();"});
+
+        const std::string renderer = compactFile(GPU_DRIVEN + "GPUDrivenRenderer.cpp");
+        checkInOrder(renderer, {"ensureSVTManager();", "if(svtManager)meshShaderPipeline->setSVTSampleEnabled(true);",
+                                "if(svtManager)transparentMeshShaderPipeline->setSVTSampleEnabled(true);", "wireSVTPipelines();",
+                                "if(svtManager)wboitMeshShaderPipeline->setSVTSampleEnabled(true);", "wireSVTPipelines();"});
+        CHECK_FALSE(contains(renderer, "vtCache.svtEnabled"));
+    }
+
+    TEST_CASE("VK-1985: a virtual texture whose creation failed half way gives its GPU memory back")
+    {
+        const std::string dir = "VFEngine/graphics/render/virtualtexture/";
+        const std::string table = bodyOf(compactFile(dir + "VTPageTable.cpp"), "voidVTPageTable::cleanup(", "voidVTPageTable::");
+        const std::string feedback =
+            bodyOf(compactFile(dir + "VTFeedbackReadback.cpp"), "voidVTFeedbackReadback::cleanup(", "voidVTFeedbackReadback::");
+        const std::string pool = bodyOf(compactFile(dir + "VTPhysicalPool.cpp"), "voidVTPhysicalPool::cleanup(", "initialized=false;");
+        const std::string svt = bodyOf(compactFile(dir + "svt/SVTManager.cpp"), "voidSVTManager::cleanup(", "boolSVTManager::");
+        for (const std::string& cleanup : {table, feedback, pool, svt})
+        {
+            CAPTURE(cleanup.substr(0, 40));
+            CHECK_FALSE(contains(cleanup, "if(!initialized)return;"));
+        }
+    }
+
     TEST_CASE("the SVT image table is uploaded from one copy per frame in flight")
     {
         CHECK(contains(compactFile("VFEngine/graphics/render/virtualtexture/svt/SVTManager.hpp"),
