@@ -662,13 +662,18 @@ namespace gameExport
 		};
 
 		// Helper to add a file to the archive and record it in the manifest
+		std::string notPacked;
 		auto addToArchiveWithManifest = [&](const std::string& archivePath,
 											const fs::path& filePath,
 											archive::CompressionType compression,
 											const std::string& sourceType,
 											const std::vector<ManifestSource>& sources)
 		{
-			writer.addFile(archivePath, filePath, compression);
+			if (!writer.addFile(archivePath, filePath, compression))
+			{
+				notPacked += "\n  - " + filePath.string();
+				return;
+			}
 
 			ManifestEntry manifestEntry;
 			manifestEntry.archivePath = archivePath;
@@ -923,6 +928,13 @@ namespace gameExport
 			writer.addMemory(material::kPsoManifestEntry, manifestJson.data(), manifestJson.size(),
 			                 archive::CompressionType::LZ4);
 			vfLogInfo("Export: PSO warm-up manifest written ({} scenes)", psoManifest.scenes.size());
+		}
+
+		if (!notPacked.empty())
+		{
+			result.errorMessage = "These files could not be read, so the archive would lack them. Close the program that "
+				"has them open, then export again:" + notPacked;
+			return false;
 		}
 
 		if (!writer.finalize())
