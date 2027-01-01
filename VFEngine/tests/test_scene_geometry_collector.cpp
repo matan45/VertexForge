@@ -1,4 +1,5 @@
 #include <doctest.h>
+#include <adapters/navmesh/NavmeshSolids.hpp>
 #include <impl/navigation/SceneGeometryCollector.hpp>
 #include <events/EventDispatcher.hpp>
 #include <events/render/RenderEvents.hpp>
@@ -104,6 +105,57 @@ namespace
         }
         return count > 0 ? sum / static_cast<float>(count) : sum;
     }
+
+    // What Recast finds to stand on for an agent 2 m tall, with the steps of NavmeshAdapter up to the erosion.
+    class WalkableGround
+    {
+    public:
+        explicit WalkableGround(const navigation::NavmeshInputGeometry& geometry)
+        {
+            constexpr float cellSize = 0.25f; // also the height, so that the shapes below end exactly on a cell
+            constexpr int agentHeight = 8;
+            constexpr int climb = 1;
+            rcContext context(false);
+            const float* vertices = geometry.vertices.data();
+            const int* triangles = geometry.triangles.data();
+            const int vertexCount = geometry.getVertexCount();
+            const int triangleCount = geometry.getTriangleCount();
+
+            int sizeX = 0;
+            int sizeZ = 0;
+            rcCalcGridSize(&geometry.boundsMin.x, &geometry.boundsMax.x, cellSize, &sizeX, &sizeZ);
+            const std::unique_ptr<rcHeightfield, void (*)(rcHeightfield*)> solid(rcAllocHeightfield(), rcFreeHeightField);
+            REQUIRE(rcCreateHeightfield(&context, *solid, sizeX, sizeZ, &geometry.boundsMin.x, &geometry.boundsMax.x,
+                                        cellSize, cellSize));
+            std::vector<unsigned char> areas(triangleCount, RC_NULL_AREA);
+            rcMarkWalkableTriangles(&context, 45.0f, vertices, vertexCount, triangles, triangleCount, areas.data());
+            REQUIRE(rcRasterizeTriangles(&context, vertices, vertexCount, triangles, areas.data(), triangleCount, *solid, climb));
+            rcFilterLowHangingWalkableObstacles(&context, climb, *solid);
+            rcFilterLedgeSpans(&context, agentHeight, climb, *solid);
+            rcFilterWalkableLowHeightSpans(&context, agentHeight, *solid);
+            REQUIRE(rcBuildCompactHeightfield(&context, agentHeight, climb, *solid, *field));
+            core::blockGroundInSolids(*field, geometry.solids);
+        }
+
+        bool canStandAt(const glm::vec3& point) const
+        {
+            const int x = static_cast<int>((point.x - field->bmin[0]) / field->cs);
+            const int z = static_cast<int>((point.z - field->bmin[2]) / field->cs);
+            REQUIRE((x >= 0 && x < field->width && z >= 0 && z < field->height));
+            const rcCompactCell& cell = field->cells[x + z * field->width];
+            for (unsigned int i = cell.index; i < cell.index + cell.count; ++i)
+            {
+                const float ground = field->bmin[1] + static_cast<float>(field->spans[i].y) * field->ch;
+                if (field->areas[i] != RC_NULL_AREA && std::abs(ground - point.y) <= 0.3f)
+                    return true;
+            }
+            return false;
+        }
+
+    private:
+        std::unique_ptr<rcCompactHeightfield, void (*)(rcCompactHeightfield*)> field{rcAllocCompactHeightfield(),
+                                                                                     rcFreeCompactHeightfield};
+    };
 }
 
 TEST_SUITE("SceneGeometryCollector")

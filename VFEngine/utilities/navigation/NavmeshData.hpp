@@ -34,10 +34,18 @@ namespace navigation
         }
     };
 
+    // A box or an upright cylinder (radius 1), each from -1 to 1 along its own axes, moved into the world.
+    struct NavmeshSolid
+    {
+        glm::mat4 shapeToWorld{1.0f};
+        bool isCylinder = false;
+    };
+
     struct NavmeshInputGeometry
     {
         std::vector<float> vertices;     // Flat: x,y,z,x,y,z,...
         std::vector<int> triangles;      // Index triplets
+        std::vector<NavmeshSolid> solids; // Shapes of the geometry that are filled: no ground inside, however tall
         glm::vec3 boundsMin{0.0f};
         glm::vec3 boundsMax{0.0f};
         int unreadableTerrainTiles = 0; // inside the bounds, so a navmesh of this geometry would have holes

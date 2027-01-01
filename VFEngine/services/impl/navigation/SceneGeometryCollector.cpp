@@ -119,7 +119,14 @@ namespace services
             appendMeshLod0Geometry(*meshesData, submeshIndex, modelMatrix, outGeometry, totalVerts, totalTris);
         }
 
-        void generateBoxGeometry(const glm::mat4& modelMatrix, const glm::vec3& halfSize,
+        bool isMirrored(const glm::mat4& modelMatrix)
+        {
+            return glm::determinant(glm::mat3(modelMatrix)) < 0.0f;
+        }
+
+        // Recast walks on a face that is turned up. The faces of an obstacle are turned inwards, so that nothing walks on
+        // top of it.
+        void generateBoxGeometry(const glm::mat4& modelMatrix, const glm::vec3& halfSize, bool isWalkableOnTop,
                                  navigation::NavmeshInputGeometry& outGeometry)
         {
             int base = outGeometry.getVertexCount();
@@ -137,10 +144,16 @@ namespace services
                 4,0,3, 4,3,7, 1,5,6, 1,6,2,
                 3,2,6, 3,6,7, 4,5,1, 4,1,0
             };
+            const bool swap = isWalkableOnTop != isMirrored(modelMatrix); // the list above is turned inwards
             for (int i = 0; i < 36; i += 3)
-                outGeometry.addTriangle(base + boxIndices[i], base + boxIndices[i+1], base + boxIndices[i+2]);
+            {
+                outGeometry.addTriangle(base + boxIndices[i], base + boxIndices[swap ? i + 2 : i + 1],
+                                        base + boxIndices[swap ? i + 1 : i + 2]);
+            }
+            outGeometry.solids.push_back({glm::scale(modelMatrix, halfSize)});
         }
 
+        // Its faces are turned inwards, as those of a box obstacle.
         void generateCylinderGeometry(const glm::mat4& modelMatrix, float radius, float height,
                                       navigation::NavmeshInputGeometry& outGeometry)
         {
@@ -166,6 +179,10 @@ namespace services
             int topCenter = outGeometry.getVertexCount();
             outGeometry.addVertex(glm::vec3(modelMatrix * glm::vec4(0.0f, halfH, 0.0f, 1.0f)));
 
+            const auto addTriangle = [&outGeometry, swap = isMirrored(modelMatrix)](int a, int b, int c)
+            {
+                outGeometry.addTriangle(a, swap ? c : b, swap ? b : c);
+            };
             for (int i = 0; i < SEGMENTS; ++i)
             {
                 int next = (i + 1) % SEGMENTS;
@@ -175,14 +192,15 @@ namespace services
                 int b1 = baseVertex + next;
                 int t0 = baseVertex + SEGMENTS + i;
                 int t1 = baseVertex + SEGMENTS + next;
-                outGeometry.addTriangle(b0, b1, t1);
-                outGeometry.addTriangle(b0, t1, t0);
+                addTriangle(b0, b1, t1);
+                addTriangle(b0, t1, t0);
 
                 // Bottom cap
-                outGeometry.addTriangle(bottomCenter, baseVertex + next, baseVertex + i);
+                addTriangle(bottomCenter, baseVertex + next, baseVertex + i);
                 // Top cap
-                outGeometry.addTriangle(topCenter, baseVertex + SEGMENTS + i, baseVertex + SEGMENTS + next);
+                addTriangle(topCenter, baseVertex + SEGMENTS + i, baseVertex + SEGMENTS + next);
             }
+            outGeometry.solids.push_back({glm::scale(modelMatrix, glm::vec3(radius, halfH, radius)), true});
         }
 
         void collectTerrain(const navigation::NavmeshTileBounds* bounds, navigation::NavmeshInputGeometry& outGeometry)
@@ -304,7 +322,7 @@ namespace services
 
                 if (collider.shape == components::ColliderShape::Box)
                 {
-                    generateBoxGeometry(modelMatrix, collider.size * 0.5f, outGeometry);
+                    generateBoxGeometry(modelMatrix, collider.size * 0.5f, true, outGeometry);
                     totalVerts += 8;
                     totalTris += 12;
                 }
@@ -532,24 +550,17 @@ namespace services
                 if (!obstacle.enabled || obstacle.mode != components::NavmeshObstacleMode::Carve)
                     continue;
 
-                const glm::mat4 entityMatrix = scene::composeWorldMatrix(registry, entity);
-                if (bounds)
-                {
-                    const glm::vec3 center = glm::vec3(entityMatrix[3]) + obstacle.offset;
-                    const float maxExtent = glm::max(obstacle.size.x, glm::max(obstacle.size.y, obstacle.size.z)) * 0.5f;
-                    if (!originNear2D(*bounds, center, maxExtent))
-                        continue;
-                }
-
-                const glm::mat4 modelMatrix = glm::translate(entityMatrix, obstacle.offset);
+                const ObstaclePlacement placement = placeObstacle(scene::composeWorldMatrix(registry, entity), obstacle);
+                if (bounds && !overlaps2D(*bounds, placement.center - placement.half, placement.center + placement.half))
+                    continue;
 
                 if (obstacle.shape == components::NavmeshObstacleShape::Box)
                 {
-                    generateBoxGeometry(modelMatrix, obstacle.size * 0.5f, outGeometry);
+                    generateBoxGeometry(placement.model, obstacle.size * 0.5f, false, outGeometry);
                 }
                 else
                 {
-                    generateCylinderGeometry(modelMatrix, obstacle.size.x, obstacle.size.y, outGeometry);
+                    generateCylinderGeometry(placement.model, obstacle.size.x, obstacle.size.y, outGeometry);
                 }
             }
         }

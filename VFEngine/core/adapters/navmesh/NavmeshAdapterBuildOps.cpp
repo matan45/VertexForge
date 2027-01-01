@@ -1,4 +1,5 @@
 #include "NavmeshAdapter.hpp"
+#include "NavmeshSolids.hpp"
 
 #include <Recast.h>
 #include <DetourNavMesh.h>
@@ -65,7 +66,8 @@ namespace core
 
     static rcCompactHeightfield* buildCompactField(rcContext& ctx, const rcConfig& cfg,
                                                     rcHeightfield& solid,
-                                                    const std::vector<navigation::NavmeshAreaModifier>& areaModifiers = {})
+                                                    const std::vector<navigation::NavmeshSolid>& solids,
+                                                    const std::vector<navigation::NavmeshAreaModifier>& areaModifiers)
     {
         rcCompactHeightfield* chf = rcAllocCompactHeightfield();
         if (!chf || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, solid, *chf))
@@ -75,6 +77,7 @@ namespace core
             return nullptr;
         }
 
+        blockGroundInSolids(*chf, solids);
         if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf))
         {
             vfLogError("NavmeshAdapter: Failed to erode walkable area");
@@ -320,7 +323,7 @@ namespace core
             return result;
 
         static const std::vector<navigation::NavmeshAreaModifier> emptyModifiers;
-        rcCompactHeightfield* chf = buildCompactField(ctx, cfg, *solid,
+        rcCompactHeightfield* chf = buildCompactField(ctx, cfg, *solid, geometry.solids,
             areaModifiers ? *areaModifiers : emptyModifiers);
         rcFreeHeightField(solid);
         if (!chf)
@@ -436,6 +439,7 @@ namespace core
                 glm::vec3 clipMax(tileBmaxX + borderExpand, bmax.y, tileBmaxZ + borderExpand);
 
                 navigation::NavmeshInputGeometry tileGeometry;
+                tileGeometry.solids = geometry.solids;
                 const float* verts = geometry.vertices.data();
                 const int* tris = geometry.triangles.data();
                 const int nTris = geometry.getTriangleCount();
