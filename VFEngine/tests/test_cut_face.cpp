@@ -1,12 +1,15 @@
 #include <doctest.h>
 #include <destruction/CutFace.hpp>
+#include <destruction/CutFaceGrid.hpp>
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -87,6 +90,42 @@ namespace
     {
         std::ranges::reverse(outline);
         return outline;
+    }
+
+    // `count` x `count` points, `step` apart.
+    void addCluster(std::vector<glm::dvec2>& points, const glm::dvec2& corner, double step, int count)
+    {
+        for (int y = 0; y < count; ++y)
+            for (int x = 0; x < count; ++x)
+                points.push_back(corner + glm::dvec2(x, y) * step);
+    }
+
+    destruction::CutFaceGrid gridOf(const std::vector<glm::dvec2>& points)
+    {
+        destruction::CutFaceGrid grid(points);
+        for (uint32_t i = 0; i < points.size(); ++i)
+            grid.add(i, points[i]);
+        return grid;
+    }
+
+    struct Neighbour
+    {
+        double distance = std::numeric_limits<double>::infinity();
+        size_t visits = 0;
+    };
+
+    Neighbour nearestOther(const destruction::CutFaceGrid& grid, const std::vector<glm::dvec2>& points, uint32_t point)
+    {
+        Neighbour nearest;
+        grid.visitAround(points[point],
+            [&](uint32_t other)
+            {
+                ++nearest.visits;
+                if (other != point)
+                    nearest.distance = std::min(nearest.distance, glm::distance(points[point], points[other]));
+            },
+            [&](double radius) { return nearest.distance < radius; });
+        return nearest;
     }
 }
 
@@ -213,6 +252,169 @@ TEST_SUITE("CutFace")
             CHECK(fill(Cut()).triangles == 0);
             const double nan = std::numeric_limits<double>::quiet_NaN();
             CHECK(fill(Cut().add({{0, 0}, {nan, 0}, {1, 1}})).triangles == 0);
+        }
+    }
+
+    // Every hole was tested against the whole outline and every other hole, which took 10 seconds for each of the
+    // first two cuts in an optimized build. No time is checked here: a relapse shows as a test that seems to hang.
+    TEST_CASE("VK-1957: a cut through a grating with thousands of holes")
+    {
+        constexpr int size = 60;
+        glm::dvec2 axis(1.0, 0.0);
+        double wall = size;
+        Outline window;
+        SUBCASE("in line with the axes") {}
+        SUBCASE("turned") { axis = {0.8, 0.6}; }
+        SUBCASE("in a corner of a large wall, with a window far away")
+        {
+            wall = 100.0 * size;
+            window = square(5000, 5000, 400);
+        }
+        const auto placed = [&](Outline outline)
+        {
+            for (glm::dvec2& p : outline)
+                p = {axis.x * p.x - axis.y * p.y, axis.y * p.x + axis.x * p.y};
+            return outline;
+        };
+        Cut cut;
+        cut.add(placed(square(0, 0, wall))).add(reversed(window));
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                cut.add(placed(reversed(square(x + 0.25, y + 0.25, 0.5))));
+
+        const Filled filled = fill(cut);
+        const size_t holes = size * size + (window.empty() ? 0 : 1);
+        CHECK(filled.corners == 4 + holes * 4);
+        CHECK(filled.triangles == 4 + holes * 4 + holes * 2 - 2); // a cut to each hole adds two corners
+        CHECK(wall * wall - filled.area == doctest::Approx(size * size * 0.25 + (window.empty() ? 0.0 : 400.0 * 400.0)));
+        CHECK(filled.turned == 0);
+        CHECK(filled.flat == 0);
+        CHECK(filled.closed);
+    }
+
+    TEST_CASE("VK-1957: an area that touches the hole it lies in")
+    {
+        // Both areas have a hole of their own, and (2, 2) is a corner of both. What the first one leaves behind must
+        // not reach the second one.
+        const Filled filled = fill(Cut()
+            .add({{2, 2}, {6, 3}, {6, 6}, {3, 6}}).add(reversed(square(4, 4, 1)))
+            .add(square(0, 0, 10)).add(reversed(square(2, 2, 6))));
+        CHECK(filled.triangles == 8 + 8);
+        CHECK(filled.area == doctest::Approx((12.0 - 1.0) + (100.0 - 36.0)));
+        CHECK(filled.turned == 0);
+        CHECK(filled.closed);
+    }
+
+    TEST_CASE("VK-1957: a hole that cannot be joined does not hide the outline from the ones behind it")
+    {
+        // The right corner of the diamond is inside of the square of size 2, so nothing can be seen from it. The diamond
+        // is filled on its own, with two triangles the other way round. The square in the diamond is joined.
+        const Filled filled = fill(Cut().add(square(0, 0, 10)).add(reversed(square(8.5, 1, 1)))
+            .add(reversed(square(6.5, 4, 2))).add({{7, 5}, {4, 2}, {1, 5}, {4, 8}}).add(reversed(square(3.5, 4.5, 1))));
+        CHECK(filled.turned == 2);
+        CHECK(filled.area == doctest::Approx(100.0 - 1.0 - 4.0 - 18.0 - 1.0));
+        CHECK(filled.closed);
+    }
+
+    TEST_CASE("VK-1957: the grid of a cut never looks at everything, wherever the holes are")
+    {
+        std::vector<glm::dvec2> points{{0, 0}, {6000, 0}, {6000, 6000}, {0, 6000}, {100, 200}};
+        SUBCASE("spread out") { addCluster(points, {50, 50}, 100.0, 59); }
+        SUBCASE("in one place") { addCluster(points, {3000, 3000}, 1.0, 60); }
+        SUBCASE("in two places")
+        {
+            addCluster(points, {200, 300}, 1.0, 42);
+            addCluster(points, {5000, 5000}, 1.0, 42);
+        }
+        SUBCASE("in smaller and smaller places")
+        {
+            for (const double step : {100.0, 1.0, 0.01, 0.0001})
+                addCluster(points, {step, step}, step, 30);
+        }
+
+        const destruction::CutFaceGrid grid = gridOf(points);
+        size_t visits = 0;
+        for (uint32_t i = 5; i < points.size(); ++i)
+        {
+            const Neighbour nearest = nearestOther(grid, points, i);
+            visits += nearest.visits;
+            const glm::dvec2 side(nearest.distance, 0.0);
+            grid.any(std::array{points[i], points[i] + side, points[i] + glm::dvec2(0.0, side.x)}, 0.0, [&](uint32_t)
+            {
+                ++visits;
+                return false;
+            });
+        }
+        CHECK(visits < 60 * points.size()); // 26 to 40 each
+    }
+
+    TEST_CASE("VK-1957: the grid of a cut finds everything that is near")
+    {
+        std::mt19937 random(1957);
+        const auto number = [&](double scale) { return static_cast<double>(random() % 1000) * 0.001 * scale; };
+        for (const double scale : {1.0, 0.001})
+        {
+            CAPTURE(scale);
+            std::vector<glm::dvec2> points;
+            for (int i = 0; i < 300; ++i)
+                points.emplace_back(number(i % 10 ? scale : 1.0), number(i % 10 ? scale : 1.0));
+            const destruction::CutFaceGrid grid = gridOf(points);
+            destruction::CutFaceGrid lines(points);
+            for (uint32_t i = 0; i + 1 < points.size(); i += 2)
+                lines.add(i, points[i], points[i + 1], 0.0);
+
+            int missedNeighbours = 0;
+            int missedPoints = 0;
+            int missedLines = 0;
+            for (uint32_t i = 0; i < points.size(); ++i)
+            {
+                double distance = std::numeric_limits<double>::infinity();
+                for (uint32_t other = 0; other < points.size(); ++other)
+                    if (other != i) distance = std::min(distance, glm::distance(points[i], points[other]));
+                missedNeighbours += nearestOther(grid, points, i).distance != distance;
+
+                const std::array triangle{points[i], points[random() % points.size()], points[random() % points.size()]};
+                const auto turn = [](const glm::dvec2& a, const glm::dvec2& b, const glm::dvec2& c)
+                {
+                    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                };
+                std::vector<bool> visited(points.size(), false);
+                const auto visit = [&](uint32_t entry)
+                {
+                    visited[entry] = true;
+                    return false;
+                };
+                grid.any(triangle, 0.0, visit);
+                for (uint32_t other = 0; other < points.size(); ++other)
+                {
+                    const double ab = turn(triangle[0], triangle[1], points[other]);
+                    const double bc = turn(triangle[1], triangle[2], points[other]);
+                    const double ca = turn(triangle[2], triangle[0], points[other]);
+                    missedPoints += ((ab > 0 && bc > 0 && ca > 0) || (ab < 0 && bc < 0 && ca < 0)) && !visited[other];
+                }
+
+                visited.assign(points.size(), false);
+                const glm::dvec2& a = triangle[0];
+                const glm::dvec2& b = triangle[1];
+                lines.any(std::array{a, b}, 0.0, visit);
+                for (uint32_t line = 0; line + 1 < points.size(); line += 2)
+                    missedLines += turn(a, b, points[line]) * turn(a, b, points[line + 1]) < 0.0 &&
+                        turn(points[line], points[line + 1], a) * turn(points[line], points[line + 1], b) < 0.0 &&
+                        !visited[line];
+
+                visited.assign(points.size(), false);
+                const double margin = 0.0105 * scale;
+                grid.any(std::array{a, b}, margin, visit);
+                for (uint32_t other = 0; other < points.size(); ++other)
+                {
+                    const double along = glm::dot(points[other] - a, b - a) / glm::dot(b - a, b - a);
+                    const glm::dvec2 nearest = a + (b - a) * glm::clamp(along, 0.0, 1.0);
+                    missedPoints += glm::distance(points[other], nearest) < margin && !visited[other];
+                }
+            }
+            CHECK(missedNeighbours == 0);
+            CHECK(missedPoints == 0);
+            CHECK(missedLines == 0);
         }
     }
 }

@@ -1,8 +1,11 @@
 #include "CutFace.hpp"
+#include "CutFaceGrid.hpp"
 #include <glm/geometric.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <numbers>
 #include <unordered_map>
 #include <utility>
@@ -193,10 +196,47 @@ namespace destruction
             std::vector<Trace> traces;
         };
 
-        bool contains(const Points& corners, const Ring& outline, const Ring& hole)
+        struct Box
+        {
+            glm::dvec2 low{std::numeric_limits<double>::infinity()};
+            glm::dvec2 high{-std::numeric_limits<double>::infinity()};
+
+            void add(const glm::dvec2& point)
+            {
+                low = glm::min(low, point);
+                high = glm::max(high, point);
+            }
+
+            bool holds(const glm::dvec2& point) const
+            {
+                return point.x >= low.x && point.x <= high.x && point.y >= low.y && point.y <= high.y;
+            }
+        };
+
+        Box boxOf(const Points& corners, const Ring& ring)
+        {
+            Box box;
+            for (const uint32_t corner : ring)
+                box.add(corners[corner]);
+            return box;
+        }
+
+        Points pointsOf(const Points& corners, const Ring& outline, std::span<const Ring> holes = {})
+        {
+            Points points;
+            for (const uint32_t corner : outline)
+                points.push_back(corners[corner]);
+            for (const Ring& hole : holes)
+                for (const uint32_t corner : hole)
+                    points.push_back(corners[corner]);
+            return points;
+        }
+
+        bool contains(const Points& corners, const Ring& outline, const Box& box, const Ring& hole)
         {
             for (const uint32_t corner : hole)
             {
+                if (!box.holds(corners[corner])) return false;
                 if (std::ranges::find(outline, corner) != outline.end()) continue; // they touch here
                 const glm::dvec2 point = corners[corner];
                 bool inside = false;
@@ -213,39 +253,6 @@ namespace destruction
             return false;
         }
 
-        // Whether the straight line between two corners meets no corner and no edge of the ring in between.
-        bool isClear(const Points& corners, const Ring& ring, uint32_t from, uint32_t to, double weldDistance)
-        {
-            const glm::dvec2 start = corners[from];
-            const glm::dvec2 end = corners[to];
-            const glm::dvec2 line = end - start;
-            for (size_t i = 0; i < ring.size(); ++i)
-            {
-                const uint32_t a = ring[i];
-                const uint32_t b = ring[(i + 1) % ring.size()];
-                if (a == from || a == to) continue;
-                const double along = glm::clamp(glm::dot(corners[a] - start, line) / glm::dot(line, line), 0.0, 1.0);
-                if (glm::distance(corners[a], start + line * along) <= weldDistance) return false;
-                if (b == from || b == to) continue;
-                if (turn(start, end, corners[a]) * turn(start, end, corners[b]) < 0.0 &&
-                    turn(corners[a], corners[b], start) * turn(corners[a], corners[b], end) < 0.0)
-                    return false;
-            }
-            return true;
-        }
-
-        // Whether the area inside the outline begins in the direction of `target` at its corner `index`.
-        bool opensTowards(const Points& corners, const Ring& outline, size_t index, uint32_t target)
-        {
-            const glm::dvec2 before = corners[outline[(index + outline.size() - 1) % outline.size()]];
-            const glm::dvec2 at = corners[outline[index]];
-            const glm::dvec2 after = corners[outline[(index + 1) % outline.size()]];
-            const glm::dvec2 point = corners[target];
-            if (turn(before, at, after) > 0.0)
-                return turn(at, after, point) > 0.0 && turn(at, point, before) > 0.0;
-            return !(turn(at, before, point) >= 0.0 && turn(at, point, after) >= 0.0);
-        }
-
         size_t rightmost(const Points& corners, const Ring& ring)
         {
             size_t best = 0;
@@ -254,51 +261,192 @@ namespace destruction
             return best;
         }
 
-        // Makes the hole a part of the outline, by a cut that runs there and back between one corner of each. The holes
-        // come rightmost first, so the ones that wait never hide the outline from this one.
-        bool joinHole(const Points& corners, Ring& outline, const Ring& hole, std::span<const Ring> waiting,
-                      double weldDistance)
+        // Makes holes a part of their outline, each by a cut that runs there and back between one corner of each. They
+        // must come rightmost first: the ones that wait then never hide the whole outline from the next one.
+        class HoleJoiner
         {
-            size_t from = 0;
-            size_t at = outline.size();
-            for (size_t i = 0; i < hole.size() && at == outline.size(); ++i)
+        public:
+            // `nodeAt` is none for every corner, before and after: one vector serves every area of a cut.
+            HoleJoiner(const Points& corners, const Ring& outline, std::span<const Ring> holes, double weldDistance,
+                       std::vector<uint32_t>& nodeAt)
+                : corners(corners), weldDistance(weldDistance), nodeAt(nodeAt)
+                , edges(pointsOf(corners, outline, holes)), outlineNodes(edges)
             {
-                from = i;
-                at = static_cast<size_t>(std::ranges::find(outline, hole[i]) - outline.begin());
-            }
-            if (at == outline.size()) // they do not touch
-            {
-                from = rightmost(corners, hole);
-                std::vector<size_t> byDistance(outline.size());
-                for (size_t i = 0; i < byDistance.size(); ++i)
-                    byDistance[i] = i;
-                std::ranges::stable_sort(byDistance, {}, [&](size_t i)
-                {
-                    return glm::distance(corners[outline[i]], corners[hole[from]]);
-                });
-                const auto found = std::ranges::find_if(byDistance, [&](size_t i)
-                {
-                    return opensTowards(corners, outline, i, hole[from]) &&
-                        isClear(corners, outline, hole[from], outline[i], weldDistance) &&
-                        isClear(corners, hole, hole[from], outline[i], weldDistance) &&
-                        std::ranges::all_of(waiting, [&](const Ring& other)
-                        {
-                            return isClear(corners, other, hole[from], outline[i], weldDistance);
-                        });
-                });
-                if (found == byDistance.end()) return false;
-                at = *found;
+                uint32_t last = none;
+                for (const uint32_t corner : outline)
+                    last = insertAfter(last, corner);
+                addEdges(outline);
+                nextHoleEdge = ends.size();
+                for (const Ring& hole : holes)
+                    addEdges(hole);
             }
 
-            Ring detour;
-            for (size_t i = 0; i <= hole.size(); ++i)
-                detour.push_back(hole[(from + i) % hole.size()]);
-            detour.push_back(outline[at]);
-            outline.insert(outline.begin() + static_cast<ptrdiff_t>(at) + 1, detour.begin(), detour.end());
-            const auto repeated = std::ranges::unique(outline);
-            outline.erase(repeated.begin(), repeated.end());
-            return true;
-        }
+            ~HoleJoiner()
+            {
+                for (const Node& node : nodes)
+                    nodeAt[node.corner] = none;
+            }
+
+            HoleJoiner(const HoleJoiner&) = delete;
+            HoleJoiner& operator=(const HoleJoiner&) = delete;
+
+            // False when no corner of the outline sees the hole. The holes must come in the order of the constructor.
+            bool join(const Ring& hole)
+            {
+                const size_t firstEdge = nextHoleEdge;
+                nextHoleEdge += hole.size();
+                size_t from = 0;
+                uint32_t at = none;
+                for (size_t i = 0; i < hole.size() && at == none; ++i)
+                {
+                    from = i;
+                    at = touching(hole, i);
+                }
+                const bool touches = at != none;
+                if (!touches)
+                {
+                    from = rightmost(corners, hole);
+                    at = nearestInSight(hole[from]);
+                    if (at == none)
+                    {
+                        // It is filled on its own, so it must not hide the outline from the holes behind it.
+                        std::fill_n(ends.begin() + static_cast<ptrdiff_t>(firstEdge), hole.size(), std::pair{none, none});
+                        return false;
+                    }
+                    addEdge(hole[from], nodes[at].corner);
+                }
+
+                uint32_t last = at;
+                for (size_t i = touches ? 1 : 0; i <= hole.size(); ++i)
+                    last = insertAfter(last, hole[(from + i) % hole.size()]);
+                if (!touches) insertAfter(last, nodes[at].corner);
+                return true;
+            }
+
+            Ring outline() const
+            {
+                Ring ring;
+                ring.reserve(nodes.size());
+                uint32_t node = 0;
+                do
+                {
+                    ring.push_back(nodes[node].corner);
+                    node = nodes[node].next;
+                } while (node != 0);
+                return ring;
+            }
+
+        private:
+            struct Node
+            {
+                uint32_t corner;
+                uint32_t previous;
+                uint32_t next;
+                uint32_t sameCorner; // the node that was the last one in this corner before
+            };
+
+            uint32_t insertAfter(uint32_t node, uint32_t corner)
+            {
+                const auto added = static_cast<uint32_t>(nodes.size());
+                const uint32_t next = node == none ? added : nodes[node].next;
+                nodes.push_back({corner, node == none ? added : node, next, nodeAt[corner]});
+                nodes[nodes[added].previous].next = added;
+                nodes[next].previous = added;
+                nodeAt[corner] = added;
+                outlineNodes.add(added, corners[corner]);
+                return added;
+            }
+
+            void addEdge(uint32_t from, uint32_t to)
+            {
+                edges.add(static_cast<uint32_t>(ends.size()), corners[from], corners[to], weldDistance);
+                ends.emplace_back(from, to);
+            }
+
+            void addEdges(const Ring& ring)
+            {
+                for (size_t i = 0; i < ring.size(); ++i)
+                    addEdge(ring[i], ring[(i + 1) % ring.size()]);
+            }
+
+            // Whether the area inside the outline begins in the direction of `target` at this node.
+            bool opensTowards(uint32_t node, uint32_t target) const
+            {
+                const glm::dvec2 before = corners[nodes[nodes[node].previous].corner];
+                const glm::dvec2 at = corners[nodes[node].corner];
+                const glm::dvec2 after = corners[nodes[nodes[node].next].corner];
+                const glm::dvec2 point = corners[target];
+                if (turn(before, at, after) > 0.0)
+                    return turn(at, after, point) > 0.0 && turn(at, point, before) > 0.0;
+                return !(turn(at, before, point) >= 0.0 && turn(at, point, after) >= 0.0);
+            }
+
+            // The node of the outline in this corner of the hole, or none. A corner that several cuts lead to has
+            // several: the hole lies between the edges of one of them.
+            uint32_t touching(const Ring& hole, size_t index) const
+            {
+                const uint32_t first = nodeAt[hole[index]];
+                for (uint32_t node = first; node != none; node = nodes[node].sameCorner)
+                    if (opensTowards(node, hole[(index + 1) % hole.size()])) return node;
+                return first;
+            }
+
+            // Whether the straight line between two corners meets no other corner and no edge in between.
+            bool isClear(uint32_t from, uint32_t to) const
+            {
+                const glm::dvec2 start = corners[from];
+                const glm::dvec2 end = corners[to];
+                const glm::dvec2 line = end - start;
+                return !edges.any(std::array{start, end}, weldDistance, [&](uint32_t edge)
+                {
+                    const auto [a, b] = ends[edge];
+                    if (a == none || a == from || a == to) return false;
+                    const double along = glm::clamp(glm::dot(corners[a] - start, line) / glm::dot(line, line), 0.0, 1.0);
+                    if (glm::distance(corners[a], start + line * along) <= weldDistance) return true;
+                    if (b == from || b == to) return false;
+                    return turn(start, end, corners[a]) * turn(start, end, corners[b]) < 0.0 &&
+                        turn(corners[a], corners[b], start) * turn(corners[a], corners[b], end) < 0.0;
+                });
+            }
+
+            uint32_t nearestInSight(uint32_t from) const
+            {
+                using Candidate = std::pair<double, uint32_t>; // distance, node
+                std::vector<Candidate> open; // a heap, the nearest first
+                uint32_t found = none;
+                outlineNodes.visitAround(corners[from],
+                    [&](uint32_t node)
+                    {
+                        open.emplace_back(glm::distance(corners[nodes[node].corner], corners[from]), node);
+                        std::ranges::push_heap(open, std::greater{});
+                    },
+                    [&](double radius)
+                    {
+                        while (!open.empty() && open.front().first < radius)
+                        {
+                            const uint32_t nearest = open.front().second;
+                            if (opensTowards(nearest, from) && isClear(from, nodes[nearest].corner))
+                            {
+                                found = nearest;
+                                return true;
+                            }
+                            std::ranges::pop_heap(open, std::greater{});
+                            open.pop_back();
+                        }
+                        return false;
+                    });
+                return found;
+            }
+
+            const Points& corners;
+            const double weldDistance;
+            std::vector<Node> nodes;       // the outline, from node 0 on
+            std::vector<uint32_t>& nodeAt; // per corner, the last node in it
+            std::vector<std::pair<uint32_t, uint32_t>> ends; // per edge; none for a hole that was given up
+            size_t nextHoleEdge = 0;       // of the hole that join() gets next
+            CutFaceGrid edges;             // of the outline, of every hole and of the cuts
+            CutFaceGrid outlineNodes;
+        };
 
         // Cuts a ring into triangles, one corner after the other. It uses every corner, also those in the middle of a
         // straight side: the triangles on the other side of the outline end there.
@@ -307,7 +455,8 @@ namespace destruction
         public:
             EarClipper(const Points& corners, Ring ring, double flatDistance, std::vector<uint32_t>& triangles)
                 : corners(corners), flatDistance(flatDistance), triangles(triangles)
-                , clockwise(signedArea(corners, ring) < 0.0)
+                , clockwise(signedArea(corners, ring) < 0.0), blockers(pointsOf(corners, ring))
+                , blocks(ring.size(), 0)
             {
                 if (clockwise) std::ranges::reverse(ring);
                 const uint32_t count = static_cast<uint32_t>(ring.size());
@@ -315,7 +464,7 @@ namespace destruction
                 for (uint32_t i = 0; i < count; ++i)
                     nodes.push_back({ring[i], (i + count - 1) % count, (i + 1) % count});
                 for (uint32_t i = 0; i < count; ++i)
-                    if (height(i) <= flatDistance) blockers.push_back(i);
+                    updateBlocker(i);
             }
 
             void run()
@@ -331,12 +480,9 @@ namespace destruction
                     const uint32_t next = nodes[ear].next;
                     nodes[previous].next = next;
                     nodes[next].previous = previous;
-                    std::erase_if(blockers, [&](uint32_t node)
-                    {
-                        return node == ear || node == previous || node == next;
-                    });
-                    for (const uint32_t node : {previous, next})
-                        if (height(node) <= flatDistance) blockers.push_back(node);
+                    blocks[ear] &= ~blocking;
+                    updateBlocker(previous);
+                    updateBlocker(next);
                     current = nodes[next].next; // not the same corner again and again: fewer needles
                 }
                 emit(current);
@@ -359,6 +505,18 @@ namespace destruction
                 const glm::dvec2& after = at(nodes[node].next);
                 const double base = glm::distance(before, after);
                 return base > 0.0 ? turn(before, at(node), after) / base : 0.0;
+            }
+
+            // Only a corner that is no clear one can lie in an ear.
+            void updateBlocker(uint32_t node)
+            {
+                if (height(node) > flatDistance)
+                {
+                    blocks[node] &= ~blocking;
+                    return;
+                }
+                if (!(blocks[node] & known)) blockers.add(node, at(node));
+                blocks[node] = known | blocking;
             }
 
             uint32_t findEar(uint32_t start, uint32_t left) const
@@ -400,15 +558,22 @@ namespace destruction
                 const glm::dvec2& a = corners[cornerA];
                 const glm::dvec2& b = corners[cornerB];
                 const glm::dvec2& c = corners[cornerC];
-                const double limitAB = -tolerance * glm::distance(a, b);
-                const double limitBC = -tolerance * glm::distance(b, c);
-                const double limitCA = -tolerance * glm::distance(c, a);
-                return std::ranges::none_of(blockers, [&](uint32_t blocker)
+                const double ab = glm::distance(a, b);
+                const double bc = glm::distance(b, c);
+                const double ca = glm::distance(c, a);
+                // The triangle with every side moved out by the tolerance: larger, around the centre of its incircle.
+                const double grown = 1.0 + tolerance * (ab + bc + ca) / turn(a, b, c);
+                const glm::dvec2 centre = (a * bc + b * ca + c * ab) / (ab + bc + ca);
+                const std::array triangle{centre + (a - centre) * grown, centre + (b - centre) * grown,
+                                          centre + (c - centre) * grown};
+                return !blockers.any(triangle, flatDistance, [&](uint32_t blocker)
                 {
+                    if (!(blocks[blocker] & blocking)) return false;
                     const uint32_t corner = nodes[blocker].corner;
                     if (corner == cornerA || corner == cornerB || corner == cornerC) return false;
                     const glm::dvec2& point = corners[corner];
-                    return turn(a, b, point) > limitAB && turn(b, c, point) > limitBC && turn(c, a, point) > limitCA;
+                    return turn(a, b, point) > -tolerance * ab && turn(b, c, point) > -tolerance * bc &&
+                        turn(c, a, point) > -tolerance * ca;
                 });
             }
 
@@ -426,12 +591,16 @@ namespace destruction
             std::vector<uint32_t>& triangles;
             const bool clockwise;
             std::vector<Node> nodes;
-            std::vector<uint32_t> blockers; // the nodes that are no clear corner: only they can lie in an ear
+            CutFaceGrid blockers;           // every node that was no clear corner at some time
+            std::vector<uint8_t> blocks;    // per node: known to the grid, blocking now
+            static constexpr uint8_t known = 1;
+            static constexpr uint8_t blocking = 2;
         };
 
         struct Area
         {
             Ring outline;
+            Box box;
             double size;
             std::vector<Ring> holes;
         };
@@ -459,7 +628,10 @@ namespace destruction
             if (trace.closed && size < 0.0)
                 holes.push_back(std::move(trace.ring));
             else
-                areas.push_back({std::move(trace.ring), size, {}});
+            {
+                const Box box = boxOf(corners, trace.ring);
+                areas.push_back({std::move(trace.ring), box, size, {}});
+            }
         }
 
         const double flatDistance = weldDistance * 0.1;
@@ -467,7 +639,8 @@ namespace destruction
         {
             Area* owner = nullptr;
             for (Area& area : areas)
-                if (area.size > 0.0 && (!owner || area.size < owner->size) && contains(corners, area.outline, hole))
+                if (area.size > 0.0 && (!owner || area.size < owner->size) &&
+                    contains(corners, area.outline, area.box, hole))
                     owner = &area;
             if (owner)
                 owner->holes.push_back(std::move(hole));
@@ -475,17 +648,19 @@ namespace destruction
                 EarClipper(corners, std::move(hole), flatDistance, face.triangles).run();
         }
 
+        std::vector<uint32_t> nodeAt(corners.size(), none);
         for (Area& area : areas)
         {
             std::ranges::stable_sort(area.holes, std::greater{}, [&](const Ring& hole)
             {
                 return corners[hole[rightmost(corners, hole)]].x;
             });
-            for (size_t i = 0; i < area.holes.size(); ++i)
+            if (!area.holes.empty())
             {
-                const auto waiting = std::span<const Ring>(area.holes).subspan(i + 1);
-                if (!joinHole(corners, area.outline, area.holes[i], waiting, weldDistance))
-                    EarClipper(corners, area.holes[i], flatDistance, face.triangles).run();
+                HoleJoiner joiner(corners, area.outline, area.holes, weldDistance, nodeAt);
+                for (const Ring& hole : area.holes)
+                    if (!joiner.join(hole)) EarClipper(corners, hole, flatDistance, face.triangles).run();
+                area.outline = joiner.outline();
             }
             EarClipper(corners, std::move(area.outline), flatDistance, face.triangles).run();
         }

@@ -40,10 +40,9 @@ namespace destruction
         float progressPerCell = 0.85f / static_cast<float>(seeds.size());
         for (uint32_t i = 0; i < static_cast<uint32_t>(seeds.size()); ++i)
         {
+            auto fragment = buildFragment(lod0.vertices, lod0.indices, seeds, i, config, weldDistance, cancelFlag);
             if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
-                return false;
-
-            auto fragment = buildFragment(lod0.vertices, lod0.indices, seeds, i, config, weldDistance);
+                return false; // the piece may lack some of its cuts
             if (hasUsableGeometry(fragment.mesh))
             {
                 outFragments.push_back(std::move(fragment));
@@ -233,7 +232,8 @@ namespace destruction
         const std::vector<glm::vec3>& seeds,
         uint32_t cellIndex,
         float weldDistance,
-        float innerUVScale)
+        float innerUVScale,
+        const std::atomic<bool>* cancelFlag)
     {
         const glm::vec3& cellSeed = seeds[cellIndex];
         // Two seeds in one place (a cluster at a corner of the box) are one cell, which the first one takes.
@@ -257,6 +257,7 @@ namespace destruction
         for (uint32_t j : sortedSeeds)
         {
             if (currentVertices.empty() || currentIndices.size() < 3) break;
+            if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) return;
 
             glm::vec3 midpoint = (cellSeed + seeds[j]) * 0.5f;
             glm::vec3 normal = glm::normalize(cellSeed - seeds[j]);
@@ -292,7 +293,8 @@ namespace destruction
         const std::vector<glm::vec3>& seeds,
         uint32_t cellIndex,
         const FractureConfig& config,
-        float weldDistance)
+        float weldDistance,
+        const std::atomic<bool>* cancelFlag)
     {
         FragmentData fragment;
         fragment.cellIndex = cellIndex;
@@ -300,7 +302,8 @@ namespace destruction
         std::vector<resource::Vertex> currentVertices = vertices;
         std::vector<uint32_t> currentIndices = indices;
 
-        clipMeshToVoronoiCell(currentVertices, currentIndices, seeds, cellIndex, weldDistance, config.innerUVScale);
+        clipMeshToVoronoiCell(currentVertices, currentIndices, seeds, cellIndex, weldDistance, config.innerUVScale,
+                              cancelFlag);
         removeUnused(currentVertices, currentIndices);
 
         if (currentVertices.empty() || currentIndices.size() < 3)
