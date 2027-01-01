@@ -47,12 +47,12 @@ namespace core::validationmessages
 
     // In match order; the first match counts.
     inline constexpr auto rules = std::to_array<Rule>({
-        // Streamline names the image only after it created the view, so the name cannot decide.
-        {RuleKind::Vuid, "VUID-VkImageViewCreateInfo-usage-02275",
-         "DLSS-G's fake swapchain buffer: an SRGB view with storage usage; an engine view with this mistake reports the "
-         "same"},
         {RuleKind::Vuid, "VUID-VkDeviceCreateInfo-pNext-04748",
          "Streamline adds VK_EXT_buffer_device_address, which conflicts with Vulkan 1.2 core"},
+        // VK-1980: SwapChain::createImageViews makes SRGB views of the swapchain images. With DLSS-G loaded these are
+        // Streamline's own images, UNORM and with storage usage, and the name they have by then decides.
+        {RuleKind::StreamlineObject, "VUID-VkImageViewCreateInfo-usage-02275",
+         "the engine's SRGB view of DLSS-G's fake swapchain image, which has storage usage"},
         {RuleKind::StreamlineObject, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563",
          "a descriptor set of Streamline"},
         {RuleKind::StreamlineObject, "VUID-vkCmdDrawIndexed-None-08600", "a draw with an object of Streamline"},
@@ -60,6 +60,8 @@ namespace core::validationmessages
         {RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-oldLayout-01197",
          "Streamline's own copies of its images"},
         {RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-image-03320", "Streamline's own copies of its images"},
+        {RuleKind::StreamlineObject, "VUID-VkImageViewCreateInfo-image-12397",
+         "the engine's SRGB view of DLSS-G's fake swapchain image, which is UNORM"},
         // VK-1843: decided by the semaphore's name, never by the text, so an engine semaphore still reports.
         {RuleKind::DlssGSemaphore, streamlinevalidation::kSemaphoreSignalVuids[0],
          "DLSS-G's frame pacer signals one present semaphore for every present (NVIDIA-RTX/Streamline issue 112)"},

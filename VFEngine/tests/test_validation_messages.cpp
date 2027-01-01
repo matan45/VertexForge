@@ -76,14 +76,15 @@ TEST_SUITE("ValidationMessages")
             vm::RuleKind kind;
             std::string_view pattern;
         };
-        constexpr std::array<Expected, 9> expected{{
-            {vm::RuleKind::Vuid, "VUID-VkImageViewCreateInfo-usage-02275"},
+        constexpr std::array<Expected, 10> expected{{
             {vm::RuleKind::Vuid, "VUID-VkDeviceCreateInfo-pNext-04748"},
+            {vm::RuleKind::StreamlineObject, "VUID-VkImageViewCreateInfo-usage-02275"},
             {vm::RuleKind::StreamlineObject, "VUID-vkCmdBindDescriptorSets-pDescriptorSets-06563"},
             {vm::RuleKind::StreamlineObject, "VUID-vkCmdDrawIndexed-None-08600"},
             {vm::RuleKind::StreamlineObject, "VUID-vkCmdDraw-None-09600"},
             {vm::RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-oldLayout-01197"},
             {vm::RuleKind::StreamlineObject, "VUID-VkImageMemoryBarrier-image-03320"},
+            {vm::RuleKind::StreamlineObject, "VUID-VkImageViewCreateInfo-image-12397"},
             {vm::RuleKind::DlssGSemaphore, "VUID-vkQueueSubmit2-semaphore-03868"},
             {vm::RuleKind::DlssGSemaphore, "VUID-vkQueueSubmit-pSignalSemaphores-00067"},
         }};
@@ -100,8 +101,9 @@ TEST_SUITE("ValidationMessages")
 
     TEST_CASE("a VUID rule matches its whole VUID only")
     {
-        for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t i = 0; i < vm::rules.size(); ++i)
         {
+            if (vm::rules[i].kind != vm::RuleKind::Vuid) continue;
             const std::string vuid(vm::rules[i].pattern);
             CAPTURE(vuid);
             CHECK(matched(vuid) == static_cast<int>(i));
@@ -114,8 +116,8 @@ TEST_SUITE("ValidationMessages")
     TEST_CASE("the semaphore rules need a DLSS-G semaphore among the objects")
     {
         const ObjectName pacer{semaphoreType, "nv.sl.dlss_g.cmdCtx.pacer.present-semaphore"};
-        CHECK(matched(submit2Vuid, {pacer}) == 7);
-        CHECK(matched("VUID-vkQueueSubmit-pSignalSemaphores-00067", {pacer}) == 8);
+        CHECK(matched(submit2Vuid, {pacer}) == 8);
+        CHECK(matched("VUID-vkQueueSubmit-pSignalSemaphores-00067", {pacer}) == 9);
         CHECK(matched(submit2Vuid, {{semaphoreType, ""}}) == -1); // the engine names no Vulkan object
         CHECK(matched(submit2Vuid, {{semaphoreType, "nv.sl.dlss.present-semaphore"}}) == -1); // another plugin's
         CHECK(matched(submit2Vuid) == -1);
@@ -125,7 +127,7 @@ TEST_SUITE("ValidationMessages")
 
     TEST_CASE("VK-1940: a Streamline rule needs an object that Streamline created")
     {
-        for (std::size_t i = 2; i < 7; ++i)
+        for (std::size_t i = 1; i < 8; ++i)
         {
             const std::string vuid(vm::rules[i].pattern);
             CAPTURE(vuid);
@@ -137,6 +139,23 @@ TEST_SUITE("ValidationMessages")
             CHECK(matched(vuid + " ", {{imageType, "nv.sl.dlss.tex2d.mvec"}}) == -1);
         }
         CHECK(matched(unknownVuid, {{imageType, "nv.sl.dlss.tex2d.mvec"}}) == -1);
+    }
+
+    TEST_CASE("VK-1980: a view of an engine image with the mistakes of the DLSS-G views is still logged")
+    {
+        const std::array<ObjectName, 1> engineImage{{{imageType, ""}}};
+        const std::array<ObjectName, 1> fakeSwapchainImage{
+            {{imageType, "nv.sl.dlss_g.tex2d.fake-swapchain-buffer"}}};
+        for (const std::string_view vuid :
+             {"VUID-VkImageViewCreateInfo-usage-02275", "VUID-VkImageViewCreateInfo-image-12397"})
+        {
+            CAPTURE(vuid);
+            vm::MessageLog messages;
+            CHECK(messages.record(vm::Severity::Error, vuid, fakeSwapchainImage, "a") == vm::Action::Drop);
+            CHECK(messages.snapshot().loggedErrors == 0);
+            CHECK(messages.record(vm::Severity::Error, vuid, engineImage, "b") == vm::Action::Log);
+            CHECK(messages.snapshot().loggedErrors == 1);
+        }
     }
 
     TEST_CASE("VK-1940: a leaked object and an unknown descriptor set are logged")
