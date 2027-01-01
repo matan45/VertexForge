@@ -680,6 +680,7 @@ namespace {
         // loads/unloads HLOD proxies and adds/removes Jolt bodies (see the editor's note in EditorFrameTaskGraph).
         frameTaskGraph->addExclusiveStage("WorldSector", [this]() {
             if (worldSectorService) worldSectorService->update();
+            if (behaviorTreePlayModeHandler) behaviorTreePlayModeHandler->update();
         });
 
         // Exclusive stage: AssetReleaseReadyNotification's subscribers release GPU resources, unload audio buffers

@@ -340,7 +340,9 @@ TEST_SUITE("FrameTaskGraph")
     {
         const std::string stages[] = {
             "addExclusiveStage(\"WindowState\",[this](){if(windowStateService)windowStateService->update();});",
-            "addExclusiveStage(\"WorldSector\",[this](){if(worldSectorService)worldSectorService->update();});",
+            // The trees of the units that a sector brought, before a script's onStart asks for them.
+            "addExclusiveStage(\"WorldSector\",[this](){if(worldSectorService)worldSectorService->update();"
+            "if(behaviorTreePlayModeHandler)behaviorTreePlayModeHandler->update();});",
             "addExclusiveStage(\"AssetLifecycle\",[this](){if(assetLifecycleService){floatdt=static_cast<float>"
             "(engineTime::Timer::getDeltaTime());assetLifecycleService->update(dt);}});",
             // Last, after everything that destroys entities.

@@ -746,4 +746,14 @@ namespace events::world
         std::string_view getName() const override { return "SectorUnloaded"; }
     };
 
+    // A root entity was created from its sector's file, with its children and its physics bodies. In Edit and in Play.
+    // Not sent for one that was alive already, e.g. a dynamic unit that outlived its sector in Play. Before it is
+    // destroyed again comes scene::EntityDeletedNotification with `streamedOut`, for the root and each entity below it.
+    struct SectorEntitySpawnedNotification : INotification
+    {
+        services::EntityHandle entity;
+
+        std::string_view getName() const override { return "SectorEntitySpawned"; }
+    };
+
 } // namespace events::world

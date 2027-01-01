@@ -2,6 +2,7 @@
 #include "PhysicsPlayModeHandler.hpp"
 #include "PhysicsBodyBuilder.hpp"
 #include "../../data/EntityConversion.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
@@ -21,11 +22,41 @@ namespace services
             return;
         }
 
+        createSceneBodies();
+        arrivals.begin();
+
+        if (scriptFixedUpdateCallback)
+        {
+            physicsProvider->setPostStepCallback([this](float fixedDt)
+            {
+                scriptFixedUpdateCallback(fixedDt);
+            });
+        }
+
+        sceneArrived = false;
+        physicsActive = true;
+        vfLogInfo("Physics play mode started with {} bodies", activePhysicsBodies.size());
+    }
+
+    void PhysicsPlayModeHandler::createSceneBodies()
+    {
+        // In a running game a sector or a script may have made some already.
+        const bool playing = physicsActive.load();
+        const auto hasBody = [this, playing](EntityHandle handle)
+        { return playing && physicsProvider->hasRigidBody(handle); };
+
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::RigidBodyComponent, components::TransformComponent>();
 
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
+
+            EntityHandle handle = internal::toHandle(entity);
+            if (hasBody(handle))
+                continue;
+
             const auto& rigidBody = view.get<components::RigidBodyComponent>(entity);
             const auto& transform = view.get<components::TransformComponent>(entity);
 
@@ -54,7 +85,6 @@ namespace services
 
             applyScaleToCollider(colData, transform.scale);
 
-            EntityHandle handle = internal::toHandle(entity);
             physicsProvider->addRigidBody(handle, rbData, colData);
             physicsProvider->setPosition(handle, transform.position);
 
@@ -68,6 +98,13 @@ namespace services
 
         for (auto entity : colliderOnlyView)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
+
+            EntityHandle handle = internal::toHandle(entity);
+            if (hasBody(handle))
+                continue;
+
             const auto& collider = colliderOnlyView.get<components::ColliderComponent>(entity);
             const auto& transform = colliderOnlyView.get<components::TransformComponent>(entity);
 
@@ -77,28 +114,11 @@ namespace services
             ColliderData colData = buildColliderData(collider, entity, registry);
             applyScaleToCollider(colData, transform.scale);
 
-            EntityHandle handle = internal::toHandle(entity);
             physicsProvider->addRigidBody(handle, rbData, colData);
             physicsProvider->setPosition(handle, transform.position);
 
             physicsProvider->setRotation(handle, math::quatFromEulerDegrees(transform.rotation));
             activePhysicsBodies.insert(handle);
         }
-
-        initializeVehicles();
-        initializePhysicsAnimations();
-        initializeCharacterControllers();
-
-        if (scriptFixedUpdateCallback)
-        {
-            physicsProvider->setPostStepCallback([this](float fixedDt)
-            {
-                scriptFixedUpdateCallback(fixedDt);
-            });
-        }
-
-        physicsActive = true;
-        vfLogInfo("Physics play mode started with {} bodies, {} vehicles, {} characters",
-                  activePhysicsBodies.size(), activeVehicleEntities.size(), activeCharacterControllers.size());
     }
 }

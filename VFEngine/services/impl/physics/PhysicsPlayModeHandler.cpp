@@ -4,11 +4,11 @@
 #include "../scene/OceanService.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
+#include "../../events/scene/SceneManagementEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "scene/EntityRegistry.hpp"
-#include "scene/Entity.hpp"
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
 #include "components/ControllerComponents.hpp"
@@ -16,12 +16,18 @@
 #include "resource/MeshStreamHandle.hpp"
 #include "threading/JobSystem.hpp"
 #include <glm/gtc/quaternion.hpp>
-#include <algorithm>
+#include <future>
+#include <unordered_map>
 
 namespace services
 {
     PhysicsPlayModeHandler::PhysicsPlayModeHandler(IPhysicsProvider* physicsProvider)
         : physicsProvider(physicsProvider)
+        , arrivals([](const entt::registry& registry, entt::entity entity)
+                   {
+                       return registry.any_of<components::VehicleComponent, components::PhysicsAnimationComponent,
+                                              components::ControllerComponent>(entity);
+                   })
     {
     }
 
@@ -56,23 +62,34 @@ namespace services
                 activeVehicleEntities.erase(notification.entity);
             });
 
-        // VK-1437: a prefab instantiated AFTER Play started gets no physics-animation state from the
-        // one-shot Play-entry pass. Initialize its subtree here so it can immediately respond to
-        // physics-animation queries/commands. Gated on physicsActive so Edit-mode instantiation is a no-op
-        // (those entities are picked up by the full pass at the next Play entry).
-        prefabInstantiatedToken = dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(
-            [this](const ::events::scene::PrefabInstantiatedNotification& notification)
-            {
-                if (!physicsActive.load() || !physicsProvider)
-                {
-                    return;
-                }
+        arrivals.subscribe();
 
-                std::lock_guard<std::mutex> lock(pendingMutex);
-                pendingPrefabRoots.push_back(notification.rootEntity);
+        sceneLoadedToken = dispatcher.subscribe<::events::scene::SceneLoadedNotification>(
+            [this](const ::events::scene::SceneLoadedNotification&) { sceneArrived = physicsActive.load(); });
+
+        additiveSceneLoadedToken = dispatcher.subscribe<::events::scene::AdditiveSceneLoadedNotification>(
+            [this](const ::events::scene::AdditiveSceneLoadedNotification& loaded)
+            {
+                const entt::entity root = internal::fromHandle(loaded.rootEntity);
+                if (!physicsActive.load() || !scene::EntityRegistry::getRegistry().valid(root))
+                    return;
+
+                for (const EntityHandle handle : internal::collectSubtreeHandles(scene::Entity(root)))
+                {
+                    ::events::physics::CreatePhysicsBodyCommand command;
+                    command.entity = handle;
+                    ::events::EventDispatcher::instance().execute(command);
+                }
             });
 
-        // VK-1437: tear down provider-side physics-animation state when an entity is deleted during Play.
+        sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
+            [this](const ::events::scene::SceneClearedNotification&)
+            {
+                if (physicsActive.load() && physicsProvider)
+                    releaseAll();
+            });
+
+        // VK-1437: tear down provider-side physics state when an entity is deleted or streamed out during Play.
         // EntityDeletedNotification fires per-entity for the whole subtree before removal, so deleting a
         // prefab root cleans up every descendant ragdoll. destroyPhysicsAnimation is idempotent.
         entityDeletedToken = dispatcher.subscribe<::events::scene::EntityDeletedNotification>(
@@ -83,12 +100,7 @@ namespace services
                     return;
                 }
 
-                {
-                    std::lock_guard<std::mutex> lock(pendingMutex);
-                    pendingPrefabRoots.erase(
-                        std::remove(pendingPrefabRoots.begin(), pendingPrefabRoots.end(), notification.entity),
-                        pendingPrefabRoots.end());
-                }
+                rootMotionLastSyncPos.erase(notification.entity);
 
                 if (activePhysicsAnimationEntities.erase(notification.entity) > 0 ||
                     physicsProvider->hasPhysicsAnimation(notification.entity))
@@ -100,6 +112,12 @@ namespace services
                     physicsProvider->hasVehicle(notification.entity))
                 {
                     physicsProvider->destroyVehicle(notification.entity);
+                }
+
+                if (activeCharacterControllers.erase(notification.entity) > 0 ||
+                    physicsProvider->hasCharacterController(notification.entity))
+                {
+                    physicsProvider->removeCharacterController(notification.entity);
                 }
             });
     }
@@ -123,16 +141,27 @@ namespace services
             dispatcher.unsubscribe(rigidBodyRemovedToken);
             rigidBodyRemovedToken = {};
         }
-        if (prefabInstantiatedToken.isValid())
-        {
-            dispatcher.unsubscribe(prefabInstantiatedToken);
-            prefabInstantiatedToken = {};
-        }
         if (entityDeletedToken.isValid())
         {
             dispatcher.unsubscribe(entityDeletedToken);
             entityDeletedToken = {};
         }
+        if (sceneLoadedToken.isValid())
+        {
+            dispatcher.unsubscribe(sceneLoadedToken);
+            sceneLoadedToken = {};
+        }
+        if (additiveSceneLoadedToken.isValid())
+        {
+            dispatcher.unsubscribe(additiveSceneLoadedToken);
+            additiveSceneLoadedToken = {};
+        }
+        if (sceneClearedToken.isValid())
+        {
+            dispatcher.unsubscribe(sceneClearedToken);
+            sceneClearedToken = {};
+        }
+        arrivals.unsubscribe();
     }
 
     void PhysicsPlayModeHandler::onEditorModeChanged(EditorMode previousMode, EditorMode currentMode)
@@ -154,6 +183,16 @@ namespace services
             return;
         }
 
+        arrivals.end();
+        releaseAll();
+        physicsProvider->setPostStepCallback(nullptr);
+        physicsActive = false;
+
+        vfLogInfo("Physics play mode stopped");
+    }
+
+    void PhysicsPlayModeHandler::releaseAll()
+    {
         cleanupPhysicsAnimations();
         cleanupCharacterControllers();
         cleanupVehicles();
@@ -168,18 +207,8 @@ namespace services
             physicsProvider->removeRigidBody(handle);
         }
 
-        physicsProvider->setPostStepCallback(nullptr);
-
         activePhysicsBodies.clear();
-        activeVehicleEntities.clear();
         rootMotionLastSyncPos.clear();
-        {
-            std::lock_guard<std::mutex> lock(pendingMutex);
-            pendingPrefabRoots.clear();
-        }
-        physicsActive = false;
-
-        vfLogInfo("Physics play mode stopped");
     }
 
     void PhysicsPlayModeHandler::update(float deltaTime)
@@ -195,7 +224,9 @@ namespace services
             return;
         }
 
-        drainPendingPrefabRoots();
+        if (sceneArrived.exchange(false))
+            createSceneBodies();
+        startArrivals();
 
         if (oceanService)
         {
@@ -312,18 +343,15 @@ namespace services
         transform.isDirty = true;
     }
 
-    void PhysicsPlayModeHandler::initializeVehicles()
+    void PhysicsPlayModeHandler::startArrivals()
     {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::VehicleComponent, components::TransformComponent>();
+        const std::vector<EntityHandle> starting = arrivals.take();
+        if (starting.empty())
+            return;
 
-        std::vector<EntityHandle> candidates;
-        for (auto entity : view)
-        {
-            candidates.push_back(internal::toHandle(entity));
-        }
-
-        initializeVehiclesFor(candidates);
+        initializeVehiclesFor(starting);
+        initializePhysicsAnimationsFor(starting);
+        initializeCharacterControllersFor(starting);
     }
 
     void PhysicsPlayModeHandler::cleanupVehicles()
@@ -334,51 +362,6 @@ namespace services
             physicsProvider->destroyVehicle(handle);
 
         activeVehicleEntities.clear();
-    }
-
-    void PhysicsPlayModeHandler::initializePhysicsAnimations()
-    {
-        // Play-entry full pass: every physics-animation entity currently in the scene.
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::PhysicsAnimationComponent,
-                                   components::MeshComponent,
-                                   components::TransformComponent>();
-
-        std::vector<EntityHandle> candidates;
-        for (auto entity : view)
-        {
-            candidates.push_back(internal::toHandle(entity));
-        }
-
-        initializePhysicsAnimationsFor(candidates);
-    }
-
-    void PhysicsPlayModeHandler::drainPendingPrefabRoots()
-    {
-        std::vector<EntityHandle> roots;
-        {
-            std::lock_guard<std::mutex> lock(pendingMutex);
-            if (pendingPrefabRoots.empty())
-                return;
-            roots.swap(pendingPrefabRoots);
-        }
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        std::vector<EntityHandle> candidates;
-        for (EntityHandle root : roots)
-        {
-            entt::entity rootEntity = internal::fromHandle(root);
-            if (!registry.valid(rootEntity))
-                continue;
-
-            internal::collectSubtreeHandles(scene::Entity(rootEntity), candidates);
-        }
-
-        if (!candidates.empty())
-        {
-            initializeVehiclesFor(candidates);
-            initializePhysicsAnimationsFor(candidates);
-        }
     }
 
     void PhysicsPlayModeHandler::initializeVehiclesFor(const std::vector<EntityHandle>& candidates)
@@ -406,8 +389,9 @@ namespace services
             if (!physicsProvider->hasRigidBody(handle))
                 continue;
 
+            // One that a script has made for it by now keeps its input.
             const auto& vehicle = registry.get<components::VehicleComponent>(entity);
-            if (physicsProvider->createVehicle(handle, vehicle.config))
+            if (physicsProvider->hasVehicle(handle) || physicsProvider->createVehicle(handle, vehicle.config))
             {
                 activeVehicleEntities.insert(handle);
                 ++createdCount;
@@ -469,13 +453,15 @@ namespace services
             return;
         }
 
-        // Phase 1: parallel skeleton loading
-        std::vector<std::future<std::shared_ptr<resource::SkeletonData>>> skeletonFutures;
-        skeletonFutures.reserve(entries.size());
+        // Phase 1: parallel skeleton loading, each file once
+        std::unordered_map<std::string, std::shared_future<std::shared_ptr<resource::SkeletonData>>> skeletons;
 
         for (const auto& entry : entries)
         {
-            skeletonFutures.push_back(threading::JobSystem::instance().submit(
+            const auto [skeleton, isNew] = skeletons.try_emplace(entry.meshPath);
+            if (!isNew)
+                continue;
+            skeleton->second = threading::JobSystem::instance().submit(
                 [meshPath = entry.meshPath]() -> std::shared_ptr<resource::SkeletonData>
                 {
                     auto stream = resource::MeshStreamResource::openStream(meshPath);
@@ -488,14 +474,14 @@ namespace services
 
                     return skeletonData;
                 }, threading::JobPriority::NORMAL
-            ));
+            ).share();
         }
 
         // Phase 2: sequential physics provider calls
         size_t createdCount = 0;
         for (size_t i = 0; i < entries.size(); ++i)
         {
-            auto skeletonData = skeletonFutures[i].get();
+            const auto skeletonData = skeletons.at(entries[i].meshPath).get();
             if (!skeletonData)
                 continue;
 
@@ -554,19 +540,25 @@ namespace services
         activePhysicsAnimationEntities.clear();
     }
 
-    void PhysicsPlayModeHandler::initializeCharacterControllers()
+    void PhysicsPlayModeHandler::initializeCharacterControllersFor(const std::vector<EntityHandle>& candidates)
     {
         if (!physicsProvider) return;
 
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::ControllerComponent, components::TransformComponent,
-                                   components::ColliderComponent>();
+        size_t createdCount = 0;
 
-        for (auto entity : view)
+        for (const auto& handle : candidates)
         {
-            auto& controller = view.get<components::ControllerComponent>(entity);
-            const auto& transform = view.get<components::TransformComponent>(entity);
-            const auto& collider = view.get<components::ColliderComponent>(entity);
+            const entt::entity entity = internal::fromHandle(handle);
+            if (!registry.valid(entity) ||
+                !registry.all_of<components::ControllerComponent, components::TransformComponent,
+                                 components::ColliderComponent>(entity) ||
+                activeCharacterControllers.contains(handle) || physicsProvider->hasCharacterController(handle))
+                continue;
+
+            auto& controller = registry.get<components::ControllerComponent>(entity);
+            const auto& transform = registry.get<components::TransformComponent>(entity);
+            const auto& collider = registry.get<components::ColliderComponent>(entity);
 
             IPhysicsProvider::CharacterControllerInfo info;
             info.shape = collider.shape;
@@ -577,11 +569,10 @@ namespace services
 
             const glm::quat rotQuat = math::quatFromEulerDegrees(transform.rotation);
 
-            EntityHandle handle = internal::toHandle(entity);
-
             if (physicsProvider->addCharacterController(handle, info, transform.position, rotQuat))
             {
                 activeCharacterControllers.insert(handle);
+                ++createdCount;
 
                 controller.isGrounded = false;
                 controller.currentVelocity = glm::vec3(0.0f);
@@ -592,9 +583,9 @@ namespace services
             }
         }
 
-        if (!activeCharacterControllers.empty())
+        if (createdCount > 0)
         {
-            vfLogInfo("Initialized {} character controllers", activeCharacterControllers.size());
+            vfLogInfo("Initialized {} character controllers", createdCount);
         }
     }
 

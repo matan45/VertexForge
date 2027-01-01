@@ -428,6 +428,8 @@ TEST_SUITE("BTComponentData")
         };
 
         changeMode(services::EditorMode::Edit, services::EditorMode::Play);
+        CHECK(provider.attached.empty());
+        handler.update();
 
         const uint64_t guardId = guard.entityHandle().id;
         REQUIRE(provider.attached.contains(guardId));
@@ -456,6 +458,7 @@ TEST_SUITE("BTComponentData")
         // A runtime that reports no tree gets no values (one warning instead).
         provider.tree.reset();
         changeMode(services::EditorMode::Edit, services::EditorMode::Play);
+        handler.update();
         CHECK(provider.attached.contains(guardId));
         CHECK(provider.writes.size() == 3);
         changeMode(services::EditorMode::Play, services::EditorMode::Edit);

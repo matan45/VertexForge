@@ -1,21 +1,26 @@
 #include "print/Log.hpp"
 #include "VFXSequencePlayModeHandler.hpp"
-#include "../SceneSubtreeUtils.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
 #include "../../events/animation/AnimationEventEvents.hpp"
 #include "../../events/vfx/VFXSequenceRuntimeEvents.hpp"
-#include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
+#include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "scene/EntityRegistry.hpp"
-#include "scene/Entity.hpp"
+#include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
 #include <glm/glm.hpp>
 #include <algorithm>
 
 namespace services
 {
+    VFXSequencePlayModeHandler::VFXSequencePlayModeHandler()
+        : arrivals([](const entt::registry& registry, entt::entity entity)
+                   { return registry.all_of<components::VFXSequenceComponent>(entity); })
+    {
+    }
+
     VFXSequencePlayModeHandler::~VFXSequencePlayModeHandler()
     {
         unsubscribeFromEvents();
@@ -46,16 +51,6 @@ namespace services
                     onAnimationEvent(n.entity, n.eventName);
             });
 
-        // VK-1438: a prefab instantiated AFTER Play started gets no combo from the one-shot Play-entry
-        // pass. Queue its root under the mutex; drainPendingPrefabRoots() runs it in update() once
-        // transforms are settled. Gated on sequenceActive so Edit-mode instantiation is a no-op.
-        prefabInstantiatedToken = dispatcher.subscribe<::events::scene::PrefabInstantiatedNotification>(
-            [this](const ::events::scene::PrefabInstantiatedNotification& n)
-            {
-                if (sequenceActive.load())
-                    onPrefabInstantiated(n.rootEntity);
-            });
-
         // VK-1438: destroy the auto-played combo when its entity is deleted during Play.
         // EntityDeletedNotification fires per-entity for the whole subtree before removal.
         entityDeletedToken = dispatcher.subscribe<::events::scene::EntityDeletedNotification>(
@@ -65,15 +60,14 @@ namespace services
                     onEntityDeleted(n.entity);
             });
 
-        sceneLoadedToken = dispatcher.subscribe<::events::scene::SceneLoadedNotification>(
-            [this](const ::events::scene::SceneLoadedNotification&)
+        sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
+            [this](const ::events::scene::SceneClearedNotification&)
             {
                 if (sequenceActive.load())
-                {
-                    std::lock_guard<std::mutex> lock(pendingMutex);
-                    sceneRescanFrames = kSceneLoadRescanFrames;
-                }
+                    destroyCombos();
             });
+
+        arrivals.subscribe();
     }
 
     void VFXSequencePlayModeHandler::unsubscribeFromEvents()
@@ -82,9 +76,9 @@ namespace services
         if (editorModeChangedToken.isValid()) { dispatcher.unsubscribe(editorModeChangedToken); editorModeChangedToken = {}; }
         if (transformChangedToken.isValid()) { dispatcher.unsubscribe(transformChangedToken); transformChangedToken = {}; }
         if (animationEventToken.isValid()) { dispatcher.unsubscribe(animationEventToken); animationEventToken = {}; }
-        if (prefabInstantiatedToken.isValid()) { dispatcher.unsubscribe(prefabInstantiatedToken); prefabInstantiatedToken = {}; }
         if (entityDeletedToken.isValid()) { dispatcher.unsubscribe(entityDeletedToken); entityDeletedToken = {}; }
-        if (sceneLoadedToken.isValid()) { dispatcher.unsubscribe(sceneLoadedToken); sceneLoadedToken = {}; }
+        if (sceneClearedToken.isValid()) { dispatcher.unsubscribe(sceneClearedToken); sceneClearedToken = {}; }
+        arrivals.unsubscribe();
     }
 
     void VFXSequencePlayModeHandler::onEditorModeChanged(EditorMode previousMode, EditorMode currentMode)
@@ -191,38 +185,21 @@ namespace services
     {
         auto& registry = scene::EntityRegistry::getRegistry();
         entt::entity entity = internal::fromHandle(handle);
-        if (!registry.valid(entity) ||
-            !registry.all_of<components::VFXSequenceComponent, components::WorldTransformComponent>(entity))
-            return;
-
-        {
-            std::lock_guard<std::mutex> lock(pendingMutex);
-            if (autoPlayCombos.count(handle))
-                return; // already auto-playing this entity
-        }
-
         const auto& comp = registry.get<components::VFXSequenceComponent>(entity);
         const bool autoPlay = comp.autoPlay;
         const bool loop = comp.loop;
         const std::string sequencePath = comp.sequenceRef.isValid() ? comp.sequenceRef.resolve() : std::string{};
         const std::string socketName = comp.socketName;
-        const auto& worldTransform = registry.get<components::WorldTransformComponent>(entity);
 
         if (!autoPlay || sequencePath.empty())
             return;
-
-        if (registry.all_of<components::NameComponent>(entity))
-        {
-            const auto& nameComp = registry.get<components::NameComponent>(entity);
-            if (!nameComp.isActive)
-                return;
-        }
 
         auto& dispatcher = ::events::EventDispatcher::instance();
 
         events::vfxsequence::CreateVFXComboInstanceCommand createCmd;
         createCmd.sequenceAssetPath = sequencePath;
-        createCmd.worldTransform = worldTransform.worldMatrix;
+        // An entity of this frame has no WorldTransformComponent yet.
+        createCmd.worldTransform = scene::composeWorldMatrix(registry, entity);
         createCmd.entityId = static_cast<uint32_t>(entity);
         createCmd.autoDestroyOnFinish = !loop; // looping standalone combos persist until exit-play
         createCmd.loopSequence = loop;         // VK-1498 — and replay the whole schedule each cycle
@@ -230,35 +207,22 @@ namespace services
         if (comboId == 0)
             return;
 
-        VFXComboInstanceId activeComboId = comboId;
-        bool inserted = false;
         {
             std::lock_guard<std::mutex> lock(pendingMutex);
-            auto [it, didInsert] = autoPlayCombos.emplace(handle, comboId);
-            if (!didInsert)
-                activeComboId = it->second;
-            inserted = didInsert;
-        }
-
-        if (!inserted)
-        {
-            events::vfxsequence::DestroyVFXComboInstanceCommand destroyCmd;
-            destroyCmd.comboId = comboId;
-            dispatcher.execute(destroyCmd);
-            return;
+            autoPlayCombos.emplace(handle, comboId);
         }
 
         if (registry.valid(entity) && registry.all_of<components::VFXSequenceComponent>(entity))
-            registry.get<components::VFXSequenceComponent>(entity).runtimeComboId = activeComboId;
+            registry.get<components::VFXSequenceComponent>(entity).runtimeComboId = comboId;
 
         events::vfxsequence::PlayVFXComboInstanceCommand playCmd;
-        playCmd.comboId = activeComboId;
+        playCmd.comboId = comboId;
         dispatcher.execute(playCmd);
 
         if (!socketName.empty())
         {
             events::vfxsequence::AttachVFXComboInstanceToSocketCommand attachCmd;
-            attachCmd.comboId = activeComboId;
+            attachCmd.comboId = comboId;
             attachCmd.entityHandle = handle.id;
             attachCmd.socketName = socketName;
             dispatcher.execute(attachCmd);
@@ -267,22 +231,9 @@ namespace services
 
     void VFXSequencePlayModeHandler::enterPlayMode()
     {
-        scanAndAutoPlayCombos();
-
+        arrivals.begin();
         sequenceActive = true;
-        size_t comboCount = 0;
-        {
-            std::lock_guard<std::mutex> lock(pendingMutex);
-            comboCount = autoPlayCombos.size();
-        }
-        vfLogInfo("VFX sequence play mode started with {} auto-played combos", comboCount);
-    }
-
-    void VFXSequencePlayModeHandler::onPrefabInstantiated(EntityHandle root)
-    {
-        // Defer to update() so the transform pass has settled world matrices for the new subtree.
-        std::lock_guard<std::mutex> lock(pendingMutex);
-        pendingPrefabRoots.push_back(root);
+        vfLogInfo("VFX sequence play mode started");
     }
 
     void VFXSequencePlayModeHandler::onEntityDeleted(EntityHandle entity)
@@ -297,10 +248,6 @@ namespace services
                 comboId = it->second;
                 autoPlayCombos.erase(it);
             }
-
-            pendingPrefabRoots.erase(
-                std::remove(pendingPrefabRoots.begin(), pendingPrefabRoots.end(), entity),
-                pendingPrefabRoots.end());
         }
 
         if (comboId != 0)
@@ -311,49 +258,23 @@ namespace services
         }
     }
 
-    void VFXSequencePlayModeHandler::drainPendingPrefabRoots()
+    void VFXSequencePlayModeHandler::autoPlayArrivals()
     {
-        std::vector<EntityHandle> roots;
-        {
-            std::lock_guard<std::mutex> lock(pendingMutex);
-            if (pendingPrefabRoots.empty())
-                return;
-            roots.swap(pendingPrefabRoots);
-        }
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        for (EntityHandle root : roots)
-        {
-            entt::entity rootEntity = internal::fromHandle(root);
-            if (!registry.valid(rootEntity))
-                continue;
-
-            std::vector<EntityHandle> subtree;
-            internal::collectSubtreeHandles(scene::Entity(rootEntity), subtree);
-            for (EntityHandle handle : subtree)
-            {
-                entt::entity entity = internal::fromHandle(handle);
-                if (registry.valid(entity) && registry.all_of<components::VFXSequenceComponent>(entity))
-                    tryAutoPlayCombo(handle);
-            }
-        }
-    }
-
-    void VFXSequencePlayModeHandler::scanAndAutoPlayCombos()
-    {
-        auto& registry = scene::EntityRegistry::getRegistry();
-
-        auto view = registry.view<components::VFXSequenceComponent, components::WorldTransformComponent>();
-        for (auto entity : view)
-        {
-            tryAutoPlayCombo(internal::toHandle(entity));
-        }
+        for (const EntityHandle handle : arrivals.take())
+            tryAutoPlayCombo(handle);
     }
 
     void VFXSequencePlayModeHandler::exitPlayMode()
     {
         sequenceActive = false;
+        arrivals.end();
+        destroyCombos();
 
+        vfLogInfo("VFX sequence play mode stopped");
+    }
+
+    void VFXSequencePlayModeHandler::destroyCombos()
+    {
         auto& registry = scene::EntityRegistry::getRegistry();
         auto& dispatcher = ::events::EventDispatcher::instance();
 
@@ -371,8 +292,6 @@ namespace services
             autoCombos.swap(autoPlayCombos);
             triggerCombos.swap(triggeredCombos);
             pendingTriggers.clear();
-            pendingPrefabRoots.clear();
-            sceneRescanFrames = 0;
         }
 
         for (const auto& [handle, comboId] : autoCombos)
@@ -384,8 +303,6 @@ namespace services
         }
         for (VFXComboInstanceId comboId : triggerCombos)
             destroy(comboId);
-
-        vfLogInfo("VFX sequence play mode stopped");
     }
 
     void VFXSequencePlayModeHandler::update(float deltaTime)
@@ -393,19 +310,7 @@ namespace services
         if (!sequenceActive.load())
             return;
 
-        bool doRescan = false;
-        {
-            std::lock_guard<std::mutex> lock(pendingMutex);
-            if (sceneRescanFrames > 0)
-            {
-                --sceneRescanFrames;
-                doRescan = true;
-            }
-        }
-        if (doRescan)
-            scanAndAutoPlayCombos();
-
-        drainPendingPrefabRoots();
+        autoPlayArrivals();
         drainPendingTriggers();
 
         auto& dispatcher = ::events::EventDispatcher::instance();

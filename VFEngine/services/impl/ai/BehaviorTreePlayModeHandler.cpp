@@ -2,13 +2,19 @@
 #include "BehaviorTreeInitialValues.hpp"
 #include "../../providers/ai/IBehaviorTreeProvider.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
+#include "../../events/scene/EntityTransformEvents.hpp"
+#include "../../events/scene/ScenePersistenceEvents.hpp"
+#include "../../events/world/WorldSectorEvents.hpp"
 #include "../../data/EntityConversion.hpp"
+#include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "print/Log.hpp"
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 
 namespace services
@@ -92,6 +98,8 @@ namespace services
 
     BehaviorTreePlayModeHandler::BehaviorTreePlayModeHandler(IBehaviorTreeProvider* provider)
         : provider(provider)
+        , arrivals([](const entt::registry& registry, entt::entity entity)
+                   { return registry.all_of<components::BehaviorTreeComponent>(entity); })
     {
     }
 
@@ -109,6 +117,25 @@ namespace services
             {
                 onEditorModeChanged(notification.previousMode, notification.currentMode);
             });
+
+        entityDeletedToken = dispatcher.subscribe<::events::scene::EntityDeletedNotification>(
+            [this](const ::events::scene::EntityDeletedNotification& notification)
+            {
+                // A node of a tree may delete the tree's own entity while it ticks, so a delete waits for update().
+                // A sector unloads while no tree ticks.
+                if (!notification.streamedOut)
+                    entitiesGone = true;
+                else if (provider && provider->hasTree(notification.entity))
+                    provider->detachTree(notification.entity);
+            });
+
+        sceneClearedToken = dispatcher.subscribe<::events::scene::SceneClearedNotification>(
+            [this](const ::events::scene::SceneClearedNotification&) { entitiesGone = true; });
+
+        sectorLoadedToken = dispatcher.subscribe<::events::world::SectorLoadedNotification>(
+            [this](const ::events::world::SectorLoadedNotification&) { sectorLoaded = true; });
+
+        arrivals.subscribe();
     }
 
     void BehaviorTreePlayModeHandler::unsubscribeFromEvents()
@@ -120,6 +147,22 @@ namespace services
             dispatcher.unsubscribe(editorModeChangedToken);
             editorModeChangedToken = {};
         }
+        if (entityDeletedToken.isValid())
+        {
+            dispatcher.unsubscribe(entityDeletedToken);
+            entityDeletedToken = {};
+        }
+        if (sceneClearedToken.isValid())
+        {
+            dispatcher.unsubscribe(sceneClearedToken);
+            sceneClearedToken = {};
+        }
+        if (sectorLoadedToken.isValid())
+        {
+            dispatcher.unsubscribe(sectorLoadedToken);
+            sectorLoadedToken = {};
+        }
+        arrivals.unsubscribe();
     }
 
     void BehaviorTreePlayModeHandler::onEditorModeChanged(EditorMode previousMode, EditorMode currentMode)
@@ -138,72 +181,116 @@ namespace services
     {
         if (!provider) return;
 
-        attachAllBehaviorTrees();
+        sectorLoaded = false;
+        arrivals.begin();
+        vfLogInfo("Behavior tree play mode started");
     }
 
     void BehaviorTreePlayModeHandler::exitPlayMode()
     {
         if (!provider) return;
 
+        arrivals.end();
+        entitiesGone = false;
+        missingTargets.clear();
         provider->stopAll();
 
-        // Detach all trees - walk entities and detach each
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::BehaviorTreeComponent>();
+        // Also the trees that a script attached to an entity without the component.
+        for (const EntityHandle handle : provider->getAttachedEntities())
+        {
+            provider->detachTree(handle);
+        }
 
+        auto view = scene::EntityRegistry::getRegistry().view<components::BehaviorTreeComponent>();
         for (auto entity : view)
         {
-            auto handle = internal::toHandle(entity);
-            if (provider->hasTree(handle))
-            {
-                provider->detachTree(handle);
-            }
-
-            auto& bt = view.get<components::BehaviorTreeComponent>(entity);
-            bt.isInitialized = false;
+            view.get<components::BehaviorTreeComponent>(entity).isInitialized = false;
         }
 
         vfLogInfo("Behavior tree play mode stopped");
     }
 
-    void BehaviorTreePlayModeHandler::attachAllBehaviorTrees()
+    void BehaviorTreePlayModeHandler::update()
+    {
+        if (!provider) return;
+
+        if (entitiesGone.exchange(false))
+        {
+            const auto& registry = scene::EntityRegistry::getRegistry();
+            for (const EntityHandle handle : provider->getAttachedEntities())
+            {
+                if (!registry.valid(internal::fromHandle(handle)))
+                    provider->detachTree(handle);
+            }
+        }
+
+        attachBehaviorTrees(arrivals.take());
+        if (sectorLoaded.exchange(false))
+            retryMissingTargets();
+    }
+
+    void BehaviorTreePlayModeHandler::attachBehaviorTrees(const std::vector<EntityHandle>& entities)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::BehaviorTreeComponent>();
 
-        int attached = 0;
-        for (auto entity : view)
+        for (const EntityHandle handle : entities)
         {
-            auto& bt = view.get<components::BehaviorTreeComponent>(entity);
-            if (!bt.behaviorTreeRef.isValid() || !bt.enabled)
+            const entt::entity entity = internal::fromHandle(handle);
+            auto& bt = registry.get<components::BehaviorTreeComponent>(entity);
+            // A script may have given it a tree by now.
+            if (!bt.behaviorTreeRef.isValid() || !bt.enabled || provider->hasTree(handle))
             {
                 continue;
             }
 
-            // Skip inactive entities
-            if (registry.all_of<components::NameComponent>(entity))
+            // Not the end of the frame: the entity goes without its tree.
+            try
             {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive)
+                if (provider->attachTree(handle, bt.behaviorTreeRef.resolve()))
                 {
-                    continue;
+                    bt.isInitialized = true;
+                    if (bt.initialValues.empty())
+                        continue;
+                    for (auto& initial : applyInitialValues(*provider, registry, entity, bt))
+                    {
+                        if (scene::hasWorld(registry))
+                            missingTargets.push_back({handle, std::move(initial)});
+                        else
+                            reportMissing(registry, entity, initial);
+                    }
                 }
             }
-
-            auto handle = internal::toHandle(entity);
-
-            if (provider->attachTree(handle, bt.behaviorTreeRef.resolve()))
+            catch (const std::exception& e)
             {
-                bt.isInitialized = true;
-                ++attached;
-                if (!bt.initialValues.empty())
-                    applyInitialValues(*provider, registry, entity, bt);
+                vfLogError("[BT] {}: the behavior tree could not be started: {}", entityLabel(registry, entity),
+                           e.what());
             }
         }
+    }
 
-        if (attached > 0)
+    void BehaviorTreePlayModeHandler::retryMissingTargets()
+    {
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        std::erase_if(missingTargets, [&](MissingTarget& missing)
         {
-            vfLogInfo("Behavior tree play mode started with {} trees", attached);
-        }
+            const entt::entity owner = internal::fromHandle(missing.owner);
+            if (!registry.valid(owner) || !provider->hasTree(missing.owner))
+                return true;
+
+            const auto target = resolveInitialValue(registry, owner, missing.value.value);
+            if (!target)
+            {
+                if (!std::exchange(missing.reported, true))
+                    reportMissing(registry, owner, missing.value);
+                return false;
+            }
+
+            // The script or the tree may have written it by now.
+            const auto value = provider->getBlackboardValue(missing.owner, missing.value.key);
+            const auto* current = std::get_if<EntityHandle>(&value);
+            if (current && !current->isValid())
+                provider->setBlackboardValue(missing.owner, missing.value.key, *target);
+            return true;
+        });
     }
 }

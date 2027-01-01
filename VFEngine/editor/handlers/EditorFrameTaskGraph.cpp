@@ -75,6 +75,7 @@ namespace handlers
         // blocks per frame.
         frameTaskGraph->addExclusiveStage("WorldSector", [this]() {
             if (worldSectorService) worldSectorService->update();
+            if (behaviorTreePlayModeHandler) behaviorTreePlayModeHandler->update();
         });
 
         // Exclusive stage: AssetLifecycleManager::tick publishes AssetReleaseReadyNotification, whose subscribers

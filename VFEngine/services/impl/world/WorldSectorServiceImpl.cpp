@@ -6,6 +6,7 @@
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
 #include "math/TransformUtils.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -244,69 +245,46 @@ namespace services
                     ::events::EventDispatcher::instance().publish(meshNotif);
                 }
 
-                // Create physics bodies for entities with physics components (for play-mode streaming).
-                // VK-1746: the root AND every descendant with a RigidBody or a Collider -- this
-                // callback fires for the payload root only, so a root-only body left child colliders
-                // (a streamed road's chunks) without collision. Each body is then placed at its
-                // entity's transform, as PhysicsPlayModeHandler::enterPlayMode places the Play-entry
-                // bodies: Add*Command alone creates the body at the world origin.
+                // The bodies of the root and of every descendant with a RigidBody or a Collider (VK-1746: this callback
+                // fires for the payload root only), as PhysicsPlayModeHandler::createSceneBodies makes those of a scene.
+                // Only in Play: its start makes the bodies of what was loaded in Edit, and the physics world forgets
+                // the first of two bodies of one entity, so that one would stay for good.
                 auto& physicsRegistry = scene::EntityRegistry::getRegistry();
                 auto& physicsDispatcher = ::events::EventDispatcher::instance();
-                for (const entt::entity bodyEntity : collectSectorPhysicsBodyEntities(physicsRegistry, entity))
+                std::vector<entt::entity> bodyEntities;
+                if (gameplaySession)
+                    bodyEntities = collectSectorPhysicsBodyEntities(physicsRegistry, entity);
+                for (const entt::entity bodyEntity : bodyEntities)
                 {
                     if (!physicsRegistry.all_of<components::TransformComponent>(bodyEntity))
                         continue;
 
-                    scene::Entity bodySceneEntity(bodyEntity);
-                    // Copies: the commands below run handlers that may touch the registry.
+                    // A copy: the commands below run handlers that may touch the registry.
                     const components::TransformComponent transform =
-                        bodySceneEntity.getComponent<components::TransformComponent>();
+                        physicsRegistry.get<components::TransformComponent>(bodyEntity);
                     const services::EntityHandle bodyHandle = internal::toHandle(bodyEntity);
+                    const auto* rigidBody = physicsRegistry.try_get<components::RigidBodyComponent>(bodyEntity);
+                    const auto* collider = physicsRegistry.try_get<components::ColliderComponent>(bodyEntity);
 
-                    // The collider's mesh fallback is the entity's OWN mesh. For the root this is the
-                    // meshPath the loader passed (it resolves the same MeshComponent).
-                    std::string bodyMeshPath;
-                    if (bodySceneEntity.hasComponent<components::MeshComponent>())
-                        bodyMeshPath = bodySceneEntity.getComponent<components::MeshComponent>().meshRef.resolve();
-
-                    auto fillCollider = [&](services::ColliderData& out, const components::ColliderComponent& collider)
+                    // Also for a collider alone: AddColliderCommand announces no body, so nobody would remove it at Stop.
+                    ::events::physics::AddRigidBodyCommand cmd;
+                    cmd.entity = bodyHandle;
+                    cmd.rigidBody.type = services::RigidBodyData::Type::Static;
+                    if (rigidBody)
                     {
-                        switch (collider.shape)
+                        if (collider)
                         {
-                        case components::ColliderShape::Box:          out.shape = services::ColliderData::Shape::Box; break;
-                        case components::ColliderShape::Sphere:       out.shape = services::ColliderData::Shape::Sphere; break;
-                        case components::ColliderShape::Capsule:      out.shape = services::ColliderData::Shape::Capsule; break;
-                        case components::ColliderShape::ConvexMesh:   out.shape = services::ColliderData::Shape::ConvexMesh; break;
-                        case components::ColliderShape::TriangleMesh: out.shape = services::ColliderData::Shape::TriangleMesh; break;
+                            const auto* name = physicsRegistry.try_get<components::NameComponent>(bodyEntity);
+                            const std::string problem =
+                                validateCollider(*collider, *rigidBody, name ? name->name : "Unknown",
+                                                 &physicsRegistry, bodyEntity);
+                            if (!problem.empty())
+                            {
+                                vfLogWarning("{} - skipping physics body creation", problem);
+                                continue;
+                            }
                         }
-                        out.size = collider.size * glm::abs(transform.scale);
-                        out.height = collider.height;
-                        out.isTrigger = collider.isTrigger;
-                        out.offset = collider.offset;
-                        out.collisionLayer = collider.collisionLayer;
-                        out.submeshIndex = collider.submeshIndex;
-                        if (collider.meshRef.isValid())
-                            out.meshPath = collider.meshRef.resolve();
-                        else if (!bodyMeshPath.empty())
-                            out.meshPath = bodyMeshPath;
-                    };
-
-                    if (bodySceneEntity.hasComponent<components::RigidBodyComponent>())
-                    {
-                        const auto& rigidBody = bodySceneEntity.getComponent<components::RigidBodyComponent>();
-
-                        ::events::physics::AddRigidBodyCommand cmd;
-                        cmd.entity = bodyHandle;
-
-                        switch (rigidBody.type)
-                        {
-                        case components::RigidBodyType::Static:   cmd.rigidBody.type = services::RigidBodyData::Type::Static; break;
-                        case components::RigidBodyType::Kinematic: cmd.rigidBody.type = services::RigidBodyData::Type::Kinematic; break;
-                        default:                                   cmd.rigidBody.type = services::RigidBodyData::Type::Dynamic; break;
-                        }
-                        cmd.rigidBody.mass = rigidBody.mass;
-                        cmd.rigidBody.linearDamping = rigidBody.linearDamping;
-                        cmd.rigidBody.angularDamping = rigidBody.angularDamping;
+                        cmd.rigidBody = buildRigidBodyData(*rigidBody);
 
                         // Restore velocity and sleep state from snapshot if available
                         if (const auto* bodyUuid = physicsRegistry.try_get<components::UUIDComponent>(bodyEntity))
@@ -320,27 +298,13 @@ namespace services
                                 physicsSnapshots.erase(snapIt);
                             }
                         }
-
-                        if (bodySceneEntity.hasComponent<components::ColliderComponent>())
-                        {
-                            fillCollider(cmd.collider, bodySceneEntity.getComponent<components::ColliderComponent>());
-                        }
-                        else
-                        {
-                            cmd.collider.shape = services::ColliderData::Shape::Box;
-                            cmd.collider.size = glm::abs(transform.scale);
-                        }
-
-                        physicsDispatcher.execute(cmd);
                     }
-                    else // a ColliderComponent alone: a static body
-                    {
-                        ::events::physics::AddColliderCommand cmd;
-                        cmd.entity = bodyHandle;
-                        fillCollider(cmd.collider, bodySceneEntity.getComponent<components::ColliderComponent>());
-                        physicsDispatcher.execute(cmd);
-                    }
+                    if (collider)
+                        cmd.collider = buildColliderData(*collider, bodyEntity, physicsRegistry);
+                    applyScaleToCollider(cmd.collider, transform.scale);
+                    physicsDispatcher.execute(cmd);
 
+                    // The command alone creates the body at the world origin.
                     ::events::physics::SetPhysicsPositionCommand positionCmd;
                     positionCmd.entity = bodyHandle;
                     positionCmd.position = transform.position;
@@ -374,64 +338,77 @@ namespace services
                     }
                 }
 
-                // Restore audio playback state from snapshot
-                auto audioSnapIt = audioSnapshots.find(uuid);
-                if (audioSnapIt != audioSnapshots.end())
+                // The loops of the root and of every entity below it go on, as captured at unload.
+                std::vector<EntityHandle> soundSources;
+                if (!audioSnapshots.empty())
+                    soundSources = internal::collectSubtreeHandles(sceneEntity);
+                for (const EntityHandle sourceHandle : soundSources)
                 {
-                    const auto& snap = audioSnapIt->second;
-                    if (snap.wasPlaying && snap.loop && !snap.audioPath.empty())
+                    auto& audioRegistry = scene::EntityRegistry::getRegistry();
+                    const entt::entity source = internal::fromHandle(sourceHandle);
+                    const auto* sourceUuid = audioRegistry.try_get<components::UUIDComponent>(source);
+                    if (!sourceUuid)
+                        continue;
+                    const auto captured = audioSnapshots.extract(sourceUuid->id.getValue());
+                    if (captured.empty())
+                        continue;
+
+                    const AudioSnapshot& snap = captured.mapped();
+                    if (!snap.wasPlaying || !snap.loop || snap.audioPath.empty())
+                        continue;
+
+                    auto& disp = ::events::EventDispatcher::instance();
+                    uint64_t newHandle = 0;
+
+                    if (snap.is3D && audioRegistry.all_of<components::AudioSource3DComponent>(source))
                     {
-                        auto& disp = ::events::EventDispatcher::instance();
-                        uint64_t newHandle = 0;
+                        const auto& authored = audioRegistry.get<components::AudioSource3DComponent>(source);
 
-                        if (snap.is3D && sceneEntity.hasComponent<components::AudioSource3DComponent>())
-                        {
-                            auto& audioComp = sceneEntity.getComponent<components::AudioSource3DComponent>();
-                            const auto& transform = sceneEntity.getComponent<components::TransformComponent>();
+                        ::events::audio::snapshot::PlayRestoredAudio3DCommand playCmd;
+                        playCmd.path = snap.audioPath;
+                        playCmd.position = scene::composeWorldPosition(audioRegistry, source);
+                        playCmd.volume = snap.volume;
+                        playCmd.pitch = snap.pitch;
+                        playCmd.loop = snap.loop;
+                        playCmd.minDistance = authored.minDistance;
+                        playCmd.maxDistance = authored.maxDistance;
+                        playCmd.busName = snap.busName;
+                        // VK-1513: sourced from the live component, like the distances
+                        // above — the component outlives the sector's audio playback.
+                        playCmd.priority = authored.priority;
+                        newHandle = disp.execute(playCmd);
 
-                            ::events::audio::snapshot::PlayRestoredAudio3DCommand playCmd;
-                            playCmd.path = snap.audioPath;
-                            playCmd.position = transform.position;
-                            playCmd.volume = snap.volume;
-                            playCmd.pitch = snap.pitch;
-                            playCmd.loop = snap.loop;
-                            playCmd.minDistance = audioComp.minDistance;
-                            playCmd.maxDistance = audioComp.maxDistance;
-                            playCmd.busName = snap.busName;
-                            // VK-1513: sourced from the live component, like the distances
-                            // above — the component outlives the sector's audio playback.
-                            playCmd.priority = audioComp.priority;
-                            newHandle = disp.execute(playCmd);
-
-                            audioComp.activeHandle = newHandle;
-                            audioComp.isPlaying = true;
-                        }
-                        else if (!snap.is3D && sceneEntity.hasComponent<components::AudioSource2DComponent>())
-                        {
-                            auto& audioComp = sceneEntity.getComponent<components::AudioSource2DComponent>();
-
-                            ::events::audio::snapshot::PlayRestoredAudio2DCommand playCmd;
-                            playCmd.path = snap.audioPath;
-                            playCmd.volume = snap.volume;
-                            playCmd.pitch = snap.pitch;
-                            playCmd.loop = snap.loop;
-                            playCmd.busName = snap.busName;
-                            newHandle = disp.execute(playCmd);
-
-                            audioComp.activeHandle = newHandle;
-                            audioComp.isPlaying = true;
-                        }
-
-                        if (newHandle != 0 && snap.playbackPosition > 0.0f)
-                        {
-                            ::events::audio::snapshot::SeekAudioCommand seekCmd;
-                            seekCmd.handleId = newHandle;
-                            seekCmd.seconds = snap.playbackPosition;
-                            ::events::EventDispatcher::instance().execute(seekCmd);
-                        }
+                        auto& playing = audioRegistry.get<components::AudioSource3DComponent>(source);
+                        playing.activeHandle = newHandle;
+                        playing.isPlaying = true;
                     }
-                    audioSnapshots.erase(audioSnapIt);
+                    else if (!snap.is3D && audioRegistry.all_of<components::AudioSource2DComponent>(source))
+                    {
+                        ::events::audio::snapshot::PlayRestoredAudio2DCommand playCmd;
+                        playCmd.path = snap.audioPath;
+                        playCmd.volume = snap.volume;
+                        playCmd.pitch = snap.pitch;
+                        playCmd.loop = snap.loop;
+                        playCmd.busName = snap.busName;
+                        newHandle = disp.execute(playCmd);
+
+                        auto& playing = audioRegistry.get<components::AudioSource2DComponent>(source);
+                        playing.activeHandle = newHandle;
+                        playing.isPlaying = true;
+                    }
+
+                    if (newHandle != 0 && snap.playbackPosition > 0.0f)
+                    {
+                        ::events::audio::snapshot::SeekAudioCommand seekCmd;
+                        seekCmd.handleId = newHandle;
+                        seekCmd.seconds = snap.playbackPosition;
+                        disp.execute(seekCmd);
+                    }
                 }
+
+                ::events::world::SectorEntitySpawnedNotification spawned;
+                spawned.entity = internal::toHandle(entity);
+                ::events::EventDispatcher::instance().publish(spawned);
             }
         });
 
@@ -557,7 +534,7 @@ namespace services
                 const entt::entity ent4 = internal::fromHandle(source);
                 auto& reg4 = scene::EntityRegistry::getRegistry();
 
-                auto captureAudio = [&](auto& audioComp, bool is3D)
+                auto captureAudio = [&](const auto& audioComp, bool is3D)
                 {
                     if (audioComp.activeHandle == 0)
                         return;
@@ -589,15 +566,6 @@ namespace services
                     snap.wasPlaying = dispatcher.query(playQuery);
 
                     audioSnapshots[uc4->id.getValue()] = std::move(snap);
-
-                    // Fade-out instead of hard stop
-                    ::events::audio::snapshot::FadeOutAudioCommand fadeCmd;
-                    fadeCmd.handleId = audioComp.activeHandle;
-                    fadeCmd.fadeDurationMs = 300.0f;
-                    dispatcher.execute(fadeCmd);
-
-                    audioComp.activeHandle = 0;
-                    audioComp.isPlaying = false;
                 };
 
                 if (reg4.valid(ent4))
@@ -608,6 +576,7 @@ namespace services
                         captureAudio(reg4.get<components::AudioSource2DComponent>(ent4), false);
                 }
             }
+            internal::endSounds(leavingEntities);
 
             // For every entity below the root too, as HierarchyService does for a delete.
             // VK-1846: a streamed-out entity is still part of its sector - only a user's delete is
