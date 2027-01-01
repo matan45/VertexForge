@@ -2,10 +2,12 @@
 
 #include <vulkan/vulkan.hpp>
 #include "../../core/VulkanMemoryManager.hpp"
+#include "MaterialSetPool.hpp"
 #include "material/MaterialParameterSet.hpp"
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace core
 {
@@ -34,15 +36,15 @@ namespace render::mesh
             vk::Buffer buffer;
             core::VulkanAllocation allocation;
             vk::DescriptorSet descriptorSet;
+            size_t pool = 0; // index in descriptorPools
             material::MaterialParameterSet paramSet;
             uint32_t alignedSize = 0;
         };
 
         core::Device& device;
         vk::DescriptorSetLayout descriptorSetLayout;
-        vk::DescriptorPool descriptorPool;
+        std::vector<MaterialSetPool> descriptorPools;
         std::unordered_map<std::string, Entry> entries;
-        static constexpr int MAX_PARAMETER_DESCRIPTOR_SETS = 256;
 
     public:
         explicit MaterialParameterBufferCache(core::Device& device);
@@ -73,6 +75,7 @@ namespace render::mesh
     private:
         Entry* getOrCreateEntry(const std::string& materialPath, const material::MaterialData& materialData);
         void destroyEntry(Entry& entry);
+        void addDescriptorPool();
         uint32_t alignBlockSize(uint32_t blockSize) const;
     };
 }

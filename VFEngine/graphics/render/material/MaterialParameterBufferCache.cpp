@@ -3,7 +3,6 @@
 #include "../../core/BufferUtilities.hpp"
 #include "../../core/GraphicsConstants.hpp"
 #include "material/MaterialTypes.hpp"
-#include "print/Log.hpp"
 #include <algorithm>
 #include <cstring>
 #include <span>
@@ -94,28 +93,6 @@ namespace render::mesh
             entries.erase(it);
         }
 
-        if (entries.size() >= MAX_PARAMETER_DESCRIPTOR_SETS)
-        {
-            vfLogWarning("Material parameter buffer cache full ({} entries); skipping {}",
-                         entries.size(), materialPath);
-            return nullptr;
-        }
-
-        if (!descriptorPool)
-        {
-            vk::DescriptorPoolSize poolSize{};
-            poolSize.type = vk::DescriptorType::eUniformBufferDynamic;
-            poolSize.descriptorCount = MAX_PARAMETER_DESCRIPTOR_SETS;
-
-            vk::DescriptorPoolCreateInfo poolInfo{};
-            poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-            poolInfo.poolSizeCount = 1;
-            poolInfo.pPoolSizes = &poolSize;
-            poolInfo.maxSets = MAX_PARAMETER_DESCRIPTOR_SETS;
-
-            descriptorPool = device.getLogicalDevice().createDescriptorPool(poolInfo);
-        }
-
         Entry entry;
         entry.alignedSize = alignBlockSize(paramSet.uniformBlockSize);
 
@@ -127,11 +104,16 @@ namespace render::mesh
         core::BufferUtilities::createBuffer(bufferRequest, entry.buffer, entry.allocation,
                                             device.getMemoryManager());
 
+        const size_t pool = poolWithRoom(descriptorPools);
+        if (pool == descriptorPools.size()) addDescriptorPool();
+
         vk::DescriptorSetAllocateInfo allocInfo{};
-        allocInfo.descriptorPool = descriptorPool;
+        allocInfo.descriptorPool = descriptorPools[pool].pool;
         allocInfo.descriptorSetCount = 1;
         allocInfo.pSetLayouts = &descriptorSetLayout;
         entry.descriptorSet = device.getLogicalDevice().allocateDescriptorSets(allocInfo)[0];
+        entry.pool = pool;
+        ++descriptorPools[pool].setsInUse;
 
         vk::DescriptorBufferInfo bufferInfo{};
         bufferInfo.buffer = entry.buffer;
@@ -202,9 +184,11 @@ namespace render::mesh
 
     void MaterialParameterBufferCache::destroyEntry(Entry& entry)
     {
-        if (entry.descriptorSet && descriptorPool)
+        if (entry.descriptorSet)
         {
-            device.getLogicalDevice().freeDescriptorSets(descriptorPool, entry.descriptorSet);
+            MaterialSetPool& owner = descriptorPools[entry.pool];
+            device.getLogicalDevice().freeDescriptorSets(owner.pool, entry.descriptorSet);
+            --owner.setsInUse;
             entry.descriptorSet = nullptr;
         }
         if (entry.buffer)
@@ -216,15 +200,30 @@ namespace render::mesh
         }
     }
 
+    void MaterialParameterBufferCache::addDescriptorPool()
+    {
+        vk::DescriptorPoolSize poolSize{};
+        poolSize.type = vk::DescriptorType::eUniformBufferDynamic;
+        poolSize.descriptorCount = MaterialSetPool::CAPACITY;
+
+        vk::DescriptorPoolCreateInfo poolInfo{};
+        poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        poolInfo.maxSets = MaterialSetPool::CAPACITY;
+
+        descriptorPools.push_back({device.getLogicalDevice().createDescriptorPool(poolInfo)});
+    }
+
     void MaterialParameterBufferCache::cleanUp()
     {
         invalidateAll();
 
-        if (descriptorPool)
+        for (const MaterialSetPool& entry : descriptorPools)
         {
-            device.getLogicalDevice().destroyDescriptorPool(descriptorPool);
-            descriptorPool = nullptr;
+            device.getLogicalDevice().destroyDescriptorPool(entry.pool);
         }
+        descriptorPools.clear();
         if (descriptorSetLayout)
         {
             device.getLogicalDevice().destroyDescriptorSetLayout(descriptorSetLayout);
