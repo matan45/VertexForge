@@ -95,9 +95,9 @@ namespace events::scene {
     };
 
     // VK-1433 Phase 4 — tag/untag an entity as the Prefab Rig Preview editing sandbox root.
-    // Mirrors MarkUIPreviewSandboxCommand: tagging adds PreviewSandboxTagComponent AND marks the
-    // root inactive (so the scene serializer skips it and the main passes ignore the subtree);
-    // untagging removes the tag and restores isActive=true. The offscreen prefab-rig preview reads
+    // Mirrors MarkUIPreviewSandboxCommand: tagging adds PreviewSandboxTagComponent, marks the root
+    // inactive (so the main passes ignore the subtree) and takes it out of the scene's tree (so it
+    // survives a cleared scene); untagging undoes all three. The offscreen prefab-rig preview reads
     // the entities directly, so the inactive flag never affects what the window renders.
     struct MarkPreviewSandboxCommand : ICommand<bool> {
         services::EntityHandle entity;
@@ -178,6 +178,9 @@ namespace events::scene {
 
     struct GetEntitiesWithComponentQuery : IQuery<std::vector<services::EntityHandle>> {
         services::ComponentTypeId componentType;
+        // Invalid: the entities of the scene. Else those that live where this one does: the scene, or the same prefab or
+        // UI layer that is open in a window.
+        services::EntityHandle sameSpaceAs;
 
         std::string_view getName() const override { return "GetEntitiesWithComponent"; }
     };

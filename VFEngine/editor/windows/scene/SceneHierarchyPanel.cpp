@@ -451,7 +451,7 @@ namespace windows
 
             // Drag-drop must be right after TreeNodeEx (before SameLine buttons)
             bool isLocked = lockedEntities.count(handle.id) > 0;
-            if (!isLocked && ImGui::BeginDragDropSource())
+            if (!isRoot && !isLocked && ImGui::BeginDragDropSource())
             {
                 ImGui::SetDragDropPayload("DND_SCENE_ENTITY", &handle, sizeof(services::EntityHandle));
                 ImGui::Text("Move %s", entityName.c_str());

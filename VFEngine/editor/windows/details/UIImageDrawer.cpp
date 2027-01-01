@@ -76,7 +76,7 @@ namespace windows::details
 
             changed |= drawTexturePath(data);
             ImGui::Spacing();
-            changed |= drawRenderTextureSource(data);
+            changed |= drawRenderTextureSource(handle, data);
             ImGui::Spacing();
             changed |= drawColorTint(data);
             ImGui::Spacing();
@@ -174,9 +174,9 @@ namespace windows::details
         return changed;
     }
 
-    bool UIImageDrawer::drawRenderTextureSource(services::UIImageData& data)
+    bool UIImageDrawer::drawRenderTextureSource(services::EntityHandle handle, services::UIImageData& data)
     {
-        return rttPicker.draw("UIImageRTT", data.renderTextureSourceName, data.renderTextureSource);
+        return rttPicker.draw("UIImageRTT", handle, data.renderTextureSourceName, data.renderTextureSource);
     }
 
     bool UIImageDrawer::drawColorTint(services::UIImageData& data)

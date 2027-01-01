@@ -14,6 +14,7 @@ namespace windows::details
         std::vector<services::EntityHandle> candidateParents;
         std::vector<std::string> candidateNames;
         std::vector<std::string> socketNames;
+        services::EntityHandle editedEntity; // the candidates live where it does
 
         services::EntityHandle selectedParent;
         int selectedParentIdx = -1;

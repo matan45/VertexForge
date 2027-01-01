@@ -1,4 +1,5 @@
 #include "UIComponentService.hpp"
+#include "../scene/EditorSandboxRoot.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityReference.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -112,24 +113,7 @@ namespace services {
     // which treats the sandbox root as active. Untagging restores the active flag. No descendant
     // propagation is required (isEffectivelyActive walks up to the root).
     bool UIComponentService::markUIPreviewSandbox(EntityHandle entity, bool tagged) {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        if (!internal::isValidHandle(entity, registry)) {
-            return false;
-        }
-
-        entt::entity ent = internal::fromHandle(entity);
-        if (tagged) {
-            registry.emplace_or_replace<components::UIPreviewTagComponent>(ent);
-            if (registry.all_of<components::NameComponent>(ent)) {
-                registry.get<components::NameComponent>(ent).isActive = false;
-            }
-        } else {
-            registry.remove<components::UIPreviewTagComponent>(ent);
-            if (registry.all_of<components::NameComponent>(ent)) {
-                registry.get<components::NameComponent>(ent).isActive = true;
-            }
-        }
-        return true;
+        return internal::markEditorSandbox<components::UIPreviewTagComponent>(sceneGraph.get(), entity, tagged);
     }
 
     // ========== UI Rect Operations ==========

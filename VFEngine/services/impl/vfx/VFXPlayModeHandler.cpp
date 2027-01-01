@@ -12,6 +12,7 @@
 #include "../../data/EditorMode.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../data/VFXOverrideApplier.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
@@ -276,6 +277,8 @@ namespace services
                 if (!nameComp.isActive)
                     continue;
             }
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
 
             PendingStreamCreate pending;
             pending.entity = handle;
@@ -485,6 +488,10 @@ namespace services
                     !registry.get<components::NameComponent>(entity).isActive)
                     continue;
 
+                // A prefab window that is opened during Play queues its root before it tags it.
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
+
                 const auto& worldTransform = registry.get<components::WorldTransformComponent>(entity);
 
                 createVFXInstanceForEntity(handle,
@@ -525,6 +532,10 @@ namespace services
                 {
                     continue;
                 }
+            }
+            if (scene::isInEditorSandbox(registry, entity))
+            {
+                continue;
             }
 
             createVFXInstanceForEntity(internal::toHandle(entity),

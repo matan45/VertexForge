@@ -1,5 +1,6 @@
 #include "EntityQueryService.hpp"
 #include "scene/SceneGraphSystem.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
@@ -8,6 +9,32 @@
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/project/SceneEvents.hpp"
+
+namespace
+{
+    // The flag the user gave the entity. The root of an open prefab or UI layer is held inactive; its tag has the flag.
+    bool authoredActive(const entt::registry& registry, entt::entity entity)
+    {
+        if (const auto* prefab = registry.try_get<components::PreviewSandboxTagComponent>(entity))
+            return prefab->authoredActive;
+        if (const auto* layer = registry.try_get<components::UIPreviewTagComponent>(entity))
+            return layer->authoredActive;
+        const auto* name = registry.try_get<components::NameComponent>(entity);
+        return !name || name->isActive;
+    }
+
+    bool authoredActiveWithParents(const entt::registry& registry, entt::entity entity)
+    {
+        while (registry.valid(entity))
+        {
+            if (!authoredActive(registry, entity))
+                return false;
+            const auto* parent = registry.try_get<components::ParentComponent>(entity);
+            entity = parent ? parent->parent : entt::entity{entt::null};
+        }
+        return true;
+    }
+}
 
 namespace services
 {
@@ -39,7 +66,7 @@ namespace services
         dispatcher.registerQueryHandler<events::scene::GetEntitiesWithComponentQuery>(
             [this](const events::scene::GetEntitiesWithComponentQuery& query)
             {
-                return getEntitiesWithComponent(query.componentType);
+                return getEntitiesWithComponent(query.componentType, query.sameSpaceAs);
             });
 
         dispatcher.registerQueryHandler<events::scene::GetRootEntityQuery>(
@@ -67,27 +94,32 @@ namespace services
 
     std::optional<EntityHandle> EntityQueryService::findEntityByName(const std::string& name) const
     {
-        auto entities = sceneGraph->findAllEntitiesByName(name);
-        if (entities.empty())
+        const std::vector<EntityHandle> handles = findEntitiesByName(name);
+        if (handles.empty())
         {
             return std::nullopt;
         }
-        return internal::toHandle(entities[0].getHandle());
+        return handles.front();
     }
 
     std::vector<EntityHandle> EntityQueryService::findEntitiesByName(const std::string& name) const
     {
+        const auto& registry = scene::EntityRegistry::getRegistry();
         auto entities = sceneGraph->findAllEntitiesByName(name);
         std::vector<EntityHandle> handles;
         handles.reserve(entities.size());
         for (auto& entity : entities)
         {
-            handles.push_back(internal::toHandle(entity.getHandle()));
+            if (!scene::isInEditorSandbox(registry, entity.getHandle()))
+            {
+                handles.push_back(internal::toHandle(entity.getHandle()));
+            }
         }
         return handles;
     }
 
-    std::vector<EntityHandle> EntityQueryService::getEntitiesWithComponent(ComponentTypeId type) const
+    std::vector<EntityHandle> EntityQueryService::getEntitiesWithComponent(ComponentTypeId type,
+                                                                           EntityHandle sameSpaceAs) const
     {
         auto& registry = scene::EntityRegistry::getRegistry();
         std::vector<EntityHandle> handles;
@@ -146,6 +178,12 @@ namespace services
 
 #undef COLLECT_CASE
 
+        const entt::entity space = internal::isValidHandle(sameSpaceAs, registry) ? internal::fromHandle(sameSpaceAs)
+                                                                                  : entt::entity{entt::null};
+        std::erase_if(handles, [&registry, space](EntityHandle handle)
+        {
+            return !scene::inSameSpace(registry, internal::fromHandle(handle), space);
+        });
         return handles;
     }
 
@@ -302,13 +340,9 @@ namespace services
         data.handle = internal::toHandle(entity);
         data.name = sceneEntity.getName();
 
-        if (sceneEntity.hasComponent<components::NameComponent>())
-        {
-            data.isActive = sceneEntity.getComponent<components::NameComponent>().isActive;
-        }
-
-        auto& registry = scene::EntityRegistry::getRegistry();
-        data.isEffectivelyActive = scene::Entity::isEffectivelyActive(registry, entity);
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        data.isActive = authoredActive(registry, entity);
+        data.isEffectivelyActive = authoredActiveWithParents(registry, entity);
 
         if (sceneEntity.hasComponent<components::ParentComponent>())
         {

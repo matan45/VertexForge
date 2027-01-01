@@ -50,7 +50,7 @@ namespace windows::details
 
             changed |= drawTexturePath(data);
             ImGui::Spacing();
-            changed |= drawRenderTextureSource(data);
+            changed |= drawRenderTextureSource(handle, data);
             ImGui::Spacing();
             changed |= drawSizeInput(data);
             ImGui::Spacing();
@@ -160,9 +160,9 @@ namespace windows::details
         return changed;
     }
 
-    bool BillboardDrawer::drawRenderTextureSource(services::BillboardData& data)
+    bool BillboardDrawer::drawRenderTextureSource(services::EntityHandle handle, services::BillboardData& data)
     {
-        return rttPicker.draw("BillboardRTT", data.renderTextureSourceName, data.renderTextureSource);
+        return rttPicker.draw("BillboardRTT", handle, data.renderTextureSourceName, data.renderTextureSource);
     }
 
     bool BillboardDrawer::drawSizeInput(services::BillboardData& data)

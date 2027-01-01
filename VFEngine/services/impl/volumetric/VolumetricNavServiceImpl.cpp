@@ -7,6 +7,7 @@
 #include "../../events/render/RenderEvents.hpp"
 #include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../data/EntityConversion.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
@@ -714,6 +715,9 @@ namespace services
         auto view = registry.view<components::VolumetricNavVolumeComponent>();
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
+
             auto& component = view.get<components::VolumetricNavVolumeComponent>(entity);
             const std::optional<uint64_t> uuid = volumeUuid(registry, entity);
             if (!uuid)
@@ -785,6 +789,9 @@ namespace services
             auto view = registry.view<components::VolumetricNavVolumeComponent>();
             for (auto entity : view)
             {
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
+
                 auto& component = view.get<components::VolumetricNavVolumeComponent>(entity);
                 component.bakedRef = asset::AssetRef::invalid();
                 component.isBaked = false;
@@ -911,6 +918,9 @@ namespace services
         auto view = registry.view<components::VolumetricNavVolumeComponent>();
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
+
             const auto& component = view.get<components::VolumetricNavVolumeComponent>(entity);
             statuses.push_back(makeStatus(entity, volumeUuid(registry, entity).value_or(0), component));
         }

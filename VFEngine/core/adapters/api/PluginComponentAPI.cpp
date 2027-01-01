@@ -9,6 +9,7 @@
 
 #include "PluginComponentAPI.hpp"
 #include "NativeHelpers.hpp"
+#include "scene/EditorSandbox.hpp"
 
 #include <glm/glm.hpp>
 #include <entt/entt.hpp>
@@ -598,6 +599,7 @@ namespace core::api
                 }
                 auto& reg = scene::EntityRegistry::getRegistry();
                 auto entities = bridge->findAll(reg);
+                std::erase_if(entities, [&reg](entt::entity entity) { return scene::isInEditorSandbox(reg, entity); });
                 auto arr = std::make_shared<value::NativeArray>(entities.size(), value::ValueType::INT);
                 for (std::size_t i = 0; i < entities.size(); ++i)
                     arr->set(i, value::Value(static_cast<int64_t>(static_cast<uint32_t>(entities[i]))));

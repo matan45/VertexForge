@@ -1,5 +1,6 @@
 #include "UIAnimationSystem.hpp"
 #include "FramePreparationSystem.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "math/EasingFunctions.hpp"
@@ -29,6 +30,10 @@ namespace controllers::offscreen
 
         for (auto entity : view)
         {
+            // An animation writes into the widgets, and the UI Layer Builder would save that.
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
+
             auto& anim = view.get<components::UIAnimationComponent>(entity);
 
             if (anim.autoPlay && !anim.isPlaying && !anim.completedFired)

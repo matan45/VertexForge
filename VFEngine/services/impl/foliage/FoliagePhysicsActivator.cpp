@@ -1,5 +1,7 @@
 #include "FoliagePhysicsActivator.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/HierarchyMatrix.hpp"
 #include "components/Components.hpp"
 #include "terrain/TerrainTile.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -33,7 +35,10 @@ namespace services
         auto& registry = scene::EntityRegistry::getRegistry();
         auto view = registry.view<components::TransformComponent, components::NavmeshAgentComponent>();
         for (auto entity : view)
-            watcherScratch.push_back(view.get<components::TransformComponent>(entity).position);
+        {
+            if (scene::isActiveInScene(registry, entity))
+                watcherScratch.push_back(scene::composeWorldPosition(registry, entity));
+        }
     }
 
     FoliagePhysicsActivator::TypeColliderInfo

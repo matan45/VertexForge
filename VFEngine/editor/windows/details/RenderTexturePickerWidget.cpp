@@ -7,6 +7,7 @@
 namespace windows::details
 {
     bool RenderTexturePickerWidget::draw(const char* imguiId,
+                                          services::EntityHandle edited,
                                           std::string& renderTextureSourceName,
                                           services::EntityHandle& renderTextureSource,
                                           services::ComponentTypeId filter,
@@ -15,8 +16,9 @@ namespace windows::details
     {
         bool changed = false;
 
-        if (needsRefresh)
+        if (needsRefresh || editedEntity != edited)
         {
+            editedEntity = edited;
             refresh(filter);
             needsRefresh = false;
             syncSelection(renderTextureSourceName, renderTextureSource);
@@ -97,6 +99,7 @@ namespace windows::details
 
         events::scene::GetEntitiesWithComponentQuery compQuery;
         compQuery.componentType = filter;
+        compQuery.sameSpaceAs = editedEntity;
         candidates = dispatcher.query(compQuery);
 
         for (const auto& candidate : candidates)

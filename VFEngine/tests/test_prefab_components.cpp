@@ -361,7 +361,7 @@ TEST_SUITE("PrefabComponents")
     TEST_CASE("the reverb zones of an open prefab are not heard in the scene")
     {
         const std::string code = compactSource("core/audio/ReverbZoneManager.cpp");
-        const size_t skip = code.find("if(scene::isInEditorSandbox(registry,entity))continue;");
+        const size_t skip = code.find("if(!scene::isActiveInScene(registry,entity))continue;");
         REQUIRE(skip != std::string::npos);
         CHECK(skip < code.find("glm::vec3zonePos="));
     }

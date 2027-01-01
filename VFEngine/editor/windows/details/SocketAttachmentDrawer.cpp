@@ -134,8 +134,9 @@ namespace windows::details
     {
         auto& dispatcher = events::EventDispatcher::instance();
 
-        if (needsRefresh)
+        if (needsRefresh || editedEntity != handle)
         {
+            editedEntity = handle;
             refreshCandidateParents();
             needsRefresh = false;
         }
@@ -232,6 +233,7 @@ namespace windows::details
         // Get all entities with Animator component (these have skeletons with sockets)
         events::scene::GetEntitiesWithComponentQuery compQuery;
         compQuery.componentType = services::ComponentTypeId::Animator;
+        compQuery.sameSpaceAs = editedEntity;
         candidateParents = dispatcher.query(compQuery);
 
         // Get names for each candidate

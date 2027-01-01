@@ -8,7 +8,9 @@ namespace windows::details
     class RenderTexturePickerWidget
     {
     public:
+        // Offers the entities that live where `edited` does: the scene, or the prefab that is open in a window.
         bool draw(const char* imguiId,
+                  services::EntityHandle edited,
                   std::string& renderTextureSourceName,
                   services::EntityHandle& renderTextureSource,
                   services::ComponentTypeId filter = services::ComponentTypeId::RenderTexture,
@@ -22,6 +24,7 @@ namespace windows::details
 
         std::vector<services::EntityHandle> candidates;
         std::vector<std::string> candidateNames;
+        services::EntityHandle editedEntity;
         int selectedIdx = -1;
         bool needsRefresh = true;
     };

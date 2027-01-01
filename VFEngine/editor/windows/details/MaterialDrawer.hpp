@@ -32,6 +32,7 @@ namespace windows::details
         // VK-1418: per-slot RTT picker (albedo/emission). Commits the full MaterialData DTO.
         void drawRenderTextureSlots(services::EntityHandle handle, const services::MaterialData& matData);
         bool drawRenderTextureSlot(RenderTexturePickerWidget& picker,
+                                   services::EntityHandle handle,
                                    const char* slotKey,
                                    const char* comboLabel,
                                    services::MaterialData& data);

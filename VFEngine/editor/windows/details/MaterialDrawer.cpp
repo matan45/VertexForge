@@ -244,7 +244,7 @@ namespace windows::details
         services::MaterialData data = matData;
         bool changed = false;
 
-        changed |= drawRenderTextureSlot(albedoRttPicker, "albedo", "Albedo \xE2\x86\x90 RTT", data);
+        changed |= drawRenderTextureSlot(albedoRttPicker, handle, "albedo", "Albedo \xE2\x86\x90 RTT", data);
 
         if (changed)
         {
@@ -258,6 +258,7 @@ namespace windows::details
     }
 
     bool MaterialDrawer::drawRenderTextureSlot(RenderTexturePickerWidget& picker,
+                                               services::EntityHandle handle,
                                                const char* slotKey,
                                                const char* comboLabel,
                                                services::MaterialData& data)
@@ -269,7 +270,7 @@ namespace windows::details
             ? it->second.source
             : services::EntityHandle::invalid();
 
-        bool changed = picker.draw(slotKey, sourceName, source,
+        bool changed = picker.draw(slotKey, handle, sourceName, source,
                                    services::ComponentTypeId::RenderTexture, comboLabel,
                                    "Entity with RenderTextureComponent.\n"
                                    "Drives this material slot with the live render each frame (play mode).");

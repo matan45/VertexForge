@@ -2,6 +2,7 @@
 #include "../../providers/render/IOffScreenProvider.hpp"
 #include "atmosphere/DayNightCycleController.hpp"
 #include "atmosphere/SunEntitySync.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
@@ -14,16 +15,18 @@ namespace services
     // activeOnly=true returns the FIRST effectively-active directional light. It iterates the SAME
     // view + active check as GPULightBufferManager::collectDirectionalLights, so it is exactly the
     // entity the GPU light buffer treats as the sun (index 0). activeOnly=false returns the first
-    // DirectionalLightComponent in any state - the existence check behind the editor's
+    // DirectionalLightComponent of the scene in any state - the existence check behind the editor's
     // auto-created "Sun" (EditorRenderServiceImpl::registerAtmosphereHandlers).
     [[nodiscard]] inline std::optional<entt::entity> findSunEntity(entt::registry& registry, bool activeOnly = true)
     {
         if (!activeOnly)
         {
-            auto view = registry.view<components::DirectionalLightComponent>();
-            if (view.begin() == view.end())
-                return std::nullopt;
-            return *view.begin();
+            for (const entt::entity entity : registry.view<components::DirectionalLightComponent>())
+            {
+                if (!scene::isInEditorSandbox(registry, entity))
+                    return entity;
+            }
+            return std::nullopt;
         }
 
         auto view = registry.view<components::DirectionalLightComponent, components::WorldTransformComponent>();

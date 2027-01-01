@@ -2,6 +2,7 @@
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/destruction/DestructionEvents.hpp"
 #include "../../events/physics/PhysicsEvents.hpp"
+#include <scene/EditorSandbox.hpp>
 #include <scene/EntityRegistry.hpp>
 #include <scene/Entity.hpp>
 #include <scene/HierarchyMatrix.hpp>
@@ -128,7 +129,8 @@ namespace services
         {
             if (!registry.valid(entity) ||
                 !registry.all_of<components::DestructibleComponent, components::TransformComponent>(entity) ||
-                registry.get<components::DestructibleComponent>(entity).isDestroyed)
+                registry.get<components::DestructibleComponent>(entity).isDestroyed ||
+                !scene::isActiveInScene(registry, entity))
             {
                 continue;
             }

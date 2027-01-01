@@ -78,6 +78,14 @@ namespace scene
 
     bool SceneGraphSystem::moveEntity(Entity& entity, Entity& newParent, int insertIndex) const
     {
+        // Both have no parent, so no cycle check stops the scene's root from going below a part of an open prefab.
+        const entt::entity handle = entity.getHandle();
+        if (entity == root || editorSandboxRoot(EntityRegistry::getRegistry(), handle) == handle)
+        {
+            vfLogError("The scene's root and the root of an open prefab or UI layer cannot be moved.");
+            return false;
+        }
+
         if (entity == newParent || isDescendant(entity, newParent))
         {
             vfLogError("Invalid entity or parent.");
@@ -191,6 +199,20 @@ namespace scene
         {
             updateChildWorldTransforms(root, identityMatrix);
         }
+
+        // An open prefab or UI layer is not below the scene's root. Its inspector, gizmo and sockets read world
+        // transforms too.
+        auto& registry = EntityRegistry::getRegistry();
+        const auto updateSandboxes = [&](const auto& roots)
+        {
+            for (const entt::entity handle : roots)
+            {
+                Entity sandbox(handle);
+                updateChildWorldTransforms(sandbox, identityMatrix);
+            }
+        };
+        updateSandboxes(registry.view<components::PreviewSandboxTagComponent>(entt::exclude<components::ParentComponent>));
+        updateSandboxes(registry.view<components::UIPreviewTagComponent>(entt::exclude<components::ParentComponent>));
     }
 
     void SceneGraphSystem::updateCamera() const

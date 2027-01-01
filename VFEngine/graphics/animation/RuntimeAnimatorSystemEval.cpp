@@ -1,5 +1,6 @@
 #include "RuntimeAnimatorSystem.hpp"
 #include "AnimationLayerStack.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
@@ -37,6 +38,9 @@ namespace animation
             if (!animator || !animator->isInitialized() || !animator->isPlaying())
                 continue;
             if (!registry.valid(entity))
+                continue;
+            // Root motion would move the parts of a prefab that is open in a window, and Save would keep that.
+            if (scene::isInEditorSandbox(registry, entity))
                 continue;
             work.push_back({entity, animator.get(), &entityLODStates[entity]});
         }

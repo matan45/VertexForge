@@ -1,5 +1,6 @@
 #include "RuntimePickerAdapter.hpp"
 
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "../../../services/data/EntityConversion.hpp"
@@ -156,7 +157,7 @@ namespace core
             else
                 position = view.get<components::TransformComponent>(e).position;
 
-            if (math::classifyPointInFrustum(frustum, position))
+            if (math::classifyPointInFrustum(frustum, position) && !scene::isInEditorSandbox(registry, e))
                 result.push_back(services::internal::toHandle(e));
         }
 

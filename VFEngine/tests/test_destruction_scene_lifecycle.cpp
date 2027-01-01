@@ -1065,6 +1065,29 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(state.frame == 2);
     }
 
+    TEST_CASE("VK-1967: the state leaves out the destructibles of an open prefab")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+
+        const PlacedEntity prefab(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        scene::EntityRegistry::getRegistry().emplace<components::PreviewSandboxTagComponent>(prefab.handle);
+        const PlacedEntity part(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f), prefab.handle);
+        const PlacedEntity crate(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+        part.makeDestructible();
+        crate.makeDestructible();
+
+        const auto listed = [destructibles = destructionState().destructibles](const PlacedEntity& placed)
+        {
+            return std::any_of(destructibles.begin(), destructibles.end(),
+                               [&placed](const auto& entry) { return entry.entity == toHandle(placed.handle); });
+        };
+        CHECK(listed(crate));
+        CHECK_FALSE(listed(part));
+    }
+
     TEST_CASE("VK-1844: a reused piece reports the entity, name and material of its new source")
     {
         scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();

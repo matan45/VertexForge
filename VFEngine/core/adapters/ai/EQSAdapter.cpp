@@ -8,7 +8,7 @@
 #include "eqs/EQSQueryRunner.hpp"
 #include "eqs/EQSQuerySpec.hpp"
 #include "resource/VirtualFileSystem.hpp"
-#include "scene/Entity.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/HierarchyMatrix.hpp"
 #include "print/Log.hpp"
@@ -281,7 +281,8 @@ namespace core
                 if (filter.prefix ? !name.starts_with(filter.name) : name != filter.name)
                     continue;
                 // Like the scripts' Entity::isActive, but a deactivated parent hides its children too.
-                if (!filter.includeInactive && !scene::Entity::isEffectivelyActive(registry, entity))
+                if (filter.includeInactive ? scene::isInEditorSandbox(registry, entity)
+                                           : !scene::isActiveInScene(registry, entity))
                     continue;
 
                 const glm::vec3 position = scene::composeWorldPosition(registry, entity);

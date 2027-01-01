@@ -8,6 +8,7 @@
 #include "../../../services/events/EventDispatcher.hpp"
 #include "../../../services/events/terrain/OceanEvents.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/PrimaryCamera.hpp"
 #include "components/Components.hpp"
 
 namespace core::api
@@ -71,46 +72,19 @@ namespace core::api
                     // there is no water at that XZ at all, so the outer ocean loop is gone. The
                     // query samples the DISPLACED surface, so this still accounts for waves.
                     //
-                    // VK-1658: ONE camera - the one the game renders through, picked the way
-                    // CameraComponentService::getPrimaryCamera does (the active primary camera, else
-                    // the first active one) - at its WORLD position. Testing every camera's local
-                    // position answered "underwater" for any minimap or render-texture camera, and
-                    // for a child camera judged the parent-relative offset instead of the camera.
-                    auto isEntityActive = [&registry](entt::entity entity)
-                    {
-                        const auto* name = registry.try_get<components::NameComponent>(entity);
-                        return name == nullptr || name->isActive;
-                    };
-
-                    auto camView = registry.view<components::CameraComponent, components::TransformComponent>();
-                    std::optional<entt::entity> camera;
-                    for (auto camEntity : camView)
-                    {
-                        if (isEntityActive(camEntity) && camView.get<components::CameraComponent>(camEntity).isPrimary)
-                        {
-                            camera = camEntity;
-                            break;
-                        }
-                    }
-                    if (!camera)
-                    {
-                        for (auto camEntity : camView)
-                        {
-                            if (isEntityActive(camEntity))
-                            {
-                                camera = camEntity;
-                                break;
-                            }
-                        }
-                    }
-                    if (!camera)
+                    // VK-1658: ONE camera - the one the game renders through - at its WORLD position.
+                    // Testing every camera's local position answered "underwater" for any minimap or
+                    // render-texture camera, and for a child camera judged the parent-relative offset
+                    // instead of the camera.
+                    const entt::entity camera = scene::findGameCamera(registry);
+                    if (camera == entt::null || !registry.all_of<components::TransformComponent>(camera))
                         return value::Value(false);
 
                     events::ocean::IsPositionInOceanQuery query;
-                    if (const auto* world = registry.try_get<components::WorldTransformComponent>(*camera))
+                    if (const auto* world = registry.try_get<components::WorldTransformComponent>(camera))
                         query.position = glm::vec3(world->worldMatrix[3]);
                     else
-                        query.position = camView.get<components::TransformComponent>(*camera).position;
+                        query.position = registry.get<components::TransformComponent>(camera).position;
                     return value::Value(dispatcher.query(query));
                 }});
 

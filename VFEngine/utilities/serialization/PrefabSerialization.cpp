@@ -475,14 +475,14 @@ namespace serialization
         // Active state. VK-1435 / VK-1433 Phase 4: the UI Layer Builder and Prefab Rig Preview
         // sandbox roots are held inactive in the live registry (so the main passes skip them);
         // that inactive flag is a sandbox-only artifact and must not bake into the saved .vfPrefab,
-        // or the prefab would instantiate invisible. Both tags are editor-only and not serialized,
-        // so normalize a tagged entity back to active.
+        // or the prefab would instantiate invisible. The tag has the root's own flag.
         if (entity.hasComponent<components::NameComponent>())
         {
-            const bool active = (entity.hasComponent<components::UIPreviewTagComponent>() ||
-                                 entity.hasComponent<components::PreviewSandboxTagComponent>())
-                ? true
-                : entity.getComponent<components::NameComponent>().isActive;
+            bool active = entity.getComponent<components::NameComponent>().isActive;
+            if (entity.hasComponent<components::PreviewSandboxTagComponent>())
+                active = entity.getComponent<components::PreviewSandboxTagComponent>().authoredActive;
+            else if (entity.hasComponent<components::UIPreviewTagComponent>())
+                active = entity.getComponent<components::UIPreviewTagComponent>().authoredActive;
             entityJson["isActive"] = active;
         }
 

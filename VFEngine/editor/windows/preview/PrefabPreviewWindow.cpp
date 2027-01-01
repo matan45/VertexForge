@@ -293,8 +293,8 @@ namespace windows
         prefabSaveTimer = prefabdetail::kSaveFeedbackSeconds;
 
         // Save the whole tagged sandbox subtree. PrefabSerialization strips PreviewSandboxTagComponent
-        // and normalizes the root's isActive back to true, so the .vfPrefab round-trips in its real
-        // (active, untagged) form. Mirrors UILayerBuilderWindow::saveLayer.
+        // and writes the root's own active flag, which the tag keeps. Mirrors
+        // UILayerBuilderWindow::saveLayer.
         events::scene::SavePrefabCommand cmd;
         cmd.entity = sandboxRoot;
         cmd.filePath = path;

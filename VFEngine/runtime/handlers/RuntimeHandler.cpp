@@ -62,6 +62,7 @@
 #include "impl/threading/FrameTaskGraph.hpp"
 #include "impl/common/VfsBridge.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/PrimaryCamera.hpp"
 #include "components/CoreComponents.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "events/render/RuntimeRenderSettingsApply.hpp"
@@ -927,13 +928,10 @@ namespace {
 
             // Push primary camera matrices
             auto& registry = scene::EntityRegistry::getRegistry();
-            auto cameraView = registry.view<components::CameraComponent, components::WorldTransformComponent>();
-
-            for (auto entity : cameraView) {
-                auto& camComp = cameraView.get<components::CameraComponent>(entity);
-                if (!camComp.isPrimary) continue;
-
-                auto& worldTransform = cameraView.get<components::WorldTransformComponent>(entity);
+            const entt::entity entity = scene::findGameCamera(registry);
+            if (entity != entt::null && registry.all_of<components::WorldTransformComponent>(entity)) {
+                auto& camComp = registry.get<components::CameraComponent>(entity);
+                auto& worldTransform = registry.get<components::WorldTransformComponent>(entity);
 
                 // VK-1416: when a script owns the camera matrices (viewMatrixOverride), skip the
                 // engine recompute and use the stored view/projection as-is.
@@ -979,8 +977,6 @@ namespace {
                 iblCameraCmd.viewMatrix = camComp.viewMatrix;
                 iblCameraCmd.projectionMatrix = camComp.projectionMatrix;
                 events::EventDispatcher::instance().execute(iblCameraCmd);
-
-                break;
             }
 
             // VK-1673: CPU-side preparation only; the render thread renders it after the handoff below.

@@ -755,7 +755,8 @@ namespace mcp::undo
         }
         if (!data->parent.has_value() || !data->parent->isValid())
         {
-            throw std::runtime_error("the scene root cannot be recorded for undo");
+            throw std::runtime_error("the scene root and the root of an open prefab or UI layer cannot be recorded for "
+                                     "undo");
         }
 
         events::scene::CopyEntityToJsonQuery query;

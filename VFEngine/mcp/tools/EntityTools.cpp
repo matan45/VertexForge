@@ -345,7 +345,8 @@ namespace mcp::tools
                 command.newParent = parent;
                 if (!events::EventDispatcher::instance().execute(command))
                 {
-                    return ToolResult::error("Reparent failed (the new parent may be a descendant of the entity)");
+                    return ToolResult::error("Reparent failed (the new parent may be a descendant of the entity, or the entity the root "
+                                             "of an open prefab or UI layer)");
                 }
 
                 undo::UndoRecorder recorder("MCP: Reparent (" + entity.name + ")");

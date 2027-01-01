@@ -20,6 +20,7 @@ Rules for the runtime animator (instance groups, playheads, LOD, drawn palette, 
       - A restored time is folded into the clip's current length.
       - A layer mask that is empty or matches no bone selects nothing (it used to select the whole body).
     - Animation LOD (VK-1850, pinned by `test_animation_lod_advance`): every playing animator advances every frame by the frame's delta, off screen and at LOD3 too; the LOD and the camera only decide about the pose. `AnimationLODManager::planStep` returns Evaluate (`update()`), Interpolate or AdvanceOnly (both `advanceWithoutPose()`).
+      - The meshes of an open prefab have animators (the socket panel needs them), but Play does not advance them: root motion would change the prefab (VK-1967).
       - Never accumulate skipped time (root motion is lost on a loop wrap, events come late), and never advance a stack and then call `update(0)` (it clears the events and the root delta).
       - Events and root motion run over `FrameAnimators::advanced`, IK only over `posed` (a held palette already contains IK).
       - An animator is posed on its first visible frame and when it reaches a finer level, whatever the interval, LOD3 included. At LOD1 the evaluation frame shows the previous evaluation's pose, so interpolation never steps back; it lags one interval.

@@ -104,7 +104,7 @@ namespace services
         std::optional<EntityData> getEntity(EntityHandle handle) const override;
         std::optional<EntityHandle> findEntityByName(const std::string& name) const override;
         std::vector<EntityHandle> findEntitiesByName(const std::string& name) const override;
-        std::vector<EntityHandle> getEntitiesWithComponent(ComponentTypeId type) const override;
+        std::vector<EntityHandle> getEntitiesWithComponent(ComponentTypeId type, EntityHandle sameSpaceAs) const override;
         SceneHierarchyData getSceneHierarchy() const override;
 
         // Transform Operations

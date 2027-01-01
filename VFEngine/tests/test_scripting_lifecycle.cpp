@@ -12,15 +12,30 @@
 #include <scene/SceneGraphSystem.hpp>
 #include <components/Components.hpp>
 
+#include <events/EventDispatcher.hpp>
+#include <events/destruction/DestructionEvents.hpp>
+#include <events/physics/PhysicsEvents.hpp>
+#include <events/scene/EntityTransformEvents.hpp>
+#include <events/scene/ScenePersistenceEvents.hpp>
+#include <events/scene/SceneSettingsEvents.hpp>
+#include <impl/destruction/DamagePropagationManager.hpp>
+#include <impl/destruction/DebrisManager.hpp>
+#include <impl/destruction/DestructionServiceImpl.hpp>
+#include <impl/scene/EntityStateService.hpp>
+#include <impl/scene/HierarchyService.hpp>
 #include <impl/scripting/ScriptingServiceImpl.hpp>
 #include <providers/scripting/IScriptingProvider.hpp>   // also pulls data/ScriptTypes + EntityHandle
+#include <data/EntityConversion.hpp>
 
+#include <algorithm>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <string>
 #include <optional>
 #include <any>
 #include <cstdint>
+#include <utility>
 
 namespace
 {
@@ -39,6 +54,21 @@ namespace
     {
     public:
         std::vector<Recorded> calls;
+        std::vector<services::EntityHandle> loadedFor;
+        uint64_t loadAs = 0; // the instance id of the next loaded script; 0: it does not load
+        // What the scripts do, run inside each recorded hook.
+        std::function<void(const std::string& method, uint64_t id)> script;
+
+        void record(const std::string& method, uint64_t id, float dt = 0.0f)
+        {
+            calls.push_back({method, id, dt});
+            if (script) script(method, id);
+        }
+        int count(const std::string& method, uint64_t id) const
+        {
+            return static_cast<int>(std::count_if(calls.begin(), calls.end(), [&](const Recorded& c)
+                                                  { return c.method == method && c.instanceId == id; }));
+        }
 
         int countLate(uint64_t id) const
         {
@@ -61,8 +91,8 @@ namespace
         }
 
         // --- recorded ---
-        void callOnLateUpdate(uint64_t id, float dt) override { calls.push_back({"onLateUpdate", id, dt}); }
-        void callOnUpdate(uint64_t id, float dt) override { calls.push_back({"onUpdate", id, dt}); }
+        void callOnLateUpdate(uint64_t id, float dt) override { record("onLateUpdate", id, dt); }
+        void callOnUpdate(uint64_t id, float dt) override { record("onUpdate", id, dt); }
 
         // --- VM lifecycle ---
         bool init() override { return true; }
@@ -76,17 +106,24 @@ namespace
         bool loadCompiledScripts(const std::string&) override { return true; }
 
         // --- loading ---
-        std::optional<services::ScriptInstanceInfo> loadScript(const std::string&, services::EntityHandle) override { return std::nullopt; }
-        void unloadScript(uint64_t) override {}
+        std::optional<services::ScriptInstanceInfo> loadScript(const std::string&, services::EntityHandle entity) override
+        {
+            loadedFor.push_back(entity);
+            if (loadAs == 0) return std::nullopt;
+            services::ScriptInstanceInfo info;
+            info.instanceId = std::exchange(loadAs, 0);
+            return info;
+        }
+        void unloadScript(uint64_t id) override { calls.push_back({"unload", id, 0.0f}); }
         void unloadAllScripts() override {}
         bool isScriptLoaded(uint64_t) const override { return true; }
 
         // --- other lifecycle ---
         void callOnStart(uint64_t) override {}
-        void callOnFixedUpdate(uint64_t, float) override {}
-        void callOnEnable(uint64_t) override {}
-        void callOnDisable(uint64_t) override {}
-        void callOnDestroy(uint64_t) override {}
+        void callOnFixedUpdate(uint64_t id, float dt) override { record("onFixedUpdate", id, dt); }
+        void callOnEnable(uint64_t id) override { record("onEnable", id); }
+        void callOnDisable(uint64_t id) override { record("onDisable", id); }
+        void callOnDestroy(uint64_t id) override { record("onDestroy", id); }
 
         // --- coroutines ---
         void tickCoroutines(float) override {}
@@ -222,6 +259,61 @@ TEST_SUITE("ScriptingLifecycle")
 
         CHECK(provider.countLate(ID) == 0);
         destroyEntity(e);
+    }
+
+    TEST_CASE("VK-1967: a script pauses while a parent is switched off and goes on afterwards")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+
+        const uint64_t ID = 1967001;
+        scene::Entity parent("SwitchedParent");
+        auto e = makeScriptedEntity("ScriptBelow", ID, /*enabled*/ true, /*started*/ true);
+        parent.addChildren(e);
+
+        parent.getComponent<components::NameComponent>().isActive = false;
+        service.updateScripts(0.016f);
+        service.lateUpdateScripts(0.016f);
+        CHECK(provider.indexOf("onUpdate", ID) == -1);
+        CHECK(provider.countLate(ID) == 0);
+
+        parent.getComponent<components::NameComponent>().isActive = true;
+        service.updateScripts(0.016f);
+        service.lateUpdateScripts(0.016f);
+        CHECK(provider.indexOf("onUpdate", ID) >= 0);
+        CHECK(provider.countLate(ID) == 1);
+
+        destroyEntity(e);
+        destroyEntity(parent);
+    }
+
+    TEST_CASE("VK-1967: the scripts of an open prefab get no instance in Play")
+    {
+        MockScriptingProvider provider;
+        auto sceneGraph = std::make_shared<scene::SceneGraphSystem>();
+        services::ScriptingServiceImpl service(&provider, sceneGraph);
+
+        scene::Entity prefab("OpenPrefab");
+        prefab.addComponent<components::PreviewSandboxTagComponent>();
+        auto inPrefab = makeScriptedEntity("ScriptInPrefab", /*instanceId*/ 0, /*enabled*/ true, /*started*/ false);
+        prefab.addChildren(inPrefab);
+        auto inScene = makeScriptedEntity("ScriptInScene", /*instanceId*/ 0, /*enabled*/ true, /*started*/ false);
+        for (auto* entity : {&inPrefab, &inScene}) // a relative path would ask for the project
+            entity->getComponent<components::ScriptComponent>().scripts[0].scriptPath = "C:/VertexForgeTest/Script.mt";
+
+        service.updateScripts(0.016f);
+        const auto loaded = [&provider](const scene::Entity& entity)
+        {
+            return std::count(provider.loadedFor.begin(), provider.loadedFor.end(),
+                              services::internal::toHandle(entity.getHandle()));
+        };
+        CHECK(loaded(inPrefab) == 0);
+        CHECK(loaded(inScene) == 1);
+
+        destroyEntity(inPrefab);
+        destroyEntity(prefab);
+        destroyEntity(inScene);
     }
 
     TEST_CASE("onLateUpdate fires once per started entry on the same entity")

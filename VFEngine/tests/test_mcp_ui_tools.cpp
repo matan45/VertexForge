@@ -1028,5 +1028,8 @@ TEST_SUITE("McpUiTools")
         CHECK(reg().get<components::UILabelComponent>(enttOf(inside)).text != "x");
         CHECK_FALSE(std::filesystem::exists(fixture.file("ui/Builder.vfPrefab")));
         CHECK(fixture.undoStack.size() == stack);
+
+        mark.tagged = false; // back into the scene, which the fixture clears
+        REQUIRE(events::EventDispatcher::instance().execute(mark));
     }
 }

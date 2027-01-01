@@ -8,6 +8,7 @@
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../data/EntityConversion.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include <asset/AssetRef.hpp>
@@ -535,14 +536,14 @@ namespace services
                 continue;
             }
 
+            if (!scene::isActiveInScene(registry, entity)) continue;
+
             // VK-1536: assign() into a reused member rather than a fresh local — this runs for every
             // script every frame, and the copy is deliberate (see invokeScriptHook).
             entityNameScratch.clear();
-            if (registry.all_of<components::NameComponent>(entity))
+            if (const auto* nameComp = registry.try_get<components::NameComponent>(entity))
             {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive) continue;
-                entityNameScratch.assign(nameComp.name);
+                entityNameScratch.assign(nameComp->name);
             }
 
             auto& scriptComp = registry.get<components::ScriptComponent>(entity);

@@ -3,6 +3,7 @@
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/PrimaryCamera.hpp"
 #include "components/Components.hpp"
 #include "print/Log.hpp"
 #include "../../data/EntityConversion.hpp"
@@ -61,23 +62,17 @@ namespace services {
         comp.orthoSize = camera.orthoSize;
         comp.cullingMask = camera.cullingMask;
 
-        // Narrow primary-camera handoff (VK-1330 / VK-1333): clear only the
-        // previously-primary camera instead of sweeping every CameraComponent.
-        // Emit a breadcrumb so a missing log line is never the reason a Play
-        // abort is hard to triage.
-        if (camera.isPrimary && !comp.isPrimary) {
-            auto previousPrimary = getPrimaryCamera();
-            if (previousPrimary.has_value() && previousPrimary->id != entity.id) {
-                auto prevEntity = internal::fromHandle(*previousPrimary);
-                if (registry.valid(prevEntity) &&
-                    registry.all_of<components::CameraComponent>(prevEntity)) {
-                    registry.get<components::CameraComponent>(prevEntity).isPrimary = false;
+        // The scene has one primary camera. One that is switched off loses the flag too, or it would take the view back
+        // when it is switched on again. A camera of an open prefab takes nothing from the scene, and the scene nothing
+        // from it.
+        if (camera.isPrimary && !comp.isPrimary && !scene::isInEditorSandbox(registry, internal::fromHandle(entity))) {
+            vfLogInfo("[CameraComponentService] Promoting entity {} to primary", entity.id);
+            for (auto [other, otherCamera] : registry.view<components::CameraComponent>().each()) {
+                if (!otherCamera.isPrimary || scene::isInEditorSandbox(registry, other)) {
+                    continue;
                 }
-                vfLogInfo("[CameraComponentService] Promoting entity {} to primary (previous: {})",
-                          entity.id, previousPrimary->id);
-            } else {
-                vfLogInfo("[CameraComponentService] Promoting entity {} to primary (no previous primary)",
-                          entity.id);
+                otherCamera.isPrimary = false;
+                vfLogInfo("[CameraComponentService] Entity {} is no longer primary", internal::toHandle(other).id);
             }
         }
         comp.isPrimary = camera.isPrimary;
@@ -104,35 +99,10 @@ namespace services {
     }
 
     std::optional<EntityHandle> CameraComponentService::getPrimaryCamera() const {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::CameraComponent>();
-
-        // Find camera with isPrimary = true (skip inactive entities)
-        for (auto entity : view) {
-            if (registry.all_of<components::NameComponent>(entity)) {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive) {
-                    continue;
-                }
-            }
-
-            const auto& comp = view.get<components::CameraComponent>(entity);
-            if (comp.isPrimary) {
-                missingPrimaryCameraLogged.store(false, std::memory_order_relaxed);
-                return internal::toHandle(entity);
-            }
-        }
-
-        // Fallback to first active camera if no primary is set
-        for (auto entity : view) {
-            if (registry.all_of<components::NameComponent>(entity)) {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive) {
-                    continue;
-                }
-            }
+        const entt::entity camera = scene::findGameCamera(scene::EntityRegistry::getRegistry());
+        if (camera != entt::null) {
             missingPrimaryCameraLogged.store(false, std::memory_order_relaxed);
-            return internal::toHandle(entity);
+            return internal::toHandle(camera);
         }
 
         // VK-1724: once until a camera shows up again (see missingPrimaryCameraLogged).

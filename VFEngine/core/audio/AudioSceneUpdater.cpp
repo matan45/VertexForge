@@ -5,6 +5,7 @@
 #include "../../services/events/audio/AudioEvents.hpp"
 #include "../../services/events/physics/PhysicsEvents.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/PrimaryCamera.hpp"
 #include "components/Components.hpp"
 #include "math/TransformUtils.hpp"
 #include <algorithm>
@@ -70,43 +71,25 @@ namespace core::audio {
     void AudioSceneUpdater::updateListenerFromPrimaryCamera(float dt)
     {
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::CameraComponent,
-                                   components::WorldTransformComponent>();
+        const entt::entity cameraEntity = scene::findGameCamera(registry);
+        if (cameraEntity == entt::null || !registry.all_of<components::WorldTransformComponent>(cameraEntity))
+            return;
 
-        for (auto entityHandle : view)
-        {
-            // Skip inactive entities
-            if (registry.all_of<components::NameComponent>(entityHandle))
-            {
-                const auto& nameComp = registry.get<components::NameComponent>(entityHandle);
-                if (!nameComp.isActive)
-                {
-                    continue;
-                }
-            }
+        const auto& camera = registry.get<components::CameraComponent>(cameraEntity);
+        const auto& worldTransform = registry.get<components::WorldTransformComponent>(cameraEntity);
 
-            const auto& camera = view.get<components::CameraComponent>(entityHandle);
+        // Extract position from world matrix
+        glm::vec3 position = glm::vec3(worldTransform.worldMatrix[3]);
 
-            // Only use the primary camera for listener position
-            if (!camera.isPrimary) continue;
+        // The listener looks where the image does, also under a parent and with a script-owned view.
+        const glm::mat4 cameraWorld = glm::inverse(camera.viewMatrix);
+        const glm::vec3 forward = math::forwardFromWorldMatrix(cameraWorld);
 
-            const auto& worldTransform = view.get<components::WorldTransformComponent>(entityHandle);
+        // The camera's own up: the world's is parallel to forward when a top-down camera looks straight down, which
+        // leaves the listener without a left and right.
+        const glm::vec3 up = glm::normalize(glm::vec3(cameraWorld[1]));
 
-            // Extract position from world matrix
-            glm::vec3 position = glm::vec3(worldTransform.worldMatrix[3]);
-
-            // The listener looks where the image does, also under a parent and with a script-owned view.
-            const glm::mat4 cameraWorld = glm::inverse(camera.viewMatrix);
-            const glm::vec3 forward = math::forwardFromWorldMatrix(cameraWorld);
-
-            // The camera's own up: the world's is parallel to forward when a top-down camera looks straight down, which
-            // leaves the listener without a left and right.
-            const glm::vec3 up = glm::normalize(glm::vec3(cameraWorld[1]));
-
-            updateListenerFromCamera(position, forward, up, dt);
-
-            break;  // Only use first primary camera
-        }
+        updateListenerFromCamera(position, forward, up, dt);
     }
 
     void AudioSceneUpdater::updateEmitters(float dt)

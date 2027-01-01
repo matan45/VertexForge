@@ -44,6 +44,7 @@ namespace components
     // is open. The dedicated UILayerPreviewController renders the tagged subtree offscreen.
     struct UIPreviewTagComponent
     {
+        bool authoredActive = true; // the root's own active flag; the builder holds the root inactive
     };
 
     // Marks a widget as themed: when the owning canvas has a themeRef, the

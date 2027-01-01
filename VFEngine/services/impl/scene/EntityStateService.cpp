@@ -1,4 +1,5 @@
 #include "EntityStateService.hpp"
+#include "EditorSandboxRoot.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -185,44 +186,27 @@ namespace services
             return;
         }
 
-        scene::Entity sceneEntity(internal::fromHandle(entity));
-        if (sceneEntity.hasComponent<components::NameComponent>())
+        // The root of an open prefab or UI layer stays inactive while its window is open; the tag has the flag that is saved.
+        const entt::entity ent = internal::fromHandle(entity);
+        if (auto* prefab = registry.try_get<components::PreviewSandboxTagComponent>(ent))
         {
-            sceneEntity.getComponent<components::NameComponent>().isActive = isActive;
+            prefab->authoredActive = isActive;
+        }
+        else if (auto* layer = registry.try_get<components::UIPreviewTagComponent>(ent))
+        {
+            layer->authoredActive = isActive;
+        }
+        else if (auto* name = registry.try_get<components::NameComponent>(ent))
+        {
+            name->isActive = isActive;
         }
     }
 
     bool EntityStateService::markPreviewSandbox(EntityHandle entity, bool tagged)
     {
-        // VK-1433 Phase 4 — mirror UIComponentService::markUIPreviewSandbox. Tagging adds the
-        // marker AND marks the root inactive: the scene serializer skips a tagged subtree, and an
-        // inactive root keeps the entity out of the main edit/play passes. The Prefab Rig Preview
-        // renders the entities directly (it does not gate on isActive), so the inactive flag never
-        // affects the offscreen preview. Untagging restores the active flag.
-        auto& registry = scene::EntityRegistry::getRegistry();
-        if (!internal::isValidHandle(entity, registry))
-        {
-            return false;
-        }
-
-        entt::entity ent = internal::fromHandle(entity);
-        if (tagged)
-        {
-            registry.emplace_or_replace<components::PreviewSandboxTagComponent>(ent);
-            if (registry.all_of<components::NameComponent>(ent))
-            {
-                registry.get<components::NameComponent>(ent).isActive = false;
-            }
-        }
-        else
-        {
-            registry.remove<components::PreviewSandboxTagComponent>(ent);
-            if (registry.all_of<components::NameComponent>(ent))
-            {
-                registry.get<components::NameComponent>(ent).isActive = true;
-            }
-        }
-        return true;
+        // The Prefab Rig Preview renders the entities directly (it does not gate on isActive), so the
+        // inactive root never affects the offscreen preview.
+        return internal::markEditorSandbox<components::PreviewSandboxTagComponent>(sceneGraph.get(), entity, tagged);
     }
 
     bool EntityStateService::setEntityStatic(EntityHandle entity, bool isStatic)

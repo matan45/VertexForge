@@ -3,6 +3,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "events/ui/UIPickEvents.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "data/EntityConversion.hpp"
@@ -31,7 +32,7 @@ namespace windows
             const auto& billboard = view.get<components::BillboardComponent>(entity);
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entity);
 
-            if (!billboard.selectable)
+            if (!billboard.selectable || !scene::isActiveInScene(registry, entity))
             {
                 continue;
             }
@@ -135,7 +136,7 @@ namespace windows
             const auto& meshComp = view.get<components::MeshComponent>(entity);
             const auto& worldTransform = view.get<components::WorldTransformComponent>(entity);
 
-            if (!meshComp.meshRef.isValid())
+            if (!meshComp.meshRef.isValid() || !scene::isActiveInScene(registry, entity))
             {
                 continue;
             }

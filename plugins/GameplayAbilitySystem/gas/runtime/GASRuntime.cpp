@@ -3,6 +3,7 @@
 
 #include "api/PluginContext.hpp"
 #include "components/CoreComponents.hpp"
+#include "scene/EditorSandbox.hpp"
 
 #include <glm/glm.hpp>
 
@@ -482,9 +483,13 @@ namespace gas
         // system) would never be seeded. getOrSeed is idempotent.
         if (gameActive)
         {
-            for (const auto e : reg.view<GAS_AttributeSetComponent>()) getOrSeed(static_cast<std::uint32_t>(e));
-            for (const auto e : reg.view<GAS_ActiveEffectsComponent>()) getOrSeed(static_cast<std::uint32_t>(e));
-            for (const auto e : reg.view<GAS_AbilitySystemComponent>()) getOrSeed(static_cast<std::uint32_t>(e));
+            const auto seed = [&](const entt::entity e)
+            {
+                if (!scene::isInEditorSandbox(reg, e)) getOrSeed(static_cast<std::uint32_t>(e));
+            };
+            for (const auto e : reg.view<GAS_AttributeSetComponent>()) seed(e);
+            for (const auto e : reg.view<GAS_ActiveEffectsComponent>()) seed(e);
+            for (const auto e : reg.view<GAS_AbilitySystemComponent>()) seed(e);
         }
 
         // Advance effects on every seeded entity. dt is the scaled game delta
@@ -508,7 +513,7 @@ namespace gas
         for (const auto e : reg.view<GAS_AbilitySystemComponent>())
         {
             const auto& abilSys = reg.get<GAS_AbilitySystemComponent>(e);
-            if (!abilSys.pollInput) continue;
+            if (!abilSys.pollInput || scene::isInEditorSandbox(reg, e)) continue;
             const auto id = static_cast<std::uint32_t>(e);
             EntityState& st = getOrSeed(id);
             for (const auto& abilityId : st.grantedAbilityIds)

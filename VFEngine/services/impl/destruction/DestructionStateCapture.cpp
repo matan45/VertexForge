@@ -2,6 +2,7 @@
 #include "DamagePropagationManager.hpp"
 #include "DestructionHelpers.hpp"
 #include <components/Components.hpp>
+#include <scene/EditorSandbox.hpp>
 #include <scene/EntityRegistry.hpp>
 #include <scene/HierarchyMatrix.hpp>
 #include <algorithm>
@@ -67,6 +68,8 @@ namespace services
             auto view = registry.view<const components::DestructibleComponent>();
             for (const entt::entity entity : view)
             {
+                if (scene::isInEditorSandbox(registry, entity))
+                    continue;
                 const auto& destructible = view.get<const components::DestructibleComponent>(entity);
                 DestructibleState entry;
                 entry.entity = toHandle(entity);

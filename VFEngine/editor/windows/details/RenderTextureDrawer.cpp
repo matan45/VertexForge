@@ -74,6 +74,7 @@ namespace windows::details
             // camera. Filtered to Camera entities; empty selection = legacy self-camera behavior.
             changed |= sourceCameraPicker.draw(
                 "RenderTextureSourceCamera",
+                handle,
                 data.sourceCameraName,
                 data.sourceCamera,
                 services::ComponentTypeId::Camera,

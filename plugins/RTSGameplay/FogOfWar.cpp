@@ -1,6 +1,7 @@
 #include "FogOfWar.hpp"
 #include "RTSComponents.hpp"
 #include "components/CoreComponents.hpp"
+#include "scene/EditorSandbox.hpp"
 #include <entt/entt.hpp>
 #include <algorithm>
 #include <cstring>
@@ -146,7 +147,7 @@ void FogOfWarSystem::updateVisibilityGrid()
             continue;
 
         const auto& vision = view.get<VisionComponent>(entity);
-        if (vision.sightRadius <= 0.0f) continue;
+        if (vision.sightRadius <= 0.0f || !scene::isActiveInScene(registry, entity)) continue;
         ++visionSources;
 
         const auto& transform = view.get<components::TransformComponent>(entity);

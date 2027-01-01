@@ -1,5 +1,7 @@
 #include "StreamingZoneManager.hpp"
 #include "scene/EntityRegistry.hpp"
+#include "scene/HierarchyMatrix.hpp"
+#include "scene/PrimaryCamera.hpp"
 #include "components/Components.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/scene/SceneManagementEvents.hpp"
@@ -158,21 +160,9 @@ namespace services
 
     glm::vec3 StreamingZoneManager::getCameraPosition() const
     {
-        // Use the primary camera entity's transform position.
-        // We subscribe to CameraPositionUpdatedNotification, but for simplicity
-        // we query the registry directly for the primary camera.
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::CameraComponent, components::TransformComponent>();
-        for (auto entity : view)
-        {
-            const auto& cam = view.get<components::CameraComponent>(entity);
-            if (cam.isPrimary)
-            {
-                const auto& transform = view.get<components::TransformComponent>(entity);
-                return transform.position;
-            }
-        }
-        return glm::vec3(0.0f);
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        const entt::entity camera = scene::findGameCamera(registry);
+        return camera != entt::null ? scene::composeWorldPosition(registry, camera) : glm::vec3(0.0f);
     }
 
     std::string StreamingZoneManager::generateSceneName(const std::string& scenePath, uint32_t zoneId) const

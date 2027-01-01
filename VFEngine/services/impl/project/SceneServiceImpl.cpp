@@ -158,9 +158,10 @@ namespace services
         return entityQueryService->findEntitiesByName(name);
     }
 
-    std::vector<EntityHandle> SceneServiceImpl::getEntitiesWithComponent(ComponentTypeId type) const
+    std::vector<EntityHandle> SceneServiceImpl::getEntitiesWithComponent(ComponentTypeId type,
+                                                                         EntityHandle sameSpaceAs) const
     {
-        return entityQueryService->getEntitiesWithComponent(type);
+        return entityQueryService->getEntitiesWithComponent(type, sameSpaceAs);
     }
 
     SceneHierarchyData SceneServiceImpl::getSceneHierarchy() const

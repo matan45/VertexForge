@@ -2,6 +2,7 @@
 #include "VFXSceneRenderer.hpp"
 #include "../../graphics/core/VulkanContext.hpp"
 #include "../../graphics/render/vfx/compute/GPUVFXTypes.hpp"
+#include "scene/EditorSandbox.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/CoreComponents.hpp"
 #include "components/PhysicsComponents.hpp"
@@ -537,6 +538,8 @@ namespace core
         {
             if (gpuColliders.size() >= maxColliders)
                 break;
+            if (!scene::isActiveInScene(registry, entity))
+                continue;
 
             const auto& collider = view.get<components::ColliderComponent>(entity);
             if (collider.isTrigger)

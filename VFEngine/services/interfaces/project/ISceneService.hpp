@@ -50,7 +50,7 @@ namespace services {
 
         virtual std::vector<EntityHandle> findEntitiesByName(const std::string& name) const = 0;
 
-        virtual std::vector<EntityHandle> getEntitiesWithComponent(ComponentTypeId type) const = 0;
+        virtual std::vector<EntityHandle> getEntitiesWithComponent(ComponentTypeId type, EntityHandle sameSpaceAs) const = 0;
 
         virtual SceneHierarchyData getSceneHierarchy() const = 0;
 

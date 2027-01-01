@@ -902,6 +902,8 @@ namespace services
             const auto& emitter = view.get<components::WaterWakeEmitterComponent>(entity);
             if (!emitter.enabled || emitter.radius <= 0.0f || emitter.strength == 0.0f)
                 continue;
+            if (!scene::isActiveInScene(registry, entity))
+                continue;
 
             const auto& transform = view.get<components::TransformComponent>(entity);
 
@@ -1176,6 +1178,9 @@ namespace services
         auto view = registry.view<components::WaterBodyComponent>();
         for (auto entity : view)
         {
+            if (scene::isInEditorSandbox(registry, entity))
+                continue;
+
             WaterBodyEntry entry;
             entry.entity = internal::toHandle(entity);
             entry.data = waterBodyDataFromComponent(view.get<components::WaterBodyComponent>(entity));
