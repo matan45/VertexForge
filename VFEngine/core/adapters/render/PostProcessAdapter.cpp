@@ -30,6 +30,12 @@ namespace core
                 const auto* manager = render::upscaling::UpscaleManager::getInstance();
                 return manager ? manager->getFeatureSupport() : postprocess::UpscaleSupport{};
             });
+        events::EventDispatcher::instance().registerQueryHandler<events::postprocess::GetUpscaleResultsQuery>(
+            [](const events::postprocess::GetUpscaleResultsQuery&) -> postprocess::UpscaleResults
+            {
+                const auto* manager = render::upscaling::UpscaleManager::getInstance();
+                return manager ? manager->getLastResults() : postprocess::UpscaleResults{};
+            });
     }
 
     void PostProcessAdapter::cleanUp()
@@ -39,6 +45,7 @@ namespace core
         handlersRegistered = false;
 
         events::EventDispatcher::instance().unregisterQueryHandler<events::postprocess::GetUpscaleSupportQuery>();
+        events::EventDispatcher::instance().unregisterQueryHandler<events::postprocess::GetUpscaleResultsQuery>();
     }
 
     void PostProcessAdapter::applyPostProcessSettings(const postprocess::PostProcessSettings& settings)

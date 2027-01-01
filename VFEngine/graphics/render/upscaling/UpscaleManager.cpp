@@ -147,6 +147,21 @@ namespace render::upscaling
         }
     }
 
+    // eWarnOutOfVRAM is no refusal (VK-1986): Streamline returns it in place of eOk when the work is done but the
+    // process holds more video memory than its budget (2.14.16, sl.common's slEvaluateFeatureInternal). Every answer to
+    // a request goes through here.
+    static bool slAccepted(sl::Result result) noexcept
+    {
+        return result == sl::Result::eOk || result == sl::Result::eWarnOutOfVRAM;
+    }
+
+    // What UpscaleManager's result members hold: 0 while nothing stopped the feature.
+    static_assert(static_cast<int>(sl::Result::eOk) == 0);
+    static int refusalOf(sl::Result result) noexcept
+    {
+        return slAccepted(result) ? 0 : static_cast<int>(result);
+    }
+
     // VK-1821: the cause a slIsFeatureSupported answer proves. eErrorFeatureNotSupported stays Other on purpose:
     // Ray Reconstruction returns it for a missing application identity too (see initStreamline), so it does not
     // prove a GPU limit.
@@ -525,7 +540,9 @@ namespace render::upscaling
                     && settings.rayReconstruction;
         forceTraditionalDenoiser = settings.forceTraditionalDenoiser;
         // Re-arm RR on any settings change so toggling it off/on retries after a runtime failure.
-        dlssRREvalFailed = false;
+        rayReconstructionRefusal = 0;
+        superResolutionRefusal = 0;
+        overVideoMemoryBudget = false;
         dlssRRActiveLogged = false;
 
         resolutionManager.setDisplayResolution(outputWidth, outputHeight);
@@ -552,7 +569,7 @@ namespace render::upscaling
             request.outputHeight = outputHeight;
 
             const sl::Result result = slDLSSSetOptions(sl::ViewportHandle{0}, makeDLSSOptions(request));
-            const bool ok = (result == sl::Result::eOk);
+            const bool ok = slAccepted(result);
             if (dlssRequestGate.record(request, ok) && !ok)
             {
                 vfLogWarning("DLSS: options for {}x{} refused ({})",
@@ -581,7 +598,7 @@ namespace render::upscaling
         if (dlssRequestGate.shouldSend(dlssRequest))
         {
             const sl::Result result = slDLSSSetOptions(sl::ViewportHandle{0}, makeDLSSOptions(dlssRequest));
-            const bool ok = (result == sl::Result::eOk);
+            const bool ok = slAccepted(result);
             if (dlssRequestGate.record(dlssRequest, ok))
             {
                 if (ok)
@@ -602,7 +619,7 @@ namespace render::upscaling
             if (dlssGRequestGate.shouldSend(dlssGRequest))
             {
                 const sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(dlssGRequest));
-                const bool ok = (result == sl::Result::eOk);
+                const bool ok = slAccepted(result);
                 if (dlssGRequestGate.record(dlssGRequest, ok))
                 {
                     if (ok)
@@ -630,9 +647,9 @@ namespace render::upscaling
 #ifdef VF_STREAMLINE_ENABLED
         if (!deviceSet || activeMode == ::postprocess::UpscaleMode::Off) return false;
 
-        // Ray Reconstruction (DLSS-D) replaces standard DLSS when active. After a runtime
-        // evaluate failure (dlssRREvalFailed) we fall back to standard DLSS. (VK-1245)
-        const bool useRR = dlssRRActive && dlssRRSupported && !dlssRREvalFailed;
+        // Ray Reconstruction (DLSS-D) replaces standard DLSS when active. After Streamline
+        // refused it once (rayReconstructionRefusal) we fall back to standard DLSS. (VK-1245)
+        const bool useRR = dlssRRSupported && isDLSSRRActive();
         sl::Feature feature = useRR ? sl::kFeatureDLSS_RR : sl::kFeatureDLSS;
 
         sl::ViewportHandle viewport{0};
@@ -836,8 +853,10 @@ namespace render::upscaling
 
         sl::Result tagResult = slSetTagForFrame(*frameToken, viewport, tags, tagCount,
                          reinterpret_cast<sl::CommandBuffer*>(static_cast<VkCommandBuffer>(cmd)));
-        if (tagResult != sl::Result::eOk)
+        if (!slAccepted(tagResult))
         {
+            superResolutionRefusal = refusalOf(tagResult);
+            overVideoMemoryBudget = false;
             static bool loggedOnce = false;
             if (!loggedOnce)
             {
@@ -852,20 +871,30 @@ namespace render::upscaling
         const sl::BaseStructure* evalInputs[] = {&viewport};
         sl::Result evalResult = slEvaluateFeature(feature, *frameToken, evalInputs, _countof(evalInputs),
                           reinterpret_cast<sl::CommandBuffer*>(static_cast<VkCommandBuffer>(cmd)));
-        if (evalResult != sl::Result::eOk)
+        overVideoMemoryBudget = evalResult == sl::Result::eWarnOutOfVRAM;
+        if (overVideoMemoryBudget)
+        {
+            static bool loggedOnce = false;
+            if (!loggedOnce)
+            {
+                vfLogWarning("DLSS runs, but {}", ::postprocess::overVideoMemoryBudgetText);
+                loggedOnce = true;
+            }
+        }
+        if (!slAccepted(evalResult))
         {
             if (useRR)
             {
-                // DLSS-D rejected this frame (typically eErrorMissingInputParameter — the engine
-                // does not yet produce the albedo / hit-distance guide buffers RR requires; see
-                // VK-1397). Disable RR and fall back to standard DLSS so the image stays correct.
-                dlssRREvalFailed = true;
-                vfLogWarning("DLSS-D Ray Reconstruction evaluate failed: {} ({}) - falling back to "
-                             "standard DLSS. RR needs G-buffer inputs the renderer doesn't produce "
-                             "yet (VK-1397).",
-                             slResultToString(evalResult), static_cast<int>(evalResult));
+                // Disable RR and fall back to standard DLSS so the image stays correct.
+                rayReconstructionRefusal = refusalOf(evalResult);
+                vfLogWarning("DLSS-D Ray Reconstruction evaluate failed: {} ({}) - falling back to standard DLSS.{}",
+                             slResultToString(evalResult), static_cast<int>(evalResult),
+                             evalResult == sl::Result::eErrorMissingInputParameter
+                                 ? " Its G-buffer guides come from the depth prepass, which needs occlusion culling."
+                                 : "");
                 return false;
             }
+            superResolutionRefusal = refusalOf(evalResult);
             static bool loggedOnce = false;
             if (!loggedOnce)
             {
@@ -876,13 +905,16 @@ namespace render::upscaling
             return false;
         }
 
+        superResolutionRefusal = 0;
+
         // One-shot confirmation that Ray Reconstruction is driving frames, alongside which
         // demodulation guides were supplied this frame (VK-1397). Mirrors the Frame Gen /
         // Reflex status logs so RR isn't silent while it succeeds.
         if (useRR && !dlssRRActiveLogged)
         {
             dlssRRActiveLogged = true;
-            vfLogInfo("DLSS-D Ray Reconstruction: active (Ok) - guides: normal-roughness{}{}{}",
+            vfLogInfo("DLSS-D Ray Reconstruction: active ({}) - guides: normal-roughness{}{}{}",
+                      slResultToString(evalResult),
                       inputs.diffuseAlbedo ? " diffuse-albedo" : "",
                       inputs.specularAlbedo ? " specular-albedo" : "",
                       inputs.specularMotionVectors ? " specular-mv" : "");
@@ -891,6 +923,24 @@ namespace render::upscaling
 #else
         return false;
 #endif
+    }
+
+    ::postprocess::UpscaleResults UpscaleManager::getLastResults() const
+    {
+        ::postprocess::UpscaleResults results;
+#ifdef VF_STREAMLINE_ENABLED
+        const auto nameOf = [](const std::atomic<int>& stored)
+        {
+            const int result = stored;
+            return result == 0 ? std::string() : std::string(slResultToString(static_cast<sl::Result>(result)));
+        };
+        results.superResolution = nameOf(superResolutionRefusal);
+        results.rayReconstruction = nameOf(rayReconstructionRefusal);
+        results.frameGeneration = nameOf(frameGenRefusal);
+        results.reflex = nameOf(reflexRefusal);
+        results.overVideoMemoryBudget = overVideoMemoryBudget;
+#endif
+        return results;
     }
 
     void UpscaleManager::resetHistory()
@@ -908,6 +958,7 @@ namespace render::upscaling
         {
             reflexActive = false;
             activeReflexMode = ::postprocess::ReflexMode::Off;
+            reflexRefusal = 0;
             reflexRequestGate.reset();
             return;
         }
@@ -934,7 +985,8 @@ namespace render::upscaling
         options.useMarkersToOptimize = false;
 
         sl::Result result = slReflexSetOptions(options);
-        if (result == sl::Result::eOk)
+        reflexRefusal = refusalOf(result);
+        if (slAccepted(result))
         {
             reflexActive = settings.enabled;
             activeReflexMode = settings.enabled ? settings.mode : ::postprocess::ReflexMode::Off;
@@ -947,7 +999,7 @@ namespace render::upscaling
             activeReflexMode = ::postprocess::ReflexMode::Off;
         }
         // VK-1804: an accepted request is always logged; the same request failing again is logged once.
-        if (reflexRequestGate.record(request, result == sl::Result::eOk))
+        if (reflexRequestGate.record(request, slAccepted(result)))
         {
             vfLogInfo("Streamline Reflex: mode={} ({})",
                       !settings.enabled ? "Off"
@@ -1146,6 +1198,7 @@ namespace render::upscaling
                 frameGenUnsupportedLogged = true;
             }
             frameGenActive = false;
+            frameGenRefusal = 0;
             dlssGRequestGate.reset();
             return;
         }
@@ -1162,8 +1215,9 @@ namespace render::upscaling
         const bool changed = dlssGRequestGate.shouldSend(request);
 
         const sl::Result result = slDLSSGSetOptions(sl::ViewportHandle{0}, makeDLSSGOptions(request));
-        const bool ok = (result == sl::Result::eOk);
+        const bool ok = slAccepted(result);
         frameGenActive = ok && settings.enabled;
+        frameGenRefusal = refusalOf(result);
 
         // record() always runs (left of &&). It allows the log after every success and after a failure that
         // is not the one logged last; a success is logged only when the request changed.

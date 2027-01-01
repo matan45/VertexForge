@@ -135,10 +135,10 @@ TEST_SUITE("ReflexEveryFrame")
 
         const size_t sendAt = apply.find("slReflexSetOptions(");
         const size_t acceptedAt = apply.find(
-            "if(result==sl::Result::eOk){reflexActive=settings.enabled;"
+            "if(slAccepted(result)){reflexActive=settings.enabled;"
             "activeReflexMode=settings.enabled?settings.mode:::postprocess::ReflexMode::Off;"
             "reflexOptionsAccepted=true;}");
-        const size_t recordAt = apply.find("if(reflexRequestGate.record(request,result==sl::Result::eOk))");
+        const size_t recordAt = apply.find("if(reflexRequestGate.record(request,slAccepted(result)))");
         REQUIRE(sendAt != std::string::npos);
         REQUIRE(acceptedAt != std::string::npos);
         REQUIRE(recordAt != std::string::npos);

@@ -15,6 +15,7 @@ namespace mcp::tools::env
         using ::postprocess::ReflexMode;
         using ::postprocess::UpscaleFeatureSupport;
         using ::postprocess::UpscaleMode;
+        using ::postprocess::UpscaleResults;
         using ::postprocess::UpscaleSupport;
 
         const char* const streamlineOffText = "NVIDIA Streamline did not start (see logs_read)";
@@ -55,6 +56,23 @@ namespace mcp::tools::env
             return text.empty() ? std::nullopt : std::optional<std::string>(std::move(text));
         }
 
+        // The Streamline result that stopped a feature; nullopt while none did or none is known.
+        std::optional<std::string> refusal(const UpscalerState& state, std::string UpscaleResults::* feature)
+        {
+            if (!state.results.has_value() || ((*state.results).*feature).empty())
+            {
+                return std::nullopt;
+            }
+            return (*state.results).*feature;
+        }
+
+        // " (ErrorX)" for the end of a clause, or nothing.
+        std::string refusalSuffix(const UpscalerState& state, std::string UpscaleResults::* feature)
+        {
+            const std::optional<std::string> result = refusal(state, feature);
+            return result.has_value() ? " (" + *result + ")" : std::string();
+        }
+
         nlohmann::json textOrNull(const std::optional<std::string>& text)
         {
             return text.has_value() ? nlohmann::json(*text) : nlohmann::json(nullptr);
@@ -91,6 +109,16 @@ namespace mcp::tools::env
         {
             return status.frameGenActive && status.reflexActive && !live.reflex.enabled;
         }
+
+        bool rayReconstructionRefused(const PostProcessSettings& live, const services::UpscaleStatus& status)
+        {
+            return live.upscale.rayReconstruction && status.dlssRRSupported && status.dlssRRFallback;
+        }
+
+        bool reflexRefused(const PostProcessSettings& live, const services::UpscaleStatus& status)
+        {
+            return live.reflex.enabled && status.reflexSupported && !status.reflexActive;
+        }
     }
 
     UpscalerState queryUpscalerState()
@@ -98,6 +126,7 @@ namespace mcp::tools::env
         UpscalerState state;
         state.status = queryIfHandled(events::postprocess::GetUpscaleStatusQuery{});
         state.support = queryIfHandled(events::postprocess::GetUpscaleSupportQuery{});
+        state.results = queryIfHandled(events::postprocess::GetUpscaleResultsQuery{});
         return state;
     }
 
@@ -118,18 +147,27 @@ namespace mcp::tools::env
             return out;
         }
         const services::UpscaleStatus& status = *state.status;
+        // The key of a feature that is not refused stays null.
+        const auto refusalWhen = [&state](bool refused, std::string UpscaleResults::* feature)
+        {
+            return textOrNull(refused ? refusal(state, feature) : std::nullopt);
+        };
 
         out["active"] = upscalerActive(live, state);
         out["dlssSupported"] = status.dlssSupported;
         out["dlssUnsupportedReason"] =
             textOrNull(unsupportedReason(status.dlssSupported, state, &UpscaleSupport::superResolution));
+        out["dlssRefusal"] = refusalWhen(upscalerActive(live, state), &UpscaleResults::superResolution);
+        out["overVideoMemoryBudget"] = state.results.has_value() ? nlohmann::json(state.results->overVideoMemoryBudget)
+                                                                 : nlohmann::json(nullptr);
         out["rayReconstruction"] = {
             {"supported", status.dlssRRSupported},
             {"unsupportedReason",
              textOrNull(unsupportedReason(status.dlssRRSupported, state, &UpscaleSupport::rayReconstruction))},
             {"requested", live.upscale.rayReconstruction},
             {"active", status.dlssRRActive},
-            {"fallback", status.dlssRRFallback}
+            {"fallback", status.dlssRRFallback},
+            {"refusal", refusalWhen(rayReconstructionRefused(live, status), &UpscaleResults::rayReconstruction)}
         };
         out["renderResolution"] = resolutionJson(status.renderWidth, status.renderHeight);
         out["displayResolution"] = resolutionJson(status.displayWidth, status.displayHeight);
@@ -139,6 +177,7 @@ namespace mcp::tools::env
              textOrNull(unsupportedReason(status.dlssGSupported, state, &UpscaleSupport::frameGeneration))},
             {"requested", live.frameGen.enabled},
             {"active", status.frameGenActive},
+            {"refusal", refusalWhen(services::frameGenRefused(status, live.frameGen.enabled), &UpscaleResults::frameGeneration)},
             {"numFramesToGenerate", live.frameGen.numFramesToGenerate}
         };
         out["reflex"] = {
@@ -146,6 +185,7 @@ namespace mcp::tools::env
             {"unsupportedReason", textOrNull(unsupportedReason(status.reflexSupported, state, &UpscaleSupport::reflex))},
             {"requestedMode", enumText(requestedReflexMode(live.reflex))},
             {"active", status.reflexActive},
+            {"refusal", refusalWhen(reflexRefused(live, status), &UpscaleResults::reflex)},
             {"mode", enumText(status.reflexMode)},
             {"forcedByFrameGen", reflexForced(live, status)}
         };
@@ -175,6 +215,17 @@ namespace mcp::tools::env
                                unsupportedReason(false, state, &UpscaleSupport::superResolution)
                                    .value_or("DLSS is not supported on this GPU or driver"));
         }
+        if (upscalerActive(live, state) && refusal(state, &UpscaleResults::superResolution).has_value())
+        {
+            warnings.push_back("DLSS is on but Streamline refuses to run it" +
+                               refusalSuffix(state, &UpscaleResults::superResolution) +
+                               ", so the image is only scaled up; see logs_read");
+        }
+        if (upscalerActive(live, state) && state.results.has_value() && state.results->overVideoMemoryBudget)
+        {
+            warnings.push_back("DLSS runs, but " + std::string(::postprocess::overVideoMemoryBudgetText) +
+                               "; memory_get shows what uses it");
+        }
 
         // Without DLSS the reason above covers it.
         if (live.upscale.rayReconstruction && upscalerActive(live, state))
@@ -185,10 +236,11 @@ namespace mcp::tools::env
                                    unsupportedReason(false, state, &UpscaleSupport::rayReconstruction)
                                        .value_or(unsupportedText));
             }
-            else if (status.dlssRRFallback)
+            else if (rayReconstructionRefused(live, status))
             {
-                warnings.emplace_back("Ray Reconstruction could not run (an input is missing or Streamline refused it), "
-                                      "so standard DLSS runs; see logs_read");
+                warnings.push_back("Ray Reconstruction could not run" +
+                                   refusalSuffix(state, &UpscaleResults::rayReconstruction) +
+                                   ", so standard DLSS runs; see logs_read");
             }
         }
 
@@ -202,10 +254,18 @@ namespace mcp::tools::env
             warnings.emplace_back("postProcess.frameGen is on but stays off until DLSS runs: Frame Generation needs "
                                   "postProcess.upscale {enabled:true, mode:'DLSS'}");
         }
-        else if (live.frameGen.enabled && !status.frameGenActive)
+        else if (services::frameGenRefused(status, live.frameGen.enabled))
         {
-            warnings.emplace_back("Streamline refused Frame Generation (numFramesToGenerate above 1 needs an RTX 50 "
-                                  "series GPU, and Reflex must be available); see logs_read");
+            std::string text = "Streamline refused Frame Generation" + refusalSuffix(state, &UpscaleResults::frameGeneration);
+            if (live.frameGen.numFramesToGenerate > 1)
+            {
+                text += "; numFramesToGenerate above 1 needs an RTX 50 series GPU";
+            }
+            if (!status.reflexSupported)
+            {
+                text += "; it needs Reflex, which is not available";
+            }
+            warnings.push_back(text + "; see logs_read");
         }
 
         if (reflexForced(live, status))
@@ -217,9 +277,10 @@ namespace mcp::tools::env
             warnings.push_back("Reflex is not available, so it stays off: " +
                                unsupportedReason(false, state, &UpscaleSupport::reflex).value_or(unsupportedText));
         }
-        else if (live.reflex.enabled && !status.reflexActive)
+        else if (reflexRefused(live, status))
         {
-            warnings.emplace_back("Streamline refused Reflex; see logs_read");
+            warnings.push_back("Streamline refused Reflex" + refusalSuffix(state, &UpscaleResults::reflex) +
+                               "; see logs_read");
         }
         else if (live.reflex.enabled && live.reflex.mode == ReflexMode::Off)
         {

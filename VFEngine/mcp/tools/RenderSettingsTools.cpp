@@ -209,7 +209,9 @@ namespace mcp::tools
                 "softens the image further.",
                 "The upscaler, Frame Generation (postProcess.frameGen) and Reflex (postProcess.reflex) run even while "
                 "postProcess.enabled is false. Frame Generation needs DLSS running and switches Reflex on; "
-                "effective.upscaler says what runs, viewport_screenshot never shows a generated frame.",
+                "effective.upscaler says what runs, viewport_screenshot never shows a generated frame. Whether DLSS and "
+                "Ray Reconstruction could run, and whether the GPU memory is over its budget, is known one frame after a "
+                "change: call render_settings_get again.",
                 "Everything here is saved with the scene (scene_save). In an exported game a player's graphics "
                 "preset (Graphics.applyPreset / setMsaa) overrides the shadows and MSAA after each load.",
                 "The volumetric fog is part of the post-process settings but belongs to fog_get / fog_set. Plugin "

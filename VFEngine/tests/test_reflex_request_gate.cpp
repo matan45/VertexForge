@@ -54,7 +54,7 @@ TEST_SUITE("ReflexRequestGate")
 
         const std::string askGate = "if(!reflexRequestGate.shouldSend(request))return;";
         const std::string send = "slReflexSetOptions(";
-        const std::string recordOutcome = "if(reflexRequestGate.record(request,result==sl::Result::eOk))";
+        const std::string recordOutcome = "if(reflexRequestGate.record(request,slAccepted(result)))";
         const std::string logLine = "vfLogInfo(\"StreamlineReflex:mode=";
 
         // One call site each: a second, ungated slReflexSetOptions would bring the per-apply call back.

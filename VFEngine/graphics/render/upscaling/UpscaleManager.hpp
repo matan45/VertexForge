@@ -4,6 +4,7 @@
 #include "ReflexRequestGate.hpp"
 #include "StreamlineRequestGate.hpp"
 #include "../../../utilities/postprocess/PostProcessTypes.hpp"
+#include "../../../utilities/postprocess/UpscaleResults.hpp"
 #include "../../../utilities/postprocess/UpscaleSupport.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
@@ -111,16 +112,15 @@ namespace render::upscaling
         bool isDLSSRRSupported() const { return dlssRRSupported; }
         /// True when Ray Reconstruction is the upscaler driving this frame (selected and not
         /// disabled by a runtime evaluate failure).
-        bool isDLSSRRActive() const { return dlssRRActive && !dlssRREvalFailed; }
-        /// True when Ray Reconstruction is selected but could not run (missing required inputs).
-        bool isDLSSRREvalFailed() const { return dlssRRActive && dlssRREvalFailed; }
+        bool isDLSSRRActive() const { return dlssRRActive && rayReconstructionRefusal == 0; }
+        /// True when Ray Reconstruction is selected but Streamline refused it (getLastResults names the result).
+        bool isDLSSRREvalFailed() const { return dlssRRActive && rayReconstructionRefusal != 0; }
         /// True when the engine's RTShadowDenoiser should be skipped because Ray Reconstruction
         /// will denoise the shadows instead (unless the user forces the traditional denoiser, or
         /// RR has fallen back after a runtime failure).
         static bool shouldBypassShadowDenoiser()
         {
-            return instance && instance->dlssRRActive && !instance->dlssRREvalFailed
-                && !instance->forceTraditionalDenoiser;
+            return instance && instance->isDLSSRRActive() && !instance->forceTraditionalDenoiser;
         }
 
         /// Frame Generation (DLSS 3.x)
@@ -225,6 +225,10 @@ namespace render::upscaling
         /// setVulkanDevice, before the render thread starts.
         const ::postprocess::UpscaleSupport& getFeatureSupport() const { return featureSupport; }
 
+        /// VK-1986: the Streamline result that stopped each supported feature, and whether the last upscaled frame was
+        /// made over the video memory budget. Any thread.
+        ::postprocess::UpscaleResults getLastResults() const;
+
         static bool isStreamlineAvailable() { return streamlineAvailable; }
         static bool isDLSSAvailable() { return instance && instance->dlssSupported; }
         static bool isDLSSGAvailable() { return instance && instance->dlssGSupported; }
@@ -241,11 +245,14 @@ namespace render::upscaling
         bool dlssRRSupported = false;
         bool dlssRRActive = false;      // Ray Reconstruction selected as the active upscaler
         bool forceTraditionalDenoiser = false; // keep RTShadowDenoiser on for A/B even under RR
-        // Set true when a DLSS-D evaluate fails at runtime (e.g. eErrorMissingInputParameter
-        // because the engine lacks the albedo / hit-distance guide buffers — see VK-1397). Makes
-        // the upscaler fall back to standard DLSS instead of failing every frame. Re-armed by
-        // applySettings so toggling RR retries.
-        bool dlssRREvalFailed = false;
+        // VK-1986: the sl::Result that stopped each feature, 0 (eOk) = none; int, because sl.h stays out of this
+        // header. evaluate() writes on the render thread, the main thread reads. A Ray Reconstruction result makes the
+        // upscaler run standard DLSS instead of failing every frame; applySettings clears it, so toggling RR retries.
+        std::atomic<int> superResolutionRefusal{0};
+        std::atomic<int> rayReconstructionRefusal{0};
+        std::atomic<int> frameGenRefusal{0};
+        std::atomic<int> reflexRefusal{0};
+        std::atomic<bool> overVideoMemoryBudget{false};
         // One-shot guard so RR logs an "active (Ok)" line once per activation (mirrors the
         // Frame Gen / Reflex status logs), instead of being silent while it succeeds. (VK-1397)
         bool dlssRRActiveLogged = false;

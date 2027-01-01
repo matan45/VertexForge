@@ -18,7 +18,7 @@ namespace services
         bool frameGenActive = false;
         bool dlssRRSupported = false;   // DLSS-D Ray Reconstruction available (VK-1245)
         bool dlssRRActive = false;      // Ray Reconstruction currently driving the upscaler
-        bool dlssRRFallback = false;    // RR selected but fell back (missing inputs, VK-1397)
+        bool dlssRRFallback = false;    // RR selected but fell back (GetUpscaleResultsQuery names the result)
         bool reflexSupported = false;
         bool reflexActive = false;
         postprocess::ReflexMode reflexMode = postprocess::ReflexMode::Off;
@@ -26,6 +26,14 @@ namespace services
         uint32_t gpuFrameTimeUs = 0;
         uint32_t totalLatencyUs = 0;
     };
+
+    // Whether Streamline refused a requested Frame Generation. Without DLSS the engine does not ask for it, so what
+    // GetUpscaleResultsQuery still holds is an old answer (VK-1986).
+    inline bool frameGenRefused(const UpscaleStatus& status, bool requested)
+    {
+        return requested && status.dlssGSupported && status.activeMode != postprocess::UpscaleMode::Off &&
+            !status.frameGenActive;
+    }
 
     class IPostProcessProvider
     {

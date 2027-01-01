@@ -21,9 +21,10 @@ namespace core
         PostProcessAdapter(const PostProcessAdapter&) = delete;
         PostProcessAdapter& operator=(const PostProcessAdapter&) = delete;
 
-        // VK-1821: registers the GetUpscaleSupportQuery handler. Editor only; the Runtime never calls it.
+        // Registers the GetUpscaleSupportQuery (VK-1821) and GetUpscaleResultsQuery (VK-1986) handlers. Editor only;
+        // the Runtime never calls it.
         void init();
-        void cleanUp(); // unregisters it
+        void cleanUp(); // unregisters them
 
         void applyPostProcessSettings(const postprocess::PostProcessSettings& settings) override;
         postprocess::PostProcessSettings getPostProcessSettings() const override;

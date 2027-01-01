@@ -12,7 +12,8 @@
 #include <vector>
 
 // VK-1821: effective.upscaler of render_settings_get / render_settings_set and its warnings, from hand-filled live
-// settings and status (no engine): what is requested, what Streamline accepted, why a feature is unsupported.
+// settings and status (no engine): what is requested, what Streamline accepted, why a feature is unsupported and
+// (VK-1986) what Streamline refused a supported one with.
 namespace
 {
     namespace fs = std::filesystem;
@@ -21,6 +22,7 @@ namespace
     using ::postprocess::UpscaleFeatureSupport;
     using ::postprocess::UpscaleMode;
     using ::postprocess::UpscaleQuality;
+    using ::postprocess::UpscaleResults;
     using ::postprocess::UpscaleSupport;
     using ::postprocess::UpscaleUnsupportedReason;
 
@@ -31,6 +33,7 @@ namespace
 
         services::UpscaleStatus& status() { return *state.status; }
         UpscaleSupport& support() { return *state.support; }
+        UpscaleResults& results() { return *state.results; }
         nlohmann::json json() const { return env::upscalerJson(live, state); }
         std::vector<std::string> warnings() const { return env::upscalerWarnings(live, state); }
     };
@@ -52,6 +55,7 @@ namespace
         c.state.status = status;
         const UpscaleFeatureSupport supported{UpscaleUnsupportedReason::None, "Ok"};
         c.state.support = UpscaleSupport{supported, supported, supported, supported};
+        c.state.results = UpscaleResults{};
         return c;
     }
 
@@ -112,14 +116,16 @@ TEST_CASE("mcp upscaler report: everything runs - every key, exactly")
         {"active", true},
         {"dlssSupported", true},
         {"dlssUnsupportedReason", nullptr},
+        {"dlssRefusal", nullptr},
+        {"overVideoMemoryBudget", false},
         {"rayReconstruction", {{"supported", true}, {"unsupportedReason", nullptr}, {"requested", false},
-                               {"active", false}, {"fallback", false}}},
+                               {"active", false}, {"fallback", false}, {"refusal", nullptr}}},
         {"renderResolution", nlohmann::json::array({1706, 960})},
         {"displayResolution", nlohmann::json::array({2560, 1440})},
         {"frameGen", {{"supported", true}, {"unsupportedReason", nullptr}, {"requested", true}, {"active", true},
-                      {"numFramesToGenerate", 1}}},
+                      {"refusal", nullptr}, {"numFramesToGenerate", 1}}},
         {"reflex", {{"supported", true}, {"unsupportedReason", nullptr}, {"requestedMode", "Off"}, {"active", true},
-                    {"mode", "On"}, {"forcedByFrameGen", true}}},
+                    {"refusal", nullptr}, {"mode", "On"}, {"forcedByFrameGen", true}}},
         {"latency", {{"gpuFrameTimeUs", 8123}, {"totalLatencyUs", 9400}}}
     };
     const nlohmann::json actual = frameGenRunning().json();
@@ -343,8 +349,10 @@ TEST_CASE("mcp upscaler report: VK-1941 Ray Reconstruction names its cause")
     {
         c.live.upscale.rayReconstruction = true;
         c.status().dlssRRFallback = true;
-        checkOnlyWarning(c, "Ray Reconstruction could not run");
+        c.results().rayReconstruction = "ErrorMissingInputParameter";
+        checkOnlyWarning(c, "Ray Reconstruction could not run (ErrorMissingInputParameter), so standard DLSS runs");
         CHECK(c.json()["rayReconstruction"]["fallback"] == true);
+        CHECK(c.json()["rayReconstruction"]["refusal"] == "ErrorMissingInputParameter");
     }
 
     SUBCASE("requested while DLSS is off: only the reasons for DLSS matter")
@@ -370,6 +378,101 @@ TEST_CASE("mcp upscaler report: VK-1941 Ray Reconstruction names its cause")
     }
 }
 
+TEST_CASE("mcp upscaler report: VK-1986 a refusal names Streamline's result, and only the causes that apply")
+{
+    Case c = frameGenRunning();
+    c.live.reflex.enabled = true;
+    c.live.reflex.mode = ReflexMode::On;
+    REQUIRE(c.warnings().empty());
+
+    SUBCASE("Frame Generation")
+    {
+        c.status().frameGenActive = false;
+        c.results().frameGeneration = "ErrorInvalidParameter";
+        checkOnlyWarning(c, "Streamline refused Frame Generation (ErrorInvalidParameter); see logs_read");
+        CHECK(c.json()["frameGen"]["refusal"] == "ErrorInvalidParameter");
+
+        c.live.frameGen.numFramesToGenerate = 3;
+        checkOnlyWarning(c, "Streamline refused Frame Generation (ErrorInvalidParameter); numFramesToGenerate above 1 "
+                            "needs an RTX 50 series GPU; see logs_read");
+
+        c.live.frameGen.numFramesToGenerate = 1;
+        c.live.reflex.enabled = false;
+        c.status().reflexActive = false;
+        c.status().reflexSupported = false;
+        checkOnlyWarning(c, "Streamline refused Frame Generation (ErrorInvalidParameter); it needs Reflex, which is not "
+                            "available; see logs_read");
+    }
+
+    SUBCASE("Frame Generation without DLSS: the engine does not ask, so an old answer is not repeated")
+    {
+        c.live.upscale.enabled = false;
+        c.status().activeMode = UpscaleMode::Off;
+        c.status().frameGenActive = false;
+        c.results().frameGeneration = "ErrorInvalidParameter";
+        checkOnlyWarning(c, "postProcess.frameGen is on but stays off until DLSS runs");
+        CHECK(c.json()["frameGen"]["refusal"].is_null());
+    }
+
+    SUBCASE("Reflex")
+    {
+        c.status().frameGenActive = false;
+        c.live.frameGen.enabled = false;
+        c.status().reflexActive = false;
+        c.results().reflex = "ErrorReflexAPI";
+        checkOnlyWarning(c, "Streamline refused Reflex (ErrorReflexAPI); see logs_read");
+        CHECK(c.json()["reflex"]["refusal"] == "ErrorReflexAPI");
+    }
+
+    SUBCASE("DLSS itself")
+    {
+        c.results().superResolution = "ErrorNGXFailed";
+        checkOnlyWarning(c, "DLSS is on but Streamline refuses to run it (ErrorNGXFailed), so the image is only scaled up");
+        CHECK(c.json()["dlssRefusal"] == "ErrorNGXFailed");
+    }
+
+    SUBCASE("over the video memory budget everything still runs")
+    {
+        c.live.upscale.rayReconstruction = true;
+        c.status().dlssRRActive = true;
+        c.results().overVideoMemoryBudget = true;
+        checkOnlyWarning(c, "DLSS runs, but the GPU memory is over its budget, so frames can stutter (Streamline: "
+                            "WarnOutOfVRAM); memory_get");
+        const nlohmann::json report = c.json();
+        CHECK(report["overVideoMemoryBudget"] == true);
+        CHECK(report["dlssRefusal"].is_null());
+        CHECK(report["rayReconstruction"]["active"] == true);
+        CHECK(report["rayReconstruction"]["refusal"].is_null());
+        CHECK(report["frameGen"]["active"] == true);
+        CHECK(report["frameGen"]["refusal"].is_null());
+    }
+
+    SUBCASE("without the results query nothing is guessed")
+    {
+        c.state.results.reset();
+        c.live.upscale.rayReconstruction = true;
+        c.status().dlssRRFallback = true;
+        c.status().frameGenActive = false;
+        c.status().reflexActive = false;
+        const std::vector<std::string> warnings = c.warnings();
+        REQUIRE(warnings.size() == 3);
+        CHECK(warnings[0] == "Ray Reconstruction could not run, so standard DLSS runs; see logs_read");
+        CHECK(warnings[1] == "Streamline refused Frame Generation; see logs_read");
+        CHECK(warnings[2] == "Streamline refused Reflex; see logs_read");
+        const nlohmann::json report = c.json();
+        for (const char* const feature : {"rayReconstruction", "frameGen", "reflex"})
+        {
+            CAPTURE(feature);
+            REQUIRE(report[feature].contains("refusal"));
+            CHECK(report[feature]["refusal"].is_null());
+        }
+        REQUIRE(report.contains("dlssRefusal"));
+        CHECK(report["dlssRefusal"].is_null());
+        REQUIRE(report.contains("overVideoMemoryBudget"));
+        CHECK(report["overVideoMemoryBudget"].is_null());
+    }
+}
+
 TEST_CASE("mcp upscaler report: without an upscaler service only the request is known")
 {
     events::EventDispatcher::instance().clear();
@@ -377,6 +480,7 @@ TEST_CASE("mcp upscaler report: without an upscaler service only the request is 
     CHECK_NOTHROW(state = env::queryUpscalerState());
     CHECK_FALSE(state.status.has_value());
     CHECK_FALSE(state.support.has_value());
+    CHECK_FALSE(state.results.has_value());
 
     ::postprocess::PostProcessSettings live;
     live.upscale.enabled = true;
@@ -429,6 +533,34 @@ TEST_CASE("upscale support: the engine fills every reason, and the Post Process 
         }
     }
     CHECK(window.find("notsupportedonthisGPU") == std::string::npos);
+
+    // VK-1986: a refusal is Streamline's own result, never a cause written by hand.
+    CHECK(window.find("GetUpscaleResultsQuery") != std::string::npos);
+    CHECK(window.find("missingG-buffer") == std::string::npos);
+    for (const std::string feature : {"superResolution", "frameGeneration", "rayReconstruction"})
+    {
+        CAPTURE(feature);
+        CHECK(window.find("results." + feature) != std::string::npos);
+    }
+    // An old answer is no refusal: the window asks the function that the MCP report uses, about the settings the engine
+    // has and not about its own unsaved ones.
+    CHECK(window.find("constboolrequested=dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{})"
+                      ".frameGen.enabled;if(services::frameGenRefused(status,requested)&&"
+                      "!results.frameGeneration.empty())") != std::string::npos);
+}
+
+TEST_CASE("upscale status: VK-1986 Frame Generation counts as refused only while the engine asks for it")
+{
+    services::UpscaleStatus status;
+    status.dlssGSupported = true;
+    status.activeMode = UpscaleMode::DLSS;
+    CHECK(services::frameGenRefused(status, true));
+    CHECK_FALSE(services::frameGenRefused(status, false));
+
+    SUBCASE("it runs") { status.frameGenActive = true; }
+    SUBCASE("it is not supported") { status.dlssGSupported = false; }
+    SUBCASE("DLSS is off") { status.activeMode = UpscaleMode::Off; }
+    CHECK_FALSE(services::frameGenRefused(status, true));
 }
 
 TEST_CASE("upscale status: the adapter reports the swapchain's sizes on every GPU")

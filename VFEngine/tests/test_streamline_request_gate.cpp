@@ -329,8 +329,31 @@ TEST_SUITE("StreamlineRequestGate")
         CHECK(refresh.find("frameGenActive=") == std::string::npos);
         CHECK(refresh.find("activeMode=") == std::string::npos);
         CHECK(refresh.find("dlssRRActive=") == std::string::npos);
-        CHECK(refresh.find("dlssRREvalFailed=") == std::string::npos);
+        CHECK(refresh.find("rayReconstructionRefusal=") == std::string::npos);
         CHECK(refresh.find("vfLogInfo(") == std::string::npos);
+    }
+
+    TEST_CASE("VK-1986: out of video memory is a warning, the work was done")
+    {
+        const std::string code = compactUpscaleManagerSource();
+        CHECK(code.find("returnresult==sl::Result::eOk||result==sl::Result::eWarnOutOfVRAM;") != std::string::npos);
+
+        // Every answer to a request goes through slAccepted: compared with eOk alone, each DLSS frame on a full GPU
+        // was thrown away.
+        for (const char* const function :
+             {"voidUpscaleManager::applySettings(", "boolUpscaleManager::refreshSizeDependentOptions(",
+              "boolUpscaleManager::evaluate(", "voidUpscaleManager::applyReflexSettings(",
+              "voidUpscaleManager::applyFrameGenSettings("})
+        {
+            CAPTURE(function);
+            const std::string body = bodyOf(code, function, "UpscaleManager::");
+            CHECK(body.find("slAccepted(") != std::string::npos);
+            CHECK(body.find("sl::Result::eOk") == std::string::npos);
+        }
+
+        const std::string evaluate = bodyOf(code, "boolUpscaleManager::evaluate(", "UpscaleManager::");
+        CHECK(evaluate.find("overVideoMemoryBudget=evalResult==sl::Result::eWarnOutOfVRAM;") != std::string::npos);
+        CHECK(evaluate.find("VK-1397") == std::string::npos);
     }
 
     TEST_CASE("OffScreenViewPort::recreate hands Streamline the new sizes")

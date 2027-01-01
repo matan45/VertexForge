@@ -4,6 +4,7 @@
 #include "events/render/UpscaleSupportEvents.hpp"
 #include "events/project/SceneEvents.hpp"
 #include <imgui.h>
+#include <string>
 
 namespace windows
 {
@@ -14,6 +15,13 @@ namespace windows
             ImGui::PushTextWrapPos(0.0f); // a reason can be longer than the window is wide
             ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f), "%s is not available: %s. It needs %s.", feature,
                                postprocess::upscaleUnsupportedText(support).c_str(), needs);
+            ImGui::PopTextWrapPos();
+        }
+
+        void drawUpscaleWarning(const std::string& text)
+        {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.1f, 1.0f), "%s", text.c_str());
             ImGui::PopTextWrapPos();
         }
     }
@@ -272,6 +280,8 @@ namespace windows
 
                 auto& dispatcher = events::EventDispatcher::instance();
                 auto status = dispatcher.query(events::postprocess::GetUpscaleStatusQuery{});
+                const postprocess::UpscaleResults results =
+                    dispatcher.query(events::postprocess::GetUpscaleResultsQuery{});
 
                 ImGui::Text("Streamline: %s", status.streamlineAvailable ? "Available" : "Not Available");
                 ImGui::Text("DLSS: %s", status.dlssSupported ? "Supported" : "Not Supported");
@@ -284,6 +294,15 @@ namespace windows
                     ImGui::Text("Render: %ux%u -> Display: %ux%u",
                                 status.renderWidth, status.renderHeight,
                                 status.displayWidth, status.displayHeight);
+                }
+
+                if (status.activeMode != postprocess::UpscaleMode::Off)
+                {
+                    if (!results.superResolution.empty())
+                        drawUpscaleWarning("Streamline refuses DLSS (" + results.superResolution +
+                                           "); the image is only scaled up.");
+                    if (results.overVideoMemoryBudget)
+                        drawUpscaleWarning("DLSS runs, but " + std::string(postprocess::overVideoMemoryBudgetText) + ".");
                 }
 
                 if (settings.upscale.enabled && !status.streamlineAvailable)
@@ -321,7 +340,13 @@ namespace windows
                         }
 
                         ImGui::Text("DLSS-G: %s", status.dlssGSupported ? "Supported" : "Not Supported");
-                        ImGui::Text("Frame Gen: %s", status.frameGenActive ? "Active" : "Off");
+                        // The live setting: the checkbox above may not be applied yet.
+                        const bool requested =
+                            dispatcher.query(events::postprocess::GetPostProcessSettingsQuery{}).frameGen.enabled;
+                        if (services::frameGenRefused(status, requested) && !results.frameGeneration.empty())
+                            ImGui::Text("Frame Gen: Refused (%s)", results.frameGeneration.c_str());
+                        else
+                            ImGui::Text("Frame Gen: %s", status.frameGenActive ? "Active" : "Off");
                     }
                 }
 
@@ -354,10 +379,8 @@ namespace windows
 
                     if (status.dlssRRFallback)
                     {
-                        ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.1f, 1.0f),
-                            "Ray Reconstruction: Unavailable (missing G-buffer inputs)");
-                        ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.1f, 1.0f),
-                            "Fell back to standard DLSS. Needs albedo / hit-distance buffers (VK-1397).");
+                        drawUpscaleWarning("Ray Reconstruction stopped (" + results.rayReconstruction +
+                                           "); standard DLSS runs.");
                     }
                     else
                     {
