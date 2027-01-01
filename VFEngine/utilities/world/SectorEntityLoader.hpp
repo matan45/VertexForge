@@ -32,8 +32,7 @@ namespace world
     using EntityAlreadyAliveCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord,
                                                           const nlohmann::json& fileContent)>;
     // VK-1845: a queued root could not be created from its JSON. `uuid` finds what exists of it; 0 = nothing does.
-    // The name and the error are for a log line of the caller: one logged in this DLL never reaches the editor's
-    // Console window or logs_read.
+    // The name and the error are for a log line of the caller, which knows the sector.
     using EntityLoadFailedCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord,
                                                         const std::string& entityName, const std::string& error)>;
 

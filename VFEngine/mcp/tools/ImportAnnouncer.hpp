@@ -32,8 +32,7 @@ namespace mcp::tools
 
     // ImportCompletedNotification, on the main thread (VK-1892). Call it after every announceImportStarted, a failed
     // import included, or the progress window never closes. Logs each failed file for the Console, where the progress
-    // window sends the user: Import.dll's own log does not reach it. Waits up to `patience` for the main thread and
-    // never throws for a busy one.
+    // window sends the user. Waits up to `patience` for the main thread and never throws for a busy one.
     AnnouncedImport announceImportCompleted(const ToolContext& context, const controllers::ImportResult& result,
                                             std::chrono::milliseconds patience = std::chrono::milliseconds(10000));
 

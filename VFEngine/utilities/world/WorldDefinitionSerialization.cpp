@@ -258,7 +258,7 @@ namespace world
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to save world: {}", e.what());
+            vfLogError("Failed to save world {}: {}", filePath, e.what());
             return false;
         }
     }
@@ -334,8 +334,8 @@ namespace world
                     const int rawIndex = entry.value("index", 0);
                     if (rawIndex < 0 || rawIndex >= static_cast<int>(kMaxGrids))
                     {
-                        vfLogError("World file names grid index {} - outside [0, {}). Ignored.",
-                                   rawIndex, static_cast<int>(kMaxGrids));
+                        vfLogError("World file {} names grid index {} - outside [0, {}). Ignored.",
+                                   filePath, rawIndex, static_cast<int>(kMaxGrids));
                         continue;
                     }
 
@@ -385,12 +385,12 @@ namespace world
         }
         catch (const json::parse_error& e)
         {
-            vfLogError("JSON parse error in world file: {}", e.what());
+            vfLogError("JSON parse error in world file {}: {}", filePath, e.what());
             return false;
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to load world file: {}", e.what());
+            vfLogError("Failed to load world file {}: {}", filePath, e.what());
             return false;
         }
     }

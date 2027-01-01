@@ -357,8 +357,8 @@ namespace services
         rememberSavedSectors(writtenSectors);
         if (failedSectors > 0)
         {
-            vfLogError("[WorldSector] {} sector files could not be written. Those sectors stay unsaved; run Save World "
-                       "again.", failedSectors);
+            vfLogError("[WorldSector] {} sector files could not be written (the lines above say why). Those sectors "
+                       "stay unsaved; run Save World again.", failedSectors);
         }
 
         for (const auto& coord : staleHLODs)

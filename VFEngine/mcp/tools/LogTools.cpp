@@ -118,9 +118,8 @@ namespace mcp::tools
             tool.description =
                 "Set the editor's minimum log level for this session, so logs_read can see Debug and Trace lines "
                 "(default Info). Pass 'preference' to go back to the level saved in Preferences. The value is never "
-                "saved: it ends when the editor closes or when the user changes the level in Preferences. It affects "
-                "Editor.exe only, which is all logs_read shows; subsystem DLLs keep their own level. Only new lines "
-                "are affected. Trace can fill the 50000-entry log quickly: set it back when done. Returns {level, "
+                "saved: it ends when the editor closes or when the user changes the level in Preferences. It applies "
+                "to the engine, its DLLs and plugins. Only new lines are affected. Trace can fill the 50000-entry log quickly: set it back when done. Returns {level, "
                 "previousLevel, preferenceLevel, sessionOverride, warnings}. Not undoable.";
             tool.inputSchema = closedObject(
                 {{"level", schema::enumString("Lines below this level are not logged", levels)}}, {"level"});

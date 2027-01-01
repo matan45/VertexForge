@@ -7,7 +7,7 @@
 #include "../../../core/ImageUtilities.hpp"
 #include "../../../core/Utilities.hpp"
 #include "../../common/UniformBufferUpdate.hpp"
-#include <spdlog/spdlog.h>
+#include "print/Log.hpp"
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -500,7 +500,7 @@ namespace render::postprocess
         std::ifstream file(path);
         if (!file.is_open())
         {
-            spdlog::error("ColorGrading: Failed to open .cube file: {}", path);
+            vfLogError("ColorGrading: Failed to open .cube file: {}", path);
             return;
         }
 
@@ -544,7 +544,7 @@ namespace render::postprocess
 
         if (lutSize == 0 || rgbData.size() != lutSize * lutSize * lutSize * 3)
         {
-            spdlog::error("ColorGrading: Invalid .cube file: {} (size={}, entries={})",
+            vfLogError("ColorGrading: Invalid .cube file: {} (size={}, entries={})",
                           path, lutSize, rgbData.size() / 3);
             return;
         }

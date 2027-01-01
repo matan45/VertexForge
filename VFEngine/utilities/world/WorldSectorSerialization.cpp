@@ -381,7 +381,7 @@ namespace world
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to save sector as binary: {}", e.what());
+            vfLogError("Failed to save sector ({},{}) as binary to {}: {}", coord.x, coord.z, filePath, e.what());
             return false;
         }
     }
@@ -475,7 +475,8 @@ namespace world
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to save sector as JSON: {}", e.what());
+            vfLogError("Failed to save sector ({},{}) as JSON to {}: {}", sector.coord.x, sector.coord.z, filePath,
+                       e.what());
             return false;
         }
     }
@@ -485,7 +486,8 @@ namespace world
     bool WorldSectorSerialization::parseSectorPayload(std::span<const uint8_t> payload,
                                                       uint32_t version,
                                                       std::vector<json>& outEntityData,
-                                                      SectorDataLayers* outDataLayers)
+                                                      SectorDataLayers* outDataLayers,
+                                                      std::string_view sourceLabel)
     {
         try
         {
@@ -497,7 +499,7 @@ namespace world
                 uint64_t entityBlobSize = 0;
                 if (!cursor.read(entityBlobSize) || !cursor.take(entityBlobSize, msgpackData))
                 {
-                    vfLogError("Truncated v3 sector file: entity blob short read");
+                    vfLogError("Truncated v3 sector file: entity blob short read: {}", sourceLabel);
                     return false;
                 }
             }
@@ -512,7 +514,7 @@ namespace world
 
             if (!sectorJson.contains("entities") || !sectorJson["entities"].is_array())
             {
-                vfLogError("Invalid binary sector file: missing entities array");
+                vfLogError("Invalid binary sector file: missing entities array: {}", sourceLabel);
                 return false;
             }
 
@@ -529,7 +531,7 @@ namespace world
                 uint32_t sectionCount = 0;
                 if (!cursor.read(sectionCount))
                 {
-                    vfLogError("Truncated v3 sector file: it ends before its section table");
+                    vfLogError("Truncated v3 sector file: it ends before its section table: {}", sourceLabel);
                     return false;
                 }
 
@@ -539,8 +541,8 @@ namespace world
                     uint64_t sectionSize = 0;
                     if (!cursor.read(sectionId) || !cursor.read(sectionSize))
                     {
-                        vfLogError("Truncated v3 sector file: it ends inside the header of section {} of {}", i + 1,
-                                   sectionCount);
+                        vfLogError("Truncated v3 sector file: it ends inside the header of section {} of {}: {}", i + 1,
+                                   sectionCount, sourceLabel);
                         return false;
                     }
 
@@ -549,8 +551,8 @@ namespace world
                     std::span<const uint8_t> sectionBytes;
                     if (!cursor.take(sectionSize, sectionBytes))
                     {
-                        vfLogError("Truncated v3 sector file: section {} declares {} bytes",
-                                   sectionId, sectionSize);
+                        vfLogError("Truncated v3 sector file: section {} declares {} bytes: {}",
+                                   sectionId, sectionSize, sourceLabel);
                         return false;
                     }
 
@@ -572,7 +574,7 @@ namespace world
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to load binary sector file: {}", e.what());
+            vfLogError("Failed to load binary sector file {}: {}", sourceLabel, e.what());
             return false;
         }
     }
@@ -580,7 +582,8 @@ namespace world
     // ── JSON load ────────────────────────────────────────────────────────
 
     bool WorldSectorSerialization::parseSectorJson(std::span<const uint8_t> bytes,
-                                                   std::vector<json>& outEntityData)
+                                                   std::vector<json>& outEntityData,
+                                                   std::string_view sourceLabel)
     {
         try
         {
@@ -588,7 +591,7 @@ namespace world
 
             if (!sectorJson.contains("entities") || !sectorJson["entities"].is_array())
             {
-                vfLogError("Invalid sector file: missing entities array");
+                vfLogError("Invalid sector file: missing entities array: {}", sourceLabel);
                 return false;
             }
 
@@ -602,12 +605,12 @@ namespace world
         }
         catch (const json::parse_error& e)
         {
-            vfLogError("JSON parse error in sector file: {}", e.what());
+            vfLogError("JSON parse error in sector file {}: {}", sourceLabel, e.what());
             return false;
         }
         catch (const std::exception& e)
         {
-            vfLogError("Failed to load sector file: {}", e.what());
+            vfLogError("Failed to load sector file {}: {}", sourceLabel, e.what());
             return false;
         }
     }
@@ -626,7 +629,7 @@ namespace world
         const auto bytes = serialization::readSerializationFileBytes(filePath);
         if (bytes.empty())
         {
-            vfLogError("Failed to open sector file: {}", filePath);
+            vfLogError("Failed to open sector file: {} (it is missing, empty or locked by another program)", filePath);
             return false;
         }
 
@@ -666,11 +669,11 @@ namespace world
             }
 
             return parseSectorPayload(bytes.subspan(SECTOR_HEADER_SIZE), header.version,
-                                      outEntityData, outDataLayers);
+                                      outEntityData, outDataLayers, sourceLabel);
         }
 
         // Not binary — the same bytes are the JSON debug format
-        return parseSectorJson(bytes, outEntityData);
+        return parseSectorJson(bytes, outEntityData, sourceLabel);
     }
 
     // ── Metadata read (header only where the bytes are seekable) ─────────

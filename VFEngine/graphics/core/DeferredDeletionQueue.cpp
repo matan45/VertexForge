@@ -154,7 +154,7 @@ namespace core
             executeDelete(pending.data);
         }
 
-        spdlog::debug("DeferredDeletionQueue: Flushed all pending deletions");
+        vfLogDebug("DeferredDeletionQueue: Flushed all pending deletions");
     }
 
     void DeferredDeletionQueue::executeDelete(const DeletionData& data)

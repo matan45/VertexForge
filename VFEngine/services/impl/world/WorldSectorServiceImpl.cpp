@@ -137,7 +137,6 @@ namespace services
         {
             if (gameplaySession)
                 return;
-            // World.dll logs it too, but only what this binary logs reaches the Console window and logs_read.
             vfLogError("[WorldSector] Entity '{}' (uuid {}) of sector ({},{}) on grid {} could not be read: {}. Repair the "
                        "sector's file, then unload the sector and load it again. Until then it cannot be saved.",
                        entityName, uuid, coord.x, coord.z, static_cast<int>(gridIndex), error);

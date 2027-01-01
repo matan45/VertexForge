@@ -10,7 +10,7 @@ namespace procedural
     public:
         // Write uncompressed .vfImage (single mip, BGRA format)
         // Input rgbaData must be RGBA8 format
-        // On failure, `error` gets why: this DLL's own log reaches no console
+        // On failure, `error` gets why
         static bool write(const std::string& outputPath,
                          uint32_t width, uint32_t height,
                          const std::vector<uint8_t>& rgbaData,

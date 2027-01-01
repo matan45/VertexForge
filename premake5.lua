@@ -128,6 +128,9 @@ project "Editor"
 
    defines { "_CRT_SECURE_NO_WARNINGS" }
 
+   -- The only export is vfLogHost (print/LogHost.hpp), which DLLs look up by name.
+   linkoptions { "/NOIMPLIB", "/NOEXP" }
+
    -- Windows-specific libraries for splash screen and mType net/plugin.
    -- dbghelp: crash handler minidump + symbolized stack walk (CrashHandler.cpp).
    filter "system:windows"
@@ -422,6 +425,9 @@ project "Runtime"
    }
 
    links { "Services", "Core", "Plugin", "ECSRegistry", "AssetDB", "Threading", "CpuMemory" }  -- Core linked for RuntimeBootstrap, not direct access
+
+   -- The only export is vfLogHost (print/LogHost.hpp), which DLLs look up by name.
+   linkoptions { "/NOIMPLIB", "/NOEXP" }
 
    -- Delay-load shaderc: exported builds ship pre-compiled SPIR-V,
    -- so shaderc_shared.dll is not needed and never loaded at runtime
@@ -1348,6 +1354,9 @@ project "Tests"
    }
 
    buildoptions { "/bigobj" }
+
+   -- The only export is vfLogHost (print/LogHost.hpp), which DLLs look up by name.
+   linkoptions { "/NOIMPLIB", "/NOEXP" }
 
    -- doctest specializes std::tuple, forbidden under C++20 [tuple.tuple.general]/1
    disablewarnings { "5285" }

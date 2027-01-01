@@ -158,8 +158,7 @@ namespace windows
             completed.results.reserve(result.fileResults.size());
             for (const auto& fileResult : result.fileResults)
             {
-                // Here, not in the importer: what Import.dll logs never reaches the Console, and the progress
-                // window sends the user there.
+                // The progress window sends the user to the Console.
                 if (!fileResult.success && !fileResult.cancelled)
                     vfLogError("Import of {} failed: {}", fileResult.sourcePath, fileResult.errorMessage);
 

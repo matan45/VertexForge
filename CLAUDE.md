@@ -37,7 +37,7 @@ The detailed rules live beside the code, in a `CLAUDE.md` per subsystem, and bin
 
 Rules that reach beyond one folder:
 
-- `EventDispatcher`, the `ResourceManager` caches and `engineTime::Timer` exist once per BINARY. Code in a SharedLib never sees the EXE's: forward from the EXE side instead.
+- `EventDispatcher`, the `ResourceManager` caches and `engineTime::Timer` exist once per BINARY. Code in a SharedLib never sees the EXE's: forward from the EXE side instead. The log is the exception: a line from any DLL or plugin reaches the EXE's Console, `logs_read` and log file through the exported `vfLogHost` (VK-1959, `print/LogHost.hpp`, `test_log_host`). A new executable includes that header in its main file and calls `util::installLogHost()` first.
 - Every `FrameTaskGraph::addTask` states its `RegistryAccess`, and a frame task must never throw (it would end the process).
 - Never keep a component reference across `publish()` or `execute()`.
 - A prefab or UI layer that is open in an editor window lives in the scene's registry, and only its root has the tag. Code that walks a component view for the scene skips it: `scene::isInEditorSandbox` or `Entity::isEffectivelyActive`.

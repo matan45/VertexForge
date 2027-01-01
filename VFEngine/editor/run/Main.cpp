@@ -11,6 +11,7 @@
 #include "launch/UserStateLocation.hpp"
 #include "launch/Utf8Path.hpp"
 #include "print/Log.hpp"
+#include "print/LogHost.hpp"
 #include "serialization/ProjectSerialization.hpp"
 #include <csignal>
 #include <cstdio>
@@ -138,6 +139,8 @@ namespace
 int main(int argc, char* argv[]) {
     // Before any output: a redirected stdout/stderr must not sit in a CRT buffer (VK-1683).
     launch::prepareStandardStreams();
+    // From here on the lines of every DLL reach this log (VK-1959).
+    util::installLogHost();
     // A console shows the UTF-8 output as UTF-8 (VK-1684). Declared first, so destroyed last.
     launch::Utf8ConsoleOutput utf8Console;
 

@@ -349,7 +349,7 @@ function vfPackageRelease()
 
    -- What the Editor, Runtime and Tests write into their exe folder at run time — logs/ (Log.hpp), crashes/
    -- (CrashHandler.cpp), cache/ (the Runtime's pipeline cache, Device.cpp), saves/ (SaveService.cpp's fallback) and
-   -- imgui.ini (ImguiRender.cpp) — and the linker's .pdb/.ilk files never ship (VK-1693). rel is below the exe
+   -- imgui.ini (ImguiRender.cpp) — and the linker's .pdb/.ilk/.lib/.exp files never ship (VK-1693). rel is below the exe
    -- folder, "/"-separated.
    local function shippedBinFile(rel)
       local lower = rel:lower()
@@ -361,7 +361,7 @@ function vfPackageRelease()
          return false
       end
       local ext = path.getextension(lower)
-      return ext ~= ".pdb" and ext ~= ".ilk"
+      return ext ~= ".pdb" and ext ~= ".ilk" and ext ~= ".lib" and ext ~= ".exp"
    end
 
    local function describeBytes(bytes)

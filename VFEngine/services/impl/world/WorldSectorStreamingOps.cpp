@@ -845,6 +845,9 @@ namespace services
         // instead, in finalizeSectorLoad.
         prefetchPool.remove(world::sectorRegistrationId(gridIndex, coord));
 
+        const world::WorldSector* source = runtime.manager.getSector(coord);
+        std::string label = source ? source->filePath : sectorDebugName("sector", gridIndex, coord);
+
         // Same priority as a cold activation: this sector is in the activate ring either way,
         // it just skips the file read. estimatedBytes is the parse's own headroom (the blob is
         // already resident and was never in the gate's denominator, so this is not a double
@@ -853,10 +856,10 @@ namespace services
         if (!submitSectorLoad(gridIndex, coord, resource::LoadImportance::High, kSectorActivateBias,
                 byteCount, /*holdsPrefetchReservation=*/false,
                 sectorDebugName("sector parse", gridIndex, coord),
-                [bytes = std::move(bytes)]() -> AsyncSectorLoadResult {
+                [bytes = std::move(bytes), label = std::move(label)]() -> AsyncSectorLoadResult {
                     AsyncSectorLoadResult result;
                     result.success = world::WorldSectorSerialization::loadSectorFromMemory(
-                        bytes, result.entityData, &result.dataLayers, "prefetched sector");
+                        bytes, result.entityData, &result.dataLayers, label);
                     return result;
                 }))
         {
@@ -900,9 +903,11 @@ namespace services
             ++failures;
         if (failures == kMaxSectorLoadAttempts && runtime.unreadableSectors.insert(coord).second)
         {
-            vfLogWarning("[WorldSector] Sector ({},{}) on grid {} could not be read {} times and is left out until it "
-                         "is loaded by hand or Play starts",
-                         coord.x, coord.z, static_cast<int>(gridIndex), static_cast<int>(kMaxSectorLoadAttempts));
+            const world::WorldSector* sector = runtime.manager.getSector(coord);
+            vfLogWarning("[WorldSector] Sector ({},{}) on grid {} ({}) could not be read {} times and is left out until "
+                         "it is loaded by hand or Play starts",
+                         coord.x, coord.z, static_cast<int>(gridIndex), sector ? sector->filePath : std::string(),
+                         static_cast<int>(kMaxSectorLoadAttempts));
         }
     }
 
@@ -1723,9 +1728,9 @@ namespace services
 
                 if (!result.success)
                 {
-                    vfLogError("Async sector {} failed for ({},{}) on grid {}",
+                    vfLogError("Async sector {} failed for ({},{}) on grid {}: {}",
                                result.wasPrefetch ? "prefetch" : "load", coord.x, coord.z,
-                               static_cast<int>(gridIndex));
+                               static_cast<int>(gridIndex), sector->filePath);
                     rewindSectorLoad(gridIndex, *sector);
                     noteFailedSectorLoad(gridIndex, coord);
                     return;

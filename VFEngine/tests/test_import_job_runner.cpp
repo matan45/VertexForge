@@ -432,7 +432,7 @@ TEST_SUITE("ImportJobRunner")
         CHECK_FALSE(secondCancelled);
     }
 
-    // The progress window sends the user to the Console, and what Import.dll logs never gets there.
+    // The progress window sends the user to the Console.
     TEST_CASE("VK-1903: the Console says why each file failed")
     {
         ImportListener listener;
@@ -469,7 +469,8 @@ TEST_SUITE("ImportJobRunner")
             std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
             for (const util::LogEntry& entry : util::imguiConsoleBuffer)
             {
-                if (entry.sequenceNumber >= first && entry.level == util::LogLevel::Error)
+                if (entry.sequenceNumber >= first && entry.level == util::LogLevel::Error &&
+                    contains(entry.message, " failed: reason "))
                     errors.push_back(entry.message);
             }
         }
