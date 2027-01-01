@@ -19,6 +19,7 @@
 #include <impl/save/SaveService.hpp>
 #include <impl/scripting/ScriptingServiceImpl.hpp>
 #include <providers/scripting/IScriptingProvider.hpp>
+#include <serialization/SceneSerialization.hpp>
 #include <time/Timer.hpp>
 
 #include <any>
@@ -446,6 +447,40 @@ TEST_SUITE("SaveRestore")
         CHECK(f.provider.find("setState", chest)->argument == "{\"open\":true}");
         CHECK(f.provider.indexOf("setState", chest) < f.provider.indexOf("onStart", chest));
         CHECK(f.completions.size() == 1);
+    }
+
+    TEST_CASE("leftover states reach the scripts of an additive scene that the game loads after the slot")
+    {
+        RestoreFixture f(L"Additive");
+        fs::create_directories(f.root);
+        const auto utf8 = (f.root / L"Annex.vfScene").u8string();
+        const std::string file(utf8.begin(), utf8.end());
+        scene::Entity house("House");
+        f.sceneGraph->addChild(f.sceneGraph->GetRoot(), house);
+        f.addScriptedEntity("Door", 17260041, "Door");
+        f.sceneGraph->addChild(house, f.entities.back());
+        REQUIRE(serialization::SceneSerialization::saveScene(*f.sceneGraph, file));
+
+        f.writeSlot("slot1", {{17260005, "Player", "{\\\"x\\\":1}"}, {17260041, "Door", "{\\\"open\\\":true}"}});
+        REQUIRE(f.saves->loadGame("slot1"));
+        f.sceneGraph->clearScene();
+        f.publishCleared();
+        f.addScriptedEntity("Player", 17260005, "Player");
+        f.publishCompleted(true);
+        f.scripting->updateScripts(0.016f);
+
+        scene::Entity container("Annex");
+        f.sceneGraph->addChild(f.sceneGraph->GetRoot(), container);
+        REQUIRE(serialization::SceneSerialization::loadSceneAdditive(file, *f.sceneGraph, container));
+        const entt::entity door = scene::EntityRegistry::findByUUID(17260041);
+        REQUIRE(door != entt::null);
+        scene::EntityRegistry::getRegistry().get<components::ScriptComponent>(door).scripts.at(0).scriptPath =
+            "test://Door"; // a file holds asset ids, this script is no asset
+        f.scripting->updateScripts(0.016f);
+        const Call* state = f.provider.find("setState", f.instanceOf("Door"));
+        REQUIRE(state != nullptr);
+        CHECK(state->argument == "{\"open\":true}");
+        f.sceneGraph->clearScene();
     }
 
     TEST_CASE("VK-1932: a slot stores how long a billboard has animated, on any clock")

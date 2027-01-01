@@ -214,6 +214,11 @@ namespace serialization
             out["prefabInstance"] = {
                 {"sourcePrefabPath", entity.getComponent<components::PrefabInstanceComponent>().sourcePrefabPath}
             };
+        if (entity.hasComponent<components::AdditiveSceneComponent>())
+        {
+            const auto& additive = entity.getComponent<components::AdditiveSceneComponent>();
+            out["additiveScene"] = {{"sceneName", additive.sceneName}, {"scenePath", additive.scenePath}};
+        }
     }
 
     json SceneSerialization::serializeEntityComponents(scene::Entity& entity,

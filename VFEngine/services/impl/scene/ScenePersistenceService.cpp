@@ -329,7 +329,7 @@ namespace services
         dispatcher.registerQueryHandler<events::scene::IsSceneLoadedQuery>(
             [this](const events::scene::IsSceneLoadedQuery& q)
             {
-                return isSceneLoaded(q.sceneName);
+                return isSceneLoaded(q.sceneName, q.orWaiting);
             });
 
         dispatcher.registerCommandHandler<events::scene::CancelPendingSceneLoadsCommand>(
@@ -364,7 +364,7 @@ namespace services
     void ScenePersistenceService::cancelPendingLoads()
     {
         pendingLoadPath.reset();
-        while (!pendingAdditiveLoads.empty()) pendingAdditiveLoads.pop();
+        pendingAdditiveLoads.clear();
 
         // Drop any armed-but-not-yet-serviced snapshot restore (Phase 3); the
         // snapshot itself is kept so an explicit RestoreSceneSnapshotCommand can
@@ -426,6 +426,7 @@ namespace services
 
         // Defer the heavy restore to update() (mirrors pendingLoadPath) so the
         // registry isn't rebuilt while the render thread may be reading it.
+        forgetAdditiveScenes();
         pendingSnapshotRestore = true;
         return true;
     }
@@ -499,16 +500,7 @@ namespace services
 
         scene::EntityRegistry::setSceneTransitioning(true);
 
-        // Clear all additive scenes
-        loadedAdditiveScenes.clear();
-        activeSceneName = "Main";
-        while (!pendingAdditiveLoads.empty()) pendingAdditiveLoads.pop();
-
-        // Clear streaming zones
-        if (streamingZoneManager)
-        {
-            streamingZoneManager->clear();
-        }
+        forgetAdditiveScenes();
 
         auto& dispatcher = events::EventDispatcher::instance();
 
@@ -864,7 +856,7 @@ namespace services
         if (!pendingAdditiveLoads.empty())
         {
             PendingAdditiveLoad load = std::move(pendingAdditiveLoads.front());
-            pendingAdditiveLoads.pop();
+            pendingAdditiveLoads.pop_front();
             performDeferredAdditiveLoad(load);
         }
 
@@ -892,6 +884,7 @@ namespace services
         // A return value of true means the request was accepted, NOT that the scene
         // loaded successfully. Callers must subscribe to SceneLoadingCompletedNotification
         // to determine actual load success/failure.
+        forgetAdditiveScenes();
         events::scene::SceneLoadingStartedNotification startNotif;
         startNotif.scenePath = filePath;
         events::EventDispatcher::instance().publish(startNotif);
@@ -1407,19 +1400,52 @@ namespace services
             return false;
         }
 
-        if (loadedAdditiveScenes.count(sceneName) > 0)
+        if (isSceneLoaded(sceneName))
         {
             vfLogWarning("Additive scene '{}' is already loaded.", sceneName);
             return false;
         }
+        if (isSceneLoaded(sceneName, true))
+        {
+            vfLogWarning("Additive scene '{}' already waits to be loaded.", sceneName);
+            return false;
+        }
 
         // Queue for deferred loading
-        pendingAdditiveLoads.push(PendingAdditiveLoad{scenePath, sceneName});
+        pendingAdditiveLoads.push_back(PendingAdditiveLoad{scenePath, sceneName});
         return true;
+    }
+
+    void ScenePersistenceService::forgetAdditiveScenes()
+    {
+        activeAdditiveScene = EntityHandle::invalid();
+        pendingAdditiveLoads.clear();
+        streamingZoneManager->forgetZones();
+    }
+
+    std::optional<EntityHandle> ScenePersistenceService::findAdditiveScene(const std::string& sceneName) const
+    {
+        // Until an accepted load or Stop is performed the old scene is still there, but its names are free already.
+        if (pendingLoadPath.has_value() || pendingSnapshotRestore)
+            return std::nullopt;
+        for (const auto [entity, additive] :
+             scene::EntityRegistry::getRegistry().view<const components::AdditiveSceneComponent>().each())
+        {
+            if (additive.sceneName == sceneName)
+                return internal::toHandle(entity);
+        }
+        return std::nullopt;
     }
 
     void ScenePersistenceService::performDeferredAdditiveLoad(const PendingAdditiveLoad& load)
     {
+        if (isSceneLoaded(load.sceneName))
+        {
+            // Asked for together with the load of a save slot that holds it.
+            vfLogWarning("Additive scene '{}' came with the scene, it is not loaded again.", load.sceneName);
+            return;
+        }
+
         auto& dispatcher = events::EventDispatcher::instance();
 
         // Create a container entity under the scene root
@@ -1456,16 +1482,12 @@ namespace services
             return;
         }
 
-        auto handle = internal::toHandle(container.getHandle());
-        loadedAdditiveScenes[load.sceneName] = handle;
-
-        // Trigger resource loading for all entities in the additive scene
-        triggerResourceLoadingForEntity(container);
+        acquireAndNotifyResources(container);
 
         events::scene::AdditiveSceneLoadedNotification notification;
         notification.sceneName = load.sceneName;
         notification.scenePath = load.scenePath;
-        notification.rootEntity = handle;
+        notification.rootEntity = internal::toHandle(container.getHandle());
         dispatcher.publish(notification);
     }
 
@@ -1477,24 +1499,29 @@ namespace services
             return false;
         }
 
-        auto it = loadedAdditiveScenes.find(sceneName);
-        if (it == loadedAdditiveScenes.end())
+        const auto waiting = std::ranges::find(pendingAdditiveLoads, sceneName, &PendingAdditiveLoad::sceneName);
+        if (waiting != pendingAdditiveLoads.end())
+        {
+            pendingAdditiveLoads.erase(waiting);
+            return true;
+        }
+
+        const auto loaded = findAdditiveScene(sceneName);
+        if (!loaded)
         {
             vfLogWarning("Additive scene '{}' is not loaded.", sceneName);
             return false;
         }
 
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto entityHandle = it->second;
-        loadedAdditiveScenes.erase(it);
+        // From here on its name is free and it is not loaded, also for its own scripts, which end now.
+        scene::EntityRegistry::getRegistry().remove<components::AdditiveSceneComponent>(internal::fromHandle(*loaded));
 
-        if (internal::isValidHandle(entityHandle, registry))
-        {
-            scene::Entity container(internal::fromHandle(entityHandle));
-            sceneGraph->removeEntity(container);
-        }
-
+        // A delete like any other: what Play started for the entities ends, and their assets are given back.
         auto& dispatcher = events::EventDispatcher::instance();
+        events::scene::DeleteEntityCommand deletion;
+        deletion.entity = *loaded;
+        dispatcher.execute(deletion);
+
         events::scene::AdditiveSceneUnloadedNotification notification;
         notification.sceneName = sceneName;
         dispatcher.publish(notification);
@@ -1504,14 +1531,20 @@ namespace services
 
     std::string ScenePersistenceService::getActiveScene() const
     {
-        return activeSceneName;
+        auto& registry = scene::EntityRegistry::getRegistry();
+        if (!internal::isValidHandle(activeAdditiveScene, registry))
+            return "Main";
+        const auto* additive =
+            registry.try_get<components::AdditiveSceneComponent>(internal::fromHandle(activeAdditiveScene));
+        return additive ? additive->sceneName : "Main"; // it has none any more while it is unloaded
     }
 
     bool ScenePersistenceService::setActiveScene(const std::string& sceneName)
     {
-        if (sceneName == "Main" || loadedAdditiveScenes.count(sceneName) > 0)
+        const auto additive = findAdditiveScene(sceneName);
+        if (sceneName == "Main" || additive)
         {
-            activeSceneName = sceneName;
+            activeAdditiveScene = additive.value_or(EntityHandle::invalid());
             return true;
         }
 
@@ -1523,40 +1556,21 @@ namespace services
     {
         std::vector<std::string> scenes;
         scenes.push_back("Main");
-        for (const auto& [name, handle] : loadedAdditiveScenes)
+        for (const auto [entity, additive] :
+             scene::EntityRegistry::getRegistry().view<const components::AdditiveSceneComponent>().each())
         {
-            scenes.push_back(name);
+            if (isSceneLoaded(additive.sceneName)) // not while a change of scene waits
+                scenes.push_back(additive.sceneName);
         }
         return scenes;
     }
 
-    bool ScenePersistenceService::isSceneLoaded(const std::string& sceneName) const
+    bool ScenePersistenceService::isSceneLoaded(const std::string& sceneName, bool orWaiting) const
     {
         if (sceneName == "Main") return true;
-        return loadedAdditiveScenes.count(sceneName) > 0;
-    }
-
-    void ScenePersistenceService::triggerResourceLoadingForEntity(scene::Entity& entity) const
-    {
-        auto& dispatcher = events::EventDispatcher::instance();
-
-        if (entity.hasComponent<components::MeshComponent>())
-        {
-            const auto& meshComp = entity.getComponent<components::MeshComponent>();
-            if (meshComp.meshRef.isValid())
-            {
-                events::scene::MeshDataChangedNotification meshNotif;
-                meshNotif.entity = internal::toHandle(entity.getHandle());
-                meshNotif.meshPath = meshComp.meshRef.resolve();
-                meshNotif.animatorPath = meshComp.animatorRef.resolve();
-                dispatcher.publish(meshNotif);
-            }
-        }
-
-        for (auto& child : entity.getChildren())
-        {
-            triggerResourceLoadingForEntity(child);
-        }
+        return findAdditiveScene(sceneName).has_value() ||
+               (orWaiting && std::ranges::find(pendingAdditiveLoads, sceneName, &PendingAdditiveLoad::sceneName) !=
+                                 pendingAdditiveLoads.end());
     }
 
     types::PhysicsSettings ScenePersistenceService::getPhysicsSettings() const

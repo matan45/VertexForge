@@ -463,6 +463,12 @@ namespace serialization
             entity.addOrReplaceComponent<components::PrefabInstanceComponent>().sourcePrefabPath =
                 c["prefabInstance"].value("sourcePrefabPath", std::string(""));
         }
+        if (c.contains("additiveScene"))
+        {
+            auto& additive = entity.addOrReplaceComponent<components::AdditiveSceneComponent>();
+            additive.sceneName = c["additiveScene"].value("sceneName", std::string(""));
+            additive.scenePath = c["additiveScene"].value("scenePath", std::string(""));
+        }
     }
 
     void SceneSerialization::deserializeEntityComponents(const json& componentsJson, scene::Entity& entity,

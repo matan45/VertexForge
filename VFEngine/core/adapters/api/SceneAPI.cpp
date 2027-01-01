@@ -80,6 +80,7 @@ namespace core::api
                 // If a scene with this name already exists, append a counter
                 events::scene::IsSceneLoadedQuery checkQuery;
                 checkQuery.sceneName = sceneName;
+                checkQuery.orWaiting = true;
                 if (dispatcher.query(checkQuery))
                 {
                     int counter = 2;

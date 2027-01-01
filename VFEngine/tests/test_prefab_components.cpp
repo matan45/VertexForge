@@ -303,6 +303,7 @@ TEST_SUITE("PrefabComponents")
             {"worldSector", "read from the scene root only"},
             {"navmesh", "read from the scene root only"},
             {"prefabInstance", "loadPrefab links the placed root itself"},
+            {"additiveScene", "holds a scene that a game loaded next to the open one"},
             {"terrain", "its tiles come from the terrain file of the scene"},
             {"terrainTile", "made by the terrain"},
             {"ocean", "one per scene, built by the ocean service"},

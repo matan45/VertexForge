@@ -7,7 +7,9 @@
 #include "../../events/scene/SceneManagementEvents.hpp"
 #include "../../events/scene/StreamingZoneEvents.hpp"
 #include "print/Log.hpp"
+#include <algorithm>
 #include <filesystem>
+#include <vector>
 
 namespace services
 {
@@ -49,47 +51,52 @@ namespace services
         zone.boundsMin = boundsMin;
         zone.boundsMax = boundsMax;
         zone.scenePath = scenePath;
-        zone.sceneName = generateSceneName(scenePath, id);
+        zone.sceneName = sceneNamePrefix(scenePath) + std::to_string(id);
         zone.isLoaded = false;
 
         zones[id] = std::move(zone);
         return id;
     }
 
+    bool StreamingZoneManager::takeLoadedScene(StreamingZone& zone) const
+    {
+        const std::string prefix = sceneNamePrefix(zone.scenePath);
+        for (const auto [entity, additive] :
+             scene::EntityRegistry::getRegistry().view<const components::AdditiveSceneComponent>().each())
+        {
+            if (additive.scenePath != zone.scenePath || !additive.sceneName.starts_with(prefix))
+                continue;
+            const bool hasZone = std::ranges::any_of(zones, [&additive](const auto& other)
+            {
+                return other.second.isLoaded && other.second.sceneName == additive.sceneName;
+            });
+            if (!hasZone)
+            {
+                zone.sceneName = additive.sceneName;
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool StreamingZoneManager::removeZone(uint32_t zoneId)
     {
-        auto it = zones.find(zoneId);
-        if (it == zones.end())
+        // Out of the table first: the unload calls scripts, and they may change the zones.
+        const auto removed = zones.extract(zoneId);
+        if (removed.empty())
         {
             return false;
         }
 
         // Unload the scene if it was loaded by this zone
-        if (it->second.isLoaded)
+        if (removed.mapped().isLoaded)
         {
             auto& dispatcher = events::EventDispatcher::instance();
             events::scene::UnloadAdditiveSceneCommand cmd;
-            cmd.sceneName = it->second.sceneName;
+            cmd.sceneName = removed.mapped().sceneName;
             dispatcher.execute(cmd);
         }
-
-        zones.erase(it);
         return true;
-    }
-
-    void StreamingZoneManager::clear()
-    {
-        auto& dispatcher = events::EventDispatcher::instance();
-        for (auto& [id, zone] : zones)
-        {
-            if (zone.isLoaded)
-            {
-                events::scene::UnloadAdditiveSceneCommand cmd;
-                cmd.sceneName = zone.sceneName;
-                dispatcher.execute(cmd);
-            }
-        }
-        zones.clear();
     }
 
     bool StreamingZoneManager::isScenePathLoaded(const std::string& scenePath) const
@@ -112,16 +119,37 @@ namespace services
         glm::vec3 cameraPos = getCameraPosition();
         auto& dispatcher = events::EventDispatcher::instance();
 
-        for (auto& [id, zone] : zones)
+        // The unload of a scene calls scripts, and they may add and remove zones.
+        std::vector<uint32_t> ids;
+        ids.reserve(zones.size());
+        for (const auto& [id, zone] : zones)
+            ids.push_back(id);
+
+        for (const uint32_t id : ids)
         {
+            const auto found = zones.find(id);
+            if (found == zones.end())
+                continue;
+            StreamingZone& zone = found->second;
             bool inZone = isPointInAABB(cameraPos, zone.boundsMin, zone.boundsMax);
 
             if (inZone && !zone.isLoaded)
             {
-                events::scene::LoadSceneAdditiveCommand cmd;
-                cmd.scenePath = zone.scenePath;
-                cmd.sceneName = zone.sceneName;
-                bool accepted = dispatcher.execute(cmd);
+                bool accepted = takeLoadedScene(zone);
+                if (!accepted)
+                {
+                    events::scene::IsSceneLoadedQuery taken;
+                    taken.sceneName = zone.sceneName;
+                    taken.orWaiting = true;
+                    while (dispatcher.query(taken)) // by a scene of a save slot
+                        taken.sceneName = sceneNamePrefix(zone.scenePath) + std::to_string(nextZoneId++);
+                    zone.sceneName = taken.sceneName;
+
+                    events::scene::LoadSceneAdditiveCommand cmd;
+                    cmd.scenePath = zone.scenePath;
+                    cmd.sceneName = zone.sceneName;
+                    accepted = dispatcher.execute(cmd); // only queues the load, so nobody has changed the zones
+                }
                 if (accepted)
                 {
                     zone.isLoaded = true;
@@ -134,18 +162,17 @@ namespace services
             }
             else if (!inZone && zone.isLoaded)
             {
+                // Also when the unload finds nothing: the load failed, or a script has unloaded the scene.
+                zone.isLoaded = false;
+
+                events::scene::StreamingZoneDeactivatedNotification notif;
+                notif.zoneId = zone.id;
+                notif.scenePath = zone.scenePath;
+
                 events::scene::UnloadAdditiveSceneCommand cmd;
                 cmd.sceneName = zone.sceneName;
-                bool success = dispatcher.execute(cmd);
-                if (success)
-                {
-                    zone.isLoaded = false;
-
-                    events::scene::StreamingZoneDeactivatedNotification notif;
-                    notif.zoneId = zone.id;
-                    notif.scenePath = zone.scenePath;
-                    dispatcher.publish(notif);
-                }
+                dispatcher.execute(cmd);
+                dispatcher.publish(notif);
             }
         }
     }
@@ -165,10 +192,8 @@ namespace services
         return camera != entt::null ? scene::composeWorldPosition(registry, camera) : glm::vec3(0.0f);
     }
 
-    std::string StreamingZoneManager::generateSceneName(const std::string& scenePath, uint32_t zoneId) const
+    std::string StreamingZoneManager::sceneNamePrefix(const std::string& scenePath)
     {
-        std::filesystem::path p(scenePath);
-        std::string stem = p.stem().string();
-        return stem + "_zone_" + std::to_string(zoneId);
+        return std::filesystem::path(scenePath).stem().string() + "_zone_";
     }
 }

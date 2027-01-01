@@ -49,6 +49,7 @@ namespace events::scene {
 
     struct IsSceneLoadedQuery : IQuery<bool> {
         std::string sceneName;
+        bool orWaiting = false; // also true for an additive scene whose load was accepted and is still to come
 
         std::string_view getName() const override { return "IsSceneLoaded"; }
     };
