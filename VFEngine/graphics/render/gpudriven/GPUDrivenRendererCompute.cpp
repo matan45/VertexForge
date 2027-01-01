@@ -126,9 +126,14 @@ namespace render::gpudriven
 
     void GPUDrivenRenderer::recordShadowPasses(vk::CommandBuffer cmd, bool hasMeshObjects, bool hasTerrainTiles)
     {
+        // VK-1380: only the main view draws shadow pages. A render texture records a command buffer of its own, and the
+        // shadow system has one set of secondaries: resetting them while the main view's submission is still pending
+        // lost the device. The scene draws of a render texture sample the pages of the last main view.
+        if (GPUDrivenRenderer::isThreadLocalRTTContext()) return;
+
         if (!shadowSystem || !shadowSystem->isShadowsEnabled()) return;
 
-        // Early exit: skip entire shadow pipeline when no active shadow views exist
+        // Early exit: skip entire shadow pipeline when no active shadow views exist. Listed pages stay dirty.
         if (shadowSystem->getActiveShadowViewCount() == 0) return;
 
         shadowSystem->uploadToGPU(cmd);
@@ -160,21 +165,19 @@ namespace render::gpudriven
                     shadowSectionOccupancy[batch * sgCount + sg] =
                         batchManager->sectionHasCandidates(batch, sg) ? 1 : 0;
             shadowParams.sectionOccupancy = &shadowSectionOccupancy;
-        }
 
-        // B1: when the page-binned cull produced bins this frame, hand the recorder the bin buffers
-        // + draw descriptor set. Directional bin pages draw from these; everything else (and any
-        // overflow-fallback page) still uses the legacy fields above. Only the main pass bins (RTT
-        // skips recordShadowPasses / the bin dispatch).
-        if (shadowPageBinner && shadowPageBinner->isInitialized() &&
-            shadowSystem->isShadowBinActive() &&
-            GPUDrivenRenderer::getThreadLocalCullDescriptorSet() == nullptr)
-        {
-            shadowParams.shadowCullEnabled = true;
-            shadowParams.binPerDrawDataDescSet = shadowPageBinner->getDrawDescriptorSet();
-            shadowParams.binCommandBuffer = shadowPageBinner->getBinCommandBuffer();
-            shadowParams.binCountBuffer = shadowPageBinner->getBinCountBuffer();
-            shadowParams.binCapacity = shadowPageBinner->getBinCapacity();
+            // B1: when the page-binned cull filled the bins this frame, hand the recorder the bin buffers
+            // + draw descriptor set. Directional bin pages draw from these; everything else (and any
+            // overflow-fallback page) still uses the legacy fields above. The question is the same one that
+            // decided about the cull: without it the bins hold the draws of an earlier frame (VK-1981).
+            if (shadowBinCullReady())
+            {
+                shadowParams.shadowCullEnabled = true;
+                shadowParams.binPerDrawDataDescSet = shadowPageBinner->getDrawDescriptorSet();
+                shadowParams.binCommandBuffer = shadowPageBinner->getBinCommandBuffer();
+                shadowParams.binCountBuffer = shadowPageBinner->getBinCountBuffer();
+                shadowParams.binCapacity = shadowPageBinner->getBinCapacity();
+            }
         }
 
         shadow::TerrainShadowPassParams terrainShadowParams{};
@@ -218,7 +221,9 @@ namespace render::gpudriven
         else
             lightCulling.lightsAfterHiZCull = lightCulling.lightsAfterBVHCull;
 
-        if (shadowSystem && shadowSystem->isInitialized())
+        // Once per frame, for the main view, which alone draws the pages (recordShadowPasses). The render textures come
+        // first in the frame: beginFrame would take a light's movement there and leave nothing to draw (VK-1981).
+        if (!GPUDrivenRenderer::isThreadLocalRTTContext() && shadowSystem && shadowSystem->isInitialized())
         {
             // When RT directional shadows produced a mask last frame, the fragment shaders
             // override the directional VSM clipmap full-screen — so skip rendering its
@@ -308,9 +313,10 @@ namespace render::gpudriven
     {
         if (!shadowPageBinner || !shadowPageBinner->isInitialized()) return false;
         if (!shadowSystem || !shadowSystem->isShadowBinActive()) return false;
+        if (shadowSystem->getActiveShadowViewCount() == 0) return false; // recordShadowPasses draws nothing then
         if (!mergedBuffer || stats.totalObjects == 0) return false;
         // Never bin in an RTT pre-pass (the shadow pass itself is skipped there — see the RTT guard
-        // in dispatchCompute); binning would waste work and read a per-RTT camera.
+        // in recordShadowPasses); binning would waste work and read a per-RTT camera.
         if (GPUDrivenRenderer::getThreadLocalCullDescriptorSet() != nullptr) return false;
         return !shadowSystem->getShadowBinViews().empty();
     }
@@ -416,7 +422,7 @@ namespace render::gpudriven
                                            lightBufferManager->getSpotLightCount());
         }
 
-        // No shadow pass ran (nothing casts a shadow), so the sun stays unshadowed in the fog.
+        // Nothing casts a shadow, so the sun stays unshadowed in the fog.
         dispatchVolumetricFog(cmd, false);
     }
 
@@ -474,6 +480,7 @@ namespace render::gpudriven
         if (!hasMeshObjects && !hasTerrainTiles)
         {
             emptyAccelerationStructure(cmd, imageIndex);
+            recordShadowPasses(cmd, false, false); // clears the pages of what is gone
             if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
             {
                 dispatchFogWithoutGeometry(cmd, true);
@@ -527,19 +534,7 @@ namespace render::gpudriven
         // B1: cull into the shadow bins right after the main cull (same objectCount + activeIndices).
         dispatchShadowBinCull(cmd);
         batchManager->insertBarriersAfterCompute(cmd);
-
-        // VK-1380: the shadow pass uses the process-wide shared ShadowSystem command pool. In an
-        // RTT pass (e.g. the minimap render-to-texture) we must NOT re-run it. The main viewport
-        // already reset, recorded and submitted this frame's VSM secondaries; re-running here
-        // records into a *separate* RTT command buffer and resets those same secondaries while the
-        // main submission is still pending -> "vkResetCommandBuffer is in use" /
-        // "secondaries were destroyed or rerecorded" -> DEVICE_LOST. RTT scene draws sample the VSM
-        // the main pass already produced (a top-down minimap does not need its own shadow map).
-        const bool inRTTContext = GPUDrivenRenderer::getThreadLocalCullDescriptorSet() != nullptr;
-        if (!inRTTContext)
-        {
-            recordShadowPasses(cmd, hasMeshObjects, hasTerrainTiles);
-        }
+        recordShadowPasses(cmd, hasMeshObjects, hasTerrainTiles);
 
         if (vegetation.grassInitialized && vegetation.grassRenderingEnabled)
             dispatchGrassCompute(cmd, vegetation.cachedVisibleTiles);

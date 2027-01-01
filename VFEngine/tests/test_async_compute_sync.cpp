@@ -357,7 +357,8 @@ TEST_SUITE("AsyncComputeSync")
 
     TEST_CASE("VK-1929: a frame without geometry still empties the TLAS")
     {
-        const std::string empty = "if(!hasMeshObjects&&!hasTerrainTiles){emptyAccelerationStructure(cmd,imageIndex);";
+        const std::string empty = "if(!hasMeshObjects&&!hasTerrainTiles){emptyAccelerationStructure(cmd,imageIndex);"
+                                  "recordShadowPasses(cmd,false,false);"; // VK-1981
         const std::string gi = compactSource("graphics/render/gpudriven/GPUDrivenRendererGI.cpp");
         CHECK(occurrences(gi, empty) == 1);
         const std::string compute = compactSource("graphics/render/gpudriven/GPUDrivenRendererCompute.cpp");

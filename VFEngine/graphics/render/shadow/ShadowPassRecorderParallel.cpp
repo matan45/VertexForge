@@ -15,8 +15,7 @@ namespace render::shadow
         const std::vector<PageRenderEntry>& pages,
         bool clearTiles,
         uint32_t slot,
-        std::vector<vk::CommandBuffer>& secondaryBuffers,
-        std::vector<bool>& threadUsed)
+        std::vector<vk::CommandBuffer>& secondaryBuffers)
     {
         const auto& ctx = *args.ctx;
         uint32_t tileCount = static_cast<uint32_t>(pages.size());
@@ -70,7 +69,6 @@ namespace render::shadow
 
                     secondary.end();
                     secondaryBuffers[c] = secondary;
-                    threadUsed[c] = true;
                 }
             }, 1);
     }
@@ -83,13 +81,11 @@ namespace render::shadow
     {
         uint32_t threadCount = args.threadPoolManager->getThreadCount();
         std::vector<vk::CommandBuffer> secondaryBuffers(threadCount, nullptr);
-        std::vector<bool> threadUsed(threadCount, false);
-
-        recordSecondaryTileCommands(args, pages, clearTiles, slot, secondaryBuffers, threadUsed);
+        recordSecondaryTileCommands(args, pages, clearTiles, slot, secondaryBuffers);
 
         std::vector<vk::CommandBuffer> validSecondaries;
         for (uint32_t t = 0; t < threadCount; t++)
-            if (threadUsed[t]) validSecondaries.push_back(secondaryBuffers[t]);
+            if (secondaryBuffers[t]) validSecondaries.push_back(secondaryBuffers[t]);
 
         if (!validSecondaries.empty())
             args.primaryCmd.executeCommands(
@@ -165,46 +161,43 @@ namespace render::shadow
         args.primaryCmd.endRendering();
     }
 
-    void ShadowPassRecorder::recordShadowPassParallel(
+    bool ShadowPassRecorder::recordShadowPassParallel(
         vk::CommandBuffer primaryCmd,
         const ShadowPassContext& ctx,
         core::ThreadCommandPoolManager* threadPoolManager,
         uint32_t frameIndex)
     {
-        ShadowPassPrerequisites prereq;
-        if (!validatePrerequisites(ctx, prereq))
+        if (!canRecord(ctx))
         {
             lastStats = {};
-            return;
+            return false;
         }
 
         ParallelDispatchArgs args{primaryCmd, &ctx, threadPoolManager, frameIndex};
 
-        if (prereq.hasPageViews)
-        {
-            transitionPoolToDepthAttachment(primaryCmd, ctx.tilePool, ctx.poolFirstUse);
-            bool clearDepth = ctx.poolFirstUse;
+        transitionPoolToDepthAttachment(primaryCmd, ctx.tilePool, ctx.poolFirstUse);
+        bool clearDepth = ctx.poolFirstUse;
 
-            auto recordStart = std::chrono::high_resolution_clock::now();
+        auto recordStart = std::chrono::high_resolution_clock::now();
 
-            recordStaticPhaseParallel(args, clearDepth);
+        recordStaticPhaseParallel(args, clearDepth);
 
-            if (!ctx.tileCopyList.empty())
-                executeTileCopies(primaryCmd, ctx.tilePool, ctx.tileCopyList);
+        if (!ctx.tileCopyList.empty())
+            executeTileCopies(primaryCmd, ctx.tilePool, ctx.tileCopyList);
 
-            recordDynamicPhaseParallel(args);
+        recordDynamicPhaseParallel(args);
 
-            auto recordEnd = std::chrono::high_resolution_clock::now();
-            lastStats.recordingUs = std::chrono::duration<float, std::micro>(
-                recordEnd - recordStart).count();
-            lastStats.tileCount = static_cast<uint32_t>(
-                ctx.pageRenderList.size() + ctx.staticPageRenderList.size() +
-                ctx.dynamicPageRenderList.size());
-            uint32_t totalTiles = lastStats.tileCount;
-            lastStats.threadsUsed = std::min(totalTiles, threadPoolManager->getThreadCount());
-            lastStats.usedParallel = true;
+        auto recordEnd = std::chrono::high_resolution_clock::now();
+        lastStats.recordingUs = std::chrono::duration<float, std::micro>(
+            recordEnd - recordStart).count();
+        lastStats.tileCount = static_cast<uint32_t>(
+            ctx.pageRenderList.size() + ctx.staticPageRenderList.size() +
+            ctx.dynamicPageRenderList.size());
+        uint32_t totalTiles = lastStats.tileCount;
+        lastStats.threadsUsed = std::min(totalTiles, threadPoolManager->getThreadCount());
+        lastStats.usedParallel = true;
 
-            transitionPoolToShaderRead(primaryCmd, ctx.tilePool);
-        }
+        transitionPoolToShaderRead(primaryCmd, ctx.tilePool);
+        return true;
     }
 }

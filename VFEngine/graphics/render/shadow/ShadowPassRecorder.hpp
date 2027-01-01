@@ -108,13 +108,6 @@ namespace render::shadow
         bool poolFirstUse;
     };
 
-    struct ShadowPassPrerequisites
-    {
-        bool hasTerrainShadows = false;
-        bool hasPageViews = false;
-        bool hasMeshBatches = false;
-    };
-
     class ShadowPassRecorder
     {
     private:
@@ -128,9 +121,10 @@ namespace render::shadow
         ShadowPassRecorder(const ShadowPassRecorder&) = delete;
         ShadowPassRecorder& operator=(const ShadowPassRecorder&) = delete;
 
-        void recordShadowPass(vk::CommandBuffer cmd, const ShadowPassContext& ctx);
+        // Both return false when they recorded nothing.
+        bool recordShadowPass(vk::CommandBuffer cmd, const ShadowPassContext& ctx);
 
-        void recordShadowPassParallel(
+        bool recordShadowPassParallel(
             vk::CommandBuffer cmd,
             const ShadowPassContext& ctx,
             core::ThreadCommandPoolManager* threadPoolManager,
@@ -139,8 +133,8 @@ namespace render::shadow
         const ShadowRecordingStats& getLastStats() const { return lastStats; }
 
     private:
-        bool validatePrerequisites(const ShadowPassContext& ctx,
-                                   ShadowPassPrerequisites& out) const;
+        // Listed pages are recorded also when nothing casts a shadow any more: the pass clears them (VK-1981).
+        static bool canRecord(const ShadowPassContext& ctx);
 
         void beginDynamicShadowPass(vk::CommandBuffer cmd,
                                     VSMPhysicalTilePool* tilePool,
@@ -203,8 +197,7 @@ namespace render::shadow
             const std::vector<PageRenderEntry>& pages,
             bool clearTiles,
             uint32_t slot,
-            std::vector<vk::CommandBuffer>& secondaryBuffers,
-            std::vector<bool>& threadUsed);
+            std::vector<vk::CommandBuffer>& secondaryBuffers);
 
         void dispatchPagesParallel(
             const ParallelDispatchArgs& args,

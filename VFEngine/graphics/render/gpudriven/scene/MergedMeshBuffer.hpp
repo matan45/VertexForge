@@ -6,6 +6,7 @@
 #include "../../material/MaterialPBRExtractor.hpp"
 #include "../../../core/RenderManager.hpp"
 #include "material/MaterialManager.hpp"
+#include "math/Frustum.hpp"
 #include "rendertexture/RenderTextureTypes.hpp"
 #include "memory/VramAssetSnapshot.hpp"
 #include <vulkan/vulkan.hpp>
@@ -14,6 +15,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -233,6 +235,14 @@ namespace render::gpudriven
         const SubmeshLocation* getSubmeshLocation(const std::string& meshPath,
                                                   const std::string& submeshName,
                                                   uint32_t submeshIndex) const;
+
+        struct DrawnMesh
+        {
+            math::AABB bounds;   // local, around the submeshes that can be drawn now
+            uint64_t levels = 0; // another number when another LOD got ready
+        };
+        // Nothing while no submesh can be drawn.
+        std::optional<DrawnMesh> getDrawnMesh(const std::string& meshPath) const;
 
         const std::vector<MergedMeshInfo>& getRegisteredMeshes() const { return registeredMeshes; }
         const std::vector<SubmeshLocation>& getAllSubmeshLocations() const { return allSubmeshLocations; }

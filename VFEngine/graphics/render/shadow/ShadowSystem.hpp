@@ -7,6 +7,7 @@
 #include "ShadowPassPipeline.hpp"
 #include "ShadowGPUDataManager.hpp"
 #include "ShadowPassRecorder.hpp"
+#include "ListedPages.hpp"
 #include "TerrainShadowPipeline.hpp"
 #include "VSMFeedbackPipeline.hpp"
 #include "types/RenderSettings.hpp"
@@ -71,6 +72,7 @@ namespace render
             std::vector<shadow::PageRenderEntry> staticPageRenderList;    // dual-layer: static-only objects
             std::vector<shadow::PageRenderEntry> dynamicPageRenderList;   // dual-layer: dynamic-only objects
             std::vector<shadow::TileCopyEntry> tileCopyList;              // dual-layer: static->dynamic tile copies
+            ListedPages listedPages;
 
             // A1: bounds of dynamic (non-ShadowStatic) shadow casters, refilled each frame by the
             // renderer (mutableDynamicCasterBounds) before beginFrame. determineDynamicPages marks

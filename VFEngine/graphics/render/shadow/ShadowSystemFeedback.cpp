@@ -110,6 +110,7 @@ namespace render::shadow
         staticPageRenderList.clear();
         dynamicPageRenderList.clear();
         tileCopyList.clear();
+        listedPages.clear();
         // lastCacheStats is reset in beginFrame: classifyLightsForUpdate has already counted into it.
         // B1/B2: reset per-frame bin state; finalizeBinPages() (after the per-light loop) assigns slots.
         binActiveThisFrame = false;
@@ -199,8 +200,7 @@ namespace render::shadow
         entry.terrainLod = terrainShadowLodForView(view);
         pageRenderList.push_back(entry);
         ++lastCacheStats.renderedPages;
-        if (!forceRender)
-            data.vsmPageDirty[pageIdx] = false;
+        if (!forceRender) listedPages.add(data.lightEntityId, pageIdx);
     }
 
     void ShadowSystem::allocateDynamicTile(LightShadowData& data, uint32_t pageIdx)
@@ -254,7 +254,7 @@ namespace render::shadow
             staticPageRenderList.push_back(staticEntry);
             ++lastCacheStats.renderedPages;
             ++lastCacheStats.staticPagesRendered;
-            if (!forceRender) data.vsmPageDirty[pageIdx] = false;
+            if (!forceRender) listedPages.add(data.lightEntityId, pageIdx);
         }
         else { ++lastCacheStats.cachedPages; }
 
@@ -462,12 +462,12 @@ namespace render::shadow
         // Dirty bookkeeping (single-layer): keep a dynamic page marked dirty so it re-renders next
         // frame too — if the caster then leaves, that render clears the page (there is no separate
         // dynamic tile to revert to, unlike the legacy dual-layer path, so a still page would keep
-        // the caster's last shadow baked in). Non-dynamic pages clear the flag (cached until the
-        // view moves). Warmup pages keep re-rendering regardless.
+        // the caster's last shadow baked in). Non-dynamic pages lose the flag once the pass is
+        // recorded (cached until the view moves). Warmup pages keep re-rendering regardless.
         if (hasDynamic)
             data.vsmPageDirty[pageIdx] = true;
         else if (!forceRender)
-            data.vsmPageDirty[pageIdx] = false;
+            listedPages.add(data.lightEntityId, pageIdx);
         return true;
     }
 
@@ -612,8 +612,8 @@ namespace render::shadow
             }
         }
 
-        poolFirstUse = true;
-        needsUpdate = true;
+        // The biases are part of the depth in the cached pages.
+        notifySceneChanged();
         globalSoftShadows = shadowSettings.softShadows;
     }
 
@@ -633,10 +633,8 @@ namespace render::shadow
 
     void ShadowSystem::invalidateWorldRegion(const glm::vec3& worldMin, const glm::vec3& worldMax)
     {
-        // beginFrame drains the queue, but it returns early while shadows are off. Past this many
-        // boxes, dirtying every page once is both cheaper and bounded.
-        constexpr size_t kMaxPendingRegions = 64;
-        if (pendingRegionInvalidations.size() >= kMaxPendingRegions)
+        // beginFrame drains the queue, but it returns early while shadows are off, so the queue needs a limit.
+        if (pendingRegionInvalidations.size() >= ShadowConstants::MAX_PENDING_REGIONS)
         {
             pendingRegionInvalidations.clear();
             notifySceneChanged();
@@ -666,6 +664,11 @@ namespace render::shadow
     void ShadowSystem::markRegionPagesDirtyForLight(LightShadowData& data, const WorldRegion& region)
     {
         const uint32_t viewCount = static_cast<uint32_t>(data.views.size());
+
+        const ShadowView& first = data.views[0]; // the faces of a point light share its place and its range
+        if (data.type != ShadowMapType::Directional &&
+            !ShadowPageOverlap::boxInRange(region.worldMin, region.worldMax, glm::vec3(first.lightPosition), first.farPlane))
+            return;
 
         auto markRange = [&](const PageRange& r, uint32_t viewIndex, uint32_t pagesX, uint32_t pageBase)
         {
@@ -905,19 +908,21 @@ namespace render::shadow
             pageRenderList.size() + staticPageRenderList.size() +
             dynamicPageRenderList.size());
 
+        bool recorded = false;
         if (threadPoolManager && threadPoolManager->getThreadCount() > 1 &&
             totalPages >= PARALLEL_TILE_THRESHOLD)
         {
             threadPoolManager->resetFrame(frameIndex);
-            passRecorder->recordShadowPassParallel(
+            recorded = passRecorder->recordShadowPassParallel(
                 cmd, ctx, threadPoolManager.get(), frameIndex);
         }
         else
         {
-            passRecorder->recordShadowPass(cmd, ctx);
+            recorded = passRecorder->recordShadowPass(cmd, ctx);
         }
+        if (!recorded) return;
 
-        if (shadowsEnabled)
-            poolFirstUse = false;
+        listedPages.markDrawn(lightShadowData);
+        poolFirstUse = false;
     }
 }

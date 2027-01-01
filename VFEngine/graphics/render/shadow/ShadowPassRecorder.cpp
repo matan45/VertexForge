@@ -14,34 +14,15 @@ namespace render::shadow
     {
     }
 
-    bool ShadowPassRecorder::validatePrerequisites(
-        const ShadowPassContext& ctx, ShadowPassPrerequisites& out) const
+    bool ShadowPassRecorder::canRecord(const ShadowPassContext& ctx)
     {
         if (!ctx.shadowsEnabled || !ctx.shadowPassPipeline ||
             !ctx.shadowPassPipeline->isInitialized() || !ctx.tilePool)
             return false;
 
-        out.hasTerrainShadows = ctx.terrainParams != nullptr &&
-                                ctx.terrainParams->tileCount > 0 &&
-                                ctx.terrainShadowPipeline != nullptr &&
-                                ctx.terrainShadowPipeline->isInitialized();
-
-        out.hasPageViews = !ctx.pageRenderList.empty() ||
-                           !ctx.staticPageRenderList.empty() ||
-                           !ctx.dynamicPageRenderList.empty();
-
-        if (!out.hasPageViews)
-            return false;
-
-        out.hasMeshBatches = ctx.params.batchCount > 0 &&
-                             ctx.params.commandsPerSection > 0 &&
-                             ctx.params.drawCommandBuffer &&
-                             ctx.params.drawCountBuffer;
-
-        if (!out.hasMeshBatches && !out.hasTerrainShadows)
-            return false;
-
-        return true;
+        return !ctx.pageRenderList.empty() ||
+               !ctx.staticPageRenderList.empty() ||
+               !ctx.dynamicPageRenderList.empty();
     }
 
     void ShadowPassRecorder::beginDynamicShadowPass(
@@ -396,32 +377,28 @@ namespace render::shadow
         endDynamicShadowPass(cmd);
     }
 
-    void ShadowPassRecorder::recordShadowPass(
+    bool ShadowPassRecorder::recordShadowPass(
         vk::CommandBuffer cmd, const ShadowPassContext& ctx)
     {
-        ShadowPassPrerequisites prereq;
-        if (!validatePrerequisites(ctx, prereq))
+        if (!canRecord(ctx))
         {
             lastStats = {};
-            return;
+            return false;
         }
 
         auto recordStart = std::chrono::high_resolution_clock::now();
 
-        if (prereq.hasPageViews)
-        {
-            transitionPoolToDepthAttachment(cmd, ctx.tilePool, ctx.poolFirstUse);
-            bool clearDepth = ctx.poolFirstUse;
+        transitionPoolToDepthAttachment(cmd, ctx.tilePool, ctx.poolFirstUse);
+        bool clearDepth = ctx.poolFirstUse;
 
-            recordStaticPhase(cmd, ctx, clearDepth);
+        recordStaticPhase(cmd, ctx, clearDepth);
 
-            if (!ctx.tileCopyList.empty())
-                executeTileCopies(cmd, ctx.tilePool, ctx.tileCopyList);
+        if (!ctx.tileCopyList.empty())
+            executeTileCopies(cmd, ctx.tilePool, ctx.tileCopyList);
 
-            recordDynamicPhase(cmd, ctx);
+        recordDynamicPhase(cmd, ctx);
 
-            transitionPoolToShaderRead(cmd, ctx.tilePool);
-        }
+        transitionPoolToShaderRead(cmd, ctx.tilePool);
 
         auto recordEnd = std::chrono::high_resolution_clock::now();
         lastStats.recordingUs = std::chrono::duration<float, std::micro>(
@@ -431,6 +408,6 @@ namespace render::shadow
             ctx.dynamicPageRenderList.size());
         lastStats.threadsUsed = 0;
         lastStats.usedParallel = false;
-
+        return true;
     }
 }

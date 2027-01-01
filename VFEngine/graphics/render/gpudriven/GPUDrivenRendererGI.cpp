@@ -548,6 +548,7 @@ namespace render::gpudriven
         if (!hasMeshObjects && !hasTerrainTiles)
         {
             emptyAccelerationStructure(cmd, imageIndex);
+            recordShadowPasses(cmd, false, false); // clears the pages of what is gone
             if (fogPlan.mode == volumetric::FogComputeMode::FogOnly)
                 dispatchFogWithoutGeometry(cmd, false);
             return;

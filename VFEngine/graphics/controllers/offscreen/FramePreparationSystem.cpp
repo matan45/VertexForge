@@ -315,12 +315,14 @@ namespace controllers::offscreen
             uint32_t renderLayer; // VK-1415: distinct layers must not merge into one instanced draw
             // VK-1418: a screen must not merge with a plain entity of the same mesh and material
             rendertexture::RenderTextureId albedoRenderTexture;
+            bool isStatic; // VK-1981: one object is either cached in the shadow pages or drawn every frame
 
             bool operator==(const BatchKey& o) const
             {
                 return meshPath == o.meshPath && materialPath == o.materialPath && submeshMaterialHash == o.
                     submeshMaterialHash && maxDrawDistance == o.maxDrawDistance && submeshIndex == o.submeshIndex &&
-                    renderLayer == o.renderLayer && albedoRenderTexture == o.albedoRenderTexture;
+                    renderLayer == o.renderLayer && albedoRenderTexture == o.albedoRenderTexture &&
+                    isStatic == o.isStatic;
             }
         };
         struct BatchKeyHash
@@ -334,6 +336,7 @@ namespace controllers::offscreen
                 h ^= std::hash<int32_t>{}(k.submeshIndex) + 0x9e3779b9 + (h << 6) + (h >> 2);
                 h ^= std::hash<uint32_t>{}(k.renderLayer) + 0x9e3779b9 + (h << 6) + (h >> 2);
                 h ^= std::hash<uint32_t>{}(k.albedoRenderTexture) + 0x9e3779b9 + (h << 6) + (h >> 2);
+                h ^= std::hash<bool>{}(k.isStatic) + 0x9e3779b9 + (h << 6) + (h >> 2);
                 return h;
             }
         };
@@ -418,7 +421,7 @@ namespace controllers::offscreen
                 BatchKey key{
                     renderData.meshPath, batchMaterialPath, hashSubmeshMaterials(renderData.submeshMaterials),
                     renderData.maxDrawDistance, renderData.submeshIndex, renderData.renderLayer,
-                    renderData.albedoRenderTexture
+                    renderData.albedoRenderTexture, renderData.isStatic
                 };
                 auto it = batchMap.find(key);
                 if (it != batchMap.end())

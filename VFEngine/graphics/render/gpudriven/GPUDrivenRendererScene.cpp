@@ -211,10 +211,16 @@ namespace render::gpudriven
         uint32_t currentObjectCount = objectCount;
         if (shadowSystem && shadowSystem->isInitialized())
         {
-            if (currentObjectCount != stats.totalObjects)
-            {
-                shadowSystem->notifySceneChanged();
-            }
+            const bool redrawAll = currentObjectCount != stats.totalObjects;
+            // Otherwise only the pages at the changed places: entities are static by default, so one that a script or
+            // physics moves is among them in every frame.
+            staticCasters.update(opaqueObjects,
+                [this](const std::string& meshPath) { return mergedBuffer->getDrawnMesh(meshPath); },
+                [this, redrawAll](const math::AABB& place)
+                {
+                    if (!redrawAll) shadowSystem->invalidateWorldRegion(place.min, place.max);
+                });
+            if (redrawAll) shadowSystem->notifySceneChanged();
         }
 
         stats.totalObjects = currentObjectCount;

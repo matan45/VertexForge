@@ -31,6 +31,14 @@ namespace render::shadow
     class ShadowPageOverlap
     {
     public:
+        // CPU only, for a point or spot light: what is beyond its range cannot shadow anything that it lights.
+        // overlappedPages ignores the depth, so without this a box marks a page of every light in the scene.
+        static bool boxInRange(const glm::vec3& boxMin, const glm::vec3& boxMax, const glm::vec3& lightPosition, float range)
+        {
+            const glm::vec3 toNearest = glm::clamp(lightPosition, boxMin, boxMax) - lightPosition;
+            return glm::dot(toNearest, toNearest) <= range * range;
+        }
+
         // clipFromBox maps the box's local space to clip space (e.g. lightViewProjection for a
         // world-space AABB, or lightViewProjection * modelMatrix for a mesh-local AABB — the
         // latter is tighter since it avoids re-boxing the world AABB). Ortho clipmap views have

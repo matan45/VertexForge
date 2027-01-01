@@ -18,6 +18,7 @@
 #include "scene/TextureStreamManager.hpp"
 #include "scene/BoneMatrixManager.hpp"
 #include "scene/ShadowPageBinner.hpp"
+#include "scene/StaticCasters.hpp"
 #include "../lighting/GPULightBufferManager.hpp"
 #include "../lighting/ClusterGridManager.hpp"
 #include "../lighting/LightCullingPipeline.hpp"
@@ -175,6 +176,7 @@ namespace render::gpudriven
         std::unique_ptr<lighting::ClusterGridManager> clusterGridManager;
         std::unique_ptr<lighting::LightCullingPipeline> lightCullingPipeline;
         std::unique_ptr<shadow::ShadowSystem> shadowSystem;
+        StaticCasters staticCasters;
         std::unique_ptr<occlusion::LightOcclusionCulling> lightOcclusionCulling;
 
         // Depth prepass for meshlet-level Hi-Z occlusion culling

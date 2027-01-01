@@ -205,6 +205,23 @@ TEST_CASE("overlappedPages: near-plane straddle falls back to the full grid")
     CHECK(r.fy1 == 7u);
 }
 
+TEST_CASE("VK-1981: a box counts for a point or spot light while it touches its range")
+{
+    const glm::vec3 light(100.0f, 5.0f, -20.0f);
+    const auto inRange = [&light](const glm::vec3& center, float half)
+    {
+        return ShadowPageOverlap::boxInRange(light + center - glm::vec3(half), light + center + glm::vec3(half), light, 10.0f);
+    };
+    CHECK(inRange(glm::vec3(0.0f), 1.0f)); // around the light
+    CHECK(inRange(glm::vec3(10.5f, 0.0f, 0.0f), 1.0f));
+    CHECK(inRange(glm::vec3(0.0f, 0.0f, -10.5f), 1.0f));
+    CHECK_FALSE(inRange(glm::vec3(11.5f, 0.0f, 0.0f), 1.0f));
+    CHECK_FALSE(inRange(glm::vec3(0.0f, -11.5f, 0.0f), 1.0f));
+    CHECK(inRange(glm::vec3(300.0f), 299.0f)); // a large box counts by its nearest point, here 1.7 away
+    // Every axis alone is near enough, but the nearest corner is 12.1 away.
+    CHECK_FALSE(inRange(glm::vec3(8.0f), 1.0f));
+}
+
 TEST_CASE("overlappedPages: degenerate grid dimensions are rejected")
 {
     glm::mat4 vp = orthoVP(32.0f);

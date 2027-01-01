@@ -62,6 +62,10 @@ namespace render::shadow
         // (one VSM view per level, see DirectionalShadowCalculator).
         inline constexpr uint32_t MAX_TOTAL_SHADOW_VIEWS = 320;
 
+        // Changed places per frame before ShadowSystem::invalidateWorldRegion gives up and has every page drawn again.
+        // A moved mesh has two of them. Entities are static by default, so crates or weapons in hands count.
+        inline constexpr uint32_t MAX_PENDING_REGIONS = 256;
+
         // Directional clipmap defaults (see DirectionalShadowCalculator). 4 levels at the default
         // 32 m base extent covers ~512 m (half-extent 256 m) of camera-centered range — ample for
         // the RTS/bounded-camera target while halving directional shadow draws vs. 6 levels.

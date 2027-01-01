@@ -329,6 +329,28 @@ namespace render::gpudriven
         return nullptr;
     }
 
+    std::optional<MergedMeshBuffer::DrawnMesh> MergedMeshBuffer::getDrawnMesh(const std::string& meshPath) const
+    {
+        std::optional<math::AABB> bounds;
+        const auto it = meshPathToIndex.find(meshPath);
+        if (it == meshPathToIndex.end()) return std::nullopt;
+
+        uint64_t levels = 0;
+        const MergedMeshInfo& mesh = registeredMeshes[it->second];
+        for (uint32_t i = 0; i < mesh.submeshCount; ++i)
+        {
+            const SubmeshLocation& submesh = allSubmeshLocations[mesh.firstSubmeshIndex + i];
+            const uint32_t readyLevels = submesh.getAvailableLODMask();
+            levels = levels * 31 + readyLevels;
+            if (readyLevels == 0) continue;
+            if (!bounds) bounds.emplace(submesh.aabbMin, submesh.aabbMax);
+            bounds->expand(submesh.aabbMin);
+            bounds->expand(submesh.aabbMax);
+        }
+        if (!bounds) return std::nullopt;
+        return DrawnMesh{*bounds, levels};
+    }
+
     void MergedMeshBuffer::flushPendingTransfers()
     {
         if (transferManager && transferManager->hasPendingTransfers())
