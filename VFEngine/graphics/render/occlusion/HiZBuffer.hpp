@@ -2,6 +2,7 @@
 #include "../../core/VulkanMemoryManager.hpp"
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <atomic>
 #include <vector>
 #include <memory>
 #include "math/Frustum.hpp"
@@ -56,6 +57,10 @@ namespace render::occlusion
 
         bool initialized = false;
 
+        // One counter for all buffers, so an object that replaces another never repeats a value.
+        inline static std::atomic<uint32_t> lastGeneration{0};
+        uint32_t generation = 0;
+
     public:
         explicit HiZBuffer(core::Device& device, core::SwapChain& swapChain);
         ~HiZBuffer();
@@ -67,6 +72,10 @@ namespace render::occlusion
         vk::ImageView getHiZImageView() const { return hiZImageView; }
         vk::Sampler getHiZSampler() const { return hiZSampler; }
         uint32_t getMipLevels() const { return mipLevels; }
+
+        // Another value after every init(), never 0. Whoever wrote the view into a descriptor set compares this and not
+        // the view: the driver may give a new view the handle of a destroyed one (VK-1982).
+        uint32_t getGeneration() const { return generation; }
 
         void cleanup();
 

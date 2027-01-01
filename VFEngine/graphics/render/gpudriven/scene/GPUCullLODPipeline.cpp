@@ -249,13 +249,14 @@ namespace render::gpudriven
         descriptorsNeedUpdate = true;
     }
 
-    void GPUCullLODPipeline::updateHiZDescriptor(vk::ImageView hiZView, vk::Sampler hiZSampler)
+    void GPUCullLODPipeline::updateHiZDescriptor(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t generation)
     {
-        if (cachedHiZView == hiZView && cachedHiZSampler == hiZSampler && !hiZDescriptorNeedsUpdate)
+        if (cachedHiZGeneration == generation)
         {
             return;
         }
 
+        cachedHiZGeneration = generation;
         cachedHiZView = hiZView;
         cachedHiZSampler = hiZSampler;
         hiZDescriptorNeedsUpdate = true;

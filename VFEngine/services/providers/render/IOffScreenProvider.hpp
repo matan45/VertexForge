@@ -235,6 +235,10 @@ namespace services {
         virtual void* render() = 0;
         virtual void* render(const std::function<void()>& preRenderCallback) = 0;
 
+        // The ImGui texture of the last rendered frame. Null before the first one, and from the moment the render
+        // targets were recreated until the next one: ask every frame and keep no copy (VK-1983).
+        virtual void* getRenderedTexture() const = 0;
+
         // VK-1651: CPU readback of the final viewport image. Both are thread-safe. The
         // request is recorded after settleFrames more renders and completes once that
         // frame's fence is waited; take() then hands the pixels over once per ticket.

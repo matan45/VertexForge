@@ -32,8 +32,9 @@ namespace render::selection
         vk::DescriptorPool descriptorPool;
         vk::DescriptorSet descriptorSet;
 
-        // Last mask view written into the descriptor. The view only changes on a
-        // resize (device idles there), so update-if-changed is safe.
+        // Last mask view written into the descriptor. The view only changes in
+        // RenderPassHandler::recreate, where the device is idle and forgetMaskInput() is
+        // called, so the write in setMaskInput is safe.
         vk::ImageView boundMaskView;
 
         bool initialized = false;
@@ -51,6 +52,10 @@ namespace render::selection
 
         // Rebinds the mask input when the view changed (mask recreate on resize).
         void setMaskInput(vk::ImageView maskView, vk::Sampler maskSampler);
+
+        // The mask was recreated: the next setMaskInput writes the descriptor again. A new view can
+        // have the handle of the destroyed one, so comparing the views is not enough (VK-1982).
+        void forgetMaskInput() { boundMaskView = nullptr; }
 
         // Records the fullscreen outline draw onto the given scene color view.
         // Layout transitions are handled by the render graph.

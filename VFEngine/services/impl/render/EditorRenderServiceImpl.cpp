@@ -84,7 +84,7 @@ namespace services
         // reached (e.g. viewport hidden), the flag won't stay stuck forever.
         if (scene::EntityRegistry::consumeTransitionSkip())
         {
-            return lastViewportHandle;
+            return currentViewportTexture();
         }
 
         frameCounter++;
@@ -120,9 +120,16 @@ namespace services
         // Mark that preparation is done; GPU render will happen on the render thread
         viewportPrepared = true;
 
-        // Return PREVIOUS frame's result (1-frame latency)
-        // The render thread will update lastViewportHandle after rendering
-        return lastViewportHandle;
+        return currentViewportTexture();
+    }
+
+    ViewportTextureHandle EditorRenderServiceImpl::currentViewportTexture() const
+    {
+        ViewportTextureHandle handle;
+        handle.imguiDescriptorSet = offScreenProvider->getRenderedTexture();
+        handle.width = viewportWidth;
+        handle.height = viewportHeight;
+        return handle;
     }
 
     void EditorRenderServiceImpl::renderViewportDeferred()
@@ -137,30 +144,16 @@ namespace services
 
         viewportPrepared = false;
 
-        void* descriptorSet = preRenderCallback
-            ? offScreenProvider->render(preRenderCallback)
-            : offScreenProvider->render();
-
-        ViewportTextureHandle handle;
-        handle.imguiDescriptorSet = descriptorSet;
-        handle.width = viewportWidth;
-        handle.height = viewportHeight;
-
-        lastViewportHandle = handle;
+        if (preRenderCallback)
+            offScreenProvider->render(preRenderCallback);
+        else
+            offScreenProvider->render();
     }
 
     void EditorRenderServiceImpl::resizeViewport(uint32_t width, uint32_t height)
     {
-        if (width == viewportWidth && height == viewportHeight)
-        {
-            return;
-        }
-
         viewportWidth = width;
         viewportHeight = height;
-
-        // Clear stale descriptor set - old offscreen resources will be destroyed during recreate
-        lastViewportHandle = ViewportTextureHandle{};
     }
 
     void EditorRenderServiceImpl::getViewportSize(uint32_t& width, uint32_t& height) const

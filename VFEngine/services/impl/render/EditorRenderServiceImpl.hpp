@@ -72,6 +72,9 @@ namespace services
         uint64_t getFrameNumber() const override;
 
     private:
+        // The texture the render thread rendered last (1-frame latency), invalid when it was freed since.
+        ViewportTextureHandle currentViewportTexture() const;
+
         EditorTextureHandle loadEditorTextureFromData(resource::TextureData&& textureData);
 
         std::string loadMesh(const std::string& meshPath);

@@ -111,11 +111,9 @@ namespace render::gpudriven
 
     void TerrainRaycastPipeline::updateDepthImageView(vk::ImageView depthImageView)
     {
-        if (depthImageView != cachedDepthImageView)
-        {
-            cachedDepthImageView = depthImageView;
-            descriptorsNeedUpdate = true;
-        }
+        // No comparison: a new view can have the handle of the destroyed one (VK-1982).
+        cachedDepthImageView = depthImageView;
+        descriptorsNeedUpdate = true;
     }
 
     void TerrainRaycastPipeline::createDescriptorSetLayout()

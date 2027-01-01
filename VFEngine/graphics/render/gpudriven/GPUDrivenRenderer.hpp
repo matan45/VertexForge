@@ -590,7 +590,7 @@ namespace render::gpudriven
         void setViewMode(uint32_t mode) { culling.currentViewMode = mode; }
         uint32_t getViewMode() const { return culling.currentViewMode; }
 
-        void updateHiZPyramid(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t mipLevels);
+        void updateHiZPyramid(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t mipLevels, uint32_t generation);
 
         const GPUDrivenStats& getStats() const { return stats; }
 

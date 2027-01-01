@@ -1389,7 +1389,8 @@ namespace render::gpudriven
         return true;
     }
 
-    void GPUDrivenRenderer::updateHiZPyramid(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t mipLevels)
+    void GPUDrivenRenderer::updateHiZPyramid(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t mipLevels,
+                                             uint32_t generation)
     {
         if (!initialized)
         {
@@ -1400,7 +1401,7 @@ namespace render::gpudriven
 
         if (cullPipeline && hiZView && hiZSampler)
         {
-            cullPipeline->updateHiZDescriptor(hiZView, hiZSampler);
+            cullPipeline->updateHiZDescriptor(hiZView, hiZSampler, generation);
         }
     }
 

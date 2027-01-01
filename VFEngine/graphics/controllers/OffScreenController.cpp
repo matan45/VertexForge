@@ -449,6 +449,11 @@ namespace controllers
         return offScreen->render(preRenderCallback);
     }
 
+    void* OffScreenController::getRenderedTexture() const
+    {
+        return offScreen->getRenderedTexture();
+    }
+
     core::BlitSource OffScreenController::getPresentImage(uint32_t imageIndex) const
     {
         return offScreen->getPresentImage(imageIndex);

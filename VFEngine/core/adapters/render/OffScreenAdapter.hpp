@@ -38,6 +38,7 @@ namespace core
 
         void* render() override;
         void* render(const std::function<void()>& preRenderCallback) override;
+        void* getRenderedTexture() const override;
 
         uint64_t requestViewportReadback(uint32_t settleFrames) override;
         services::ViewportReadbackResult takeViewportReadback(uint64_t ticket) override;

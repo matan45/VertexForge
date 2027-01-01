@@ -306,9 +306,9 @@ namespace render
         // Fence-based sync: inFlightFences[currentFrame] is waited on at the top of render()
         // when this frame-in-flight slot comes around again. No need to stall the entire queue.
 
-        if (presentDisplayImage)
-            return offscreenResources.displayColorImages[imageIndex].descriptorSet;
-        return offscreenResources.colorImages[imageIndex].descriptorSet;
+        renderedTexture = presentDisplayImage ? offscreenResources.displayColorImages[imageIndex].descriptorSet
+                                              : offscreenResources.colorImages[imageIndex].descriptorSet;
+        return renderedTexture;
     }
 
     void OffScreenViewPort::setAsyncComputeManager(core::AsyncComputeManager* manager)
@@ -348,6 +348,7 @@ namespace render
                     ImGui_ImplVulkan_RemoveTexture(resources.descriptorSet);
             }
         }
+        renderedTexture = nullptr;
 
         device.getLogicalDevice().destroySampler(sampler);
 
@@ -474,6 +475,10 @@ namespace render
                 offscreenResources.upscaleOutput.descriptorSet = nullptr;
             }
         }
+        // VK-1983: the ImGui draw data of this frame may still name the freed textures, whatever asked for the recreate.
+        // The Runtime draws no ImGui, there the request does nothing.
+        renderedTexture = nullptr;
+        core::RenderManager::requestSkipImguiNextFrame();
 
         // The display size may have changed (window resize), so the ResolutionManager always gets the new one and
         // the render extent is derived from it again.
@@ -609,11 +614,6 @@ namespace render
         setUpscaleResourcesDirty(true);
         if (renderPassHandler)
             renderPassHandler->resetUpscaleFirstFrame();
-
-        // recreate() freed the offscreen ImGui viewport descriptors; the editor's already-snapshotted
-        // draw data for this frame still references the old set, so skip one ImGui frame (same
-        // contract as a window resize). No-op in the runtime blit present path.
-        core::RenderManager::requestSkipImguiNextFrame();
     }
 
     vk::CommandBuffer OffScreenViewPort::draw(const vk::CommandBuffer& commandBuffer, uint32_t imageIndex) const

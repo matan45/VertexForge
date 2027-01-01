@@ -42,6 +42,7 @@ namespace render::gpudriven
         // Cached Hi-Z descriptor info
         vk::ImageView cachedHiZView;
         vk::Sampler cachedHiZSampler;
+        uint32_t cachedHiZGeneration = 0;
         bool hiZDescriptorNeedsUpdate = false;
 
         // VK-1334: external descriptor sets (allocated by RenderTextureViewPort) that bind a
@@ -77,7 +78,8 @@ namespace render::gpudriven
             vk::Buffer activeIndexBuffer
         );
 
-        void updateHiZDescriptor(vk::ImageView hiZView, vk::Sampler hiZSampler);
+        // `generation` is HiZBuffer::getGeneration(): it alone tells whether the view is another one.
+        void updateHiZDescriptor(vk::ImageView hiZView, vk::Sampler hiZSampler, uint32_t generation);
 
         void dispatch(vk::CommandBuffer cmd, uint32_t objectCount);
 

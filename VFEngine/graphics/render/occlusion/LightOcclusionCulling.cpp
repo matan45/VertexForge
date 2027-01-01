@@ -228,7 +228,8 @@ namespace render::occlusion
 
         common::recordUniformUpdate(cmd, cameraBuffer, cameraData, vk::PipelineStageFlagBits::eComputeShader);
 
-        if (needsDescriptorUpdate)
+        // The Hi-Z image is only recreated while the GPU is idle, so no submitted work reads the set by now.
+        if (needsDescriptorUpdate || boundHiZGeneration != hiZBuffer->getGeneration())
         {
             vk::DescriptorImageInfo hiZInfo{};
             hiZInfo.sampler = hiZBuffer->getHiZSampler();
@@ -278,6 +279,7 @@ namespace render::occlusion
 
             device.getLogicalDevice().updateDescriptorSets(writes, {});
             needsDescriptorUpdate = false;
+            boundHiZGeneration = hiZBuffer->getGeneration();
         }
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, cullPipeline);

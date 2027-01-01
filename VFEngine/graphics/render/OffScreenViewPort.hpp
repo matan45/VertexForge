@@ -48,6 +48,7 @@ namespace render
 
         vk::Sampler sampler;
         core::OffscreenResources offscreenResources;
+        vk::DescriptorSet renderedTexture; // ImGui texture of the last rendered frame, null once recreate() freed it
         std::vector<vk::Fence> inFlightFences;
 
         // Async compute (non-owning, set by controller)
@@ -76,6 +77,7 @@ namespace render
         void init();
         void recreate();
         vk::DescriptorSet render(const PreRenderCallback& preRenderCallback = nullptr);
+        vk::DescriptorSet getRenderedTexture() const { return renderedTexture; }
 
         void cleanUp();
         render::RenderPassHandler* getRenderPassHandler() const { return renderPassHandler.get(); }

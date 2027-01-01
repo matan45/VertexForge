@@ -6,6 +6,7 @@
 #include "../../core/PipelineUtilities.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace render::occlusion
@@ -35,6 +36,7 @@ namespace render::occlusion
         createComputePipeline();
         createDescriptorSets();
 
+        generation = ++lastGeneration;
         initialized = true;
         vfLogInfo("Hi-Z buffer initialized: {}x{} with {} mip levels", width, height, mipLevels);
     }
@@ -82,7 +84,8 @@ namespace render::occlusion
             mipViews[i] = device.getLogicalDevice().createImageView(mipViewInfo);
         }
 
-        // Transition all mip levels to ShaderReadOnlyOptimal so descriptors are valid before first generate()
+        // The culling reads all mips before the first generate(): clear them to the far plane, which hides nothing, and
+        // leave them in ShaderReadOnlyOptimal, the layout in the descriptors.
         vk::CommandPoolCreateInfo poolInfo{};
         poolInfo.queueFamilyIndex = device.getQueueFamilyIndices().graphicsAndComputeFamily.value();
         poolInfo.flags = vk::CommandPoolCreateFlagBits::eTransient;
@@ -100,7 +103,7 @@ namespace render::occlusion
 
         vk::ImageMemoryBarrier barrier{};
         barrier.oldLayout = vk::ImageLayout::eUndefined;
-        barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        barrier.newLayout = vk::ImageLayout::eTransferDstOptimal;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = hiZImage;
@@ -110,10 +113,24 @@ namespace render::occlusion
         barrier.subresourceRange.baseArrayLayer = 0;
         barrier.subresourceRange.layerCount = 1;
         barrier.srcAccessMask = vk::AccessFlagBits::eNone;
-        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
+        barrier.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
 
         cmd.pipelineBarrier(
             vk::PipelineStageFlagBits::eTopOfPipe,
+            vk::PipelineStageFlagBits::eTransfer,
+            {}, {}, {}, barrier
+        );
+
+        const vk::ClearColorValue farPlane{std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f}};
+        cmd.clearColorImage(hiZImage, vk::ImageLayout::eTransferDstOptimal, farPlane, barrier.subresourceRange);
+
+        barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
+        barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
+
+        cmd.pipelineBarrier(
+            vk::PipelineStageFlagBits::eTransfer,
             vk::PipelineStageFlagBits::eComputeShader,
             {}, {}, {}, barrier
         );

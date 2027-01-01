@@ -89,6 +89,7 @@ namespace render::occlusion
 
         bool initialized = false;
         bool needsDescriptorUpdate = true;
+        uint32_t boundHiZGeneration = 0; // HiZBuffer::getGeneration() of the view in the set
 
     public:
         explicit LightOcclusionCulling(core::Device& device, core::SwapChain& swapChain);

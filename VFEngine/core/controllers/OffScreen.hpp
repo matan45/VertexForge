@@ -67,6 +67,7 @@ namespace controllers
 
         void* render();
         void* render(const std::function<void()>& preRenderCallback);
+        void* getRenderedTexture() const;
 
         // VK-1673: the image render() presents for a swapchain image, and its size (runtime blit)
         core::BlitSource getPresentImage(uint32_t imageIndex) const;

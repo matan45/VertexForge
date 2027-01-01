@@ -362,6 +362,7 @@ namespace render
                 cameraOcclusionManager->recreateCameraHiZ(cameraId, offscreenResources.depthImage.depthImage,
                     offscreenResources.depthImage.depthImageView, swapChain.getSwapchainDepthStencilFormat());
         }
+        updateGPUDrivenHiZ(); // the render textures of the next frame cull before the main view does (VK-1982)
 
         if (terrainRaycastPipeline && terrainRaycastPipeline->isInitialized())
             terrainRaycastPipeline->updateDepthImageView(offscreenResources.depthImage.depthImageView);
@@ -372,6 +373,9 @@ namespace render
         if (cloudPipeline && cloudPipeline->isInitialized()) cloudPipeline->recreate();
         if (wboitPipeline && wboitPipeline->isInitialized()) wboitPipeline->recreate();
         if (decalPipeline && decalPipeline->isInitialized()) decalPipeline->recreate();
+        // Every mesh draw binds the selection mask, so it gets its new size here, while the GPU is idle (VK-1982).
+        if (gpuDrivenRendererInitialized && gpuDrivenRenderer) gpuDrivenRenderer->ensureSelectionMaskResources();
+        if (selectionOutlineComposite) selectionOutlineComposite->forgetMaskInput();
         if (distortionInitialized)
         {
             distortionResources->recreate(

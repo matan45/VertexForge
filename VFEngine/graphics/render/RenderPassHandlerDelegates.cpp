@@ -403,7 +403,8 @@ namespace render
         gpuDrivenRenderer->updateHiZPyramid(
             camera->hiZBuffer->getHiZImageView(),
             camera->hiZBuffer->getHiZSampler(),
-            camera->hiZBuffer->getMipLevels()
+            camera->hiZBuffer->getMipLevels(),
+            camera->hiZBuffer->getGeneration()
         );
 
         if (!lightOcclusionInitialized)

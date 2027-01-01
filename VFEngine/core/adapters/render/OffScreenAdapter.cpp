@@ -81,6 +81,10 @@ namespace core {
         return offScreen ? offScreen->render(preRenderCallback) : nullptr;
     }
 
+    void* OffScreenAdapter::getRenderedTexture() const {
+        return offScreen ? offScreen->getRenderedTexture() : nullptr;
+    }
+
     uint64_t OffScreenAdapter::requestViewportReadback(uint32_t settleFrames) {
         return offScreen ? offScreen->requestViewportReadback(settleFrames) : 0;
     }
