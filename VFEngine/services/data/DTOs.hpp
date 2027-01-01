@@ -931,8 +931,7 @@ namespace services
         float maxHealth = 100.0f;
         float destructionThreshold = 0.0f;
         asset::AssetRef fractureAssetRef;
-        uint32_t fragmentCount = 0;
-        components::DestructionMode mode = components::DestructionMode::OneShot;
+        uint32_t maxFragments = 0; // 0: every piece of the fracture mesh
         components::DamageType damageFilter = components::DamageType::Any;
         float fragmentMassTotal = 1.0f;
         float fragmentLifetime = 10.0f;

@@ -27,14 +27,9 @@
 namespace mcp::tools::env
 {
     // Canonical spellings, indexed by the enumerator's value.
-    inline constexpr std::array<std::string_view, 2> destructionModeNames{"OneShot", "Progressive"};
-    inline constexpr std::array<std::string_view, 4> damageTypeNames{"Any", "Explosive", "Ballistic", "Melee"};
-
-    template <>
-    struct EnumNames<::components::DestructionMode>
-    {
-        static constexpr std::span<const std::string_view> names{destructionModeNames};
-    };
+    inline constexpr std::array<std::string_view, 5> damageTypeNames{"Any", "Explosive", "Ballistic", "Melee",
+                                                                     "Collision"};
+    static_assert(damageTypeNames.size() == ::components::damageTypeCount);
 
     template <>
     struct EnumNames<::components::DamageType>
@@ -52,19 +47,18 @@ namespace mcp::tools::destructiontool
     // ------------------------------------------------------------------
 
     // Any thread. The writable fields with the ranges an agent may set (component_add / component_set): the
-    // inspector's, assets inside the project. A patch that changes fractureAssetRef fills fragmentCount from the
-    // fracture mesh unless it names one, and is refused when the mesh has no fracture data.
+    // inspector's, assets inside the project. A patch with a fractureAssetRef that has no fracture data is refused.
     const env::SectionTable<DestructibleData>& destructibleTable();
 
-    // Any thread. The same fields bounded only by what they hold, assets anywhere and no derived value, for an undo
-    // replaying what the engine stored (ComponentBinding::restore).
+    // Any thread. The same fields bounded only by what they hold, assets anywhere, for an undo replaying what the
+    // engine stored (ComponentBinding::restore).
     const env::SectionTable<DestructibleData>& storedDestructibleTable();
 
     // The pieces of a fracture mesh; nullopt for none, or for a mesh without fracture data.
     std::optional<uint32_t> pieceCount(const asset::AssetRef& fractureMesh);
 
-    // The pieces that a break spawns: fragmentCount up to the engine's limit and to what the fracture mesh has, a single
-    // one for 0, none without a fracture mesh.
+    // The pieces that a break spawns: all the fracture mesh has, up to maxFragments (0 = no limit) and the engine's
+    // limit; none without a fracture mesh.
     uint32_t spawnedPieces(const DestructibleData& data, uint32_t maxFragmentsPerEntity);
 
     // What keeps the component from breaking as one would expect.

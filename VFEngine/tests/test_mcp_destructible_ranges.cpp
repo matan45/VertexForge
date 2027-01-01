@@ -308,7 +308,7 @@ TEST_SUITE("McpDestructibleRanges")
         SUBCASE("ranges and an asset outside the project")
         {
             component.maxHealth = 50000.0f;
-            component.fragmentCount = 5000;
+            component.maxFragments = 5000;
             component.fragmentLifetime = 0.0f;
             component.propagationDamage = -5.0f; // heals
             component.onDestroyVFX = Project::addFile(elsewhere / "glow.vfVFX");
@@ -317,7 +317,7 @@ TEST_SUITE("McpDestructibleRanges")
             const std::optional<json> reported = binding.get(scene.root());
             REQUIRE(reported.has_value());
             CHECK(reported->at("maxHealth") == 50000.0);
-            CHECK(reported->at("fragmentCount") == 5000);
+            CHECK(reported->at("maxFragments") == 5000);
             const json writable = mcp::tools::withoutReadOnlyFields(binding, *reported);
 
             // Passed back with one change: the stored values stay.
@@ -326,19 +326,19 @@ TEST_SUITE("McpDestructibleRanges")
             REQUIRE(binding.patch(scene.root(), changed).has_value());
             CHECK(component.decalHalfExtents == 2.0f);
             CHECK(component.maxHealth == 50000.0f);
-            CHECK(component.fragmentCount == 5000);
+            CHECK(component.maxFragments == 5000);
             CHECK((component.onDestroyVFX == glow));
 
             // New ones like them are refused.
             CHECK_THROWS_AS(binding.patch(scene.root(), json{{"maxHealth", 40000}}), mcp::ArgError);
             CHECK_THROWS_AS(binding.patch(scene.root(), json{{"fragmentLifetime", 0.5}}), mcp::ArgError);
 
-            REQUIRE(binding.patch(scene.root(), json{{"maxHealth", 10}, {"fragmentCount", 1}, {"fragmentLifetime", 2},
+            REQUIRE(binding.patch(scene.root(), json{{"maxHealth", 10}, {"maxFragments", 1}, {"fragmentLifetime", 2},
                                                      {"propagationDamage", 1}, {"onDestroyVFX", ""}}).has_value());
             CHECK_FALSE(component.onDestroyVFX.isValid());
             REQUIRE(binding.restore(scene.root(), writable).has_value());
             CHECK(component.maxHealth == 50000.0f);
-            CHECK(component.fragmentCount == 5000);
+            CHECK(component.maxFragments == 5000);
             CHECK(component.fragmentLifetime == 0.0f);
             CHECK(component.propagationDamage == -5.0f);
             CHECK(component.decalHalfExtents == 0.3f);
@@ -358,16 +358,16 @@ TEST_SUITE("McpDestructibleRanges")
             REQUIRE(binding.restore(scene.root(), writable).has_value());
             CHECK(component.destructionThreshold == 200.0f);
         }
-        SUBCASE("an undo replays a fracture mesh with the count it had")
+        SUBCASE("an undo brings a fracture mesh back; the limit beside it stays all the time")
         {
             component.fractureAssetRef = Project::addFile(project.root / "assets/crate.vfMesh");
-            component.fragmentCount = 4;
+            component.maxFragments = 4;
             const json before = mcp::tools::withoutReadOnlyFields(binding, binding.get(scene.root()).value());
             REQUIRE(binding.patch(scene.root(), json{{"fractureAssetRef", ""}}).has_value());
-            CHECK(component.fragmentCount == 0);
+            CHECK(component.maxFragments == 4);
             REQUIRE(binding.restore(scene.root(), before).has_value());
             CHECK(component.fractureAssetRef.isValid());
-            CHECK(component.fragmentCount == 4);
+            CHECK(component.maxFragments == 4);
         }
         std::error_code ec;
         fs::remove_all(elsewhere, ec);

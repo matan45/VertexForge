@@ -153,6 +153,25 @@ namespace
         invoker.saveGeneratedToCache = false;
     }
 
+    void addDestructible(scene::Entity& entity)
+    {
+        auto& destructible = entity.addComponent<components::DestructibleComponent>();
+        destructible.maxHealth = 250.0f;
+        destructible.destructionThreshold = 25.0f;
+        destructible.fractureAssetRef = newTexture();
+        destructible.maxFragments = 12;
+        destructible.damageFilter = components::DamageType::Collision;
+        destructible.fragmentMassTotal = 8.0f;
+        destructible.fragmentLifetime = 4.0f;
+        destructible.propagationRadius = 3.0f;
+        destructible.propagationDamage = 75.0f;
+        for (asset::AssetRef* ref : {&destructible.onDamageVFX, &destructible.onDestroyVFX, &destructible.onDamageAudio,
+                                     &destructible.onDestroyAudio, &destructible.fragmentCollisionAudio,
+                                     &destructible.damageDecalAlbedo, &destructible.damageDecalNormal})
+            *ref = newTexture();
+        destructible.decalHalfExtents = 0.75f;
+    }
+
     const std::vector<Part> parts{
         {"decal", addDecal, addDefault<components::DecalComponent>},
         {"fogVolume", addFogVolume, addDefault<components::FogVolumeComponent>},
@@ -162,6 +181,7 @@ namespace
         {"offMeshLink", addOffMeshLink, addDefault<components::OffMeshLinkComponent>},
         {"navmeshModifierVolume", addModifierVolume, addDefault<components::NavmeshModifierVolumeComponent>},
         {"navInvoker", addNavInvoker, addDefault<components::NavInvokerComponent>},
+        {"destructible", addDestructible, addDefault<components::DestructibleComponent>},
     };
 
     // The component as a scene file has it; null when the entity lacks it.

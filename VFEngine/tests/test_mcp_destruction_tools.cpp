@@ -160,7 +160,6 @@ namespace
             entity.health = 100.0f;
             entity.destructible.emplace();
             entity.destructible->fractureAssetRef = addMesh("props/crate_fractured.vfMesh", 10);
-            entity.destructible->fragmentCount = 10;
             return *entity.destructible;
         }
 
@@ -170,9 +169,10 @@ namespace
             uint32_t pieces = 0;
             if (data.fractureAssetRef.isValid())
             {
-                const uint32_t requested = data.fragmentCount > 0 ? std::min(data.fragmentCount, 100u) : 1u;
-                const auto inMesh = asset::fracturePieceCount(data.fractureAssetRef.resolve());
-                pieces = std::min(requested, inMesh.value_or(requested));
+                // DestructionServiceImpl: all the mesh has, up to the limit unless that is 0 (VK-1958).
+                const uint32_t inMesh = asset::fracturePieceCount(data.fractureAssetRef.resolve())
+                                            .value_or(std::max(1u, data.maxFragments));
+                pieces = data.maxFragments > 0 ? std::min(data.maxFragments, inMesh) : inMesh;
             }
             const uint32_t queued = std::min(pieces, state.budgets.maxQueuedSpawns - state.spawnQueueLength);
             state.spawnQueueLength += queued;
@@ -318,10 +318,12 @@ namespace
                 [this](const dst::ExplosionDamageCommand& command)
                 {
                     explosions.push_back(command);
-                    if (state.queuedExplosions < state.budgets.maxQueuedExplosions)
+                    if (state.queuedExplosions >= state.budgets.maxQueuedExplosions)
                     {
-                        ++state.queuedExplosions;
+                        return false;
                     }
+                    ++state.queuedExplosions;
+                    return true;
                 });
 
             d.registerCommandHandler<events::undoredo::PushUndoableCommand>(
@@ -585,6 +587,11 @@ TEST_SUITE("McpDestructionTools")
         CHECK(out["destroyed"] == false);
         CHECK(out["launchSpeed"].is_null());
         CHECK(contains(out["note"].get<std::string>(), "Its damageFilter is Explosive, so Melee damage is ignored"));
+        out = fixture.callOk("destruction_damage", {{"entity", kCrate}, {"amount", 30}, {"damageType", "Collision"}});
+        CHECK(out["applied"] == false); // VK-1954
+        CHECK(out["damageType"] == "Collision");
+        CHECK((fixture.engine.damages.at(1).damageType == DamageType::Collision));
+        fixture.engine.damages.pop_back();
 
         // A hit. Without a point it lands on the entity.
         out = fixture.callOk("destruction_damage", {{"entity", kCrate}, {"amount", 30}, {"direction", {0, 0, -1}}});
@@ -653,9 +660,16 @@ TEST_SUITE("McpDestructionTools")
             CHECK(contains(note, "5 piece(s) are lost: the spawn queue holds at most 200"));
             CHECK(contains(note, "play_step"));
         }
-        SUBCASE("a count above the pieces of the mesh")
+        SUBCASE("a limit below the pieces of the mesh")
         {
-            crate.fragmentCount = 40;
+            crate.maxFragments = 4;
+            const json out = fixture.callOk("destruction_trigger", {{"entity", kCrate}, {"force", 0.3}});
+            CHECK(out["fragmentsQueued"] == 4);
+            CHECK(out["launchSpeed"].get<double>() == doctest::Approx(1.2)); // 0.3 kg m/s for 0.25 kg
+        }
+        SUBCASE("a limit above them")
+        {
+            crate.maxFragments = 40;
             const json out = fixture.callOk("destruction_trigger", {{"entity", kCrate}, {"force", 0.3}});
             CHECK(out["fragmentsQueued"] == 10);
             CHECK(out["launchSpeed"].get<double>() == doctest::Approx(3.0)); // the ten share the whole kilogram
@@ -719,7 +733,7 @@ TEST_SUITE("McpDestructionTools")
             destructible.currentHealth = 40.0f;
             destructible.maxHealth = 100.0f;
             destructible.fractureAssetRef = mesh;
-            destructible.fragmentCount = 10;
+            destructible.maxFragments = 4;
             state.destructibles.push_back(destructible);
         }
         state.fragments = {piece(101, FragmentState::Active, 3, 40, 1), piece(102, FragmentState::Sleeping, 3, 40, 0),
@@ -763,6 +777,7 @@ TEST_SUITE("McpDestructionTools")
             CHECK(entitiesOf(out["destructibles"]) == std::vector<uint64_t>{3, 7});
             CHECK(out["destructibles"][0]["health"] == 40.0);
             CHECK(out["destructibles"][0]["fractureAsset"] == "props/crate_fractured.vfMesh");
+            CHECK(out["destructibles"][0]["maxFragments"] == 4);
             CHECK(out["destructibleCount"] == 2);
             CHECK(out["destructiblesTruncated"] == false);
 
@@ -815,7 +830,7 @@ TEST_SUITE("McpDestructionTools")
         }
     }
 
-    TEST_CASE("VK-1844: component_add Destructible takes the number of pieces from the fracture mesh")
+    TEST_CASE("VK-1844: component_add Destructible with a fracture mesh")
     {
         DestructionFixture fixture("VertexForge_McpDestruction_Add");
         fixture.engine.playMode = false;
@@ -828,11 +843,10 @@ TEST_SUITE("McpDestructionTools")
         {
             const json data = fixture.callOk("component_add", args)["data"];
             CHECK(data["fractureAssetRef"] == "props/crate_fractured.vfMesh");
-            CHECK(data["fragmentCount"] == 7);
+            CHECK(data["maxFragments"] == 0); // every piece of the mesh, whatever a Reimport makes of it (VK-1958)
             CHECK(data["maxHealth"] == 50.0);
             CHECK(data["currentHealth"] == 50.0);
             CHECK(data["isDestroyed"] == false);
-            CHECK(data["mode"] == "OneShot");
             CHECK(data["damageFilter"] == "Any");
             CHECK(data["warnings"].empty());
 
@@ -840,7 +854,7 @@ TEST_SUITE("McpDestructionTools")
             fixture.engine.undoStack[0]->undo();
             CHECK_FALSE(fixture.engine.entities.at(kCrate).destructible.has_value());
             fixture.engine.undoStack[0]->execute();
-            CHECK(fixture.engine.destructibleOf(kCrate).fragmentCount == 7);
+            CHECK(fixture.engine.destructibleOf(kCrate).fractureAssetRef.isValid());
             CHECK(fixture.engine.destructibleOf(kCrate).maxHealth == 50.0f);
         }
         SUBCASE("without a mesh to draw")
@@ -858,41 +872,41 @@ TEST_SUITE("McpDestructionTools")
         }
     }
 
-    TEST_CASE("VK-1844: component_set keeps a named fragmentCount and refuses an unbroken mesh")
+    TEST_CASE("VK-1958: component_set keeps maxFragments apart from the mesh and refuses an unbroken one")
     {
         DestructionFixture fixture("VertexForge_McpDestruction_Set");
         fixture.engine.playMode = false;
-        fixture.engine.addCrate().fragmentCount = 3;
+        fixture.engine.addCrate().maxFragments = 3;
         fixture.engine.addMesh("props/barrel_fractured.vfMesh", 5);
         fixture.engine.addMesh("props/barrel.vfMesh", 0);
         const services::DestructibleComponentData& stored = fixture.engine.destructibleOf(kCrate);
 
-        SUBCASE("the count of the new mesh")
+        SUBCASE("a new fracture mesh leaves the limit alone, and a limit below its pieces warns")
         {
-            CHECK(fixture.setDestructible({{"fractureAssetRef", "props/barrel_fractured.vfMesh"}})["fragmentCount"] == 5);
-        }
-        SUBCASE("a named count, even the current one")
-        {
-            const json data = fixture.setDestructible({{"fractureAssetRef", "props/barrel_fractured.vfMesh"},
-                                                       {"fragmentCount", 3}});
-            CHECK(data["fragmentCount"] == 3);
+            const json data = fixture.setDestructible({{"fractureAssetRef", "props/barrel_fractured.vfMesh"}});
+            CHECK(data["maxFragments"] == 3);
             REQUIRE(data["warnings"].size() == 1);
-            CHECK(contains(data["warnings"][0].get<std::string>(), "3 pieces of the fracture mesh's 5 will appear"));
+            CHECK(data["warnings"][0] == "maxFragments is 3, so only 3 of the fracture mesh's 5 pieces will appear");
+        }
+        SUBCASE("no limit")
+        {
+            const json data = fixture.setDestructible({{"maxFragments", 0}});
+            CHECK(data["maxFragments"] == 0);
+            CHECK(data["warnings"].empty());
         }
         SUBCASE("no fracture mesh any more")
         {
             const json data = fixture.setDestructible({{"fractureAssetRef", ""}});
             CHECK(data["fractureAssetRef"] == "");
-            CHECK(data["fragmentCount"] == 0);
+            CHECK(data["maxFragments"] == 3);
             REQUIRE(data["warnings"].size() == 1);
             CHECK(contains(data["warnings"][0].get<std::string>(), "it breaks without pieces"));
         }
-        SUBCASE("more pieces than the mesh has")
+        SUBCASE("a limit above the pieces of the mesh")
         {
-            const json data = fixture.setDestructible({{"fragmentCount", 12}});
-            REQUIRE(data["warnings"].size() == 1);
-            CHECK(contains(data["warnings"][0].get<std::string>(),
-                           "the fracture mesh has 10 pieces: no more than that will appear"));
+            const json data = fixture.setDestructible({{"maxFragments", 12}});
+            CHECK(data["maxFragments"] == 12);
+            CHECK(data["warnings"].empty());
         }
         SUBCASE("refusals change nothing")
         {
@@ -903,14 +917,16 @@ TEST_SUITE("McpDestructionTools")
             CHECK(contains(fixture.setError({{"onDestroyVFX", "props/barrel.vfMesh"}}), "onDestroyVFX"));
             CHECK(contains(fixture.setError({{"destructionThreshold", 150}}), "must not be above maxHealth"));
             CHECK(contains(fixture.setError({{"currentHealth", 10}}), "read-only"));
-            CHECK(contains(fixture.setError({{"fragmentCount", 101}}), "fragmentCount"));
+            CHECK(contains(fixture.setError({{"maxFragments", 101}}), "maxFragments"));
+            CHECK(contains(fixture.setError({{"fragmentCount", 5}}), "unknown data key 'fragmentCount'"));
+            CHECK(contains(fixture.setError({{"mode", "OneShot"}}), "unknown data key 'mode'")); // VK-1954
             CHECK(contains(fixture.setError({{"glue", 1}}), "glue"));
             fixture.engine.playMode = true;
             CHECK(contains(fixture.failure("component_set", {{"entity", kCrate}, {"type", "Destructible"},
                                                              {"data", {{"maxHealth", 10}}}}), "in Play mode"));
             CHECK(fixture.engine.writes == 0);
             CHECK(fixture.engine.undoStack.empty());
-            CHECK(stored.fragmentCount == 3);
+            CHECK(stored.maxFragments == 3);
             CHECK(stored.maxHealth == 100.0f);
         }
         SUBCASE("what component_get reports passes back without a write")
@@ -932,7 +948,8 @@ TEST_SUITE("McpDestructionTools")
         fixture.engine.playMode = false;
         services::DestructibleComponentData& crate = fixture.engine.addCrate();
         crate.maxHealth = 50000.0f; // a scene file may hold what the tools refuse as input
-        fixture.setDestructible({{"maxHealth", 20}, {"fragmentLifetime", 3}});
+        crate.maxFragments = 5000;
+        fixture.setDestructible({{"maxHealth", 20}, {"fragmentLifetime", 3}, {"maxFragments", 6}});
         REQUIRE(fixture.engine.undoStack.size() == 1);
         CHECK(crate.maxHealth == 20.0f);
 
@@ -944,7 +961,7 @@ TEST_SUITE("McpDestructionTools")
         fixture.engine.undoStack[0]->undo();
         CHECK(crate.maxHealth == 50000.0f);
         CHECK(crate.fragmentLifetime == 10.0f);
-        CHECK(crate.fragmentCount == 10);
+        CHECK(crate.maxFragments == 5000);
         fixture.engine.undoStack[0]->execute();
         CHECK(crate.maxHealth == 20.0f);
         CHECK(crate.fragmentLifetime == 3.0f);
@@ -976,7 +993,6 @@ TEST_SUITE("McpDestructionTools")
         CHECK(out["settings"]["distribution"] == "Uniform");
         CHECK(out["settings"]["convexHulls"] == false);
         CHECK(out["recordedForReimport"] == true);
-        CHECK(out["outdatedDestructibles"] == json::array());
         CHECK(out["warnings"] == json::array());
 
         // Announced like an import, so that the asset database and the previews see it.
@@ -985,23 +1001,9 @@ TEST_SUITE("McpDestructionTools")
         CHECK(fixture.engine.importsCompleted[0].success);
         CHECK(fs::path(fixture.engine.importsCompleted[0].outputPath).filename() == "cube_fractured.vfMesh");
 
-        // Again: the scene's Destructibles that ask for another number of pieces are named.
-        const asset::AssetRef fractured = asset::AssetRef::fromPath((props / "cube_fractured.vfMesh").string());
-        REQUIRE(fractured.isValid());
-        for (const uint32_t count : {pieces, pieces + 1})
-        {
-            services::DestructibleState destructible;
-            destructible.entity = handleOf(20 + count);
-            destructible.name = "Box";
-            destructible.fractureAssetRef = fractured;
-            destructible.fragmentCount = count;
-            fixture.engine.state.destructibles.push_back(destructible);
-        }
         out = fixture.callOk("destruction_fracture_mesh", args);
         CHECK(out["replaced"] == true);
         CHECK(out["fragmentCount"] == pieces);
-        CHECK(out["outdatedDestructibles"] ==
-              json::array({json{{"entity", 21 + pieces}, {"name", "Box"}, {"fragmentCount", pieces + 1}}}));
 
         // An option without effect is mentioned, a wrong one refused before anything runs.
         const std::size_t announced = fixture.engine.importsStarted.size();

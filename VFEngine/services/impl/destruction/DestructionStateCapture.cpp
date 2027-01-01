@@ -39,7 +39,7 @@ namespace services
         state.budgets.maxQueuedSpawns = debris.maxSpawnQueueSize;
         state.budgets.maxPooledFragments = DebrisManager::maxPooledFragments;
         state.budgets.maxFragmentsPerEntity = maxFragmentsPerEntity;
-        state.budgets.maxQueuedExplosions = propagationManager->getConfig().maxQueueSize;
+        state.budgets.maxQueuedExplosions = propagationManager->getConfig().maxQueuedExplosions;
         state.budgets.fadeOutSeconds = debris.fadeOutDuration;
         state.pooled = debrisManager->getPooledCount();
         state.droppedSpawns = debrisManager->getDroppedSpawns();
@@ -79,7 +79,7 @@ namespace services
                 entry.destructionThreshold = destructible.destructionThreshold;
                 entry.isDestroyed = destructible.isDestroyed;
                 entry.fractureAssetRef = destructible.fractureAssetRef;
-                entry.fragmentCount = destructible.fragmentCount;
+                entry.maxFragments = destructible.maxFragments;
                 state.destructibles.push_back(std::move(entry));
             }
         }

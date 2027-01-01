@@ -349,6 +349,11 @@ namespace services
                     fragment.state = components::FragmentState::Sleeping;
                     fragment.sleepTime = 0.0f;
                 }
+                else if (fragment.elapsed >= config.maxMovingTime + fragment.lifetime)
+                {
+                    fragment.state = components::FragmentState::FadingOut;
+                    fragment.fadeProgress = 0.0f;
+                }
             }
             else if (fragment.state == components::FragmentState::Sleeping)
             {
@@ -372,16 +377,19 @@ namespace services
         for (auto entity : view)
         {
             const auto& fragment = view.get<components::FragmentComponent>(entity);
-            if (fragment.state == components::FragmentState::Sleeping)
+            const bool moving = fragment.state == components::FragmentState::Active;
+            if (moving || fragment.state == components::FragmentState::Sleeping)
             {
-                candidates.push_back({entity, fragment.distanceToCamera, fragment.spawnFrame});
+                candidates.push_back({entity, moving, fragment.distanceToCamera, fragment.spawnFrame});
             }
         }
 
-        // Sort: farthest from camera first, then oldest
+        // Resting before moving (VK-1952), then farthest from the camera, then oldest
         std::sort(candidates.begin(), candidates.end(),
             [](const EvictionCandidate& a, const EvictionCandidate& b)
             {
+                if (a.moving != b.moving)
+                    return !a.moving;
                 if (a.distanceToCamera != b.distanceToCamera)
                     return a.distanceToCamera > b.distanceToCamera;
                 return a.spawnFrame < b.spawnFrame;

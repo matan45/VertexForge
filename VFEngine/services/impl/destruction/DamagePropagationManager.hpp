@@ -12,7 +12,7 @@ namespace services
     {
         uint32_t maxPropagationDepth = 3;
         uint32_t maxDamagesPerFrame = 4;
-        uint32_t maxQueueSize = 64;
+        uint32_t maxQueuedExplosions = 64;
     };
 
     struct PropagationRequest
@@ -42,7 +42,8 @@ namespace services
         explicit DamagePropagationManager(PropagationConfig config = {});
 
         void queuePropagation(const PropagationRequest& request);
-        void queueExplosion(const ExplosionRequest& request);
+        // VK-1954: false when maxQueuedExplosions wait already; the explosion is lost then.
+        bool queueExplosion(const ExplosionRequest& request);
         void update();
         void reset();
 
@@ -54,7 +55,10 @@ namespace services
         PropagationConfig config;
         std::deque<PropagationRequest> propagationQueue;
         std::deque<ExplosionRequest> explosionQueue;
+        bool fullReported = false; // the full explosion queue was logged; false again once it is empty
 
+        void processPropagation();
+        void processExplosion();
         void applyRadialDamage(const PropagationRequest& request);
         void applyExplosionForces(const glm::vec3& center, float radius, float force,
                                   float upwardBias);

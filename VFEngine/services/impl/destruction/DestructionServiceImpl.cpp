@@ -127,7 +127,7 @@ namespace services
                 req.damageType = cmd.damageType;
                 req.upwardBias = cmd.upwardBias;
                 req.depth = cmd.propagationDepth;
-                propagationManager->queueExplosion(req);
+                return propagationManager->queueExplosion(req);
             });
 
         dispatcher.registerCommandHandler<::events::destruction::TriggerDestructionCommand>(
@@ -225,7 +225,7 @@ namespace services
                         ::events::destruction::ApplyDamageCommand cmd;
                         cmd.entity = handle;
                         cmd.amount = damage;
-                        cmd.damageType = components::DamageType::Any;
+                        cmd.damageType = components::DamageType::Collision;
                         cmd.impactPoint = n.contactPoint;
                         cmd.impactDirection = normal;
                         ::events::EventDispatcher::instance().execute(cmd);
@@ -402,10 +402,6 @@ namespace services
         EntityHandle entity,
         const glm::vec3& fragmentDir, float force)
     {
-        const uint32_t requestedCount = destructible.fragmentCount > 0
-            ? std::min(maxFragmentsPerEntity, destructible.fragmentCount)
-            : 1;
-
         // Per-fragment centres of mass from the fracture mesh's .vfmeta, read through the VFS (VK-1842), cached
         // per mesh.
         const std::string meshPath = destructible.fractureAssetRef.resolve();
@@ -426,21 +422,14 @@ namespace services
             cacheIt = fragmentOffsetCache.emplace(cacheKey, std::move(loaded)).first;
         }
         destruction_internal::FractureCentres& centres = cacheIt->second;
-        const uint32_t fragmentCount = destruction_internal::spawnableFragments(centres, requestedCount);
-        if (destruction_internal::needsShortfallWarning(centres, requestedCount))
+        const uint32_t fragmentCount = std::min(
+            maxFragmentsPerEntity, destruction_internal::spawnableFragments(centres, destructible.maxFragments));
+        if (destruction_internal::needsNoCentresWarning(centres, fragmentCount))
         {
-            centres.shortfallReported = true;
-            if (fragmentCount < requestedCount)
-            {
-                vfLogWarning("Destruction: fracture mesh '{}' has {} piece(s), entity {} asks for {}; only those spawn",
-                             meshPath, fragmentCount, entity.id, requestedCount);
-            }
-            else
-            {
-                vfLogWarning("Destruction: fracture mesh '{}' has no fragment centres ({}); the {} fragments of entity "
-                             "{} spawn at the source's origin",
-                             meshPath, destruction_internal::describe(centres.status), fragmentCount, entity.id);
-            }
+            centres.noCentresReported = true;
+            vfLogWarning("Destruction: fracture mesh '{}' has no fragment centres ({}); the {} fragments of entity {} "
+                         "spawn at the source's origin",
+                         meshPath, destruction_internal::describe(centres.status), fragmentCount, entity.id);
         }
 
         const float massPerFragment = destructible.fragmentMassTotal / static_cast<float>(fragmentCount);

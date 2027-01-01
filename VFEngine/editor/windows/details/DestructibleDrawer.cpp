@@ -5,6 +5,8 @@
 #include "asset/FractureInfo.hpp"
 #include "nfd/FileDialog.hpp"
 #include <imgui.h>
+#include <algorithm>
+#include <string>
 
 namespace windows::details
 {
@@ -142,21 +144,17 @@ namespace windows::details
         if (ImGui::DragFloat("Destruction Threshold", &data.destructionThreshold, 0.5f, 0.0f, data.maxHealth))
             changed = true;
 
-        const char* modeNames[] = {"One Shot", "Progressive"};
-        int modeIdx = static_cast<int>(data.mode);
-        if (ImGui::Combo("Mode", &modeIdx, modeNames, IM_ARRAYSIZE(modeNames)))
-        {
-            data.mode = static_cast<components::DestructionMode>(modeIdx);
-            changed = true;
-        }
-
-        const char* filterNames[] = {"Any", "Explosive", "Ballistic", "Melee"};
+        const char* filterNames[] = {"Any", "Explosive", "Ballistic", "Melee", "Collision"};
+        static_assert(IM_ARRAYSIZE(filterNames) == components::damageTypeCount);
         int filterIdx = static_cast<int>(data.damageFilter);
         if (ImGui::Combo("Damage Filter", &filterIdx, filterNames, IM_ARRAYSIZE(filterNames)))
         {
             data.damageFilter = static_cast<components::DamageType>(filterIdx);
             changed = true;
         }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Damage of other types is ignored. Damage of type Any always hits.\n"
+                              "Collision: falls and impacts.");
 
         return changed;
     }
@@ -169,33 +167,33 @@ namespace windows::details
         ImGui::Separator();
 
         NfdFilter meshFilters = {{L"VF Mesh (*.vfMesh)", L"*.vfMesh"}};
-        bool fractureRefChanged = drawAssetField("Fracture Mesh", "fractureRef", data.fractureAssetRef, meshFilters);
-        if (fractureRefChanged)
+        changed |= drawAssetField("Fracture Mesh", "fractureRef", data.fractureAssetRef, meshFilters);
+
+        constexpr int fragmentLimit = 100; // DestructionServiceImpl::maxFragmentsPerEntity
+        int maxFragments = static_cast<int>(std::min<uint32_t>(data.maxFragments, fragmentLimit));
+        if (ImGui::InputInt("Max Fragments", &maxFragments, 1, 5))
         {
-            // Auto-detect fragment count from .vfmeta
+            data.maxFragments = static_cast<uint32_t>(std::clamp(maxFragments, 0, fragmentLimit));
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+        {
+            std::string tooltip = "0 = every piece of the fracture mesh";
             if (data.fractureAssetRef.isValid())
             {
-                if (const auto pieces = asset::fracturePieceCount(data.fractureAssetRef.resolve()))
-                    data.fragmentCount = *pieces;
+                const auto pieces = asset::fracturePieceCount(data.fractureAssetRef.resolve());
+                tooltip += pieces ? " (it has " + std::to_string(*pieces) + ")"
+                                  : "\nThis mesh has no fracture data, so it falls as one piece";
             }
-            else
-            {
-                data.fragmentCount = 0;
-            }
-        }
-        changed |= fractureRefChanged;
-
-        int fragCount = static_cast<int>(data.fragmentCount);
-        if (ImGui::InputInt("Fragment Count", &fragCount, 1, 5))
-        {
-            data.fragmentCount = static_cast<uint32_t>(std::max(0, fragCount));
-            changed = true;
+            ImGui::SetTooltip("%s", tooltip.c_str());
         }
 
         if (ImGui::DragFloat("Fragment Mass", &data.fragmentMassTotal, 0.1f, 0.1f, 100.0f))
             changed = true;
         if (ImGui::DragFloat("Fragment Lifetime", &data.fragmentLifetime, 0.5f, 1.0f, 60.0f))
             changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Seconds a piece stays after it comes to rest, or after 30 seconds if it never does");
 
         return changed;
     }

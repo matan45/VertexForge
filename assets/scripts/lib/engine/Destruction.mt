@@ -5,6 +5,7 @@ public class Destruction {
     public static final int DAMAGE_EXPLOSIVE = 1;
     public static final int DAMAGE_BALLISTIC = 2;
     public static final int DAMAGE_MELEE = 3;
+    public static final int DAMAGE_COLLISION = 4;
 
     public static function applyDamage(int entityId, float amount, int damageType, Vec3f impactPoint, Vec3f direction): void {
         _native_destruction_applyDamage(entityId, amount, damageType,
@@ -20,8 +21,9 @@ public class Destruction {
         _native_destruction_destroy(entityId);
     }
 
-    public static function explode(Vec3f center, float radius, float damage, float force): void {
-        _native_destruction_explode(center.x, center.y, center.z, radius, damage, force);
+    // false: too many explosions wait already, and this one is lost
+    public static function explode(Vec3f center, float radius, float damage, float force): bool {
+        return _native_destruction_explode(center.x, center.y, center.z, radius, damage, force);
     }
 
     public static function getHealth(int entityId): float {

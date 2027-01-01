@@ -20,8 +20,8 @@ namespace mcp::tools::destructiontool
     {
         using D = DestructibleData;
 
-        // What a break spawns at most (DestructionServiceImpl::maxFragmentsPerEntity); a larger count is only stored.
-        constexpr uint32_t maxFragmentCount = 100;
+        // What a break spawns at most (DestructionServiceImpl::maxFragmentsPerEntity).
+        constexpr uint32_t fragmentLimit = 100;
 
         std::string numberText(float value)
         {
@@ -33,29 +33,15 @@ namespace mcp::tools::destructiontool
             return "'" + assetFieldJson(ref, AssetScope::InsideProject).get<std::string>() + "'";
         }
 
-        // A new fracture mesh brings its own number of pieces, as in the inspector. An intact mesh is refused: every
-        // piece would spawn at the object's origin, without a mesh to draw.
-        void takePieceCount(const D&, D& staged, const nlohmann::json& patch)
+        // SectionTable::derive, which only refuses here: an intact mesh would not break, but fall as one piece.
+        void requireFracturedMesh(const D&, D& staged, const nlohmann::json& patch)
         {
-            if (!patch.contains("fractureAssetRef"))
+            if (patch.contains("fractureAssetRef") && staged.fractureAssetRef.isValid() &&
+                !pieceCount(staged.fractureAssetRef).has_value())
             {
-                return;
-            }
-            uint32_t count = 0;
-            if (staged.fractureAssetRef.isValid())
-            {
-                const std::optional<uint32_t> pieces = pieceCount(staged.fractureAssetRef);
-                if (!pieces.has_value())
-                {
-                    throw ArgError("field 'data.fractureAssetRef': " + assetText(staged.fractureAssetRef) +
-                                   " has no fracture data, so it is not a mesh broken into pieces. Call "
-                                   "destruction_fracture_mesh {mesh} and use the fractureAsset it returns");
-                }
-                count = std::min(*pieces, maxFragmentCount);
-            }
-            if (!patch.contains("fragmentCount"))
-            {
-                staged.fragmentCount = count;
+                throw ArgError("field 'data.fractureAssetRef': " + assetText(staged.fractureAssetRef) +
+                               " has no fracture data, so it is not a mesh broken into pieces. Call "
+                               "destruction_fracture_mesh {mesh} and use the fractureAsset it returns");
             }
         }
 
@@ -80,17 +66,17 @@ namespace mcp::tools::destructiontool
                     "destructionThreshold", 0.0, 10000.0, "It breaks when its health is at or below this (0-maxHealth)."),
                 assetField<D, &D::fractureAssetRef, "data.fractureAssetRef", ".vfMesh", Scope>(
                     "The mesh broken into pieces, made by destruction_fracture_mesh."),
-                env::uintField<D, &D::fragmentCount>(
-                    "fragmentCount", 0.0, static_cast<double>(maxFragmentCount),
-                    "Pieces to spawn (0-100, 0 = a single one), never more than the fracture mesh has; filled from it when "
-                    "it changes."),
-                env::enumField<D, ::components::DestructionMode, &D::mode>("mode", "Progressive has no effect yet."),
+                env::uintField<D, &D::maxFragments>(
+                    "maxFragments", 0.0, static_cast<double>(fragmentLimit),
+                    "Most pieces to spawn (0-100, 0 = every piece of the fracture mesh)."),
                 env::enumField<D, ::components::DamageType, &D::damageFilter>(
-                    "damageFilter", "The only damage it takes; Any takes all, and damage of type Any always hits."),
+                    "damageFilter", "The only damage it takes (Collision: falls and impacts); Any takes all, and damage "
+                    "of type Any always hits."),
                 env::floatField<D, &D::fragmentMassTotal>(
                     "fragmentMassTotal", 0.1, 100.0, "Kilograms shared by the pieces (0.1-100)."),
                 env::floatField<D, &D::fragmentLifetime>(
-                    "fragmentLifetime", 1.0, 60.0, "Seconds a piece stays after it comes to rest (1-60)."),
+                    "fragmentLifetime", 1.0, 60.0,
+                    "Seconds a piece stays after it comes to rest, or after 30 s if it never does (1-60)."),
                 env::floatField<D, &D::propagationRadius>(
                     "propagationRadius", 0.0, 50.0, "Metres around it in which its break hurts others (0-50, 0 = off)."),
                 env::floatField<D, &D::propagationDamage>(
@@ -113,7 +99,7 @@ namespace mcp::tools::destructiontool
         env::SectionTable<D> makeAgentTable()
         {
             env::SectionTable<D> table = makeTable<AssetScope::InsideProject>();
-            table.derive = &takePieceCount;
+            table.derive = &requireFracturedMesh;
             table.crossCheck = &thresholdError;
             return table;
         }
@@ -135,21 +121,6 @@ namespace mcp::tools::destructiontool
                 }
             }
             return table;
-        }
-
-        // The pieces a break asks for, before the engine looks at the mesh.
-        uint32_t requestedPieces(const D& data, uint32_t maxFragmentsPerEntity)
-        {
-            if (!data.fractureAssetRef.isValid())
-            {
-                return 0;
-            }
-            return data.fragmentCount > 0 ? std::min(data.fragmentCount, maxFragmentsPerEntity) : 1;
-        }
-
-        std::string pieces(uint32_t count)
-        {
-            return std::to_string(count) + (count == 1 ? " piece" : " pieces");
         }
     }
 
@@ -176,8 +147,13 @@ namespace mcp::tools::destructiontool
 
     uint32_t spawnedPieces(const DestructibleData& data, uint32_t maxFragmentsPerEntity)
     {
-        const uint32_t requested = requestedPieces(data, maxFragmentsPerEntity);
-        return std::min(requested, pieceCount(data.fractureAssetRef).value_or(requested));
+        if (!data.fractureAssetRef.isValid())
+        {
+            return 0;
+        }
+        const uint32_t limit = data.maxFragments;
+        const uint32_t pieces = pieceCount(data.fractureAssetRef).value_or(std::max<uint32_t>(1, limit));
+        return std::min({pieces, limit > 0 ? limit : pieces, maxFragmentsPerEntity});
     }
 
     std::vector<std::string> destructibleWarnings(const DestructibleData& data)
@@ -190,26 +166,14 @@ namespace mcp::tools::destructiontool
         }
         else if (const std::optional<uint32_t> inMesh = pieceCount(data.fractureAssetRef); !inMesh.has_value())
         {
-            warnings.push_back(assetText(data.fractureAssetRef) + " has no fracture data, so all pieces would spawn at the "
-                               "object's origin: use a mesh made by destruction_fracture_mesh");
+            warnings.push_back(assetText(data.fractureAssetRef) + " has no fracture data, so it does not break into its "
+                               "pieces: use a mesh made by destruction_fracture_mesh");
         }
-        else
+        else if (data.maxFragments > 0 && data.maxFragments < *inMesh)
         {
-            const uint32_t asked = requestedPieces(data, maxFragmentCount);
-            if (asked < std::min(*inMesh, maxFragmentCount))
-            {
-                warnings.push_back("fragmentCount is " + std::to_string(data.fragmentCount) + ", so " + pieces(asked) +
-                                   " of the fracture mesh's " + std::to_string(*inMesh) + " will appear");
-            }
-            else if (asked > *inMesh)
-            {
-                warnings.push_back("fragmentCount is " + std::to_string(data.fragmentCount) + " but the fracture mesh has " +
-                                   pieces(*inMesh) + ": no more than that will appear");
-            }
-        }
-        if (data.mode == ::components::DestructionMode::Progressive)
-        {
-            warnings.push_back("mode Progressive has no effect yet: it breaks at once, like OneShot");
+            const std::string limit = std::to_string(data.maxFragments);
+            warnings.push_back("maxFragments is " + limit + ", so only " + limit + " of the fracture mesh's " +
+                               std::to_string(*inMesh) + " pieces will appear");
         }
         return warnings;
     }

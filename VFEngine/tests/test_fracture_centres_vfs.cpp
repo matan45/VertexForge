@@ -83,7 +83,7 @@ TEST_SUITE("FractureCentresVfs")
         CHECK(loaded.centres[0].y == doctest::Approx(0.0f));
         CHECK(loaded.centres[1].x == doctest::Approx(0.0f));
         CHECK(loaded.centres[1].y == doctest::Approx(2.0f));
-        CHECK_FALSE(loaded.shortfallReported);
+        CHECK_FALSE(loaded.noCentresReported);
 
         const dsi::FractureCentres plain = dsi::loadFractureCentres("Assets/Meshes/plain.vfMesh");
         CHECK(plain.status == dsi::FractureCentresStatus::NoFractureData);
@@ -96,10 +96,11 @@ TEST_SUITE("FractureCentresVfs")
         CHECK(dsi::loadFractureCentres("").status == dsi::FractureCentresStatus::NoAssetPath);
     }
 
-    TEST_CASE("VK-1844: a break spawns no more fragments than the mesh has centres")
+    TEST_CASE("VK-1958: a break spawns every piece of the mesh, or as many as the limit")
     {
         dsi::FractureCentres twoCentres;
         twoCentres.centres = {glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 2.0f, 0.0f)};
+        CHECK(dsi::spawnableFragments(twoCentres, 0) == 2);
         CHECK(dsi::spawnableFragments(twoCentres, 1) == 1);
         CHECK(dsi::spawnableFragments(twoCentres, 2) == 2);
         CHECK(dsi::spawnableFragments(twoCentres, 100) == 2);
@@ -107,31 +108,32 @@ TEST_SUITE("FractureCentresVfs")
         // Without centres nobody knows how many pieces there are.
         dsi::FractureCentres missing;
         missing.status = dsi::FractureCentresStatus::MetaMissing;
+        CHECK(dsi::spawnableFragments(missing, 0) == 1);
         CHECK(dsi::spawnableFragments(missing, 7) == 7);
         dsi::FractureCentres plain;
         plain.status = dsi::FractureCentresStatus::NoFractureData;
+        CHECK(dsi::spawnableFragments(plain, 0) == 1);
         CHECK(dsi::spawnableFragments(plain, 7) == 7);
     }
 
-    TEST_CASE("VK-1842: a shortfall warns once, for read data, more than one fragment and fewer centres")
+    TEST_CASE("VK-1842: a mesh without centres warns once, for read data and more than one fragment")
     {
         dsi::FractureCentres twoCentres;
         twoCentres.centres = {glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 2.0f, 0.0f)};
-        CHECK_FALSE(dsi::needsShortfallWarning(twoCentres, 1));
-        CHECK_FALSE(dsi::needsShortfallWarning(twoCentres, 2));
-        CHECK(dsi::needsShortfallWarning(twoCentres, 3));
-        twoCentres.shortfallReported = true;
-        CHECK_FALSE(dsi::needsShortfallWarning(twoCentres, 3));
+        CHECK_FALSE(dsi::needsNoCentresWarning(twoCentres, 1));
+        CHECK_FALSE(dsi::needsNoCentresWarning(twoCentres, 2));
 
-        // A mesh without fracture data spawned whole needs no centre; asked for pieces, it warns.
+        // A mesh without fracture data spawned whole needs no centre; as several fragments, it warns.
         dsi::FractureCentres plain;
         plain.status = dsi::FractureCentresStatus::NoFractureData;
         CHECK_FALSE(dsi::isMissingFractureData(plain.status));
-        CHECK_FALSE(dsi::needsShortfallWarning(plain, 1));
-        CHECK(dsi::needsShortfallWarning(plain, 2));
+        CHECK_FALSE(dsi::needsNoCentresWarning(plain, 1));
+        CHECK(dsi::needsNoCentresWarning(plain, 2));
+        plain.noCentresReported = true;
+        CHECK_FALSE(dsi::needsNoCentresWarning(plain, 2));
 
         CHECK_FALSE(dsi::isMissingFractureData(dsi::FractureCentresStatus::Loaded));
-        // Missing data is an error of its own (DestructionServiceImpl), never also a shortfall warning.
+        // Missing data is an error of its own (DestructionServiceImpl), never also this warning.
         for (const dsi::FractureCentresStatus status :
              {dsi::FractureCentresStatus::NoAssetPath, dsi::FractureCentresStatus::MetaMissing,
               dsi::FractureCentresStatus::MetaUnreadable})
@@ -139,7 +141,7 @@ TEST_SUITE("FractureCentresVfs")
             CHECK(dsi::isMissingFractureData(status));
             dsi::FractureCentres missing;
             missing.status = status;
-            CHECK_FALSE(dsi::needsShortfallWarning(missing, 2));
+            CHECK_FALSE(dsi::needsNoCentresWarning(missing, 2));
         }
     }
 }

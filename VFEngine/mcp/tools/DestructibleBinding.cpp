@@ -27,7 +27,7 @@ namespace mcp::tools
 
         constexpr std::array<std::string_view, 3> readOnlyFields{"currentHealth", "isDestroyed", "warnings"};
         constexpr const char* readOnlyHint =
-            "Writable fields: maxHealth, destructionThreshold, fractureAssetRef, fragmentCount, mode, damageFilter, "
+            "Writable fields: maxHealth, destructionThreshold, fractureAssetRef, maxFragments, damageFilter, "
             "fragmentMassTotal, fragmentLifetime, propagationRadius, propagationDamage, onDamageVFX, onDestroyVFX, "
             "onDamageAudio, onDestroyAudio, fragmentCollisionAudio, damageDecalAlbedo, damageDecalNormal, "
             "decalHalfExtents. The health changes in Play, with destruction_damage";
@@ -101,12 +101,7 @@ namespace mcp::tools
 
             const env::SectionTable<Data>& table = source == Source::Agent ? destructiontool::destructibleTable()
                                                                            : destructiontool::storedDestructibleTable();
-            nlohmann::json changed = env::dropUnchanged(table, *current, patch, "data");
-            if (changed.contains("fractureAssetRef") && patch.contains("fragmentCount"))
-            {
-                // Dropped as unchanged, a count the caller did name would be replaced by the new mesh's own.
-                changed["fragmentCount"] = patch["fragmentCount"];
-            }
+            const nlohmann::json changed = env::dropUnchanged(table, *current, patch, "data");
             if (!changed.is_object() || !changed.empty())
             {
                 events::scene::SetDestructibleDataCommand command;
@@ -145,15 +140,16 @@ namespace mcp::tools
         binding.name = "Destructible";
         binding.fieldHelp =
             "breaks the entity into the pieces of a fracture mesh in Play (needs a Mesh). fractureAssetRef "
-            "(project-relative .vfMesh made by destruction_fracture_mesh), fragmentCount (0-100; filled from the "
-            "fracture mesh when fractureAssetRef changes and no count is given; 0 = a single piece), maxHealth "
-            "(1-10000), destructionThreshold (0-maxHealth: breaks when health is at or below it), damageFilter (Any | "
-            "Explosive | Ballistic | Melee: other damage is ignored, Any always hits), fragmentMassTotal (0.1-100 kg "
-            "shared by the pieces), fragmentLifetime (1-60 s a piece stays after it comes to rest), propagationRadius "
+            "(project-relative .vfMesh made by destruction_fracture_mesh), maxFragments (0-100: the most pieces that "
+            "spawn, 0 = every piece of the fracture mesh), maxHealth (1-10000), destructionThreshold (0-maxHealth: "
+            "breaks when health is at or below it), damageFilter (Any | Explosive | Ballistic | Melee | Collision (falls "
+            "and impacts): other damage is ignored, Any always hits), fragmentMassTotal (0.1-100 kg "
+            "shared by the pieces), fragmentLifetime (1-60 s a piece stays after it comes to rest, or after 30 s if it never "
+            "does), propagationRadius "
             "(0-50 m, 0 = off) and propagationDamage (0-1000) hurt other destructibles when it breaks, onDamageVFX / "
             "onDestroyVFX (.vfVFX), onDamageAudio / onDestroyAudio / fragmentCollisionAudio (.vfAudio), "
-            "damageDecalAlbedo / damageDecalNormal (.vfImage), decalHalfExtents (0.05-5), mode (OneShot | Progressive; "
-            "Progressive has no effect yet). Read-only: currentHealth, isDestroyed, warnings. The pieces use the "
+            "damageDecalAlbedo / damageDecalNormal (.vfImage), decalHalfExtents (0.05-5). "
+            "Read-only: currentHealth, isDestroyed, warnings. The pieces use the "
             "entity's default material. Test it in Play with destruction_trigger or destruction_damage.";
         binding.add = &addDestructible;
         binding.prepareAdd = &requireMesh;

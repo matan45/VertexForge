@@ -21,6 +21,9 @@ namespace services
         float defaultLifetime = 10.0f;
         float fadeOutDuration = 1.5f;
         uint32_t maxSpawnQueueSize = 200;
+        // VK-1952: a piece that never comes to rest (it rolls, floats, falls out of the world, or got no body) counts
+        // as at rest after this many seconds, and fades when its lifetime is over too.
+        float maxMovingTime = 30.0f;
     };
 
     struct FragmentSpawnRequest
@@ -84,6 +87,7 @@ namespace services
         struct EvictionCandidate
         {
             entt::entity entity;
+            bool moving;
             float distanceToCamera;
             uint32_t spawnFrame;
         };

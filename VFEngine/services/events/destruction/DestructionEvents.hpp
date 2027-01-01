@@ -5,7 +5,6 @@
 #include "../../data/EntityHandle.hpp"
 #include <components/DestructionComponents.hpp>
 #include <glm/glm.hpp>
-#include <vector>
 #include <cstdint>
 
 namespace events::destruction {
@@ -43,7 +42,8 @@ namespace events::destruction {
         std::string_view getName() const override { return "TriggerDestruction"; }
     };
 
-    struct ExplosionDamageCommand : ::events::ICommand<void> {
+    // VK-1954: false: the queue is full and the explosion is lost.
+    struct ExplosionDamageCommand : ::events::ICommand<bool> {
         glm::vec3 center{0.0f};
         float radius = 5.0f;
         float damage = 100.0f;
@@ -99,7 +99,6 @@ namespace events::destruction {
         services::EntityHandle entity;
         glm::vec3 impactPoint{0.0f};
         glm::vec3 impactDirection{0.0f};
-        std::vector<services::EntityHandle> fragmentEntities;
 
         std::string_view getName() const override { return "DestructionTriggered"; }
     };

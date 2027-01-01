@@ -289,8 +289,8 @@ namespace mcp::tools
                 "destruction_get_state after a moment, or play_pause + play_step to look at them step by step. launchSpeed "
                 "in the reply is about force * pieces / fragmentMassTotal in m/s: with 1 kg in 10 pieces, force 0.3 gives "
                 "3 m/s and the default 10 throws them out of sight. A piece fades fragmentLifetime seconds after it comes "
-                "to rest, then is kept (Pooled) for the next object with the same fracture mesh. Not undoable (play_stop "
-                "restores the scene). Returns {entity, name, fractureAsset, fragmentsQueued, fragmentsDropped (lost to a "
+                "to rest (after 30 s if it never does), then is kept (Pooled) for the next object with the same fracture "
+                "mesh. Not undoable (play_stop restores the scene). Returns {entity, name, fractureAsset, fragmentsQueued, fragmentsDropped (lost to a "
                 "full queue), spawnQueueLength, launchSpeed (null without pieces), paused, note?}.";
             tool.inputSchema = closedObject({
                 {"entity", schema::entity("The entity with the Destructible component")},
@@ -326,10 +326,9 @@ namespace mcp::tools
             command.damageType = damageTypeArg(reader, "damageType", command.damageType);
             command.upwardBias = numberArg(reader, "upwardBias", 0.0, maxUpwardBias, command.upwardBias);
 
-            const uint32_t queuedBefore = readState(false, false).queuedExplosions;
-            events::EventDispatcher::instance().execute(command);
+            const bool queued = events::EventDispatcher::instance().execute(command);
             const services::DestructionStateData after = readState(false, false);
-            if (after.queuedExplosions <= queuedBefore)
+            if (!queued)
             {
                 return ToolResult::error("The explosion queue is full (" + std::to_string(after.budgets.maxQueuedExplosions) +
                                          "): the engine works through up to 4 per frame while Play runs, so resume Play "
@@ -441,7 +440,7 @@ namespace mcp::tools
                 {"destructionThreshold", env::floatJson(destructible.destructionThreshold)},
                 {"destroyed", destructible.isDestroyed},
                 {"fractureAsset", assets.of(destructible.fractureAssetRef)},
-                {"fragmentCount", destructible.fragmentCount}
+                {"maxFragments", destructible.maxFragments}
             };
         }
 
@@ -600,8 +599,9 @@ namespace mcp::tools
             tool.name = "destruction_get_state";
             tool.title = "Destruction state";
             tool.description =
-                "Destructible objects and their debris: every Destructible with its health, every piece with the entity it "
-                "came from, its piece index, mesh, material and state (Active = moving, Sleeping = at rest and counting "
+                "Destructible objects and their debris: every Destructible with its health and maxFragments (0 = every "
+                "piece of its fracture mesh), every piece with the entity it came from, its piece index, mesh, material "
+                "and state (Active = moving, Sleeping = at rest and counting "
                 "down fragmentLifetime, FadingOut, Pooled = hidden, waiting for reuse), the pool per fracture mesh, the "
                 "spawn queue and the budgets. 'source' lists only the pieces of one broken entity (the id passed to "
                 "destruction_trigger; the entity itself no longer exists). Outside Play there is no debris. Returns "

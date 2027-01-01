@@ -46,64 +46,78 @@ namespace services
             return;
         }
 
-        if (propagationQueue.size() < config.maxQueueSize)
-        {
-            propagationQueue.push_back(request);
-        }
+        propagationQueue.push_back(request); // No limit: each broken object queues one.
     }
 
-    void DamagePropagationManager::queueExplosion(const ExplosionRequest& request)
+    bool DamagePropagationManager::queueExplosion(const ExplosionRequest& request)
     {
-        if (explosionQueue.size() < config.maxQueueSize)
+        if (explosionQueue.size() < config.maxQueuedExplosions)
         {
             explosionQueue.push_back(request);
+            return true;
         }
+        if (!fullReported)
+        {
+            fullReported = true;
+            vfLogWarning("Destruction: {} explosions are waiting already; further ones are dropped until they are done",
+                         config.maxQueuedExplosions);
+        }
+        return false;
     }
 
     void DamagePropagationManager::update()
     {
-        uint32_t processed = 0;
-
-        while (!propagationQueue.empty() && processed < config.maxDamagesPerFrame)
+        for (uint32_t processed = 0; processed < config.maxDamagesPerFrame; ++processed)
         {
-            auto req = std::move(propagationQueue.front());
-            propagationQueue.pop_front();
-
-            applyRadialDamage(req);
-            ++processed;
+            // In turns: a chain of breaks can be long, and a script's explosion must not wait for the end of it.
+            const bool explosionsTurn = propagationQueue.empty() || processed % 2 == 1;
+            if (explosionsTurn && !explosionQueue.empty())
+                processExplosion();
+            else if (!propagationQueue.empty())
+                processPropagation();
+            else
+                break;
         }
+        if (explosionQueue.empty())
+            fullReported = false; // the next time it fills up is news again
+    }
 
-        while (!explosionQueue.empty() && processed < config.maxDamagesPerFrame)
-        {
-            auto req = std::move(explosionQueue.front());
-            explosionQueue.pop_front();
+    // Both take the request out of its queue first: a subscriber may clear the scene, and the queues with it.
+    void DamagePropagationManager::processPropagation()
+    {
+        const PropagationRequest request = std::move(propagationQueue.front());
+        propagationQueue.pop_front();
+        applyRadialDamage(request);
+    }
 
-            PropagationRequest propReq;
-            propReq.epicenter = req.center;
-            propReq.radius = req.radius;
-            propReq.baseDamage = req.damage;
-            propReq.damageType = req.damageType;
-            propReq.impactDirection = glm::vec3(0.0f, 1.0f, 0.0f);
-            propReq.depth = req.depth;
-            applyRadialDamage(propReq);
-            applyExplosionForces(req.center, req.radius, req.force, req.upwardBias);
+    void DamagePropagationManager::processExplosion()
+    {
+        const ExplosionRequest request = std::move(explosionQueue.front());
+        explosionQueue.pop_front();
 
-            // Publish explosion notification
-            ::events::destruction::ExplosionOccurredNotification notification;
-            notification.center = req.center;
-            notification.radius = req.radius;
-            notification.damage = req.damage;
-            notification.force = req.force;
-            ::events::EventDispatcher::instance().publish(notification);
+        PropagationRequest damage;
+        damage.epicenter = request.center;
+        damage.radius = request.radius;
+        damage.baseDamage = request.damage;
+        damage.damageType = request.damageType;
+        damage.impactDirection = glm::vec3(0.0f, 1.0f, 0.0f);
+        damage.depth = request.depth;
+        applyRadialDamage(damage);
+        applyExplosionForces(request.center, request.radius, request.force, request.upwardBias);
 
-            ++processed;
-        }
+        ::events::destruction::ExplosionOccurredNotification notification;
+        notification.center = request.center;
+        notification.radius = request.radius;
+        notification.damage = request.damage;
+        notification.force = request.force;
+        ::events::EventDispatcher::instance().publish(notification);
     }
 
     void DamagePropagationManager::reset()
     {
         propagationQueue.clear();
         explosionQueue.clear();
+        fullReported = false;
     }
 
     void DamagePropagationManager::applyRadialDamage(const PropagationRequest& request)

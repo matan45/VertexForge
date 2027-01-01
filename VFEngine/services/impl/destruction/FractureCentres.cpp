@@ -64,19 +64,17 @@ namespace services::destruction_internal
                status == FractureCentresStatus::MetaUnreadable;
     }
 
-    uint32_t spawnableFragments(const FractureCentres& entry, uint32_t requested)
+    uint32_t spawnableFragments(const FractureCentres& entry, uint32_t limit)
     {
-        if (entry.centres.empty())
-        {
-            return requested;
-        }
-        return static_cast<uint32_t>(std::min<size_t>(entry.centres.size(), requested));
+        const uint32_t pieces =
+            entry.centres.empty() ? std::max<uint32_t>(1, limit) : static_cast<uint32_t>(entry.centres.size());
+        return limit > 0 ? std::min(limit, pieces) : pieces;
     }
 
-    bool needsShortfallWarning(const FractureCentres& entry, uint32_t requested)
+    bool needsNoCentresWarning(const FractureCentres& entry, uint32_t spawned)
     {
-        return !entry.shortfallReported && !isMissingFractureData(entry.status) && requested > 1 &&
-               entry.centres.size() < requested;
+        return !entry.noCentresReported && !isMissingFractureData(entry.status) && entry.centres.empty() &&
+               spawned > 1;
     }
 
     std::string_view describe(FractureCentresStatus status)

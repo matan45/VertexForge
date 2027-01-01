@@ -31,7 +31,7 @@ namespace core::api
                     cmd.amount = amount;
 
                     if (args.size() >= 3)
-                        cmd.damageType = static_cast<components::DamageType>(extractInt64(args[2]));
+                        cmd.damageType = components::damageTypeFrom(extractInt64(args[2]));
                     if (args.size() >= 6)
                         cmd.impactPoint = glm::vec3(extractFloat(args[3]), extractFloat(args[4]), extractFloat(args[5]));
                     if (args.size() >= 9)
@@ -54,19 +54,18 @@ namespace core::api
                     return value::Value(std::monostate{});
                 }});
 
-            // Destruction.explode(cx, cy, cz, radius, damage, force)
+            // Destruction.explode(cx, cy, cz, radius, damage, force) -> bool (false: the queue is full, it is lost)
             interpreter->registerNativeFunction("_native_destruction_explode",
                 {nullptr, [](void*, environment::NativeContext&, std::span<const value::Value> args) -> value::Value{
                     auto& dispatcher = events::EventDispatcher::instance();
-                    if (args.size() < 6) return value::Value(std::monostate{});
+                    if (args.size() < 6) return value::Value(false);
 
                     events::destruction::ExplosionDamageCommand cmd;
                     cmd.center = glm::vec3(extractFloat(args[0]), extractFloat(args[1]), extractFloat(args[2]));
                     cmd.radius = extractFloat(args[3]);
                     cmd.damage = extractFloat(args[4]);
                     cmd.force = extractFloat(args[5]);
-                    dispatcher.execute(cmd);
-                    return value::Value(std::monostate{});
+                    return value::Value(dispatcher.execute(cmd));
                 }});
         }
 

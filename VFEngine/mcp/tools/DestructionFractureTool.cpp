@@ -7,7 +7,6 @@
 #include "ToolHelpers.hpp"
 
 #include "asset/AssetMetadataSerializer.hpp"
-#include "asset/AssetPathMatch.hpp"
 #include "asset/FractureInfo.hpp"
 #include "controllers/Import.hpp"
 #include "print/Log.hpp"
@@ -183,25 +182,6 @@ namespace mcp::tools
             return true;
         }
 
-        // The scene's Destructibles that use the pieces but ask for another number of them.
-        nlohmann::json outdatedDestructibles(const std::string& fracturedPath, uint32_t pieces)
-        {
-            nlohmann::json out = nlohmann::json::array();
-            for (const services::DestructibleState& destructible : destructiontool::readState(true, false).destructibles)
-            {
-                if (destructible.fragmentCount != pieces && destructible.fractureAssetRef.isValid() &&
-                    asset::isSameAsset(destructible.fractureAssetRef.resolve(), fracturedPath))
-                {
-                    out.push_back({
-                        {"entity", entityId(destructible.entity)},
-                        {"name", destructible.name},
-                        {"fragmentCount", destructible.fragmentCount}
-                    });
-                }
-            }
-            return out;
-        }
-
         // What the mesh itself makes special about its pieces; reads the file's header.
         struct SourceMesh
         {
@@ -319,22 +299,7 @@ namespace mcp::tools
                 warnings.push_back("clusterCount and clusterRadius have no effect with distribution Uniform");
             }
 
-            nlohmann::json outdated; // null: the main thread was too busy to look
-            if (announced.notified)
-            {
-                try
-                {
-                    outdated = context.runOnMain([fracturedPath, pieces]() -> nlohmann::json
-                    {
-                        return outdatedDestructibles(fracturedPath, pieces);
-                    });
-                }
-                catch (const std::exception& e)
-                {
-                    warnings.push_back(std::string("the scene's Destructibles could not be checked: ") + e.what());
-                }
-            }
-            else
+            if (!announced.notified)
             {
                 warnings.push_back(lateRefreshWarning);
             }
@@ -342,11 +307,6 @@ namespace mcp::tools
             const std::string fractureAsset = projectRelativeUtf8(root, fs::path(fracturedPath));
             std::string summary = "Broke " + projectRelativeUtf8(root, meshPath) + " into " + std::to_string(pieces) +
                                   " pieces: " + fractureAsset + ".";
-            if (outdated.is_array() && !outdated.empty())
-            {
-                summary += " " + std::to_string(outdated.size()) + " Destructible(s) of the scene still ask for another "
-                           "number of pieces: component_set their fragmentCount.";
-            }
             const nlohmann::json requestedCount = settings["fragmentCount"];
             const bool recorded = isRecorded(meshPath, options);
             return reply({
@@ -359,7 +319,6 @@ namespace mcp::tools
                                                                  : nlohmann::json(nullptr)},
                 {"settings", std::move(settings)},
                 {"recordedForReimport", recorded},
-                {"outdatedDestructibles", std::move(outdated)},
                 {"warnings", std::move(warnings)}
             }, std::move(summary));
         }
@@ -376,12 +335,11 @@ namespace mcp::tools
             "Break a .vfMesh of the project into pieces (Voronoi cells) for the Destructible component. Reads the mesh's "
             "full-detail geometry, all submeshes together, and writes <mesh>_fractured.vfMesh beside it, one submesh per "
             "piece, each with its own convex collider. Running it again replaces that file and keeps every reference to "
-            "it. The settings are stored with an imported mesh, so a later Reimport rebuilds the pieces "
+            "it: every Destructible that uses it spawns the new pieces. The settings are stored with an imported mesh, so a later Reimport rebuilds the pieces "
             "(recordedForReimport). Then component_add Destructible with fractureAssetRef = the returned fractureAsset. "
             "More pieces cost more: 8-20 suits most props. Can take a minute for a dense mesh; the user can cancel it in "
             "the editor. Not undoable. Returns {mesh, fractureAsset, fragmentCount (the pieces made), requestedCount, "
-            "replaced, sourceSubmeshes, settings, recordedForReimport, outdatedDestructibles (entities of the scene that "
-            "use these pieces with another fragmentCount), warnings}.";
+            "replaced, sourceSubmeshes, settings, recordedForReimport, warnings}.";
         nlohmann::json properties{
             {"mesh", schema::string("The .vfMesh to break, relative to the MCP root (as assets_list reports it)")}
         };

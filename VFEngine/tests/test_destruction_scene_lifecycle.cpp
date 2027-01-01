@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <impl/destruction/DamagePropagationManager.hpp>
 #include <impl/destruction/DebrisManager.hpp>
 #include <impl/destruction/DestructionHelpers.hpp>
 #include <impl/destruction/DestructionServiceImpl.hpp>
@@ -30,9 +31,12 @@
 #include <glm/glm.hpp>
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -55,9 +59,14 @@
 // - VK-1844: GetDestructionStateQuery reports the queue, the pieces and the entity each came from. An entity without a
 //   fracture mesh breaks without pieces (it stayed, undamageable); an explosion's centre is its strongest point (it did
 //   nothing there); damage that deletes entities does not disturb the walk over the others; a piece of a mesh with
-//   submesh materials only draws with one of them; pieces lost to a full queue are counted. A break spawns no more
-//   pieces than the fracture mesh has (the others were bodies that drew nothing), and damage reads the Destructible
-//   again after its notification, whose subscribers may remove it.
+//   submesh materials only draws with one of them; pieces lost to a full queue are counted. Damage reads the
+//   Destructible again after its notification, whose subscribers may remove it.
+// - VK-1952: a piece whose body never sleeps fades too, 30 seconds and its lifetime after it spawned, and makes room
+//   for new debris when no resting piece is left to do so (500 of them blocked every new piece until Stop).
+// - VK-1954: a collision damages with a type of its own, not Any, which passed every damage filter. A full explosion
+//   queue tells its caller; propagations have no limit; the two take turns.
+// - VK-1958: a break spawns every piece the fracture mesh has now, or as many as the Destructible's limit. A number
+//   stored in the component missed the pieces that a Reimport added.
 // The scene, material and physics commands are stubbed through the dispatcher and removed again. The fragments are real
 // entities in the global registry, destroyed when the stubs go.
 
@@ -101,6 +110,7 @@ namespace
         std::vector<glm::vec3> rotations; // and their rotations and scales (VK-1873, VK-1874)
         std::vector<glm::vec3> scales;
         std::vector<std::pair<entt::entity, glm::vec3>> impulses; // ApplyImpulseCommand (VK-1874)
+        bool asleep = true; // what the physics stub says of every body (VK-1952)
     };
 
     // Stubs the commands and the query DebrisManager sends, for one test, and removes them again together with every
@@ -200,8 +210,10 @@ namespace
             d.registerCommandHandler<phys::SetPhysicsRotationCommand>([](const phys::SetPhysicsRotationCommand&) {});
             d.registerCommandHandler<phys::ApplyImpulseCommand>(
                 [l](const phys::ApplyImpulseCommand& c) { l->impulses.emplace_back(fromHandle(c.entity), c.impulse); });
-            // Every body sleeps at once: a fragment is Sleeping after the update that spawned it.
-            d.registerQueryHandler<phys::IsBodySleepingQuery>([](const phys::IsBodySleepingQuery&) { return true; });
+            // Every body sleeps at once unless a test says otherwise: a fragment is Sleeping after the update that
+            // spawned it.
+            d.registerQueryHandler<phys::IsBodySleepingQuery>(
+                [l](const phys::IsBodySleepingQuery&) { return l->asleep; });
         }
 
         ~DebrisStubs()
@@ -272,6 +284,7 @@ namespace
         std::optional<glm::vec3> camera; // VK-1849
 
         explicit DebrisRun(uint32_t maxActiveFragments = 500) : manager(debrisConfig(maxActiveFragments)) {}
+        explicit DebrisRun(const services::DebrisConfig& config) : manager(config) {}
 
         void step(int updates = 1)
         {
@@ -285,10 +298,10 @@ namespace
         return scene::EntityRegistry::getRegistry().get<components::FragmentComponent>(entity);
     }
 
-    // Spawns one fragment that sleeps until it is evicted, and puts it at `position` (the transform stub moves
-    // nothing).
-    entt::entity spawnSleepingAt(DebrisRun& run, const StubLog& log, const asset::AssetRef& mesh, uint32_t index,
-                                 const glm::vec3& position)
+    // Spawns one fragment that stays until it is evicted, at rest or moving as log.asleep says, and puts it at
+    // `position` (the transform stub moves nothing).
+    entt::entity spawnAt(DebrisRun& run, const StubLog& log, const asset::AssetRef& mesh, uint32_t index,
+                         const glm::vec3& position)
     {
         const size_t createdBefore = log.created.size();
         services::FragmentSpawnRequest request = fragmentRequest(mesh, index);
@@ -298,8 +311,17 @@ namespace
         REQUIRE(log.created.size() == createdBefore + 1);
         const entt::entity fragment = log.created.back();
         scene::EntityRegistry::getRegistry().get<components::TransformComponent>(fragment).position = position;
-        REQUIRE(fragmentOf(fragment).state == components::FragmentState::Sleeping);
+        REQUIRE(fragmentOf(fragment).state ==
+                (log.asleep ? components::FragmentState::Sleeping : components::FragmentState::Active));
         return fragment;
+    }
+
+    // Queues one more fragment that stays until it is evicted.
+    void queueSpawn(DebrisRun& run, const asset::AssetRef& mesh, uint32_t index)
+    {
+        services::FragmentSpawnRequest request = fragmentRequest(mesh, index);
+        request.lifetime = 1.0e6f;
+        run.manager.requestSpawn({request});
     }
 
     void checkVec3(const glm::vec3& actual, const glm::vec3& expected)
@@ -310,6 +332,26 @@ namespace
             CHECK(actual[i] == doctest::Approx(expected[i]).epsilon(0.001));
         }
     }
+
+    // An empty folder in the temp folder, deleted at the end of the test.
+    struct TempFolder
+    {
+        std::filesystem::path path;
+
+        explicit TempFolder(const std::wstring& name) : path(std::filesystem::temp_directory_path() / name)
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+            std::filesystem::create_directories(path);
+        }
+        ~TempFolder()
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+        TempFolder(const TempFolder&) = delete;
+        TempFolder& operator=(const TempFolder&) = delete;
+    };
 
     // An entity with a LOCAL transform under `parent` (none: a root), destroyed at the end of the test (VK-1874).
     struct PlacedEntity
@@ -343,14 +385,15 @@ namespace
         }
     };
 
-    // VK-1844. A root entity that breaks into `pieces` pieces of `mesh`.
+    // VK-1844. A root entity that breaks into the pieces of `mesh`, at most `maxFragments` unless that is 0. A mesh
+    // without a .vfmeta, as fragmentMesh(), gives exactly the limit.
     components::DestructibleComponent& makeBreakable(const PlacedEntity& entity, const std::string& name,
-                                                     const asset::AssetRef& mesh, uint32_t pieces)
+                                                     const asset::AssetRef& mesh, uint32_t maxFragments)
     {
         scene::EntityRegistry::getRegistry().get<components::NameComponent>(entity.handle).name = name;
         auto& destructible = entity.makeDestructible();
         destructible.fractureAssetRef = mesh;
-        destructible.fragmentCount = pieces;
+        destructible.maxFragments = maxFragments;
         return destructible;
     }
 
@@ -364,6 +407,12 @@ namespace
         dst::TriggerDestructionCommand command;
         command.entity = toHandle(entity);
         ::events::EventDispatcher::instance().execute(command);
+    }
+
+    uint64_t nextLogSequence()
+    {
+        std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
+        return util::logSequenceCounter.load();
     }
 
     size_t warningsSince(uint64_t firstSequence, const std::string& text)
@@ -649,8 +698,8 @@ TEST_SUITE("DestructionSceneLifecycle")
         DebrisStubs stubs(log);
         const asset::AssetRef mesh = fragmentMesh();
         DebrisRun run(2);
-        const entt::entity atOrigin = spawnSleepingAt(run, log, mesh, 0, glm::vec3(0.0f)); // the older one
-        const entt::entity faraway = spawnSleepingAt(run, log, mesh, 1, glm::vec3(100.0f, 0.0f, 0.0f));
+        const entt::entity atOrigin = spawnAt(run, log, mesh, 0, glm::vec3(0.0f)); // the older one
+        const entt::entity faraway = spawnAt(run, log, mesh, 1, glm::vec3(100.0f, 0.0f, 0.0f));
 
         entt::entity evicted = entt::null, kept = entt::null;
         SUBCASE("the camera is at the far fragment: the one at the world origin goes")
@@ -677,9 +726,7 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(fragmentOf(faraway).state == components::FragmentState::Sleeping);
 
         // One spawn waits: one fragment starts its normal fade (half done after this update).
-        services::FragmentSpawnRequest waiting = fragmentRequest(mesh, 7);
-        waiting.lifetime = 1.0e6f;
-        run.manager.requestSpawn({waiting});
+        queueSpawn(run, mesh, 7);
         run.step();
         CHECK(fragmentOf(evicted).state == components::FragmentState::FadingOut);
         CHECK(fragmentOf(evicted).fadeProgress == doctest::Approx(0.5f));
@@ -709,7 +756,7 @@ TEST_SUITE("DestructionSceneLifecycle")
         DebrisRun roomy;
         std::vector<entt::entity> fragments;
         for (uint32_t i = 0; i < 4; ++i)
-            fragments.push_back(spawnSleepingAt(roomy, log, mesh, i, glm::vec3(static_cast<float>(i) * 10.0f, 0.0f, 0.0f)));
+            fragments.push_back(spawnAt(roomy, log, mesh, i, glm::vec3(static_cast<float>(i) * 10.0f, 0.0f, 0.0f)));
 
         // Another manager with room for two sees the same four fragments. From x = 30 the first two are the farthest.
         DebrisRun tight(2);
@@ -722,6 +769,318 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK_FALSE(registry.valid(fragments[1]));
         CHECK(registry.valid(fragments[2]));
         CHECK(registry.valid(fragments[3]));
+    }
+
+    TEST_CASE("a script below a piece may delete other pieces when it is deleted")
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        registry.clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        const asset::AssetRef mesh = fragmentMesh();
+        DebrisRun roomy;
+        for (uint32_t i = 0; i < 6; ++i)
+            spawnAt(roomy, log, mesh, i, glm::vec3(60.0f - static_cast<float>(i) * 10.0f, 0.0f, 0.0f));
+        const std::vector<entt::entity> fragments = log.created; // the first is the farthest from the camera
+
+        // The first delete takes the two next victims along.
+        ::events::EventDispatcher::instance().registerCommandHandler<scn::DeleteEntityCommand>(
+            [&](const scn::DeleteEntityCommand& c) -> bool
+            {
+                if (!isValidHandle(c.entity, registry))
+                    return false;
+                if (++log.deletes == 1)
+                    registry.destroy(fragments.begin() + 1, fragments.begin() + 3);
+                registry.destroy(fromHandle(c.entity));
+                return true;
+            });
+
+        SUBCASE("the budget")
+        {
+            DebrisRun tight(2); // four have to go
+            tight.camera = glm::vec3(0.0f);
+            tight.step();
+            CHECK(log.deletes == 2); // the two that went with the first have made room as well
+            CHECK(std::ranges::count_if(fragments, [&registry](entt::entity e) { return registry.valid(e); }) == 2);
+        }
+        SUBCASE("the budget, when others wait for room")
+        {
+            // One of them comes at once. Then two pieces are too many, and two more fade for those that wait.
+            services::DebrisConfig config = debrisConfig(5);
+            config.maxSpawnsPerFrame = 1;
+            DebrisRun tight(config);
+            tight.camera = glm::vec3(0.0f);
+            for (uint32_t i = 0; i < 3; ++i)
+                queueSpawn(tight, mesh, 10 + i);
+            tight.step();
+            CHECK(log.deletes == 1);
+            REQUIRE(registry.valid(fragments[3]));
+            CHECK(fragmentOf(fragments[3]).state == components::FragmentState::FadingOut);
+            CHECK(fragmentOf(fragments[4]).state == components::FragmentState::Sleeping);
+            CHECK(fragmentOf(fragments[5]).state == components::FragmentState::Sleeping);
+        }
+        SUBCASE("Stop")
+        {
+            roomy.manager.reset();
+            CHECK(std::ranges::none_of(fragments, [&registry](entt::entity e) { return registry.valid(e); }));
+        }
+    }
+
+    TEST_CASE("VK-1952: a piece that never comes to rest fades after the limit and its lifetime")
+    {
+        StubLog log;
+        log.asleep = false;
+        DebrisStubs stubs(log);
+        services::DebrisConfig config = debrisConfig();
+        config.maxMovingTime = 2.0f;
+        DebrisRun run(config);
+        services::FragmentSpawnRequest request = fragmentRequest(fragmentMesh(), 0);
+
+        SUBCASE("a lifetime of one second")
+        {
+            request.lifetime = 1.0f;
+            run.manager.requestSpawn({request});
+            run.step(5); // 2.5 s old
+            REQUIRE(log.created.size() == 1);
+            CHECK(fragmentOf(log.created[0]).state == components::FragmentState::Active);
+            run.step(); // 3 s
+            CHECK(fragmentOf(log.created[0]).state == components::FragmentState::FadingOut);
+            CHECK(fragmentOf(log.created[0]).fadeProgress == doctest::Approx(0.5f));
+            run.step();
+            CHECK(fragmentOf(log.created[0]).state == components::FragmentState::Pooled);
+            CHECK(run.manager.getActiveCount() == 0);
+        }
+        SUBCASE("a piece meant to stay does")
+        {
+            request.lifetime = 1.0e6f;
+            run.manager.requestSpawn({request});
+            run.step(40);
+            REQUIRE(log.created.size() == 1);
+            CHECK(fragmentOf(log.created[0]).state == components::FragmentState::Active);
+        }
+    }
+
+    TEST_CASE("VK-1952: a piece that comes to rest late still gets its whole lifetime")
+    {
+        StubLog log;
+        log.asleep = false;
+        DebrisStubs stubs(log);
+        services::DebrisConfig config = debrisConfig();
+        config.maxMovingTime = 2.0f;
+        DebrisRun run(config);
+        services::FragmentSpawnRequest request = fragmentRequest(fragmentMesh(), 0);
+        request.lifetime = 1.0f;
+        run.manager.requestSpawn({request});
+        run.step(4);
+        log.asleep = true;
+        run.step(); // at rest, 2.5 s old
+        REQUIRE(log.created.size() == 1);
+        CHECK(fragmentOf(log.created[0]).state == components::FragmentState::Sleeping);
+        run.step(); // 3 s old, half a second at rest
+        CHECK(fragmentOf(log.created[0]).state == components::FragmentState::Sleeping);
+        run.step();
+        CHECK(fragmentOf(log.created[0]).state == components::FragmentState::FadingOut);
+    }
+
+    TEST_CASE("VK-1952: moving pieces make room last")
+    {
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        DebrisStubs stubs(log);
+        const asset::AssetRef mesh = fragmentMesh();
+        DebrisRun run(2);
+        run.camera = glm::vec3(0.0f);
+        const entt::entity resting = spawnAt(run, log, mesh, 0, glm::vec3(1.0f, 0.0f, 0.0f));
+        log.asleep = false;
+        const entt::entity moving = spawnAt(run, log, mesh, 1, glm::vec3(100.0f, 0.0f, 0.0f));
+
+        // The resting one goes, although the moving one is far away.
+        queueSpawn(run, mesh, 7);
+        run.step();
+        CHECK(fragmentOf(resting).state == components::FragmentState::FadingOut);
+        CHECK(fragmentOf(moving).state == components::FragmentState::Active);
+        run.step(2);
+        CHECK(fragmentOf(resting).fragmentIndex == 7); // pooled, then reused for the spawn that waited
+        CHECK(fragmentOf(resting).state == components::FragmentState::Active);
+
+        // Now both move, and the far one goes.
+        queueSpawn(run, mesh, 8);
+        run.step();
+        CHECK(fragmentOf(resting).state == components::FragmentState::Active);
+        CHECK(fragmentOf(moving).state == components::FragmentState::FadingOut);
+    }
+
+    TEST_CASE("VK-1952: a budget full of moving pieces still lets a new break show")
+    {
+        scene::EntityRegistry::getRegistry().clear<components::FragmentComponent>();
+        StubLog log;
+        log.asleep = false;
+        DebrisStubs stubs(log);
+        const asset::AssetRef mesh = fragmentMesh();
+        DebrisRun run(2);
+        run.camera = glm::vec3(0.0f);
+        const entt::entity faraway = spawnAt(run, log, mesh, 0, glm::vec3(0.0f, -500.0f, 0.0f)); // fell out of the world
+        const entt::entity close = spawnAt(run, log, mesh, 1, glm::vec3(1.0f, 0.0f, 0.0f));
+
+        queueSpawn(run, mesh, 7);
+        run.step();
+        CHECK(fragmentOf(faraway).state == components::FragmentState::FadingOut);
+        run.step(2);
+        CHECK(fragmentOf(faraway).fragmentIndex == 7);
+        CHECK(fragmentOf(faraway).state == components::FragmentState::Active);
+        CHECK(fragmentOf(close).fragmentIndex == 1);
+        CHECK(fragmentOf(close).state == components::FragmentState::Active);
+        CHECK(run.manager.getActiveCount() == 2);
+        CHECK(run.manager.getPendingSpawns().empty());
+    }
+
+    TEST_CASE("VK-1954: a collision only breaks what its filter lets through")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        std::vector<components::DamageType> applied;
+        ::events::ScopedSubscription subscription(d.subscribe<dst::DamageAppliedNotification>(
+            [&applied](const dst::DamageAppliedNotification& n) { applied.push_back(n.damageType); }));
+
+        using components::DamageType;
+        const std::pair<DamageType, bool> filters[] = {{DamageType::Any, true},
+                                                       {DamageType::Explosive, false},
+                                                       {DamageType::Ballistic, false},
+                                                       {DamageType::Melee, false},
+                                                       {DamageType::Collision, true}};
+        for (const auto& [filter, hurts] : filters)
+        {
+            CAPTURE(static_cast<int>(filter));
+            applied.clear();
+            const PlacedEntity crate(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
+            auto& destructible = crate.makeDestructible();
+            destructible.currentHealth = destructible.maxHealth = 500.0f;
+            destructible.damageFilter = filter;
+
+            phys::CollisionStartNotification collision{};
+            collision.entityA = toHandle(crate.handle);
+            collision.normal = glm::vec3(0.0f, 1.0f, 0.0f);
+            collision.penetrationDepth = 1.0f; // 100 damage
+            d.publish(collision);
+            CHECK(service.getHealth(toHandle(crate.handle)) == doctest::Approx(hurts ? 400.0f : 500.0f));
+            REQUIRE(applied.size() == (hurts ? 1u : 0u));
+            if (hurts)
+                CHECK((applied[0] == DamageType::Collision));
+        }
+    }
+
+    TEST_CASE("VK-1954: a full explosion queue tells its caller and logs once")
+    {
+        StubLog log;
+        DebrisStubs stubs(log);
+        auto& d = ::events::EventDispatcher::instance();
+        services::DestructionServiceImpl service;
+        service.registerEventHandlers();
+        const uint64_t firstSequence = nextLogSequence();
+        const auto warnings = [firstSequence] { return warningsSince(firstSequence, "explosions are waiting already"); };
+        const size_t once = util::engineLogsEnabled ? 1u : 0u; // a Release build drops the engine's warnings
+
+        dst::ExplosionDamageCommand explosion;
+        explosion.center = glm::vec3(1.0e6f); // far from anything another test left
+        explosion.radius = 1.0f;
+        const auto queued = [&](int count)
+        {
+            int accepted = 0;
+            for (int i = 0; i < count; ++i)
+                accepted += d.execute(explosion) ? 1 : 0;
+            return accepted;
+        };
+
+        CHECK(queued(64) == 64);
+        CHECK(warnings() == 0);
+        CHECK(queued(3) == 0);
+        CHECK(warnings() == once);
+        CHECK(destructionState().queuedExplosions == 64);
+
+        // Room again, but it never was empty: still the same jam.
+        service.update(0.016f);
+        CHECK(queued(5) == 4);
+        CHECK(warnings() == once);
+
+        for (int i = 0; i < 16; ++i)
+            service.update(0.016f);
+        REQUIRE(destructionState().queuedExplosions == 0);
+        CHECK(queued(65) == 64);
+        CHECK(warnings() == 2 * once);
+
+        d.publish(scn::SceneClearedNotification{});
+        CHECK(queued(65) == 64);
+        CHECK(warnings() == 3 * once);
+    }
+
+    TEST_CASE("VK-1954: no propagation is lost")
+    {
+        services::DamagePropagationManager manager;
+        services::PropagationRequest request;
+        request.depth = 2;
+        for (int i = 0; i < 200; ++i)
+            manager.queuePropagation(request);
+        CHECK(manager.queuedPropagations() == 200);
+        request.depth = 3; // the end of a chain, as before
+        manager.queuePropagation(request);
+        CHECK(manager.queuedPropagations() == 200);
+    }
+
+    TEST_CASE("VK-1954: explosions and propagations take turns")
+    {
+        services::DamagePropagationManager manager;
+        services::PropagationRequest propagation;
+        propagation.epicenter = glm::vec3(1.0e6f);
+        propagation.radius = 1.0f;
+        services::ExplosionRequest explosion;
+        explosion.center = glm::vec3(1.0e6f);
+        explosion.radius = 1.0f;
+        const auto queue = [&](int propagations, int explosions)
+        {
+            manager.reset();
+            for (int i = 0; i < propagations; ++i)
+                manager.queuePropagation(propagation);
+            for (int i = 0; i < explosions; ++i)
+                CHECK(manager.queueExplosion(explosion));
+        };
+
+        // Four per update.
+        queue(8, 2);
+        manager.update();
+        CHECK(manager.queuedPropagations() == 6);
+        CHECK(manager.queuedExplosions() == 0);
+        queue(8, 1); // the turn nobody needs goes to the other
+        manager.update();
+        CHECK(manager.queuedPropagations() == 5);
+        CHECK(manager.queuedExplosions() == 0);
+        queue(1, 8);
+        manager.update();
+        CHECK(manager.queuedPropagations() == 0);
+        CHECK(manager.queuedExplosions() == 5);
+        queue(1, 1);
+        manager.update();
+        CHECK(manager.queuedPropagations() == 0);
+        CHECK(manager.queuedExplosions() == 0);
+    }
+
+    TEST_CASE("VK-1954: numbers that name no damage type are Any")
+    {
+        using components::DamageType;
+        const std::pair<int64_t, DamageType> numbers[] = {{-1, DamageType::Any},
+                                                          {0, DamageType::Any},
+                                                          {1, DamageType::Explosive},
+                                                          {4, DamageType::Collision},
+                                                          {5, DamageType::Any},
+                                                          {300, DamageType::Any},  // 44 as a byte
+                                                          {257, DamageType::Any}}; // 1 as a byte
+        for (const auto& [number, type] : numbers)
+        {
+            CAPTURE(number);
+            CHECK((components::damageTypeFrom(number) == type));
+        }
     }
 
     TEST_CASE("VK-1849: the service measures from the last published camera position, also after a scene clear")
@@ -774,14 +1133,14 @@ TEST_SUITE("DestructionSceneLifecycle")
         DebrisStubs stubs(log);
         services::DestructionServiceImpl service;
 
-        // A destructible at `position` that breaks into two pieces of `meshPath`.
+        // A destructible at `position` that breaks into at most two pieces of `meshPath`.
         const auto destructibleAt = [](const std::string& meshPath, const glm::vec3& position)
         {
             scene::Entity entity("vk1842_destructible");
             entity.getComponent<components::TransformComponent>().position = position;
             components::DestructibleComponent destructible;
             destructible.fractureAssetRef = asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), meshPath);
-            destructible.fragmentCount = 2;
+            destructible.maxFragments = 2;
             entity.addComponent<components::DestructibleComponent>(destructible);
             return toHandle(entity.getHandle());
         };
@@ -906,7 +1265,6 @@ TEST_SUITE("DestructionSceneLifecycle")
         auto& destructible = rock.makeDestructible();
         destructible.fractureAssetRef =
             asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), "Assets/Meshes/vk1874_rock.vfMesh");
-        destructible.fragmentCount = 2;
 
         service.triggerDestruction(toHandle(rock.handle), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 1.0f);
         service.update(0.016f);
@@ -959,7 +1317,6 @@ TEST_SUITE("DestructionSceneLifecycle")
             const PlacedEntity source(glm::vec3(0.0f), noRotation, one, parent.handle); // world (5000, 0, 0)
             auto& destructible = source.makeDestructible();
             destructible.fractureAssetRef = fragmentMesh();
-            destructible.fragmentCount = 1;
             destructible.propagationRadius = 10.0f;
             destructible.propagationDamage = 50.0f;
 
@@ -999,7 +1356,7 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(listed->destructionThreshold == doctest::Approx(10.0f));
         CHECK_FALSE(listed->isDestroyed);
         CHECK(listed->fractureAssetRef == mesh);
-        CHECK(listed->fragmentCount == 7);
+        CHECK(listed->maxFragments == 7);
         CHECK(state.frame == 0);
         CHECK_FALSE(state.cameraPosition.has_value());
         CHECK(state.budgets.maxActiveFragments == 500);
@@ -1181,54 +1538,51 @@ TEST_SUITE("DestructionSceneLifecycle")
         CHECK(service.getSourceNameCount() == 0);
     }
 
-    TEST_CASE("VK-1844: a break spawns no more pieces than the fracture mesh has, and says so once per mesh")
+    TEST_CASE("VK-1958: a break spawns every piece of the fracture mesh, or as many as its limit")
     {
-        nlohmann::json fragments = nlohmann::json::array();
-        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({1.0f, 0.0f, 0.0f})}}));
-        fragments.push_back(nlohmann::json::object({{"centerOfMass", nlohmann::json::array({0.0f, 2.0f, 0.0f})}}));
-        nlohmann::json meta;
-        meta["guid"] = asset::AssetGUID::generate().toString();
-        meta["type"] = "Mesh";
-        meta["fractureData"] = nlohmann::json::object({{"fragmentCount", 2}, {"fragments", fragments}});
-        packed_game::PackedGameFolder game(L"VertexForge_VK1844_Destruction",
-                                           {{"Assets/Meshes/vk1844_rock.vfMesh.vfmeta", meta.dump()}});
+        const TempFolder folder(L"VertexForge_VK1958_Destruction");
+        const std::filesystem::path meshPath = folder.path / "vk1958_rock.vfMesh";
+        const auto writeMeta = [&meshPath](const std::vector<glm::vec3>& centres)
+        {
+            nlohmann::json fragments = nlohmann::json::array();
+            for (const glm::vec3& centre : centres)
+                fragments.push_back({{"centerOfMass", nlohmann::json::array({centre.x, centre.y, centre.z})}});
+            nlohmann::json meta;
+            meta["guid"] = asset::AssetGUID::generate().toString();
+            meta["type"] = "Mesh";
+            meta["fractureData"] = {{"fragmentCount", centres.size()}, {"fragments", fragments}};
+            std::ofstream(meshPath.string() + ".vfmeta", std::ios::binary | std::ios::trunc) << meta.dump();
+        };
+        const glm::vec3 firstCentre(1.0f, 0.0f, 0.0f);
+        const glm::vec3 secondCentre(0.0f, 2.0f, 0.0f);
+        writeMeta({firstCentre, secondCentre});
 
         StubLog log;
         DebrisStubs stubs(log);
         auto& d = ::events::EventDispatcher::instance();
         services::DestructionServiceImpl service;
         service.registerEventHandlers();
-        const asset::AssetRef mesh =
-            asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), "Assets/Meshes/vk1844_rock.vfMesh");
-        uint64_t firstSequence = 0;
-        {
-            std::lock_guard<std::mutex> lock(util::imguiConsoleBufferMutex);
-            firstSequence = util::logSequenceCounter.load();
-        }
-        const auto breakRock = [&](uint32_t pieces)
+        const asset::AssetRef mesh = asset::AssetRef::fromGUIDAndPath(asset::AssetGUID::generate(), meshPath.string());
+        const uint64_t firstSequence = nextLogSequence();
+        // Returns how many pieces it queues.
+        const auto breakRock = [&](uint32_t maxFragments)
         {
             const PlacedEntity rock(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f));
-            makeBreakable(rock, "Rock", mesh, pieces).fragmentMassTotal = 3.0f;
+            makeBreakable(rock, "Rock", mesh, maxFragments).fragmentMassTotal = 3.0f;
             dst::TriggerDestructionCommand command;
             command.entity = toHandle(rock.handle);
             command.impactDirection = glm::vec3(0.0f, 1.0f, 0.0f);
             command.force = 1.0f;
+            const uint32_t before = destructionState().spawnQueueLength;
             d.execute(command);
+            return destructionState().spawnQueueLength - before;
         };
-        const auto shortfallWarnings = [firstSequence]
-        { return warningsSince(firstSequence, "vk1844_rock.vfMesh' has 2 piece(s)"); };
-        const size_t once = util::engineLogsEnabled ? 1u : 0u; // a Release build drops the engine's warnings
 
-        breakRock(2);
-        CHECK(destructionState().spawnQueueLength == 2);
-        CHECK(shortfallWarnings() == 0);
-        breakRock(5);
-        CHECK(destructionState().spawnQueueLength == 4);
-        breakRock(7);
-        CHECK(destructionState().spawnQueueLength == 6);
-        CHECK(shortfallWarnings() == once);
+        CHECK(breakRock(0) == 2);
+        CHECK(breakRock(1) == 1);
+        CHECK(breakRock(5) == 2);
 
-        // Five of the six spawn in one update. The two of a break share its 3 kg and fly opposite ways.
+        // All five spawn in one update. The pieces of a break share its 3 kg, and two of them fly opposite ways.
         service.update(0.016f);
         std::vector<BodyCommand> bodies;
         for (const BodyCommand& command : log.bodyCommands)
@@ -1242,24 +1596,26 @@ TEST_SUITE("DestructionSceneLifecycle")
         for (size_t i = 0; i < 5; ++i)
         {
             CAPTURE(i);
-            const bool isFirst = i % 2 == 0;
+            const bool isFirst = i != 1 && i != 4; // pieces 0 1, 0, 0 1
             CHECK(bodies[i].commandSubmesh == (isFirst ? 0 : 1));
-            CHECK(bodies[i].commandMass == doctest::Approx(1.5f));
-            checkVec3(log.positions[i], isFirst ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 2.0f, 0.0f));
+            CHECK(bodies[i].commandMass == doctest::Approx(i == 2 ? 3.0f : 1.5f));
+            checkVec3(log.positions[i], isFirst ? firstCentre : secondCentre);
             checkVec3(log.impulses[i].second, glm::vec3(isFirst ? 0.3f : -0.3f, 1.2f, 0.0f));
         }
 
-        // Another asset's reload keeps what was read; a mesh's drops it, as the mesh may have other pieces now.
+        // A Reimport gives the mesh a third piece. What was read stays until a mesh is reloaded.
+        writeMeta({firstCentre, secondCentre, glm::vec3(0.0f, 0.0f, 3.0f)});
+        CHECK(breakRock(0) == 2);
         ::events::lifecycle::AssetReloadedNotification reloaded;
-        reloaded.path = "Assets/Meshes/vk1844_rock.vfMesh";
+        reloaded.path = meshPath.string();
         reloaded.type = resource::AssetType::Texture;
         d.publish(reloaded);
-        breakRock(5);
-        CHECK(shortfallWarnings() == once);
+        CHECK(breakRock(0) == 2);
         reloaded.type = resource::AssetType::Mesh;
         d.publish(reloaded);
-        breakRock(5);
-        CHECK(shortfallWarnings() == 2 * once);
+        CHECK(breakRock(0) == 3);
+        CHECK(breakRock(2) == 2);
+        CHECK(warningsSince(firstSequence, "vk1958_rock") == 0);
     }
 
     TEST_CASE("VK-1844: damage reads the Destructible again after its notification")

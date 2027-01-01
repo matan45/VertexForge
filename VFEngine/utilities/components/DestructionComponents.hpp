@@ -5,19 +5,23 @@
 
 namespace components
 {
-    enum class DestructionMode : uint8_t
-    {
-        OneShot,
-        Progressive
-    };
-
+    // The numbers are saved in scenes and used by scripts (Destruction.mt): append only.
     enum class DamageType : uint8_t
     {
         Any = 0,
         Explosive = 1,
         Ballistic = 2,
-        Melee = 3
+        Melee = 3,
+        Collision = 4 // VK-1954: falls and impacts
     };
+
+    inline constexpr int damageTypeCount = 5;
+
+    // A number from a scene or a script. What this engine does not know is Any.
+    constexpr DamageType damageTypeFrom(int64_t value)
+    {
+        return value > 0 && value < damageTypeCount ? static_cast<DamageType>(value) : DamageType::Any;
+    }
 
     enum class FragmentState : uint8_t
     {
@@ -33,8 +37,7 @@ namespace components
         float currentHealth = 100.0f;
         float destructionThreshold = 0.0f;
         asset::AssetRef fractureAssetRef;
-        uint32_t fragmentCount = 0;
-        DestructionMode mode = DestructionMode::OneShot;
+        uint32_t maxFragments = 0; // 0: every piece of the fracture mesh (VK-1958)
         DamageType damageFilter = DamageType::Any;
         float fragmentMassTotal = 1.0f;
         float fragmentLifetime = 10.0f;
