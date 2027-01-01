@@ -16,7 +16,7 @@ namespace services::destruction_internal
 {
     enum class FractureCentresStatus : uint8_t
     {
-        Loaded,         // the .vfmeta has fracture data (its fragment list may still be shorter than requested)
+        Loaded,         // the .vfmeta has fracture data
         NoAssetPath,    // the fracture asset reference resolved to no path
         MetaMissing,    // no .vfmeta beside the mesh, neither in the .vfpak nor on disk
         MetaUnreadable, // the .vfmeta exists but could not be read (AssetMetadataSerializer::load logged why)
@@ -27,7 +27,7 @@ namespace services::destruction_internal
     {
         std::vector<glm::vec3> centres; // fractureData.fragments[i].centerOfMass, in the source's local space
         FractureCentresStatus status = FractureCentresStatus::Loaded;
-        bool shortfallReported = false; // the "fewer pieces than requested" warning went out for this entry
+        bool noCentresReported = false; // the needsNoCentresWarning() warning went out for this entry
     };
 
     // Reads the .vfmeta beside `meshPath` through the VirtualFileSystem. Never throws, and logs nothing itself
@@ -37,14 +37,14 @@ namespace services::destruction_internal
     // The fracture data could not be read at all, so every fragment spawns at the source's origin.
     bool isMissingFractureData(FractureCentresStatus status);
 
-    // VK-1844: how many of the `requested` fragments a break spawns: no more than the mesh has pieces, one centre each. A
-    // fragment beyond them was a solid body that drew nothing. Without centres the number of pieces is unknown, so all.
-    uint32_t spawnableFragments(const FractureCentres& entry, uint32_t requested);
+    // VK-1958: how many pieces a break spawns: all the fracture mesh has, up to `limit` unless that is 0. A fragment
+    // beyond the mesh's pieces was a solid body that drew nothing (VK-1844). Without centres nobody knows the number:
+    // then the limit, or one.
+    uint32_t spawnableFragments(const FractureCentres& entry, uint32_t limit);
 
-    // Whether `entry` should warn that it holds fewer centres than the `requested` fragments: once per entry, only
-    // when the data was read (missing data is reported on its own), and never for one fragment (a mesh spawned whole
-    // needs no centre).
-    bool needsShortfallWarning(const FractureCentres& entry, uint32_t requested);
+    // Whether several fragments spawn from a mesh that has no centres for them: once per entry, and only when the
+    // .vfmeta was read (a missing one is reported on its own).
+    bool needsNoCentresWarning(const FractureCentres& entry, uint32_t spawned);
 
     std::string_view describe(FractureCentresStatus status);
 }

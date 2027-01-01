@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../events/world/HLODEvents.hpp"
+#include "world/HLODGenerator.hpp"
 #include "world/HLODTypes.hpp"
 #include "world/WorldTypes.hpp"
 #include "threading/JobSystem.hpp"
@@ -39,7 +40,6 @@ namespace services
         {
             ::world::HLODCellCoord cell;
             ::world::HLODTierConfig tierConfig;
-            ::world::SectorCoord firstMemberCoord;
             std::vector<std::string> memberSectorFiles;
             std::string outputPath;
         };
@@ -48,8 +48,7 @@ namespace services
         {
             // Ordered fine tier first, so the near ring becomes correct before the far one.
             std::vector<CellJob> jobs;
-            std::string workingDirectory;
-            ::world::SectorConfig sectorConfig;
+            std::string projectRoot; // the bakes name their materials relative to it
         };
 
         HLODWorldBaker() = default;
@@ -72,9 +71,11 @@ namespace services
         [[nodiscard]] bool isRunning() const { return running; }
         [[nodiscard]] ::events::world::hlod::HLODBakeProgress getProgress() const;
 
-        // Called on the MAIN thread for each successful bake, after the temp file is in place.
+        // Called on the MAIN thread for each finished cell, after the temp file is in place. The path is empty when the
+        // cell has nothing to draw, so it has no file. Returns false when that cell still has an old one: it counts as
+        // failed.
         void setCellBakedCallback(
-            std::function<void(const ::world::HLODCellCoord&, const std::string&)> callback)
+            std::function<bool(const ::world::HLODCellCoord&, const std::string&)> callback)
         {
             onCellBaked = std::move(callback);
         }
@@ -90,7 +91,7 @@ namespace services
             ::world::HLODCellCoord cell;
             std::string outputPath;
             std::string tempPath;
-            bool success = false;
+            ::world::HLODBakeResult result = ::world::HLODBakeResult::Failed;
         };
 
         BakeRequest request;
@@ -109,7 +110,7 @@ namespace services
         mutable std::mutex completedMutex;
         std::vector<CompletedBake> completed;
 
-        std::function<void(const ::world::HLODCellCoord&, const std::string&)> onCellBaked;
+        std::function<bool(const ::world::HLODCellCoord&, const std::string&)> onCellBaked;
 
         void submitReadyJobs();
         void drainCompleted();

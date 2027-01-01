@@ -3,7 +3,7 @@
 #include "WorldExport.hpp"
 #include "HLODTypes.hpp"
 #include "HLODSerialization.hpp"
-#include "WorldSector.hpp"
+#include "HLODSource.hpp"
 #include "../resource/Types.hpp"
 #include <string>
 #include <vector>
@@ -11,27 +11,25 @@
 
 namespace world
 {
+    enum class HLODBakeResult : uint8_t
+    {
+        Baked,
+        Empty,  // the sectors have nothing to draw, and no file was written
+        Failed
+    };
+
 #pragma warning(push)
 #pragma warning(disable: 4251)
     class VF_WORLD_API HLODGenerator
     {
     public:
-        // Generate HLOD proxy for a single sector (tier 0)
-        bool generateForSector(const SectorCoord& coord,
-                               const std::string& sectorFilePath,
-                               const std::string& workingDirectory,
-                               const HLODTierConfig& tierConfig,
-                               const std::string& outputFilePath,
-                               HLODProgressCallback progressCallback = nullptr);
-
-        // Generate HLOD proxy for a group of sectors (tier 1+)
-        bool generateForCell(const HLODCellCoord& cellCoord,
-                             const std::vector<std::string>& sectorFilePaths,
-                             const std::string& workingDirectory,
-                             const HLODTierConfig& tierConfig,
-                             const SectorConfig& sectorConfig,
-                             const std::string& outputFilePath,
-                             HLODProgressCallback progressCallback = nullptr);
+        // Merges everything that the cell's sectors draw into one .vfHLOD. A sector that cannot be read fails the cell.
+        // Materials are stored relative to `projectRoot`. Runs on any thread and never throws.
+        HLODBakeResult generateForCell(const HLODCellCoord& cellCoord,
+                                       const std::vector<std::string>& sectorFilePaths,
+                                       const std::string& projectRoot,
+                                       const HLODTierConfig& tierConfig,
+                                       const std::string& outputFilePath);
 
     private:
         struct MergedSubmesh
@@ -41,10 +39,16 @@ namespace world
             std::vector<uint32_t> indices;
         };
 
-        // Collect mesh geometry from a sector file, transformed to world space
-        bool collectSectorGeometry(const std::string& sectorFilePath,
-                                   const std::string& workingDirectory,
-                                   std::unordered_map<std::string, MergedSubmesh>& materialGroups);
+        HLODBakeResult bakeCell(const HLODCellCoord& cellCoord,
+                                const std::vector<std::string>& sectorFilePaths,
+                                const std::string& projectRoot,
+                                const HLODTierConfig& tierConfig,
+                                const std::string& outputFilePath);
+
+        // Adds the LOD0 geometry of one mesh in world space. `materialGroups` is keyed by the material's GUID.
+        void mergeSource(const HLODSourceMesh& source,
+                         const std::string& projectRoot,
+                         std::unordered_map<std::string, MergedSubmesh>& materialGroups);
 
         // Simplify a merged submesh to target ratio
         void simplifySubmesh(std::vector<resource::Vertex>& vertices,

@@ -27,13 +27,16 @@ namespace world
     using EntityUnloadedCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord)>;
     using EntityPostLoadCallback = std::function<void(uint64_t uuid, const std::string& meshPath, const std::string& animatorPath)>;
     using EntityPreDestroyCallback = std::function<void(uint64_t entityHandleId)>;
+    // A queued root is about to be created. The callback may change what it is created from. Nothing waits for its unload
+    // any more at this point, so an entity that is alive stays alive.
+    using EntityBeforeSpawnCallback = std::function<void(uint8_t gridIndex, const SectorCoord& coord,
+                                                         nlohmann::json& entityJson)>;
     // VK-1866: a queued root was skipped because an entity with its UUID is already alive. `fileContent` is what the
     // sector file holds for it.
     using EntityAlreadyAliveCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord,
                                                           const nlohmann::json& fileContent)>;
     // VK-1845: a queued root could not be created from its JSON. `uuid` finds what exists of it; 0 = nothing does.
-    // The name and the error are for a log line of the caller: one logged in this DLL never reaches the editor's
-    // Console window or logs_read.
+    // The name and the error are for a log line of the caller, which knows the sector.
     using EntityLoadFailedCallback = std::function<void(uint64_t uuid, uint8_t gridIndex, const SectorCoord& coord,
                                                         const std::string& entityName, const std::string& error)>;
 
@@ -62,6 +65,14 @@ namespace world
 #pragma warning(disable: 4251)
     class VF_WORLD_API SectorEntityLoader
     {
+    public:
+        struct PendingUnload
+        {
+            uint8_t gridIndex = 0;
+            SectorCoord coord;
+            uint64_t uuid;
+        };
+
     private:
         struct PendingLoad
         {
@@ -69,13 +80,6 @@ namespace world
             SectorCoord coord;
             std::string entityName;
             nlohmann::json entityJson;
-        };
-
-        struct PendingUnload
-        {
-            uint8_t gridIndex = 0;
-            SectorCoord coord;
-            uint64_t uuid;
         };
 
         std::deque<PendingLoad> pendingLoads;
@@ -89,10 +93,11 @@ namespace world
         EntityUnloadedCallback onEntityUnloaded;
         EntityPostLoadCallback onEntityPostLoad;
         EntityPreDestroyCallback onEntityPreDestroy;
+        EntityBeforeSpawnCallback onBeforeSpawn;
         EntityAlreadyAliveCallback onEntityAlreadyAlive;
         EntityLoadFailedCallback onEntityLoadFailed;
 
-        void spawn(scene::SceneGraphSystem& sceneGraph, const PendingLoad& pending);
+        void spawn(scene::SceneGraphSystem& sceneGraph, PendingLoad& pending);
     public:
         SectorEntityLoader() = default;
 
@@ -107,12 +112,16 @@ namespace world
         void setOnEntityUnloaded(EntityUnloadedCallback callback) { onEntityUnloaded = std::move(callback); }
         void setOnEntityPostLoad(EntityPostLoadCallback callback) { onEntityPostLoad = std::move(callback); }
         void setOnEntityPreDestroy(EntityPreDestroyCallback callback) { onEntityPreDestroy = std::move(callback); }
+        void setOnBeforeSpawn(EntityBeforeSpawnCallback callback) { onBeforeSpawn = std::move(callback); }
         void setOnEntityAlreadyAlive(EntityAlreadyAliveCallback callback) { onEntityAlreadyAlive = std::move(callback); }
         void setOnEntityLoadFailed(EntityLoadFailedCallback callback) { onEntityLoadFailed = std::move(callback); }
 
         void flush(scene::SceneGraphSystem& sceneGraph) { update(sceneGraph, std::numeric_limits<int>::max()); }
 
         void cancelPendingLoads(uint8_t gridIndex, const SectorCoord& coord);
+
+        // The entity was deleted: nothing spawns or destroys it any more, also not after an undo brought it back.
+        void forget(uint64_t uuid);
 
         void clear()
         {
@@ -138,6 +147,7 @@ namespace world
 
         [[nodiscard]] size_t pendingLoadCount() const { return pendingLoads.size(); }
         [[nodiscard]] size_t pendingUnloadCount() const { return pendingUnloads.size(); }
+        [[nodiscard]] const std::deque<PendingUnload>& getPendingUnloads() const { return pendingUnloads; }
     };
 #pragma warning(pop)
 

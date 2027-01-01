@@ -6,12 +6,14 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace terrain
 {
     class TerrainFileCache;
     class TerrainTile;
+    struct TileIndexEntry;
 }
 
 namespace services
@@ -36,6 +38,8 @@ namespace services
             bool wroteAny = false;
             std::vector<terrain::TileCoord> unwritten; // their plants are in memory only
             std::vector<terrain::TileCoord> onDisk;    // their plants are not in memory, but beside the saved terrain
+            std::vector<terrain::TileCoord> cleared;   // the files now say what clearUnloaded() asked for
+            std::vector<std::string> palettes;         // and profiles: the files that were written
         };
 
         static std::string directory(PlantKind kind, const std::string& terrainPath);
@@ -57,14 +61,28 @@ namespace services
         void broughtInForSave(const terrain::TileCoord& coord, const terrain::TerrainFileCache& cache);
         std::vector<terrain::TileCoord> takeTilesBroughtInForSave();
 
+        // Erases the plants of a tile that is not in memory. Until a save its file still has them, but nobody sees them.
+        void clearUnloaded(PlantKind kind, const terrain::TileCoord& coord);
+
         void tileUnloaded(const terrain::TileCoord& coord, const terrain::TerrainFileCache& cache);
         void tileAddedOrRemoved(const terrain::TileCoord& coord);
 
+        // A palette or profile beside the tile files. An empty one has no file, so a save removes the old one. That must
+        // not hit a file which could not be read: then the empty palette in memory says nothing about it. It is an
+        // ordinary file again once a save has replaced it.
+        void paletteUnreadable(const std::string& path) { unreadablePalettes.push_back(path); }
+        [[nodiscard]] bool removePalette(const std::string& path) const;
+
         // Writes the files beside `terrainPath` and removes those of tiles without plants. The file of a tile whose
         // plants are not in memory stays as it is, or is copied when the terrain goes to another path.
-        SaveResult save(PlantKind kind, const std::vector<terrain::TerrainTile*>& tiles,
+        SaveResult save(PlantKind kind, const std::vector<const terrain::TerrainTile*>& tiles,
                         const std::string& terrainPath) const;
         void applySave(PlantKind kind, const SaveResult& result, const std::string& terrainPath);
+
+        // After a save of the whole terrain: `written` are all of its tiles. The files of any other tile would give a
+        // tile that is added there later the plants of the old one. A failure is only logged.
+        static void removeFilesOfOtherTiles(PlantKind kind, const std::string& terrainPath,
+                                            const std::vector<terrain::TileIndexEntry>& written);
 
     private:
         struct MissingPlants
@@ -82,8 +100,21 @@ namespace services
             return kind == PlantKind::Vegetation ? vegetation : foliage;
         }
 
+        using ClearedTiles = std::unordered_set<terrain::TileCoord, terrain::TileCoordHash>;
+        ClearedTiles& clearedOf(PlantKind kind)
+        {
+            return kind == PlantKind::Vegetation ? clearedVegetation : clearedFoliage;
+        }
+        const ClearedTiles& clearedOf(PlantKind kind) const
+        {
+            return kind == PlantKind::Vegetation ? clearedVegetation : clearedFoliage;
+        }
+
         MissingTiles vegetation;
         MissingTiles foliage;
+        ClearedTiles clearedVegetation;
+        ClearedTiles clearedFoliage;
+        std::vector<std::string> unreadablePalettes;
         std::vector<terrain::TileCoord> tilesBroughtInForSave;
     };
 }

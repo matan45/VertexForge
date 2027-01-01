@@ -62,8 +62,6 @@ namespace services {
         bool isMeshLoaded(const std::string& meshPath) const;
         void prepareCameras();
         std::optional<MeshBoundingBox> getMeshBoundingBox(const std::string& meshPath) const;
-        void prepareFrameMeshes();
-        void prepareFrameText();
         void prepareSceneData();
         void prepareFrameUIImages();
     };

@@ -35,7 +35,8 @@ namespace services
 
         uint32_t addZone(const glm::vec3& boundsMin, const glm::vec3& boundsMax, const std::string& scenePath);
         bool removeZone(uint32_t zoneId);
-        void clear();
+        // The scene they belong to goes, and their scenes go with it.
+        void forgetZones() { zones.clear(); }
         bool isScenePathLoaded(const std::string& scenePath) const;
 
         void update();
@@ -43,6 +44,9 @@ namespace services
     private:
         bool isPointInAABB(const glm::vec3& point, const glm::vec3& min, const glm::vec3& max) const;
         glm::vec3 getCameraPosition() const;
-        std::string generateSceneName(const std::string& scenePath, uint32_t zoneId) const;
+        // Takes over what an earlier zone with the same file had loaded, when it came back with a save slot.
+        bool takeLoadedScene(StreamingZone& zone) const;
+        // Without the id of the zone.
+        static std::string sceneNamePrefix(const std::string& scenePath);
     };
 }

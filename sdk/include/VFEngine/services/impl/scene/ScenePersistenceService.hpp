@@ -3,12 +3,11 @@
 #include "types/PhysicsTypes.hpp"
 #include "types/AudioTypes.hpp"
 #include "types/RenderSettings.hpp"
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
-#include <queue>
 
 namespace scene
 {
@@ -48,17 +47,17 @@ namespace services
         EntityStateService* entityStateService;
         std::optional<std::string> pendingLoadPath;
 
-        // Additive scene management
-        std::string activeSceneName = "Main";
-        std::unordered_map<std::string, EntityHandle> loadedAdditiveScenes;
+        // The additive scenes are the entities with an AdditiveSceneComponent: there is no second list of them that could
+        // outlive a clear, Stop, or a script that destroys the entity.
+        EntityHandle activeAdditiveScene = EntityHandle::invalid(); // or the main scene is the active one
 
-        // Async additive load queue (supports multiple per frame)
+        // Additive loads that were accepted: update() does one per frame
         struct PendingAdditiveLoad
         {
             std::string scenePath;
             std::string sceneName;
         };
-        std::queue<PendingAdditiveLoad> pendingAdditiveLoads;
+        std::deque<PendingAdditiveLoad> pendingAdditiveLoads;
 
         // Streaming zone manager
         std::unique_ptr<StreamingZoneManager> streamingZoneManager;
@@ -99,7 +98,7 @@ namespace services
         void discardSnapshot();   // drop the snapshot
 
         bool newScene();
-        bool saveScene(const std::string& filePath);
+        bool saveScene(const std::string& filePath, bool withWorld = true);
         bool loadScene(const std::string& filePath);
 
         // VK-1687: QueueStartupSceneCommand (declared with its result in ScenePersistenceEvents.hpp).
@@ -115,7 +114,11 @@ namespace services
         // Editor copy/paste of entity subtrees (prefab-format JSON, in-memory)
         std::string copyEntityToJson(EntityHandle entity) const;
         std::optional<EntityHandle> instantiateEntityFromJson(const std::string& jsonText,
-                                                              std::optional<EntityHandle> parent);
+                                                              std::optional<EntityHandle> parent,
+                                                              bool restoresDeleted = false);
+        std::vector<EntityHandle> instantiateEntitiesFromJson(const std::vector<std::string>& jsonTexts,
+                                                              std::optional<EntityHandle> parent,
+                                                              bool restoresDeleted = false);
 
         // Additive scene management
         bool loadSceneAdditive(const std::string& scenePath, const std::string& sceneName);
@@ -123,7 +126,7 @@ namespace services
         std::string getActiveScene() const;
         bool setActiveScene(const std::string& sceneName);
         std::vector<std::string> getLoadedScenes() const;
-        bool isSceneLoaded(const std::string& sceneName) const;
+        bool isSceneLoaded(const std::string& sceneName, bool orWaiting = false) const;
 
         types::PhysicsSettings getPhysicsSettings() const;
         bool setPhysicsSettings(const types::PhysicsSettings& settings);
@@ -149,7 +152,11 @@ namespace services
         // synchronous and incremental load paths.
         void finishLoad(const std::string& filePath, bool success);
         void performDeferredAdditiveLoad(const PendingAdditiveLoad& load);
-        void triggerResourceLoadingForEntity(scene::Entity& entity) const;
+        std::optional<EntityHandle> findAdditiveScene(const std::string& sceneName) const;
+        // The additive scenes, the loads that wait and the trigger zones belong to the scene that is open. Called where
+        // a new scene, a load or Stop is accepted, not where the scene is cleared: what is asked in between is meant for
+        // the next scene.
+        void forgetAdditiveScenes();
         void acquireAndNotifyResources(scene::Entity& entity) const;
     };
 }

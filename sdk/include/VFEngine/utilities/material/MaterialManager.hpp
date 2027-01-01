@@ -10,6 +10,11 @@
 #include <unordered_map>
 #include <cstdint>
 
+namespace asset
+{
+    class PathMoveMap;
+}
+
 namespace material
 {
     // Callback for material changes (for hot-reload support)
@@ -70,16 +75,23 @@ namespace material
         bool saveInstance(std::string_view path, const MaterialInstanceData& instance);
         bool reloadInstance(std::string_view path);
 
+        // Somebody else wrote the material or instance: everybody reads it again.
+        void fileChanged(const std::string& path);
+
         // Instance relationship tracking
         void registerInstance(const std::string& instancePath, const std::string& parentPath);
         void unregisterInstance(const std::string& instancePath);
         std::vector<std::string> getInstancesOfParent(const std::string& parentPath) const;
         std::string getParentOfInstance(const std::string& instancePath) const;
+        // Materials and instances that moved keep their relationship.
+        void filesMoved(const asset::PathMoveMap& moves);
 
         // Callbacks
         CallbackId registerChangeCallback(MaterialChangedCallback callback);
         void unregisterChangeCallback(CallbackId id);
         void clearCallbacks();
+
+        void notifyMaterialChanged(const std::string& path);
 
     private:
         explicit MaterialManager() = default;
@@ -87,7 +99,6 @@ namespace material
         MaterialManager(const MaterialManager&) = delete;
         MaterialManager& operator=(const MaterialManager&) = delete;
 
-        void notifyMaterialChanged(const std::string& path);
         void notifyInstancesOfParentChange(const std::string& parentPath);
     };
 }

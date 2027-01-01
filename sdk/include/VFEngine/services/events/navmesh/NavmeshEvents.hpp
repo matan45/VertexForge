@@ -69,9 +69,10 @@ namespace events::navmesh
     };
 
     // Toggle an entity's NavmeshObstacleComponent on/off at runtime. Disabling
-    // makes it inert (no carving / no avoidance phantom); enabling carves its
-    // footprint once at the current pose. Used so a placement ghost does not
-    // continuously re-bake tiles while following the cursor.
+    // makes it inert (no carving / no avoidance phantom) and gives back the ground
+    // that it carved; enabling carves its footprint once at the current pose. Used
+    // so a placement ghost does not continuously re-bake tiles while following the
+    // cursor.
     struct SetNavmeshObstacleActiveCommand : ICommand<>
     {
         services::EntityHandle entity;
@@ -330,6 +331,14 @@ namespace events::navmesh
     struct GetNavmeshTileStatusQuery : IQuery<std::vector<NavmeshTileStatusInfo>>
     {
         std::string_view getName() const override { return "GetNavmeshTileStatus"; }
+    };
+
+    // An off-mesh link, area volume or obstacle was added to an entity that was there already. One that comes with a new
+    // entity is announced by EntityCreatedNotification or PrefabInstantiatedNotification.
+    struct NavmeshSourceAddedNotification : INotification
+    {
+        services::EntityHandle entity;
+        std::string_view getName() const override { return "NavmeshSourceAdded"; }
     };
 
     struct NavmeshTileLoadedNotification : INotification

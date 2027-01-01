@@ -23,6 +23,7 @@ namespace controllers {
 
 namespace types
 {
+    class ImportFileScope;
     class ImportOutputClaims;
 }
 
@@ -85,6 +86,11 @@ namespace pipeline
         std::vector<std::string> errors;
     };
 
+    // Called with every file whose stages succeeded, before its outputs are swapped in: completes outputFiles, and
+    // registers with ImportFileScope::afterCommit() what belongs to the same commit. Runs on the thread that imports the
+    // file.
+    using OutputRecorder = std::function<void(ImportContext&, types::ImportFileScope&)>;
+
     class PipelineStage
     {
     public:
@@ -111,7 +117,8 @@ namespace pipeline
             const std::vector<importConfig::ImportFiles>& files,
             std::string_view location,
             controllers::ImportProgressCallback progressCallback = nullptr,
-            threading::CancellationToken::Ptr cancelToken = nullptr);
+            threading::CancellationToken::Ptr cancelToken = nullptr,
+            OutputRecorder recordOutputs = nullptr);
 
     private:
         ImportFileOutcome processFile(const importConfig::ImportFiles& file,
@@ -120,6 +127,7 @@ namespace pipeline
                                       uint32_t totalFiles,
                                       const controllers::ImportProgressCallback& progressCallback,
                                       const threading::CancellationToken::Ptr& cancelToken,
-                                      const std::shared_ptr<types::ImportOutputClaims>& claims) const;
+                                      const std::shared_ptr<types::ImportOutputClaims>& claims,
+                                      const OutputRecorder& recordOutputs) const;
     };
 }

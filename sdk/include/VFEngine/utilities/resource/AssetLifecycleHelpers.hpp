@@ -4,173 +4,97 @@
 #include "AssetTypes.hpp"
 #include "../scene/Entity.hpp"
 #include "../components/Components.hpp"
+#include <asset/AssetRef.hpp>
+#include <utility>
+#include <vector>
 
 namespace resource {
 
-	inline void acquireEntityAssets(scene::Entity& entity, AssetLifecycleManager& lifecycle)
+	// Every asset that the entity's components keep loaded: visit(guid, type). The only list of them.
+	// AnimatorComponent is not in it: the animator system fills it from the MeshComponent, whose reference counts.
+	template <typename Visit>
+	void forEachEntityAsset(const scene::Entity& entity, Visit&& visit)
 	{
-		if (entity.hasComponent<components::MeshComponent>())
+		const auto& registry = scene::EntityRegistry::getRegistry();
+		const entt::entity handle = entity.getHandle();
+		if (!registry.valid(handle)) return;
+
+		const auto each = [&visit](const asset::AssetRef& ref, AssetType type)
 		{
-			const auto& mesh = entity.getComponent<components::MeshComponent>();
-			if (mesh.meshRef.isValid()) lifecycle.acquire(mesh.meshRef.getGUID(), AssetType::Mesh);
-			if (mesh.animatorRef.isValid()) lifecycle.acquire(mesh.animatorRef.getGUID(), AssetType::Animator);
+			if (ref.isValid()) visit(ref.getGUID(), type);
+		};
+
+		if (const auto* mesh = registry.try_get<components::MeshComponent>(handle))
+		{
+			each(mesh->meshRef, AssetType::Mesh);
+			each(mesh->animatorRef, AssetType::Animator);
+			each(mesh->retargetRef, AssetType::RetargetMap);
 		}
 
-		if (entity.hasComponent<components::MaterialComponent>())
+		if (const auto* material = registry.try_get<components::MaterialComponent>(handle))
 		{
-			const auto& mat = entity.getComponent<components::MaterialComponent>();
-			if (mat.defaultMaterialRef.isValid()) lifecycle.acquire(mat.defaultMaterialRef.getGUID(), AssetType::Material);
-			for (const auto& [name, ref] : mat.subMeshMaterials)
-			{
-				if (ref.isValid()) lifecycle.acquire(ref.getGUID(), AssetType::Material);
-			}
+			each(material->defaultMaterialRef, AssetType::Material);
+			for (const auto& [name, ref] : material->subMeshMaterials) each(ref, AssetType::Material);
 		}
 
-		if (entity.hasComponent<components::AudioSource2DComponent>())
+		// VK-1520: the variant clips are playable too, so they must be kept loaded.
+		const auto eachClip = [&each](const auto& audio)
 		{
-			const auto& audio = entity.getComponent<components::AudioSource2DComponent>();
-			if (audio.audioRef.isValid()) lifecycle.acquire(audio.audioRef.getGUID(), AssetType::Audio);
-			// VK-1520: the variant clips are playable too, so they must be kept loaded.
-			for (const auto& variant : audio.clipVariants)
-			{
-				if (variant.isValid()) lifecycle.acquire(variant.getGUID(), AssetType::Audio);
-			}
+			each(audio.audioRef, AssetType::Audio);
+			for (const auto& variant : audio.clipVariants) each(variant, AssetType::Audio);
+		};
+		if (const auto* audio = registry.try_get<components::AudioSource2DComponent>(handle)) eachClip(*audio);
+		if (const auto* audio = registry.try_get<components::AudioSource3DComponent>(handle)) eachClip(*audio);
+
+		if (const auto* vfx = registry.try_get<components::VFXComponent>(handle)) each(vfx->vfxRef, AssetType::VFX);
+
+		if (const auto* sequence = registry.try_get<components::VFXSequenceComponent>(handle))
+		{
+			each(sequence->sequenceRef, AssetType::VFXSequence);
+			for (const auto& trigger : sequence->triggers) each(trigger.sequenceRef, AssetType::VFXSequence);
 		}
 
-		if (entity.hasComponent<components::AudioSource3DComponent>())
+		if (const auto* billboard = registry.try_get<components::BillboardComponent>(handle))
+			each(billboard->textureRef, AssetType::Texture);
+
+		// Hidden entries too: the user can show them at any time.
+		if (const auto* grass = registry.try_get<components::GrassComponent>(handle))
+			for (const auto& entry : grass->billboardPalette)
+				each(asset::AssetRef::fromPath(entry.texturePath), AssetType::Texture);
+
+		if (const auto* decal = registry.try_get<components::DecalComponent>(handle))
 		{
-			const auto& audio = entity.getComponent<components::AudioSource3DComponent>();
-			if (audio.audioRef.isValid()) lifecycle.acquire(audio.audioRef.getGUID(), AssetType::Audio);
-			for (const auto& variant : audio.clipVariants)
-			{
-				if (variant.isValid()) lifecycle.acquire(variant.getGUID(), AssetType::Audio);
-			}
+			each(decal->albedoTextureRef, AssetType::Texture);
+			each(decal->normalTextureRef, AssetType::Texture);
+			each(decal->ormTextureRef, AssetType::Texture);
 		}
 
-		if (entity.hasComponent<components::VFXComponent>())
-		{
-			const auto& vfx = entity.getComponent<components::VFXComponent>();
-			if (vfx.vfxRef.isValid()) lifecycle.acquire(vfx.vfxRef.getGUID(), AssetType::VFX);
-		}
+		if (const auto* physics = registry.try_get<components::PhysicsAnimationComponent>(handle))
+			each(physics->physicsAnimationRef, AssetType::PhysicsShape);
 
-		if (entity.hasComponent<components::VFXSequenceComponent>())
-		{
-			const auto& seq = entity.getComponent<components::VFXSequenceComponent>();
-			if (seq.sequenceRef.isValid()) lifecycle.acquire(seq.sequenceRef.getGUID(), AssetType::VFXSequence);
-			for (const auto& trigger : seq.triggers)
-			{
-				if (trigger.sequenceRef.isValid()) lifecycle.acquire(trigger.sequenceRef.getGUID(), AssetType::VFXSequence);
-			}
-		}
-
-		if (entity.hasComponent<components::BillboardComponent>())
-		{
-			const auto& billboard = entity.getComponent<components::BillboardComponent>();
-			if (billboard.textureRef.isValid()) lifecycle.acquire(billboard.textureRef.getGUID(), AssetType::Texture);
-		}
-
-		if (entity.hasComponent<components::AnimatorComponent>())
-		{
-			const auto& anim = entity.getComponent<components::AnimatorComponent>();
-			if (anim.animatorRef.isValid()) lifecycle.acquire(anim.animatorRef.getGUID(), AssetType::Animator);
-		}
-
-		if (entity.hasComponent<components::DecalComponent>())
-		{
-			const auto& decal = entity.getComponent<components::DecalComponent>();
-			if (decal.albedoTextureRef.isValid()) lifecycle.acquire(decal.albedoTextureRef.getGUID(), AssetType::Texture);
-			if (decal.normalTextureRef.isValid()) lifecycle.acquire(decal.normalTextureRef.getGUID(), AssetType::Texture);
-			if (decal.ormTextureRef.isValid()) lifecycle.acquire(decal.ormTextureRef.getGUID(), AssetType::Texture);
-		}
-
-		if (entity.hasComponent<components::PhysicsAnimationComponent>())
-		{
-			const auto& physAnim = entity.getComponent<components::PhysicsAnimationComponent>();
-			if (physAnim.physicsAnimationRef.isValid()) lifecycle.acquire(physAnim.physicsAnimationRef.getGUID(), AssetType::PhysicsShape);
-		}
+		if (const auto* terrain = registry.try_get<components::TerrainComponent>(handle))
+			each(terrain->terrainMaterialRef, AssetType::TerrainMaterial);
 	}
 
-	inline void releaseEntityAssets(scene::Entity& entity, AssetLifecycleManager& lifecycle)
+	inline void acquireEntityAssets(const scene::Entity& entity, AssetLifecycleManager& lifecycle)
 	{
-		if (entity.hasComponent<components::MeshComponent>())
-		{
-			const auto& mesh = entity.getComponent<components::MeshComponent>();
-			if (mesh.meshRef.isValid()) lifecycle.release(mesh.meshRef.getGUID());
-			if (mesh.animatorRef.isValid()) lifecycle.release(mesh.animatorRef.getGUID());
-		}
-
-		if (entity.hasComponent<components::MaterialComponent>())
-		{
-			const auto& mat = entity.getComponent<components::MaterialComponent>();
-			if (mat.defaultMaterialRef.isValid()) lifecycle.release(mat.defaultMaterialRef.getGUID());
-			for (const auto& [name, ref] : mat.subMeshMaterials)
-			{
-				if (ref.isValid()) lifecycle.release(ref.getGUID());
-			}
-		}
-
-		if (entity.hasComponent<components::AudioSource2DComponent>())
-		{
-			const auto& audio = entity.getComponent<components::AudioSource2DComponent>();
-			if (audio.audioRef.isValid()) lifecycle.release(audio.audioRef.getGUID());
-			// VK-1520: mirrors the acquire loop above.
-			for (const auto& variant : audio.clipVariants)
-			{
-				if (variant.isValid()) lifecycle.release(variant.getGUID());
-			}
-		}
-
-		if (entity.hasComponent<components::AudioSource3DComponent>())
-		{
-			const auto& audio = entity.getComponent<components::AudioSource3DComponent>();
-			if (audio.audioRef.isValid()) lifecycle.release(audio.audioRef.getGUID());
-			for (const auto& variant : audio.clipVariants)
-			{
-				if (variant.isValid()) lifecycle.release(variant.getGUID());
-			}
-		}
-
-		if (entity.hasComponent<components::VFXComponent>())
-		{
-			const auto& vfx = entity.getComponent<components::VFXComponent>();
-			if (vfx.vfxRef.isValid()) lifecycle.release(vfx.vfxRef.getGUID());
-		}
-
-		if (entity.hasComponent<components::VFXSequenceComponent>())
-		{
-			const auto& seq = entity.getComponent<components::VFXSequenceComponent>();
-			if (seq.sequenceRef.isValid()) lifecycle.release(seq.sequenceRef.getGUID());
-			for (const auto& trigger : seq.triggers)
-			{
-				if (trigger.sequenceRef.isValid()) lifecycle.release(trigger.sequenceRef.getGUID());
-			}
-		}
-
-		if (entity.hasComponent<components::BillboardComponent>())
-		{
-			const auto& billboard = entity.getComponent<components::BillboardComponent>();
-			if (billboard.textureRef.isValid()) lifecycle.release(billboard.textureRef.getGUID());
-		}
-
-		if (entity.hasComponent<components::AnimatorComponent>())
-		{
-			const auto& anim = entity.getComponent<components::AnimatorComponent>();
-			if (anim.animatorRef.isValid()) lifecycle.release(anim.animatorRef.getGUID());
-		}
-
-		if (entity.hasComponent<components::DecalComponent>())
-		{
-			const auto& decal = entity.getComponent<components::DecalComponent>();
-			if (decal.albedoTextureRef.isValid()) lifecycle.release(decal.albedoTextureRef.getGUID());
-			if (decal.normalTextureRef.isValid()) lifecycle.release(decal.normalTextureRef.getGUID());
-			if (decal.ormTextureRef.isValid()) lifecycle.release(decal.ormTextureRef.getGUID());
-		}
-
-		if (entity.hasComponent<components::PhysicsAnimationComponent>())
-		{
-			const auto& physAnim = entity.getComponent<components::PhysicsAnimationComponent>();
-			if (physAnim.physicsAnimationRef.isValid()) lifecycle.release(physAnim.physicsAnimationRef.getGUID());
-		}
+		forEachEntityAsset(entity, [&lifecycle](const asset::AssetGUID& guid, AssetType type) { lifecycle.acquire(guid, type); });
 	}
 
+	inline void releaseEntityAssets(const scene::Entity& entity, AssetLifecycleManager& lifecycle)
+	{
+		forEachEntityAsset(entity, [&lifecycle](const asset::AssetGUID& guid, AssetType) { lifecycle.release(guid); });
+	}
+
+	// Runs an edit of the entity's components and moves its references along. The new ones first: an asset that both
+	// sides name never counts zero.
+	template <typename Edit>
+	void editEntityAssets(const scene::Entity& entity, AssetLifecycleManager& lifecycle, Edit&& edit)
+	{
+		std::vector<asset::AssetGUID> before;
+		forEachEntityAsset(entity, [&before](const asset::AssetGUID& guid, AssetType) { before.push_back(guid); });
+		std::forward<Edit>(edit)();
+		acquireEntityAssets(entity, lifecycle);
+		for (const asset::AssetGUID& guid : before) lifecycle.release(guid);
+	}
 }

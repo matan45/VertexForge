@@ -34,6 +34,7 @@ namespace scene {
 		// Returns false if the move would create a cycle (newParent inside entity's subtree).
 		bool moveEntity(Entity& entity, Entity& newParent, int insertIndex) const;
 
+		// The topmost in the hierarchy first, so an original comes before its copy.
 		std::vector<Entity> findAllEntitiesByName(std::string_view name) const;
 
 		void updateWorldTransforms();

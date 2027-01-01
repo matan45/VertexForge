@@ -101,13 +101,8 @@ namespace util {
 	// errors hit the file before any subsequent crash, so the log survives a hard
 	// fault. Call once at startup, right after util::installCrashHandler().
 	//
-	// Scope caveat: spdlog is statically linked into each module, so this only
-	// redirects the default logger of the module that calls it (the Editor/Runtime
-	// EXE). vfLog* calls executed inside subsystem DLLs (Audio, Terrain, World,
-	// Serialization, Animation, ...) hit that DLL's own default logger and are NOT
-	// mirrored to this file. To capture a DLL's logs, that DLL must call initLogFile
-	// too. EXE-side errors + the script channel are sufficient for the common
-	// crash-forensics case.
+	// Only the executable calls it. The lines of a DLL or a plugin reach the file
+	// through the executable's LogHost.
 	//
 	// Note: the vfLog* engine functions early-return on !engineLogsEnabled
 	// before reaching spdlog, so in Release only errors and the script channel
@@ -142,82 +137,103 @@ namespace util {
 	template<typename... Args>
 	using format_string_t = fmt::format_string<Args...>;
 
-	template<typename... Args>
-	inline void logTrace(format_string_t<Args...> fmt, Args&&... args) {
-		if (!engineLogsEnabled) return;
-		if (minLogLevel > LogLevel::Trace) return;
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}TRACE: {}", currentTime, formattedMessage);
+	// The log of the process. Every binary has its own copy of the variables above, and only the
+	// executable's copy is shown (Console, logs_read, the log file). So a DLL or a plugin hands its
+	// lines to the executable, which offers this struct in print/LogHost.hpp (VK-1959).
+	// When the struct changes, change kLogHostSymbol too: a plugin built before would read it wrongly.
+	struct LogHost {
+		bool (*accepts)(LogLevel level, bool script) noexcept;
+		void (*write)(LogLevel level, const char* text, std::size_t length) noexcept;  // copies the text
+	};
+	inline constexpr const char* kLogHostSymbol = "vfLogHost";
 
-		setConsoleColor(FOREGROUND_INTENSITY);
+	// Null before the executable installed its host and after it began to exit: the line then stays in
+	// this binary. Only the address of the slot is kept, because a DLL may log before main() starts.
+	inline const LogHost* logHost() noexcept {
+		static const auto* const slot = reinterpret_cast<const std::atomic<const LogHost*>*>(
+			GetProcAddress(GetModuleHandleW(nullptr), kLogHostSymbol));
+		return slot ? slot->load(std::memory_order_acquire) : nullptr;
+	}
+
+	// Errors always log. The script channel ignores engineLogsEnabled.
+	inline bool acceptsHere(LogLevel level, bool script) noexcept {
+		if (level == LogLevel::Error) return true;
+		return (script || engineLogsEnabled) && minLogLevel.load() <= level;
+	}
+
+	inline void writeHere(LogLevel level, const std::string& message) {
+		const char* label = "ERROR";
+		WORD color = FOREGROUND_RED;
+		spdlog::level::level_enum fileLevel = spdlog::level::err;
+		switch (level) {
+		case LogLevel::Trace:
+			label = "TRACE";
+			color = FOREGROUND_INTENSITY;
+			fileLevel = spdlog::level::trace;
+			break;
+		case LogLevel::Debug:
+			label = "DEBUG";
+			color = FOREGROUND_GREEN | FOREGROUND_BLUE;
+			fileLevel = spdlog::level::debug;
+			break;
+		case LogLevel::Info:
+			label = "INFO";
+			color = FOREGROUND_GREEN;
+			fileLevel = spdlog::level::info;
+			break;
+		case LogLevel::Warning:
+			label = "WARNING";
+			color = FOREGROUND_GREEN | FOREGROUND_RED;
+			fileLevel = spdlog::level::warn;
+			break;
+		case LogLevel::Error:
+			break;
+		}
+		const std::string fullMessage = fmt::format("{}{}: {}", getCurrentTime(), label, message);
+
+		setConsoleColor(color);
 		printf("%s\n", fullMessage.c_str());
 		resetConsoleColor();
 
-		spdlog::trace(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Trace);
+		spdlog::log(fileLevel, "{}", message);
+		appendToConsoleBuffer(fullMessage, level);
+	}
+
+	template<typename... Args>
+	inline void logLine(LogLevel level, bool script, format_string_t<Args...> fmt, Args&&... args) {
+		const LogHost* host = logHost();
+		if (!(host ? host->accepts(level, script) : acceptsHere(level, script))) return;
+		const std::string message = fmt::format(fmt, std::forward<Args>(args)...);
+		if (host) {
+			host->write(level, message.data(), message.size());
+		} else {
+			writeHere(level, message);
+		}
+	}
+
+	template<typename... Args>
+	inline void logTrace(format_string_t<Args...> fmt, Args&&... args) {
+		logLine(LogLevel::Trace, false, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>
 	inline void logDebug(format_string_t<Args...> fmt, Args&&... args) {
-		if (!engineLogsEnabled) return;
-		if (minLogLevel > LogLevel::Debug) return;
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}DEBUG: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_GREEN | FOREGROUND_BLUE);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::debug(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Debug);
+		logLine(LogLevel::Debug, false, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>
 	inline void logInfo(format_string_t<Args...> fmt, Args&&... args) {
-		if (!engineLogsEnabled) return;
-		if (minLogLevel > LogLevel::Info) return;
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}INFO: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_GREEN);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::info(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Info);
+		logLine(LogLevel::Info, false, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>
 	inline void logWarning(format_string_t<Args...> fmt, Args&&... args) {
-		if (!engineLogsEnabled) return;
-		if (minLogLevel > LogLevel::Warning) return;
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}WARNING: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_GREEN | FOREGROUND_RED);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::warn(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Warning);
+		logLine(LogLevel::Warning, false, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>
 	inline void logError(format_string_t<Args...> fmt, Args&&... args) {
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}ERROR: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_RED);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::error(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Error);
+		logLine(LogLevel::Error, false, fmt, std::forward<Args>(args)...);
 	}
 
 	// === Script log channel (mType script output) ===
@@ -226,46 +242,17 @@ namespace util {
 
 	template<typename... Args>
 	inline void logScriptInfo(format_string_t<Args...> fmt, Args&&... args) {
-		if (minLogLevel > LogLevel::Info) return;
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}INFO: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_GREEN);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::info(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Info);
+		logLine(LogLevel::Info, true, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>
 	inline void logScriptWarning(format_string_t<Args...> fmt, Args&&... args) {
-		if (minLogLevel > LogLevel::Warning) return;
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}WARNING: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_GREEN | FOREGROUND_RED);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::warn(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Warning);
+		logLine(LogLevel::Warning, true, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>
 	inline void logScriptError(format_string_t<Args...> fmt, Args&&... args) {
-		std::string currentTime = getCurrentTime();
-		std::string formattedMessage = fmt::format(fmt, std::forward<Args>(args)...);
-		std::string fullMessage = fmt::format("{}ERROR: {}", currentTime, formattedMessage);
-
-		setConsoleColor(FOREGROUND_RED);
-		printf("%s\n", fullMessage.c_str());
-		resetConsoleColor();
-
-		spdlog::error(formattedMessage);
-		appendToConsoleBuffer(fullMessage, LogLevel::Error);
+		logLine(LogLevel::Error, true, fmt, std::forward<Args>(args)...);
 	}
 
 	template<typename... Args>

@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
@@ -36,7 +37,10 @@ namespace services
         std::vector<std::unique_ptr<IUndoableCommand>> workerEntries; // finished, oldest first
 
         ::events::SubscriptionToken sceneClearedToken;
+        ::events::SubscriptionToken worldLoadedToken;
+        ::events::SubscriptionToken worldClosedToken;
         ::events::SubscriptionToken settingsChangedToken;
+        std::string openWorldPath; // as the last WorldLoadedNotification named it
 
     public:
         explicit UndoRedoServiceImpl();

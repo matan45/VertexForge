@@ -10,6 +10,7 @@
 #include <span>
 #include <utility>
 #include <entt/entt.hpp>
+#include "asset/PathMove.hpp"
 #include "providers/render/IOffScreenProvider.hpp"
 #include "types/CameraTypes.hpp"
 #include "terrain/TerrainHitResult.hpp"
@@ -22,7 +23,6 @@
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "data/RenderHookTypes.hpp"
 #include "../../graphics/render/tools/ImmediateDebugTypes.hpp"
-#include "providers/render/IDecalRenderProvider.hpp"
 
 namespace render
 {
@@ -67,6 +67,7 @@ namespace controllers
 
         void* render();
         void* render(const std::function<void()>& preRenderCallback);
+        void* getRenderedTexture() const;
 
         // VK-1673: the image render() presents for a swapchain image, and its size (runtime blit)
         core::BlitSource getPresentImage(uint32_t imageIndex) const;
@@ -92,21 +93,19 @@ namespace controllers
         void textureReload(const std::string& texturePath);
         void hdrReload(const std::string& hdrPath);
         void materialRelease(const std::string& materialPath);
+        void assetsMoved(std::span<const asset::AssetPathChange> changes);
         void meshUpdateCamera(CameraId cameraId, const glm::mat4& view, const glm::mat4& projection,
                               const glm::vec3& cameraPos, float time = 0.0f);
         bool isMeshLoaded(const std::string& meshPath) const;
         std::vector<std::string> getLoadedMeshes() const;
         void prepareCameras();
         std::optional<services::MeshBounds> getMeshBoundingBox(const std::string& meshPath) const;
-        void prepareFrameMeshes();
 
         void removeCamera(CameraId id);
         void prepareFrameCameraFrustums();
         void prepareFrameAudioSpheres();
         void prepareFrameLightGizmos();
 
-        void prepareFrameBillboards();
-        void prepareFrameText();
         void setFontFallbackChain(std::span<const std::string> fontPaths);
         void invalidateFont(const std::string& fontPath);
         void prepareSceneData();
@@ -192,9 +191,6 @@ namespace controllers
         void setBillboardRenderingEnabled(bool enabled);
         services::BillboardRenderStats getBillboardStats() const;
 
-        void setDecalRenderingEnabled(bool enabled);
-        void setDecalDrawList(const std::vector<services::DecalRenderData>& decals);
-
         void setUIViewportOffset(const glm::vec2& offset, const glm::vec2& panelSize);
 
         void applyPostProcessSettings(const postprocess::PostProcessSettings& settings);
@@ -257,7 +253,9 @@ namespace controllers
                                                      plugin::RenderHookCallback callback);
         void unregisterRenderHook(plugin::RenderHookHandle handle);
 
-        void addTerrainFrustum(const glm::mat4& viewProjection, const glm::vec3& cameraPos);
-        void clearAdditionalTerrainFrustums();
+        // The camera of a render texture that the next frame loads terrain tiles and texture mips for.
+        void addOtherView(const glm::mat4& view, const glm::mat4& projection, const glm::vec3& position,
+                          uint32_t heightPixels, uint32_t cullingMask);
+        void clearOtherViews();
     };
 }

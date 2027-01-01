@@ -5,9 +5,11 @@
 
 namespace memory {
 
-	// Runtime allocation counters (updated by BufferUtilities/ImageUtilities/VulkanMemoryManager)
+	// Runtime allocation counters. VulkanMemoryManager writes them; the staging fields come from
+	// StagingRingBuffer and TransferManager.
 	struct GpuAllocationStats {
-		// Total managed allocations (createBuffer/createImage through VulkanMemoryManager)
+		// Everything the manager holds: the used parts of its blocks and the dedicated allocations.
+		// It derives them (VK-1984): counted beside it, they missed every direct free().
 		static inline std::atomic<uint64_t> managedAllocationCount{0};
 		static inline std::atomic<uint64_t> managedAllocatedBytes{0};
 
@@ -22,9 +24,11 @@ namespace memory {
 		static inline std::atomic<uint64_t> hostVisibleCapacityBytes{0};
 		static inline std::atomic<uint32_t> hostVisibleFragPercent{0};
 
-		// Dedicated allocations (oversized, device-address)
+		// Dedicated allocations (oversized)
 		static inline std::atomic<uint32_t> dedicatedAllocationCount{0};
 		static inline std::atomic<uint64_t> dedicatedAllocatedBytes{0};
+		// The part of them that is not host-visible. The rest are staging buffers in system RAM.
+		static inline std::atomic<uint64_t> dedicatedDeviceLocalBytes{0};
 
 		// Block reclamation
 		static inline std::atomic<uint64_t> blocksReclaimed{0};

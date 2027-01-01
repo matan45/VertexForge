@@ -1,5 +1,6 @@
 #pragma once
 #include <asset/AssetDatabase.hpp>
+#include <asset/PathMove.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -35,26 +36,28 @@ namespace services
         size_t maxBytes = 0;    // 0 = unlimited
     };
 
-    class MoveFileUndoCommand : public IUndoableCommand
+    // VK-1970: all the files and folders that one operation moved, with one pass over the references to them. An item
+    // that cannot move stops the undo or the redo there, and the next one goes on from there.
+    class MoveFilesUndoCommand : public IUndoableCommand
     {
     public:
-        MoveFileUndoCommand(std::string source, std::string dest,
-                            std::vector<std::string> updatedRefs,
-                            std::string projRoot)
-            : sourcePath(std::move(source))
-              , destPath(std::move(dest))
-              , updatedReferences(std::move(updatedRefs))
-              , projectRoot(std::move(projRoot))
+        MoveFilesUndoCommand(std::vector<asset::PathMove> moves, std::string projectRoot)
+            : moves(std::move(moves))
+              , applied(this->moves.size())
+              , projectRoot(std::move(projectRoot))
         {
         }
 
         void execute() override;
         void undo() override;
-        std::string getDescription() const override { return "Move " + sourcePath; }
+        std::string getDescription() const override
+        {
+            return moves.size() == 1 ? "Move " + moves.front().from
+                                     : "Move " + std::to_string(moves.size()) + " items";
+        }
 
-        std::string sourcePath;
-        std::string destPath;
-        std::vector<std::string> updatedReferences; // rewritten by the move, or by its last undo or redo
+        std::vector<asset::PathMove> moves; // in the order they were made
+        size_t applied; // moves[0, applied) are done, the others undone
         std::string projectRoot;
     };
 
@@ -76,7 +79,9 @@ namespace services
         std::string destPath;
         uint64_t copyGuid = 0; // the copy's AssetGUID, which a redo gives it again; 0 = none
         std::vector<std::string> createdSidecars; // written by the copy; undo also removes a .vfmeta it got later
-        std::map<std::string, uint64_t> folderGuids; // a copied folder: the GUID of each .vfmeta in it, for a redo
+        // A copied folder: the GUID of each asset in it, for a redo. By resource::foldedPathKey of the path of its
+        // .vfmeta in the folder.
+        std::map<std::string, uint64_t> folderGuids;
     };
 
 

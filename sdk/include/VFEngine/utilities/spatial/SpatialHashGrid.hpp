@@ -10,11 +10,12 @@
 // may be named differently (and be a different width) in each EntryT. queryRadius returns the caller's
 // own EntryT, so existing call sites keep reading .typeIndex / .paletteEntryIndex unchanged.
 
-#include <unordered_map>
-#include <vector>
-#include <cstdint>
-#include <cmath>
 #include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 #include <glm/glm.hpp>
 
 namespace spatial
@@ -23,87 +24,57 @@ namespace spatial
     class SpatialHashGrid
     {
     protected:
-        struct IVec2Hash
-        {
-            size_t operator()(const glm::ivec2& v) const
-            {
-                return std::hash<int>{}(v.x) ^ (std::hash<int>{}(v.y) << 16);
-            }
-        };
-        struct IVec2Equal
-        {
-            bool operator()(const glm::ivec2& a, const glm::ivec2& b) const
-            {
-                return a.x == b.x && a.y == b.y;
-            }
-        };
-
-        float cellSize = 1.0f;
-        std::unordered_map<glm::ivec2, std::vector<EntryT>, IVec2Hash, IVec2Equal> cells;
-
-        glm::ivec2 toCell(const glm::vec3& pos) const
-        {
-            return {static_cast<int>(std::floor(pos.x / cellSize)),
-                    static_cast<int>(std::floor(pos.z / cellSize))};
-        }
-
-        // Iterate the cells overlapping the minDist box and return true on the first entry within
-        // minDist for which pred(entry) is true. Payload-aware predicates (e.g. layer avoidance) live
-        // in the derived class, which knows EntryT's payload field name.
+        // True on the first entry within minDist for which pred(entry) is true. Payload-aware predicates
+        // (e.g. layer avoidance) live in the derived class, which knows EntryT's payload field name.
         template <typename Pred>
         bool hasNeighborMatching(const glm::vec3& position, float minDist, Pred pred) const
         {
-            const float minDistSq = minDist * minDist;
-            const int minX = static_cast<int>(std::floor((position.x - minDist) / cellSize));
-            const int maxX = static_cast<int>(std::floor((position.x + minDist) / cellSize));
-            const int minZ = static_cast<int>(std::floor((position.z - minDist) / cellSize));
-            const int maxZ = static_cast<int>(std::floor((position.z + minDist) / cellSize));
-            for (int z = minZ; z <= maxZ; ++z)
-                for (int x = minX; x <= maxX; ++x)
-                {
-                    auto it = cells.find({x, z});
-                    if (it == cells.end()) continue;
-                    for (const auto& e : it->second)
-                    {
-                        const float dx = e.position.x - position.x;
-                        const float dz = e.position.z - position.z;
-                        if (dx * dx + dz * dz <= minDistSq && pred(e))
-                            return true;
-                    }
-                }
-            return false;
+            return visitNear(position, minDist, pred);
         }
 
     public:
-        void setCellSize(float size) { cellSize = std::max(size, 0.1f); }
-        void clear() { cells.clear(); }
+        void setCellSize(float size)
+        {
+            cellSize = std::max(size, 0.1f);
+            if (!entries.empty())
+                rebucket(buckets.size());
+        }
+
+        void clear()
+        {
+            entries.clear();
+            nextInBucket.clear();
+            std::ranges::fill(buckets, NONE);
+        }
+
+        // Before a fill whose size is known.
+        void reserve(size_t count)
+        {
+            entries.reserve(count);
+            nextInBucket.reserve(count);
+            if (count > buckets.size())
+                rebucket(std::bit_ceil(count));
+        }
 
         void insert(uint32_t index, const glm::vec3& position, PayloadT payload = PayloadT{})
         {
-            cells[toCell(position)].push_back(EntryT{index, position, payload});
+            if (entries.size() >= buckets.size())
+                rebucket(std::max<size_t>(64, 2 * buckets.size()));
+
+            entries.push_back(EntryT{index, position, payload});
+            nextInBucket.push_back(NONE);
+            link(static_cast<uint32_t>(entries.size() - 1));
         }
 
+        // In no particular order.
         std::vector<EntryT> queryRadius(const glm::vec3& center, float radius) const
         {
             std::vector<EntryT> result;
-            if (cells.empty()) return result; // a big circle spans very many cells
-            const float radiusSq = radius * radius;
-            const int minX = static_cast<int>(std::floor((center.x - radius) / cellSize));
-            const int maxX = static_cast<int>(std::floor((center.x + radius) / cellSize));
-            const int minZ = static_cast<int>(std::floor((center.z - radius) / cellSize));
-            const int maxZ = static_cast<int>(std::floor((center.z + radius) / cellSize));
-            for (int z = minZ; z <= maxZ; ++z)
-                for (int x = minX; x <= maxX; ++x)
-                {
-                    auto it = cells.find({x, z});
-                    if (it == cells.end()) continue;
-                    for (const auto& e : it->second)
-                    {
-                        const float dx = e.position.x - center.x;
-                        const float dz = e.position.z - center.z;
-                        if (dx * dx + dz * dz <= radiusSq) result.push_back(e);
-                    }
-                }
+            visitNear(center, radius, [&result](const EntryT& entry)
+            {
+                result.push_back(entry);
+                return false;
+            });
             return result;
         }
 
@@ -116,24 +87,90 @@ namespace spatial
         uint32_t countWithin(const glm::vec3& position, float radius) const
         {
             uint32_t count = 0;
-            const float radiusSq = radius * radius;
-            const int minX = static_cast<int>(std::floor((position.x - radius) / cellSize));
-            const int maxX = static_cast<int>(std::floor((position.x + radius) / cellSize));
-            const int minZ = static_cast<int>(std::floor((position.z - radius) / cellSize));
-            const int maxZ = static_cast<int>(std::floor((position.z + radius) / cellSize));
-            for (int z = minZ; z <= maxZ; ++z)
-                for (int x = minX; x <= maxX; ++x)
+            visitNear(position, radius, [&count](const EntryT&)
+            {
+                ++count;
+                return false;
+            });
+            return count;
+        }
+
+    private:
+        static constexpr uint32_t NONE = 0xFFFFFFFFu;
+
+        float cellSize = 1.0f;
+        // One array for all entries. Each bucket is a chain through it, so a fill allocates only a few times. With a
+        // vector per cell the first dab of a brush stroke took 69 ms beside 80000 plants.
+        std::vector<EntryT> entries;
+        std::vector<uint32_t> nextInBucket; // per entry: the one before it in the same bucket, or NONE
+        std::vector<uint32_t> buckets;      // the newest entry of each bucket, or NONE; the size is a power of two
+
+        glm::ivec2 toCell(const glm::vec3& pos) const
+        {
+            return {static_cast<int>(std::floor(pos.x / cellSize)),
+                    static_cast<int>(std::floor(pos.z / cellSize))};
+        }
+
+
+        size_t bucketIndex(const glm::ivec2& cell) const
+        {
+            uint32_t hash = static_cast<uint32_t>(cell.x) * 73856093u ^ static_cast<uint32_t>(cell.y) * 19349663u;
+            hash ^= hash >> 16;
+            return hash & (buckets.size() - 1);
+        }
+
+        void link(uint32_t entry)
+        {
+            uint32_t& newest = buckets[bucketIndex(toCell(entries[entry].position))];
+            nextInBucket[entry] = newest;
+            newest = entry;
+        }
+
+        void rebucket(size_t count)
+        {
+            buckets.assign(count, NONE);
+            for (uint32_t entry = 0; entry < static_cast<uint32_t>(entries.size()); ++entry)
+                link(entry);
+        }
+
+        // Calls stopAt(entry) for the entries within radius (XZ distance), until it returns true. Returns whether it did.
+        template <typename F>
+        bool visitNear(const glm::vec3& center, float radius, F&& stopAt) const
+        {
+            if (entries.empty() || radius < 0.0f)
+                return false;
+
+            const auto isNear = [&center, radiusSq = radius * radius](const EntryT& entry)
+            {
+                const float dx = entry.position.x - center.x;
+                const float dz = entry.position.z - center.z;
+                return dx * dx + dz * dz <= radiusSq;
+            };
+
+            const glm::ivec2 from = toCell(center - glm::vec3(radius));
+            const glm::ivec2 to = toCell(center + glm::vec3(radius));
+            const uint64_t cellCount = static_cast<uint64_t>(int64_t{to.x} - from.x + 1) *
+                                       static_cast<uint64_t>(int64_t{to.y} - from.y + 1);
+            if (cellCount > entries.size()) // a big circle over small cells
+            {
+                return std::ranges::any_of(entries, [&](const EntryT& entry) { return isNear(entry) && stopAt(entry); });
+            }
+
+            for (int z = from.y; z <= to.y; ++z)
+            {
+                for (int x = from.x; x <= to.x; ++x)
                 {
-                    auto it = cells.find({x, z});
-                    if (it == cells.end()) continue;
-                    for (const auto& e : it->second)
+                    const glm::ivec2 cell{x, z};
+                    for (uint32_t i = buckets[bucketIndex(cell)]; i != NONE; i = nextInBucket[i])
                     {
-                        const float dx = e.position.x - position.x;
-                        const float dz = e.position.z - position.z;
-                        if (dx * dx + dz * dz <= radiusSq) ++count;
+                        const EntryT& entry = entries[i];
+                        // Several cells can share a bucket.
+                        if (isNear(entry) && toCell(entry.position) == cell && stopAt(entry))
+                            return true;
                     }
                 }
-            return count;
+            }
+            return false;
         }
     };
 }

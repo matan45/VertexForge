@@ -65,7 +65,18 @@ namespace components
 
     struct WorldSectorComponent
     {
+        struct OpenSector
+        {
+            uint8_t gridIndex = 0;
+            int32_t x = 0;
+            int32_t z = 0;
+        };
+
+        // Empty: the scene has no world, and none is looked for beside the scene file (VK-1947).
         std::string worldFilePath;
+        // VK-1950: the sectors that were loaded at the last save. The editor loads them again with the scene, whose
+        // file does not hold their entities. Play and a shipped game ignore them.
+        std::vector<OpenSector> openSectors;
     };
 
     // VK-1597: UE5 World Partition's "Is Spatially Loaded", per entity. false keeps the entity out
@@ -264,10 +275,10 @@ namespace components
 
         // VK-1414: pull the RTT view from a SEPARATE camera entity (security cam / portal) instead
         // of requiring a CameraComponent on this same entity. entt::null (default) preserves the
-        // legacy RTT-is-camera behavior. Only sourceCameraName is serialized; the handle is
-        // re-resolved by name on scene load and on inspector edit.
+        // legacy RTT-is-camera behavior. An entity reference, see scene/EntityReference.hpp.
         entt::entity sourceCamera = entt::null;
         std::string sourceCameraName;
+        uint64_t sourceCameraUUID = 0;
     };
 
     struct MeshComponent
@@ -295,12 +306,12 @@ namespace components
         std::map<std::string, material::ParameterValue> parameterOverrides;
 
         // VK-1418: per-entity binding of a material texture slot to a live RTT. Key = slot name
-        // ("albedo" | "emission"). Only sourceName is serialized; source is re-resolved by name on
-        // scene load (mirrors BillboardComponent renderTextureSource/renderTextureSourceName).
+        // ("albedo" | "emission"). An entity reference, see scene/EntityReference.hpp.
         struct RenderTextureSlotBinding
         {
             std::string sourceName;
             entt::entity source = entt::null;
+            uint64_t sourceUUID = 0;
         };
         std::map<std::string, RenderTextureSlotBinding> renderTextureSlotBindings;
 

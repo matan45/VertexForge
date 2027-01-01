@@ -44,6 +44,7 @@ namespace components
     // is open. The dedicated UILayerPreviewController renders the tagged subtree offscreen.
     struct UIPreviewTagComponent
     {
+        bool authoredActive = true; // the root's own active flag; the builder holds the root inactive
     };
 
     // Marks a widget as themed: when the owning canvas has a themeRef, the
@@ -76,8 +77,9 @@ namespace components
     {
         asset::AssetRef textureRef;
         glm::vec4 colorTint{1.0f, 1.0f, 1.0f, 1.0f};
-        entt::entity renderTextureSource = entt::null;
+        entt::entity renderTextureSource = entt::null; // an entity reference, see scene/EntityReference.hpp
         std::string renderTextureSourceName;
+        uint64_t renderTextureSourceUUID = 0;
 
         // VK-1488: runtime-only external UI texture key (e.g. a plugin/GPU texture
         // exposed via IPluginTextureProvider::registerUITexture -> "__plugintex_<id>__").

@@ -65,6 +65,10 @@ namespace services
         ::events::ScopedSubscription passCompletedSubscription;
 
     public:
+        // A slot holds metadata.json and one folder data<N> with the scene, its settings and scripts.json. Every save
+        // writes a new folder; metadata.json names the one that counts, and replacing it is what makes the new save
+        // the slot's save (VK-1974). So a save that fails or is cut off leaves the old one as it was.
+        //
         // Save slots live in <stateFolder>/saves/<slot>.
         // - An absolute stateFolder is used as it is, with or without a project (VK-1726: the Runtime passes
         //   its per-user %LOCALAPPDATA%\<Publisher>\<Game>, or the game's own folder for a portable build;
@@ -90,8 +94,8 @@ namespace services
 
         bool createSlot(const std::string& slotName);
         bool saveGame(const std::string& slotName);
-        // Queues the slot's scene load and returns whether it was accepted (false: an invalid slot name, no
-        // scene in the slot, or an unreadable scripts.json; the current scene is left alone). The outcome is
+        // Queues the slot's scene load and returns whether it was accepted (false: an invalid slot name, no complete
+        // save in the slot, or an unreadable scripts.json; the current scene is left alone). The outcome is
         // LoadGameCompletedNotification, published after the first script pass that follows the load.
         bool loadGame(const std::string& slotName);
         bool deleteSlot(const std::string& slotName);
@@ -102,11 +106,18 @@ namespace services
         std::string getSavesDirectory() const;
         std::string getSlotDirectory(const std::string& slotName) const;
         static bool isValidSlotName(const std::string& slotName);
+        bool writeSave(const std::string& slotName, std::string& error);
         // scripts.json: the scripts' states, and the ages of the running billboard animations (VK-1932).
-        bool saveScriptStates(const std::string& slotDir);
-        // Reads <slotDir>/scripts.json into `restore`; false when it exists but cannot be parsed.
-        static bool readScriptStates(const std::string& slotDir, PendingRestore& restore);
-        void writeMetadata(const std::string& slotDir, const std::string& slotName);
+        bool saveScriptStates(const std::string& dataDir, std::string& error);
+        // Makes `dataFolder` the slot's save.
+        static bool commitMetadata(const std::string& slotDir, const std::string& slotName, const std::string& dataFolder,
+                                   std::string& error);
+        // The folder name that metadata.json gives, or nothing and why.
+        static std::optional<std::string> currentDataFolder(const std::string& slotDir, std::string& error);
+        // Removes what older saves left in the slot, except what a load still has to read.
+        void removeOldData(const std::string& slotDir, const std::string& dataFolder) const;
+        // Reads <dataDir>/scripts.json into `restore`; false when it is missing or cannot be parsed.
+        static bool readScriptStates(const std::string& dataDir, PendingRestore& restore);
 
         void subscribeToRestoreEvents(::events::EventDispatcher& dispatcher);
         void onSceneLoadingStarted(const std::string& scenePath);

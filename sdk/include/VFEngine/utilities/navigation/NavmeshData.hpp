@@ -34,10 +34,18 @@ namespace navigation
         }
     };
 
+    // A box or an upright cylinder (radius 1), each from -1 to 1 along its own axes, moved into the world.
+    struct NavmeshSolid
+    {
+        glm::mat4 shapeToWorld{1.0f};
+        bool isCylinder = false;
+    };
+
     struct NavmeshInputGeometry
     {
         std::vector<float> vertices;     // Flat: x,y,z,x,y,z,...
         std::vector<int> triangles;      // Index triplets
+        std::vector<NavmeshSolid> solids; // Shapes of the geometry that are filled: no ground inside, however tall
         glm::vec3 boundsMin{0.0f};
         glm::vec3 boundsMax{0.0f};
         int unreadableTerrainTiles = 0; // inside the bounds, so a navmesh of this geometry would have holes
@@ -112,7 +120,8 @@ namespace navigation
     // Version 4: added areaCosts[64] to NavmeshBakeSettings
     // Version 5: added LOD support (lod field in NavmeshTileData, NavmeshLodConfig in settings)
     // Version 6: added streaming settings block (enabled flag + radii/budgets/LOD distances)
-    constexpr uint32_t NAVMESH_TILE_FILE_VERSION = 6;
+    // Version 7: the index names its tile set (NavmeshTileIndex::tileSet)
+    constexpr uint32_t NAVMESH_TILE_FILE_VERSION = 7;
     constexpr uint32_t NAVMESH_TILE_MIN_SUPPORTED_VERSION = 5;
 
     // dtPolyRef is 32 bits laid out as [salt | tile | poly]. Detour requires
@@ -179,6 +188,8 @@ namespace navigation
         uint8_t lod = 0;
         uint32_t dataSize = 0;
         std::vector<uint8_t> data;
+        // Not saved. Recast gave up on the tile (logged). Without it, no data means that nothing there can be walked on.
+        bool buildFailed = false;
     };
 
     struct NavmeshTileBounds

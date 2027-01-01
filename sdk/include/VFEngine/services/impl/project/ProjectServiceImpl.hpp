@@ -1,9 +1,11 @@
 #pragma once
 #include "../../interfaces/project/IProjectService.hpp"
 #include "../../events/EventDispatcher.hpp"
+#include "asset/PathMove.hpp"
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace services
@@ -28,13 +30,17 @@ namespace services
         std::filesystem::path authoredBaseFolder;
         OpenGuard openGuard;
         bool stampEngineVersionOnOpen = false;
+        ::events::SubscriptionToken pathsChangedToken;
+
+        // VK-1970: the project keeps finding the files it names, and says so in the .vfproj.
+        void followMoves(std::span<const asset::PathMove> moves);
 
         // The working directory to write into a .vfproj that lies in `targetFolder` (absolute).
         std::string workingDirectoryToSave(const std::filesystem::path& targetFolder) const;
 
     public:
         ProjectServiceImpl() = default;
-        ~ProjectServiceImpl() override = default;
+        ~ProjectServiceImpl() override;
 
         void setOpenGuard(OpenGuard guard);
         // VK-1690: when enabled, a successful loadProject records in the .vfproj that this engine

@@ -95,6 +95,7 @@ namespace services
 
         std::unique_ptr<::events::SubscriptionToken> entityDeletedSubscription;
         std::unique_ptr<::events::SubscriptionToken> sceneClearedSubscription;
+        std::unique_ptr<::events::SubscriptionToken> pathsChangedSubscription;
 
         float flattenTargetHeight = 0.0f;
         bool flattenTargetCaptured = false;
@@ -130,7 +131,8 @@ namespace services
         // a torn read waiting to happen: a truncated terrainRefPath that fails to load next
         // session, or a dereference of a freed buffer.
         //
-        // So the worker parks what it learned and the main thread applies it, drained by
+        // So the worker reads copies that the prepare made (SaveInput), parks what it learned, and the main
+        // thread applies it, drained by
         // FlushTerrainSaveResultsCommand from TerrainSaveJob::poll(). The IO all stays on
         // the worker; the component mutation, the new index of the file cache and the
         // TerrainSavedNotification move.
@@ -152,6 +154,49 @@ namespace services
         };
         std::mutex pendingSaveResultsMutex;
         std::vector<PendingSaveResult> pendingSaveResults;
+
+        // Everything the thread of a save works from, copied on the main thread when the save was prepared. It uses no
+        // registry, no dispatcher, no map of this service and no file cache: the main thread may change all of them
+        // meanwhile. The grid and the plants are not copied. The save lock keeps edits away from them, and whoever
+        // destroys them calls waitForSaveWriter() first.
+        struct SaveInput
+        {
+            uint64_t terrainEntityId = 0;
+            const terrain::TerrainGrid* grid = nullptr;
+            const TerrainPlantFiles* plants = nullptr;
+            terrain::TerrainTileConfig tileConfig;
+            terrain::TerrainPhysicsConfig physics;
+            terrain::TerrainStreamingConfig streaming;
+            std::string materialPath;
+            std::optional<std::vector<vegetation::BillboardPaletteEntry>> billboardPalette; // none: nobody owns billboards
+            std::vector<foliage::FoliageType> foliagePalette;
+            vegetation::ScatterProfile foliageScatterProfile;
+
+            // What an incremental save needs of the file cache. Without it the whole terrain was prepared, and all of it
+            // is written.
+            struct FileState
+            {
+                terrain::TerrainFileHeader header;
+                uint64_t indexTableOffset = 0;
+                std::unordered_map<terrain::TileCoord, terrain::TileIndexEntry, terrain::TileCoordHash> index;
+                std::unordered_set<terrain::TileCoord, terrain::TileCoordHash> dirtyCoords;
+            };
+            std::optional<FileState> fileState;
+        };
+        std::unordered_map<uint64_t, SaveInput> saveInputs; // by terrain, until the save lock is released
+        // From a successful prepare until the thread of the save has finished writing.
+        std::atomic<bool> saveWriteOwed{false};
+        std::unordered_set<uint64_t> changedDuringSave; // terrains whose running save has an older state
+
+        // VK-1978, TerrainPlaySessionOps.cpp. Only from Play until the edited scene is back, and only when a terrain had
+        // unsaved work.
+        struct KeptTerrain;
+        struct PlaySession;
+        std::unique_ptr<PlaySession> playSession;
+        // The scene got its foliage palette back that way, so its other terrains must not bring theirs.
+        bool foliagePaletteTakenBack = false;
+        // Which tiles such a terrain had in memory when Play started, until its world has opened again.
+        std::unordered_map<uint64_t, std::unordered_set<terrain::TileCoord, terrain::TileCoordHash>> tilesBeforePlay;
 
         // VK-1614 world-anchored wetness/snow mask. ONE mask, not one per terrain entity: it is
         // world-anchored by definition, the graphics side has a single binding for it, and scenes
@@ -308,7 +353,6 @@ namespace services
             TerrainCreationData config;
             std::future<std::unique_ptr<terrain::TerrainGrid>> future;
             std::atomic<float> progress{0.0f};
-            std::atomic<bool> done{false};
         };
         std::shared_ptr<PendingTerrainCreation> pendingCreation;
 
@@ -408,8 +452,8 @@ namespace services
 
         bool prepareSave(uint64_t terrainEntityId);
         bool prepareSaveIncremental(uint64_t terrainEntityId);
-        bool saveTerrain(uint64_t terrainEntityId, const std::string& path);
-        bool saveTerrainIncremental(uint64_t terrainEntityId, const std::string& path);
+        // Writes what the last prepare of this terrain has collected. Any thread.
+        bool writePreparedSave(uint64_t terrainEntityId, const std::string& path);
         EntityHandle loadTerrain(const std::string& path,
                                  const asset::AssetRef& terrainRef = asset::AssetRef::invalid());
 
@@ -469,6 +513,10 @@ namespace services
                                                            bool pageIn);
         HeightmapProbeResult probeHeightmap(const std::string& path) const;
         [[nodiscard]] bool isSaveLocked() const { return saveInProgress.load(std::memory_order_acquire); }
+        // No edit of the user, an agent or the undo history: a save reads the terrain, or a game runs on it.
+        [[nodiscard]] bool isAuthoringLocked() const;
+        // The open terrain is the one of a running game, or of a scene that is about to be replaced.
+        [[nodiscard]] static bool isSaveRefused();
         [[nodiscard]] bool isCreationPending() const { return pendingCreation != nullptr; }
 
         // Synchronous multi-terrain save, in TerrainPersistenceOps.cpp.
@@ -489,10 +537,47 @@ namespace services
         void registerAuthoringHandlers(::events::EventDispatcher& dispatcher); // VK-1653
 
         void createTileEntities(EntityHandle parentEntity, terrain::TerrainGrid& grid);
-        void remapTerrainEntities();
+
         void onEntityDeleted(EntityHandle entity);
         void onSceneCleared();
+        // Drops everything the service holds for this terrain. The caller has waited for the thread of a save.
+        void forgetTerrain(uint64_t terrainEntityId);
+
+        void keepUnsavedTerrain();
+        std::vector<EntityHandle> takeBackUnsavedTerrain();
+        // Before a terrain is dropped: one that is kept over Play leaves the maps with all its parts.
+        void parkIfKept(uint64_t terrainEntityId);
+        [[nodiscard]] EntityHandle findEntityOf(const KeptTerrain& kept, const std::vector<EntityHandle>& taken) const;
+        void returnToScene(KeptTerrain& kept, EntityHandle terrainEntity);
+        void undoGameEdits(KeptTerrain& kept, uint64_t terrainEntityId);
+        // Before EVERY write of a running game to the heights, weights or holes of a tile (`kinds` as in a stroke). What
+        // is not remembered here becomes part of the unsaved work at Stop. Runs on the Scripts task too: no file access.
+        void rememberBeforeGame(const terrain::TerrainGrid* grid, const terrain::TerrainTile& tile, uint8_t kinds);
+        // When the world is open again: queues the loads and unloads that give the terrain the tiles from before Play.
+        void restoreTilesBeforePlay();
+
+        // For every change that only a save can keep. During a save it counts for the next one, because the running save
+        // has its copy already.
+        void markUnsaved(uint64_t terrainEntityId);
+        // For what every terrain saves and no terrain owns: the palettes and the foliage scatter profile.
+        void markTerrainsUnsaved();
+        // For an edit of heights, weights, holes or caves: an incremental save writes only the tiles that are marked. A
+        // seam weld also writes neighbours, so call it for them BEFORE the weld: the data of a tile that was released
+        // from memory comes back first, or loading it later would undo the weld. A runtime edit marks nothing.
+        void markTilesEdited(uint64_t terrainEntityId, const std::vector<terrain::TileCoord>& coords);
+
+        // The last step of a successful prepare.
+        bool storeSaveInput(uint64_t terrainEntityId, bool incremental);
+        bool saveTerrain(const SaveInput& input, const std::string& path);
+        bool saveTerrainIncremental(const SaveInput& input, const std::string& path);
+        void endSaveWrite();
+        void releaseSaveLock();
+        // Main thread, before a terrain is destroyed: the thread of a save may still be reading its grid. That thread
+        // never needs the main thread, so this ends.
+        void waitForSaveWriter() const { saveWriteOwed.wait(true, std::memory_order_acquire); }
         void syncWeightMapLayerCount(uint64_t terrainEntityId, const std::string& materialPath);
+        // The only writer of TerrainComponent::terrainMaterialRef here: the asset's reference count goes along.
+        static void setTerrainMaterial(EntityHandle terrainEntity, const asset::AssetRef& material);
         EntityHandle finishLoadTerrain(terrain::TerrainFileHeader& header,
                                        std::vector<terrain::TileIndexEntry>& index,
                                        const std::string& path,
@@ -506,7 +591,8 @@ namespace services
                                   const std::string& path,
                                   uint32_t activeTileCount,
                                   const asset::AssetRef& terrainRef);
-        void publishTerrainCreated(EntityHandle handle, const terrain::TerrainFileHeader& header);
+        static void publishTerrainCreated(EntityHandle handle, const components::TerrainComponent& component,
+                                          const std::string& materialPath);
 
         void createTileEntity(EntityHandle parentEntity, terrain::TerrainTile* tile, int32_t tileX, int32_t tileZ);
         TerrainTileColliderInfo buildTileColliderInfo(const terrain::TerrainTile& tile,
@@ -593,9 +679,9 @@ namespace services
         static void invalidateHeightLayerReorder(terrain::TerrainGrid& grid, uint64_t movedId,
                                                  size_t lo, size_t hi);
 
-        // Fire-and-forget "the stack changed", for a list UI that would otherwise have to poll.
-        // Every mutating layer handler calls it; it is the only place the notification is built.
-        void publishHeightLayerStackChanged(uint64_t terrainEntityId) const;
+        // Marks the terrain unsaved and publishes "the stack changed", for a list UI that would otherwise
+        // have to poll. Every mutating layer handler calls it; it is the only place the notification is built.
+        void onHeightLayerStackChanged(uint64_t terrainEntityId);
 
         // High-water mark of outstanding recompose + mesh work since the last time both reached
         // zero, so GetHeightLayerRecomposeProgressQuery's fraction only ever moves forward. Reset
@@ -607,7 +693,7 @@ namespace services
 
         // VK-1648. True for the duration of one stack mutation (apply, restore, remove, visibility,
         // reorder). Layer ops compose synchronously and unbudgeted, so nothing can interleave from
-        // another frame — but publishHeightLayerStackChanged dispatches to its subscribers INSIDE
+        // another frame — but onHeightLayerStackChanged dispatches to its subscribers INSIDE
         // the handler, and a subscriber that mutated the stack from that callback would reenter a
         // half-finished operation. The guard turns that into a refusal instead of corruption.
         bool heightLayerOpInFlight = false;
@@ -629,7 +715,7 @@ namespace services
         // brush type and params, flatten capture, stamp, ramp) and then call these; the MCP authoring
         // strokes call them directly with explicit parameters. A core never queries editor state,
         // never touches flattenTarget* / rampStart*, never opens or closes a stroke and never checks
-        // saveInProgress -- every one of those belongs to the caller.
+        // isAuthoringLocked() -- every one of those belongs to the caller.
         enum class ColliderTiming : uint8_t
         {
             PerDab,     // rebuild the dab's tiles immediately (the editor brushes)
@@ -698,23 +784,21 @@ namespace services
 
         // Vegetation and foliage. An exception counts as failed: the terrain file is written already then, so the rest of
         // the save must still be recorded.
-        bool savePlants(uint64_t terrainEntityId, const std::string& path, PendingSaveResult& parked) const;
+        static bool savePlants(const SaveInput& input, const std::string& path, PendingSaveResult& parked);
 
         // `tiles` tells what happened to the tile files. False also when a palette was not written.
-        bool saveVegetation(uint64_t terrainEntityId, const std::string& terrainPath,
-                            TerrainPlantFiles::SaveResult& tiles) const;
+        static bool saveVegetation(const SaveInput& input, const std::string& terrainPath,
+                                   TerrainPlantFiles::SaveResult& tiles);
         bool loadVegetation(uint64_t terrainEntityId, const std::string& terrainPath);
 
         // VK-1575: per-tile foliage sidecars (tile_x_z.vfFoliage) + foliage_palette.json,
         // saved/loaded next to the vegetation sidecars.
-        bool saveFoliage(uint64_t terrainEntityId, const std::string& terrainPath,
-                         TerrainPlantFiles::SaveResult& tiles) const;
+        static bool saveFoliage(const SaveInput& input, const std::string& terrainPath,
+                                TerrainPlantFiles::SaveResult& tiles);
         bool loadFoliage(uint64_t terrainEntityId, const std::string& terrainPath);
 
         // Reads the vegetation or foliage of every loaded tile; returns how many tiles have any.
         uint32_t loadTilePlants(PlantKind kind, uint64_t terrainEntityId);
-        TerrainPlantFiles::SaveResult saveTilePlants(PlantKind kind, uint64_t terrainEntityId,
-                                                     const std::string& terrainPath) const;
 
         // Every edit of a tile's plants asks one of these first. No: a save is reading the plants, or they are not in
         // memory and cannot be read (which is logged).
@@ -724,9 +808,18 @@ namespace services
         // ... and calls this after it: the GPU gets the plants again, and until a save wrote them the tile stays loaded
         // and the terrain counts as unsaved.
         void onPlantsEdited(PlantKind kind, uint64_t terrainEntityId, terrain::TerrainTile& tile);
+        // Also the plants of the tiles that are not loaded. They are gone from the files with the next save.
+        void clearUnloadedPlants(PlantKind kind);
         // For the commands of undo and redo, which keep their entry when one throws. Whoever sends such a command for an
-        // edit of the user asks IsTerrainSaveLockedQuery first.
-        void throwWhileSaving() const;
+        // edit of the user asks brushsampling::isTerrainEditRefused() first.
+        void throwWhileLocked() const;
+
+        // The tile for an undo or redo, with its data in memory. It is brought in from the file when it was unloaded.
+        // Null: it was removed from the terrain. Throws when the file holds it but it cannot be read, so that the undo
+        // history keeps the entry: call it for all tiles before changing the first.
+        terrain::TerrainTile* tileForRestore(uint64_t terrainEntityId, const terrain::TileCoord& coord);
+        // The same for plants, whose undo does not name the terrain.
+        terrain::TerrainTile* tileForPlantRestore(const terrain::TileCoord& coord, uint64_t& terrainEntityId);
 
         void registerVegetationBrushHandlers(::events::EventDispatcher& dispatcher);
         void registerFoliageBrushHandlers(::events::EventDispatcher& dispatcher);

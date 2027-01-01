@@ -5,6 +5,8 @@
 #include <shared_mutex>
 #include <filesystem>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "../scene/Entity.hpp"
@@ -20,6 +22,7 @@
 #include "../weather/WeatherSerialization.hpp"
 #include "../weather/WeatherAudioController.hpp"
 #include "../asset/AssetGUID.hpp"
+#include "../asset/AssetMetadata.hpp"
 
 namespace scene
 {
@@ -32,6 +35,16 @@ namespace serialization
 
     using SceneLoadProgressCallback = std::function<void(const std::string&, size_t, size_t)>;
 
+    // The entities that were made from a scene file which is loaded next to the open scene. Each takes its uuid of the
+    // file, by which a save slot finds its scripts again, unless a living entity has it: the open scene, or the same file
+    // loaded before. In a world nobody takes one: it may belong to a sector that is not loaded.
+    struct LoadedCopies
+    {
+        std::vector<entt::entity> created;
+        std::unordered_map<uint64_t, entt::entity> byFileUUID;
+        bool takeFreeUUIDs = false;
+    };
+
     #pragma warning(push)
     #pragma warning(disable: 4251)
     struct VF_SERIALIZATION_API DeserializeEntityContext
@@ -42,6 +55,7 @@ namespace serialization
         size_t& entitiesLoaded;
         size_t totalEntities;
         std::string_view sourceFilename;
+        LoadedCopies* copies = nullptr; // nullptr: the entities get the uuids of the file
     };
     #pragma warning(pop)
 
@@ -112,10 +126,12 @@ namespace serialization
         static bool loadSceneAdditive(std::string_view filename, scene::SceneGraphSystem& sceneGraph,
                                       scene::Entity& containerParent,
                                       SceneLoadProgressCallback progressCallback = nullptr);
-        static bool saveScene(scene::SceneGraphSystem& sceneGraph, std::string_view filename);
+        // `leftOutRoots`: uuids of root entities that a sector file holds (World mode, VK-1950). Snapshots never leave
+        // any out.
+        static bool saveScene(scene::SceneGraphSystem& sceneGraph, std::string_view filename,
+                              const std::unordered_set<uint64_t>& leftOutRoots = {});
 
         static json createSnapshot(scene::SceneGraphSystem& sceneGraph);
-        static json createSnapshot(scene::SceneGraphSystem& sceneGraph, std::string_view filename);
         static bool restoreFromSnapshot(const json& snapshot, scene::SceneGraphSystem& sceneGraph,
                                         SceneLoadProgressCallback progressCallback = nullptr);
         static bool restoreFromSnapshot(const json& snapshot, scene::SceneGraphSystem& sceneGraph,
@@ -153,12 +169,14 @@ namespace serialization
                                                const std::filesystem::path& settingsPath);
 
     private:
-        static json serializeRootEntity(scene::Entity& root, std::string_view sourceFilename = {});
+        static json serializeRootEntity(scene::Entity& root, std::string_view sourceFilename = {},
+                                        const std::unordered_set<uint64_t>& leftOutRoots = {});
         // Shared serializer for serializeEntity (serial children) and serializeRootEntity
         // (parallelChildren=true: each top-level subtree serialized concurrently, collected
         // in child order for deterministic output).
         static json serializeEntityImpl(scene::Entity& entity, bool parallelChildren,
-                                        std::string_view sourceFilename);
+                                        std::string_view sourceFilename,
+                                        const std::unordered_set<uint64_t>& leftOutChildren = {});
         static json serializeEntityComponents(scene::Entity& entity, std::string_view sourceFilename);
         static void deserializeEntityComponents(const json& componentsJson, scene::Entity& entity,
                                                 std::string_view sourceFilename);
@@ -185,13 +203,16 @@ namespace serialization
 
         static std::filesystem::path getSettingsPathForScene(std::string_view sceneFilename);
         static json serializeSceneSettings(scene::SceneGraphSystem& sceneGraph);
-        static bool saveSceneSettings(scene::SceneGraphSystem& sceneGraph,
-                                      const std::filesystem::path& settingsPath);
-        // Nothing: the .vfmeta could not be written. An invalid GUID: an unreadable .vfmeta was left alone and the
-        // asset database does not know its GUID either, so the scene finds its settings by path.
-        static std::optional<asset::AssetGUID> saveSceneSettingsMetadata(const std::filesystem::path& settingsPath);
-        static bool writeSceneSettingsRef(json& sceneJson, std::string_view sceneFilename,
-                                          const std::filesystem::path& settingsPath);
+        // The .vfmeta of a scene's settings, decided before anything is written.
+        struct SettingsMetadata
+        {
+            // Invalid when an unreadable .vfmeta is left alone and the asset database does not know its GUID either:
+            // the scene then finds its settings by path.
+            asset::AssetGUID guid;
+            std::optional<asset::AssetMetadata> metadata; // nothing: leave the .vfmeta alone
+        };
+        static SettingsMetadata planSettingsMetadata(const std::filesystem::path& settingsPath);
+        static bool saveSettingsMetadata(const SettingsMetadata& plan, const std::filesystem::path& settingsPath);
         static bool readLinkedSceneSettings(const json& sceneJson, std::string_view sceneFilename,
                                             json& outSettingsJson);
         static bool deserializeSceneSettings(const json& settingsJson, scene::SceneGraphSystem& sceneGraph);
@@ -200,6 +221,12 @@ namespace serialization
 
         static void deserializeChildren(const json& childrenJson, scene::Entity& parent,
                                         DeserializeEntityContext& ctx);
+
+        // The content of a scene file next to the open scene, below `container`. References inside it lead to the new
+        // entities.
+        static void deserializeAdditive(const json& rootJson, scene::SceneGraphSystem& sceneGraph,
+                                        scene::Entity& container, std::string_view filename,
+                                        SceneLoadProgressCallback progressCallback);
 
         // The non-recursive part of deserializeEntity (name, active flag, progress,
         // root uuid, transform, components). Children are handled by the caller so

@@ -25,6 +25,9 @@ namespace resource
         // False when the temporary file could not be created: error() says why.
         bool isOpen() const { return output.is_open(); }
         std::ofstream& stream() { return output; }
+        // Writes every "\n" as "\r\n", like a std::ofstream in text mode: the authored JSON files have always had
+        // these line ends.
+        void writeText(std::string_view text);
 
         // Closes the stream and checks that everything was written.
         // False: error() is set, the new bytes are gone and the target is untouched.
@@ -59,8 +62,7 @@ namespace resource
     [[nodiscard]] bool writeFileAtomically(const std::filesystem::path& target, std::string_view bytes,
                                            std::string& error);
 
-    // Writes every "\n" as "\r\n", like a std::ofstream in text mode: the authored JSON files have always had these
-    // line ends.
+    // The same with AtomicFileWriter::writeText.
     [[nodiscard]] bool writeTextFileAtomically(const std::filesystem::path& target, std::string_view text,
                                                std::string& error);
 }

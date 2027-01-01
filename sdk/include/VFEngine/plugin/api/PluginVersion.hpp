@@ -163,6 +163,58 @@ namespace plugin {
     //      Removed: LightStreamingEvents.hpp, ILightStreamingService, ILightStreamingProvider,
     //      streaming::WeightedPriority, SetResourcePriorityCommand and CancelResourceLoadCommand (nothing handled them).
     //      New types: FileAddedNotification, SetRenderTextureUpdateModeCommand, SetRenderTexturePriorityCommand.
-    constexpr uint32_t VF_PLUGIN_API_VERSION = 30;
+    // v31: one bump for the VK-1946..1991 batch. Every plugin rebuilds.
+    //      New for plugins: vfLog* lines reach the editor's Console, its log file and logs_read, and follow the editor's
+    //      log level (VK-1959). scene::isActiveInScene (scene/EditorSandbox.hpp) says whether an entity takes part in the
+    //      game: a plugin that walks a component view skips what it refuses (switched-off entities, those below one, and
+    //      a prefab or UI layer that is open in an editor window). scene::findGameCamera (scene/PrimaryCamera.hpp) is
+    //      the camera the game renders through. _plugin_findAll no longer returns entities of an open prefab (VK-1967,
+    //      VK-1968).
+    //      Behaviour: AssetRef::resolve() gives the new path after a move, and its string is never freed. A plugin cannot
+    //      call it, fromPath() or fromGUIDAndPath(), which are not inline (VK-1970). A reference to another entity is
+    //      handle, uuid and name (scene/EntityReference.hpp), and copies made as one group point at each other. The
+    //      children of a duplicate keep their names, only its top entity gets " (Copy)". Play keeps unsaved terrain
+    //      (VK-1978): its ground cannot be edited in Play except through events::terrainEdit, and Stop undoes that. A
+    //      plugin that adds an off-mesh link, area volume or obstacle component to an existing entity publishes
+    //      events::navmesh::NavmeshSourceAddedNotification, or a baked navmesh takes it as baked. A scene bake of the
+    //      navmesh is refused in Play, and the Runtime is always in Play (VK-1979). Collisions damage with
+    //      DamageType::Collision, no longer with Any.
+    //      FindEntitiesByNameQuery returns the topmost entity in the hierarchy first (VK-1963). The sounds of the
+    //      scene's audio sources end at Stop, and their loops also at a delete and at a scene load. Additive scenes and
+    //      streaming trigger zones end with their scene, and the unload of an additive scene is a delete: one
+    //      EntityDeletedNotification for each entity. A sector that unloads sends one for each entity as well, with
+    //      streamedOut. A tick of a behavior tree script may return "running" or "success", which always failed before.
+    //      CreateWorldCommand returns false while a world is open. HLOD bakes (.vfHLOD version 2) have to be made again.
+    //      Changed layouts: asset::AssetRef is 16 bytes, so every component that holds one changed. RenderTextureComponent
+    //      (sourceCameraUUID), UIImageComponent and BillboardComponent (renderTextureSourceUUID), RenderTextureSlotBinding
+    //      (sourceUUID), DestructibleComponent, DestructibleComponentData and DestructibleState (maxFragments replaces
+    //      fragmentCount, no mode), WorldSectorComponent (openSectors), NavmeshObstacleComponent (no lastBakedPosition),
+    //      ShadowOverrideComponent and ShadowOverrideData (no maxPages, softShadows, hasSoftShadowOverride),
+    //      PreviewSandboxTagComponent and UIPreviewTagComponent (authoredActive), types::ShadowSettings (no
+    //      globalLightSize, searchRadiusMultiplier, spotResolution, pointResolution), world::WorldDefinition,
+    //      world::HLODProxyInfo, world::HLODSubmeshInfo, services::DebrisConfig (maxMovingTime),
+    //      services::PropagationConfig (maxQueuedExplosions), navigation::NavmeshTileData and NavmeshTileIndex,
+    //      memory::GpuAllocationStats, EntityDeletedNotification (streamedOut), GetEntitiesWithComponentQuery
+    //      (sameSpaceAs), SaveSceneCommand (withWorld), SaveWorldCommand (no path), SaveTerrainCommand (no incremental),
+    //      BeginTerrainLoadCommand (returns TerrainLoadOutcome), ExplosionDamageCommand (returns bool),
+    //      InstantiateEntityFromJsonCommand (restoresDeleted), IsSceneLoadedQuery (orWaiting), WorldFlattenedNotification
+    //      (sceneSaved), services::RenderTextureDebugInfo (drawn).
+    //      Changed vtables: IOffScreenProvider (getRenderedTexture; prepareSceneData replaces prepareFrameMeshes,
+    //      prepareFrameBillboards and prepareFrameText), IFileOperationsService (moveFiles), IRenderTextureProvider
+    //      (setActive), ISceneService (getEntitiesWithComponent takes sameSpaceAs), IScriptingProvider
+    //      (hasMethod takes the number of parameters).
+    //      Removed: AssetRef::invalidateCache, AssetDatabase::getGUIDIgnoringCase (getGUID ignores the case of ASCII
+    //      letters), FileMovedNotification and AssetPathChangedNotification (FilesMovedNotification and
+    //      AssetPathsChangedNotification replace them; ReferencesUpdatedNotification follows once the
+    //      files are rewritten), components::DestructionMode, components::VegetationComponent,
+    //      SetBillboardMaxDistanceCommand (use SetDrawDistanceCommand), the decal render service with its events and
+    //      provider (DecalRenderData is in services/data), DestructionTriggeredNotification::fragmentEntities,
+    //      SaveSectorCommand, GetAlwaysLoadedMigrationCountQuery, HLODInvalidatedNotification, HLODProgressCallback,
+    //      RemapTerrainEntitiesCommand, PollTerrainLoadCommand, streaming::AsyncLoadQueue::cancel (forget replaces it).
+    //      New types: DuplicateEntitiesCommand, InstantiateEntitiesFromJsonCommand, MoveFilesCommand, GetMoveRefusalQuery,
+    //      PrepareSceneFileCommand, WriteWorldFilesCommand, GetWorldJoinCountQuery, GetStaleHLODCountQuery,
+    //      MarkTerrainsUnsavedCommand, KeepUnsavedTerrainCommand, TakeBackUnsavedTerrainCommand, GetUpscaleResultsQuery,
+    //      SectorEntitySpawnedNotification, GetWorldCloseCheckQuery, GetClosedWorldQuery, IsFileOperationPendingQuery.
+    constexpr uint32_t VF_PLUGIN_API_VERSION = 31;
 
 }

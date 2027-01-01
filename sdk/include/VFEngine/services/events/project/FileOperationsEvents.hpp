@@ -1,6 +1,7 @@
 #pragma once
 #include "../EventTypes.hpp"
 #include "../../data/FileOperationsTypes.hpp"
+#include "asset/PathMove.hpp"
 #include <string>
 #include <vector>
 
@@ -11,6 +12,15 @@ namespace events::fileops {
         std::string destPath;
 
         std::string_view getName() const override { return "MoveFile"; }
+    };
+
+    // VK-1970: moves files and folders into a folder as one operation: one undo entry, one pass over the references.
+    // An item that cannot move is reported, the others go on. Ask GetMoveRefusalQuery first.
+    struct MoveFilesCommand : ICommand<services::FileOperationResult> {
+        std::vector<std::string> sourcePaths;
+        std::string targetFolder;
+
+        std::string_view getName() const override { return "MoveFiles"; }
     };
 
     struct CopyFileCommand : ICommand<services::FileOperationResult> {
@@ -27,15 +37,40 @@ namespace events::fileops {
     };
 
     // ============================================
+    // QUERIES
+    // ============================================
+
+    // Why these files cannot be moved or renamed now; empty when they can. Main thread only: it reads the scene.
+    struct GetMoveRefusalQuery : IQuery<std::string> {
+        std::vector<std::string> paths;
+
+        std::string_view getName() const override { return "GetMoveRefusal"; }
+    };
+
+    // The editor moves, copies or deletes files in the background, or what is loaded does not follow a move yet. Play
+    // cannot start then: Stop would bring the old paths back.
+    struct IsFileOperationPendingQuery : IQuery<bool> {
+        std::string_view getName() const override { return "IsFileOperationPending"; }
+    };
+
+    // ============================================
     // NOTIFICATIONS - Broadcast state changes
     // ============================================
 
-    struct FileMovedNotification : INotification {
-        std::string oldPath;
-        std::string newPath;
-        std::vector<std::string> updatedReferences;
+    // One operation, its undo or its redo; the files are at their new place. May come from a worker thread. The asset
+    // files still have the old paths: ReferencesUpdatedNotification follows.
+    struct FilesMovedNotification : INotification {
+        std::vector<asset::PathMove> moves; // files and whole folders, in the order they moved
 
-        std::string_view getName() const override { return "FileMoved"; }
+        std::string_view getName() const override { return "FilesMoved"; }
+    };
+
+    // Once for each FilesMovedNotification, seconds later in a large project, also when no file named what moved.
+    struct ReferencesUpdatedNotification : INotification {
+        std::vector<asset::PathMove> moves;
+        std::vector<std::string> files; // asset files that got the new paths
+
+        std::string_view getName() const override { return "ReferencesUpdated"; }
     };
 
     struct FileDeletedNotification : INotification {

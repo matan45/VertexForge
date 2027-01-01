@@ -452,6 +452,7 @@ namespace services
         uint8_t updateMode = 0; // 0=EveryFrame, 1=OnDemand, 2=FixedInterval
         uint32_t priority = 0;
         bool enabled = false;
+        bool drawn = false;             // enabled, its entity is active in the scene, and it has a camera
         bool hasRendered = false;       // has produced at least one frame at its current size
         bool submittedLastFrame = false; // the last RenderTextureAdapter::renderAll() drew it
     };
@@ -552,9 +553,6 @@ namespace services
         float depthBias = -1.0f;
         float slopeBias = -1.0f;
         float normalBias = -1.0f;
-        uint32_t maxPages = 0;
-        bool softShadows = false;
-        bool hasSoftShadowOverride = false;
     };
 
     struct UICanvasData
@@ -933,8 +931,7 @@ namespace services
         float maxHealth = 100.0f;
         float destructionThreshold = 0.0f;
         asset::AssetRef fractureAssetRef;
-        uint32_t fragmentCount = 0;
-        components::DestructionMode mode = components::DestructionMode::OneShot;
+        uint32_t maxFragments = 0; // 0: every piece of the fracture mesh
         components::DamageType damageFilter = components::DamageType::Any;
         float fragmentMassTotal = 1.0f;
         float fragmentLifetime = 10.0f;

@@ -19,8 +19,6 @@ namespace services
         virtual void setBillboardRenderingEnabled(bool enabled) = 0;
         virtual bool isBillboardRenderingEnabled() const = 0;
 
-        virtual void setBillboardMaxDistance(float distance) = 0;
-
         virtual BillboardRenderStats getBillboardStats() const = 0;
     };
 }

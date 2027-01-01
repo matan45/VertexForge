@@ -36,7 +36,8 @@ namespace destruction
             const std::vector<glm::vec3>& seeds,
             uint32_t cellIndex,
             const FractureConfig& config,
-            float weldDistance);
+            float weldDistance,
+            const std::atomic<bool>* cancelFlag);
 
         static void buildConnectivityGraph(
             std::vector<FragmentData>& fragments,
@@ -84,7 +85,8 @@ namespace destruction
             const std::vector<glm::vec3>& seeds,
             uint32_t cellIndex,
             float weldDistance,
-            float innerUVScale);
+            float innerUVScale,
+            const std::atomic<bool>* cancelFlag);
 
         static bool isVoronoiNeighbor(
             const std::vector<glm::vec3>& seeds,

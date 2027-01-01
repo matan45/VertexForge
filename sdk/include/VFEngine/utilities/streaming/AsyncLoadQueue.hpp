@@ -8,9 +8,8 @@
 
 namespace streaming
 {
-    // Keyed in-flight async load tracking with cancellation — the hand-rolled
-    // map-of-{future, cancelled} pattern shared by sector and terrain streaming.
-    // Single-threaded by design: launch/poll/cancel from the owning update loop.
+    // Keyed in-flight async load tracking, shared by sector and terrain streaming.
+    // Single-threaded by design: launch/poll/forget from the owning update loop.
     template <typename Key, typename Result, typename Hash = std::hash<Key>>
     class AsyncLoadQueue
     {
@@ -25,63 +24,49 @@ namespace streaming
         {
             if (pending.contains(key))
                 return false;
-            pending.emplace(key, Entry{std::move(future), false});
+            pending.emplace(key, std::move(future));
             return true;
         }
 
-        // Mark a pending load as cancelled; its result is discarded on poll.
-        // (std::async has no cooperative cancellation — the task still runs.)
-        void cancel(const Key& key)
-        {
-            auto it = pending.find(key);
-            if (it != pending.end())
-                it->second.cancelled = true;
-        }
+        // Drops a pending load, so its key can be launched again at once. Only for a promise's future: the
+        // destructor of one from std::async waits for the task.
+        void forget(const Key& key) { pending.erase(key); }
 
-        // Invoke onReady(key, result) for every completed, non-cancelled load and
-        // remove completed entries. Safe to call every frame.
+        // Invoke onReady(key, result) for every completed load and remove completed entries.
+        // Safe to call every frame.
         template <typename Fn>
         void poll(Fn&& onReady)
         {
             auto it = pending.begin();
             while (it != pending.end())
             {
-                if (it->second.future.wait_for(std::chrono::seconds(0)) !=
+                if (it->second.wait_for(std::chrono::seconds(0)) !=
                     std::future_status::ready)
                 {
                     ++it;
                     continue;
                 }
 
-                Result result = it->second.future.get();
+                Result result = it->second.get();
                 Key key = it->first;
-                bool cancelled = it->second.cancelled;
                 it = pending.erase(it);
-
-                if (!cancelled)
-                    onReady(key, std::move(result));
+                onReady(key, std::move(result));
             }
         }
 
         // Block until every in-flight load completes, discarding all results.
         void drain()
         {
-            for (auto& [key, entry] : pending)
+            for (auto& [key, future] : pending)
             {
-                if (entry.future.valid())
-                    entry.future.get();
+                if (future.valid())
+                    future.get();
             }
             pending.clear();
         }
 
     private:
-        struct Entry
-        {
-            std::future<Result> future;
-            bool cancelled = false;
-        };
-
-        std::unordered_map<Key, Entry, Hash> pending;
+        std::unordered_map<Key, std::future<Result>, Hash> pending;
     };
 
 } // namespace streaming

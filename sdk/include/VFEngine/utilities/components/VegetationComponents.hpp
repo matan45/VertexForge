@@ -19,9 +19,4 @@ namespace components
         std::string scatterProfilePath;
         bool enabled = true;
     };
-
-    struct VegetationComponent
-    {
-        bool enabled = true;
-    };
 }

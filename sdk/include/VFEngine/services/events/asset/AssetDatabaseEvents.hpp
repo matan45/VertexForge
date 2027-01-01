@@ -1,6 +1,7 @@
 #pragma once
 #include "../EventTypes.hpp"
 #include "asset/AssetGUID.hpp"
+#include "asset/PathMove.hpp"
 #include "resource/AssetTypes.hpp"
 #include <optional>
 #include <string>
@@ -112,12 +113,17 @@ namespace events::assetdb {
         std::string_view getName() const override { return "AssetRegistered"; }
     };
 
-    struct AssetPathChangedNotification : INotification {
-        asset::AssetGUID guid;
-        std::string oldPath;
-        std::string newPath;
+    // VK-1970: what moved on disk, for everybody who holds a path. On the main thread in the AssetLifecycle stage, when
+    // no frame task runs, and after AssetRef::resolve() gives the new paths. FilesMovedNotification comes at once and
+    // from any thread. One notification for each operation: a move and its undo are not one move.
+    struct AssetPathsChangedNotification : INotification {
+        std::vector<asset::PathMove> moves; // files and whole folders, for asset::PathMoveMap
+        // Each asset, for a cache that is keyed by a path. The last notification of a stage has them all. A cache that
+        // follows AssetReloadedNotification needs nothing here: a path that another asset had before is reloaded, and
+        // the old paths get an AssetReleaseReadyNotification once the asset files do not name them any more.
+        std::vector<asset::AssetPathChange> assets;
 
-        std::string_view getName() const override { return "AssetPathChanged"; }
+        std::string_view getName() const override { return "AssetPathsChanged"; }
     };
 
     struct AssetDatabaseRebuiltNotification : INotification {

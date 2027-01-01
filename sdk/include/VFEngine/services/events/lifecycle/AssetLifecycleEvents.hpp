@@ -19,8 +19,9 @@ namespace events::lifecycle {
 		std::string_view getName() const override { return "AssetReleaseReady"; }
 	};
 
-	// VK-1867, VK-1900: an import rewrote this asset in place (same path, same GUID). type is Mesh, Animation,
-	// Texture or HDR; a subscriber filters on it. Published on the main thread in the AssetLifecycle stage, so
+	// VK-1867, VK-1900: this path has other content now: an import rewrote the asset, or (VK-1970) an asset moved to
+	// a path that was in use before. type is Mesh, Animation, Texture or HDR; a subscriber filters on it. Published on
+	// the main thread in the AssetLifecycle stage, so
 	// subscribers may replace GPU, physics and animation copies at once. The render thread is idle then, but frames
 	// already submitted may still run on the GPU: wait for the device before freeing what they use.
 	struct AssetReloadedNotification : INotification {

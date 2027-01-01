@@ -33,6 +33,7 @@ namespace services
         EntityHandle createEntity(const std::string& name, std::optional<EntityHandle> parent = std::nullopt);
         bool deleteEntity(EntityHandle entity, bool deleteChildren = true);
         EntityHandle duplicateEntity(EntityHandle entity);
+        std::vector<EntityHandle> duplicateEntities(const std::vector<EntityHandle>& entities);
         bool reparentEntity(EntityHandle entity, EntityHandle newParent);
         bool moveEntity(EntityHandle entity, EntityHandle targetParent, int insertIndex);
         EntityHandle getRoot() const;

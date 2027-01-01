@@ -28,6 +28,7 @@ namespace services
         ::events::SubscriptionToken sceneClearedToken;
         ::events::SubscriptionToken entityDeletedToken;
         ::events::SubscriptionToken sceneLoadedToken;
+        ::events::SubscriptionToken assetReloadedToken;
 
         glm::vec3 lastPlacementPos{0.0f};
         bool hasLastPlacement = false;

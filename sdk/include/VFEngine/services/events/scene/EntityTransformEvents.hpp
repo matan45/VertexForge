@@ -31,6 +31,14 @@ namespace events::scene {
         std::string_view getName() const override { return "DuplicateEntity"; }
     };
 
+    // As one group (VK-1963): references between these entities, and between what is below them, point at the copies.
+    // Returns the new roots.
+    struct DuplicateEntitiesCommand : ICommand<std::vector<services::EntityHandle>> {
+        std::vector<services::EntityHandle> entities;
+
+        std::string_view getName() const override { return "DuplicateEntities"; }
+    };
+
     // ============================================
     // Hierarchy Commands
     // ============================================
@@ -87,9 +95,9 @@ namespace events::scene {
     };
 
     // VK-1433 Phase 4 — tag/untag an entity as the Prefab Rig Preview editing sandbox root.
-    // Mirrors MarkUIPreviewSandboxCommand: tagging adds PreviewSandboxTagComponent AND marks the
-    // root inactive (so the scene serializer skips it and the main passes ignore the subtree);
-    // untagging removes the tag and restores isActive=true. The offscreen prefab-rig preview reads
+    // Mirrors MarkUIPreviewSandboxCommand: tagging adds PreviewSandboxTagComponent, marks the root
+    // inactive (so the main passes ignore the subtree) and takes it out of the scene's tree (so it
+    // survives a cleared scene); untagging undoes all three. The offscreen prefab-rig preview reads
     // the entities directly, so the inactive flag never affects what the window renders.
     struct MarkPreviewSandboxCommand : ICommand<bool> {
         services::EntityHandle entity;
@@ -170,6 +178,9 @@ namespace events::scene {
 
     struct GetEntitiesWithComponentQuery : IQuery<std::vector<services::EntityHandle>> {
         services::ComponentTypeId componentType;
+        // Invalid: the entities of the scene. Else those that live where this one does: the scene, or the same prefab or
+        // UI layer that is open in a window.
+        services::EntityHandle sameSpaceAs;
 
         std::string_view getName() const override { return "GetEntitiesWithComponent"; }
     };
@@ -223,6 +234,8 @@ namespace events::scene {
 
     struct EntityDeletedNotification : INotification {
         services::EntityHandle entity;
+        // It only leaves the memory with its world sector: it is still part of the world, and of what was baked from it.
+        bool streamedOut = false;
 
         std::string_view getName() const override { return "EntityDeleted"; }
     };

@@ -24,6 +24,7 @@ namespace vegetation
         void rebuild(const std::vector<BillboardInstance>& instances)
         {
             clear();
+            reserve(instances.size());
             for (uint32_t i = 0; i < static_cast<uint32_t>(instances.size()); ++i)
                 insert(i, instances[i].position, instances[i].paletteEntryIndex);
         }

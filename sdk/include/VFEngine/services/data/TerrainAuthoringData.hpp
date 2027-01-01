@@ -105,6 +105,12 @@ namespace services
         std::string error;
     };
 
+    struct TerrainLoadOutcome
+    {
+        bool loaded = false;
+        std::string error; // one sentence for the user, empty when loaded
+    };
+
     // ---- Terrain material (.vfTerrainMat) layers ----
 
     struct TerrainMaterialLayerInfo

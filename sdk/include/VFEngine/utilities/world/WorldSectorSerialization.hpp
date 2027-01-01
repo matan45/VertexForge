@@ -79,9 +79,11 @@ namespace world
         static bool saveSectorBinary(WorldSector& sector, const std::string& filePath);
         static bool parseSectorPayload(std::span<const uint8_t> payload, uint32_t version,
                                        std::vector<json>& outEntityData,
-                                       SectorDataLayers* outDataLayers);
+                                       SectorDataLayers* outDataLayers,
+                                       std::string_view sourceLabel);
         static bool parseSectorJson(std::span<const uint8_t> bytes,
-                                    std::vector<json>& outEntityData);
+                                    std::vector<json>& outEntityData,
+                                    std::string_view sourceLabel);
         static json buildSectorJson(WorldSector& sector);
         static math::AABB computeSectorAABB(WorldSector& sector);
         // VK-1598: the same AABB over serialized nodes. Like computeSectorAABB it only sees the

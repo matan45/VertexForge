@@ -149,15 +149,9 @@ namespace types
 
         // PCSS
         bool softShadows = true;
-        float globalLightSize = 1.0f;
-        float searchRadiusMultiplier = 1.0f;
 
         // 0.0 = lighter shadows, 1.0 = darker shadows
         float shadowIntensity = 0.5f;
-
-        // VSM resolution (spot/point virtual map pages)
-        uint32_t spotResolution = 1024;
-        uint32_t pointResolution = 512;
 
         // Directional Virtual Shadow Map clipmap
         // levelCount: number of concentric camera-centered shells (each 2x the extent).

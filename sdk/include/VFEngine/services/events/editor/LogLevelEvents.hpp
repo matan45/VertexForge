@@ -3,8 +3,8 @@
 #include "print/LogEntry.hpp"
 #include <optional>
 
-// VK-1819: the minimum log level of Editor.exe (util::minLogLevel). EditorSettingsService owns it. Subsystem DLLs
-// have their own copy, which none of this reaches.
+// VK-1819: the minimum log level of the editor (util::minLogLevel). EditorSettingsService owns it. It applies to the
+// DLLs and plugins too (VK-1959).
 namespace events::editor
 {
     struct LogLevelState

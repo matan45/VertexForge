@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../EventTypes.hpp"
+#include "../../data/EntityHandle.hpp"
 #include "world/WorldTypes.hpp"
 #include "world/SectorDataLayerOps.hpp"
 #include "world/SectorRepartitionTypes.hpp"
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 namespace events::world
@@ -26,11 +28,30 @@ namespace events::world
         std::string_view getName() const override { return "CreateWorld"; }
     };
 
+    // Saves the world and the scene (VK-1950): an entity is in exactly one of their files, so they are only right
+    // together. The same as SaveSceneCommand for the open scene. Without a scene file yet: the world alone.
     struct SaveWorldCommand : ICommand<bool>
     {
-        std::string filePath;
-
         std::string_view getName() const override { return "SaveWorld"; }
+    };
+
+    // The two halves of a save. Only ScenePersistenceService::saveScene sends them, in the right order.
+    // Compares the loaded sectors with their files and answers the root entities that the scene file leaves out, because
+    // a sector file holds them as they are now. Empty without a world.
+    struct PrepareSceneFileCommand : ICommand<std::unordered_set<uint64_t>>
+    {
+        std::string_view getName() const override { return "PrepareSceneFile"; }
+    };
+
+    struct WorldFilesResult
+    {
+        bool saved = true;                         // every changed sector and the .vfworld; true without a world
+        std::unordered_set<uint64_t> leftOutRoots; // as PrepareSceneFileCommand, after the write
+    };
+
+    struct WriteWorldFilesCommand : ICommand<WorldFilesResult>
+    {
+        std::string_view getName() const override { return "WriteWorldFiles"; }
     };
 
     struct LoadWorldCommand : ICommand<bool>
@@ -38,17 +59,6 @@ namespace events::world
         std::string filePath;
 
         std::string_view getName() const override { return "LoadWorld"; }
-    };
-
-    struct SaveSectorCommand : ICommand<bool>
-    {
-        // VK-1599: which named runtime grid this targets. 0 (the primary grid) is what
-        // every pre-VK-1599 caller means, so existing call sites keep working unchanged.
-        uint8_t gridIndex = ::world::kPrimaryGridIndex;
-        ::world::SectorCoord coord;
-        std::string filePath;
-
-        std::string_view getName() const override { return "SaveSector"; }
     };
 
     struct LoadSectorCommand : ICommand<bool>
@@ -120,11 +130,9 @@ namespace events::world
         std::string_view getName() const override { return "RemoveWorldGrid"; }
     };
 
-    // Renames a grid, and/or changes its cell size. Renaming always succeeds; a cell-size change is
-    // REFUSED (returns false) on a grid that already owns sector files, because it would orphan
-    // every one of them - use ApplyRepartitionCommand, which migrates the files cold. The handler
-    // enforces that itself rather than trusting a caller-side gate: there is no editor call site
-    // for this command, so a plugin is the only thing that can reach it.
+    // Renames a grid, and/or changes its cell size. Renaming always succeeds. A new cell size sorts the
+    // entities again. It is REFUSED (returns false) in Play and on a grid that owns sector files,
+    // because it would orphan every one of them - use ApplyRepartitionCommand, which migrates the files cold.
     struct SetWorldGridCommand : ICommand<bool>
     {
         uint8_t gridIndex = ::world::kPrimaryGridIndex;
@@ -306,14 +314,6 @@ namespace events::world
         // every pre-VK-1599 caller means, so existing call sites keep working unchanged.
         uint8_t gridIndex = ::world::kPrimaryGridIndex;
         std::string_view getName() const override { return "GetWorldStreamingStats"; }
-    };
-
-    // VK-1597: entities pulled out of a sector because they are not spatially loaded, counted
-    // since the last successful scene save. Non-zero means the .vfscene - which is the ONLY place
-    // an always-loaded entity is persisted - is out of date, and Save World will not fix that.
-    struct GetAlwaysLoadedMigrationCountQuery : IQuery<uint32_t>
-    {
-        std::string_view getName() const override { return "GetAlwaysLoadedMigrationCount"; }
     };
 
     // VK-1591: prefetch-ring residency for the streaming overlay. `bytes` is EXACT - it is the sum
@@ -644,11 +644,7 @@ namespace events::world
     };
 
     // The inverse of the creation wizard: spawns every sector's entities into the scene, closes
-    // the world, and backs up the sector set and the .vfworld.
-    //
-    // NOT the same operation as a repartition with a null target - the flattened world exists only
-    // in the scene graph afterwards, so it is unsaved until the caller issues a SaveSceneCommand.
-    // WorldFlattenedNotification is the prompt to do that.
+    // the world, backs up the sector set and the .vfworld, and saves the scene if it has a file.
     struct ConvertWorldToFlatCommand : ICommand<bool>
     {
         std::string_view getName() const override { return "ConvertWorldToFlat"; }
@@ -668,12 +664,13 @@ namespace events::world
         std::string_view getName() const override { return "WorldRepartitioned"; }
     };
 
-    // VK-1598: published after a successful ConvertWorldToFlat. The entities are live in the scene
-    // graph and NOT yet persisted anywhere - the receiver's job is to get the user to Save Scene.
+    // VK-1598: published after a successful ConvertWorldToFlat. The entities are live in the scene graph. Unless
+    // sceneSaved, no scene file has them yet: the receiver's job is to get the user to Save Scene.
     struct WorldFlattenedNotification : INotification
     {
         uint32_t entityCount = 0;
-        std::string backupDirectory;
+        std::string backupDirectory; // empty: the scene could not be saved or a file not be moved, so all stay in place
+        bool sceneSaved = false; // false: it has no file yet, or that could not be written
 
         std::string_view getName() const override { return "WorldFlattened"; }
     };
@@ -747,6 +744,16 @@ namespace events::world
         ::world::SectorConfig sectorConfig;
 
         std::string_view getName() const override { return "SectorUnloaded"; }
+    };
+
+    // A root entity was created from its sector's file, with its children and its physics bodies. In Edit and in Play.
+    // Not sent for one that was alive already, e.g. a dynamic unit that outlived its sector in Play. Before it is
+    // destroyed again comes scene::EntityDeletedNotification with `streamedOut`, for the root and each entity below it.
+    struct SectorEntitySpawnedNotification : INotification
+    {
+        services::EntityHandle entity;
+
+        std::string_view getName() const override { return "SectorEntitySpawned"; }
     };
 
 } // namespace events::world

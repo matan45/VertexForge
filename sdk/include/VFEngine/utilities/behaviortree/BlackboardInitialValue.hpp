@@ -10,9 +10,8 @@ namespace behaviortree
 {
     // A persistent entity reference held by a per-entity blackboard start value (VK-1660).
     // Raw entity ids change on every scene load and Play->Stop, so the target is stored as its
-    // UUIDComponent value plus its name. Resolution tries the UUID first and falls back to the first
-    // entity with that name: prefab instantiation and undo re-creation mint new UUIDs (the socket
-    // attachment precedent, SocketAttachmentUpdater).
+    // UUIDComponent value plus its name, see scene/EntityReference.hpp. Resolution tries the UUID first and falls
+    // back to the nearest entity with that name: prefab instantiation mints new UUIDs.
     struct BlackboardEntityRef
     {
         uint64_t uuid = 0;

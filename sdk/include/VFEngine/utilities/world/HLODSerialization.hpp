@@ -3,6 +3,7 @@
 // Compiled by the Serialization DLL (not the World DLL) — see premake5.lua removefiles in World project
 #include "../serialization/SerializationExport.hpp"
 #include "HLODTypes.hpp"
+#include "../resource/MeshletTypes.hpp"
 #include "../resource/Types.hpp"
 #include <array>
 #include <cstdint>
@@ -14,14 +15,14 @@
 namespace world
 {
     static constexpr std::array<char, 4> HLOD_MAGIC = {'V', 'F', 'H', 'L'};
-    static constexpr uint32_t HLOD_FORMAT_VERSION = 1;
+    static constexpr uint32_t HLOD_FORMAT_VERSION = 2; // 2: the meshlets as a .vfMesh has them, with bounds (VK-1955)
     static constexpr size_t HLOD_HEADER_SIZE = 64;
-    static constexpr uint32_t HLOD_LOD_LEVELS = 4;
+    static constexpr uint32_t HLOD_LOD_LEVELS = resource::LOD_LEVEL_COUNT;
 
     struct HLODFileHeader
     {
         std::array<char, 4> magic = {'V', 'F', 'H', 'L'};
-        uint32_t version = 1;
+        uint32_t version = HLOD_FORMAT_VERSION;
         uint8_t tier = 0;
         uint8_t cellSize = 1;
         uint16_t reserved0 = 0;
@@ -42,21 +43,13 @@ namespace world
         uint32_t vertexCount = 0;
         uint32_t indexOffset = 0;
         uint32_t indexCount = 0;
-        uint32_t meshletOffset = 0;
-        uint32_t meshletCount = 0;
     };
 
     struct HLODSubmeshInfo
     {
         std::string materialPath;
         std::array<HLODSubmeshLOD, HLOD_LOD_LEVELS> lods;
-    };
-
-    struct HLODMeshletData
-    {
-        std::vector<uint8_t> meshletBlob;       // raw meshlet descriptors
-        std::vector<uint32_t> meshletVertices;   // vertex index buffer
-        std::vector<uint8_t> meshletPrimitives;  // packed triangle indices
+        resource::SubmeshMeshletData meshlets; // of all LODs; the GPU-driven renderer draws nothing without them
     };
 
     struct HLODFileData
@@ -65,7 +58,19 @@ namespace world
         std::vector<HLODSubmeshInfo> submeshes;
         std::vector<resource::Vertex> vertices;
         std::vector<uint32_t> indices;
-        HLODMeshletData meshletData;
+
+        // What a proxy of this bake takes in the renderer's geometry buffers.
+        [[nodiscard]] uint64_t geometryBytes() const
+        {
+            uint64_t bytes = vertices.size() * sizeof(resource::Vertex) + indices.size() * sizeof(uint32_t);
+            for (const HLODSubmeshInfo& submesh : submeshes)
+            {
+                bytes += submesh.meshlets.meshlets.size() * sizeof(resource::Meshlet);
+                bytes += submesh.meshlets.meshletVertices.size() * sizeof(uint32_t);
+                bytes += submesh.meshlets.meshletPrimitives.size() * sizeof(uint32_t);
+            }
+            return bytes;
+        }
     };
 
     class VF_SERIALIZATION_API HLODSerialization

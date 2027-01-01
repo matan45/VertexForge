@@ -235,6 +235,10 @@ namespace services {
         virtual void* render() = 0;
         virtual void* render(const std::function<void()>& preRenderCallback) = 0;
 
+        // The ImGui texture of the last rendered frame. Null before the first one, and from the moment the render
+        // targets were recreated until the next one: ask every frame and keep no copy (VK-1983).
+        virtual void* getRenderedTexture() const = 0;
+
         // VK-1651: CPU readback of the final viewport image. Both are thread-safe. The
         // request is recorded after settleFrames more renders and completes once that
         // frame's fence is waited; take() then hands the pixels over once per ticket.
@@ -254,15 +258,12 @@ namespace services {
         virtual std::vector<std::string> getLoadedMeshes() const = 0;
         virtual void prepareCameras() = 0;
         virtual std::optional<MeshBounds> getMeshBoundingBox(const std::string& meshPath) const = 0;
-        virtual void prepareFrameMeshes() = 0;
 
         virtual void removeCamera(CameraId id) = 0;
         virtual void prepareFrameCameraFrustums() = 0;
         virtual void prepareFrameAudioSpheres() = 0;
         virtual void prepareFrameLightGizmos() = 0;
 
-        virtual void prepareFrameBillboards() = 0;
-        virtual void prepareFrameText() = 0;
         virtual void setFontFallbackChain(std::span<const std::string> fontPaths) = 0;
         // VK-1638: drop the render-side atlas for a reimported .vfFont so the next frame
         // reloads it. Without this the viewport keeps drawing the pre-reimport glyphs

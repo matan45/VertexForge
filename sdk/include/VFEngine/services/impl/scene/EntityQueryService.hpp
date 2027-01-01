@@ -33,9 +33,11 @@ namespace services
         void registerEventHandlers(events::EventDispatcher& dispatcher);
 
         std::optional<EntityData> getEntity(EntityHandle handle) const;
+        // By name: entities of the scene only, not those of an open prefab or UI layer.
         std::optional<EntityHandle> findEntityByName(const std::string& name) const;
         std::vector<EntityHandle> findEntitiesByName(const std::string& name) const;
-        std::vector<EntityHandle> getEntitiesWithComponent(ComponentTypeId type) const;
+        // An invalid sameSpaceAs lists the entities of the scene, else those that live where that entity does.
+        std::vector<EntityHandle> getEntitiesWithComponent(ComponentTypeId type, EntityHandle sameSpaceAs) const;
         SceneHierarchyData getSceneHierarchy() const;
         bool hasComponent(EntityHandle entity, ComponentTypeId type) const;
         std::vector<ComponentTypeId> getComponentTypes(EntityHandle entity) const;

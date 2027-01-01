@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <string>
-#include <vector>
 #include <glm/glm.hpp>
 
 namespace services
@@ -23,14 +22,5 @@ namespace services
         int32_t sortPriority = 0;
         bool modifyNormals = true;
         float normalStrength = 1.0f;
-    };
-
-    class IDecalRenderProvider
-    {
-    public:
-        virtual ~IDecalRenderProvider() = default;
-
-        virtual void setDecalRenderingEnabled(bool enabled) = 0;
-        virtual bool isDecalRenderingEnabled() const = 0;
     };
 }

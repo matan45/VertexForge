@@ -34,6 +34,7 @@ namespace services
         ::events::SubscriptionToken sceneLoadedToken;
         ::events::SubscriptionToken sceneSavedToken;
         ::events::SubscriptionToken sceneClearedToken;
+        ::events::SubscriptionToken pathsChangedToken;
 
         // Phase 4b: names of the entities that were selected when Stop was pressed.
         // The Stop scene restore is deferred + async (it routes through the

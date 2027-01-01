@@ -21,7 +21,7 @@ namespace services
         float destructionThreshold = 0.0f;
         bool isDestroyed = false;
         asset::AssetRef fractureAssetRef;
-        uint32_t fragmentCount = 0;
+        uint32_t maxFragments = 0; // 0: every piece of the fracture mesh
     };
 
     struct FragmentStateInfo
