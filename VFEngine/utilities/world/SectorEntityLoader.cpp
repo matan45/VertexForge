@@ -47,6 +47,17 @@ namespace world
         pendingLoads = std::move(remaining);
     }
 
+    void SectorEntityLoader::forget(uint64_t uuid)
+    {
+        std::erase_if(pendingUnloads, [uuid](const PendingUnload& unload) { return unload.uuid == uuid; });
+        const auto removed = std::erase_if(pendingLoads, [uuid](const PendingLoad& load)
+        {
+            const auto it = load.entityJson.find("uuid");
+            return it != load.entityJson.end() && it->is_number_unsigned() && it->get<uint64_t>() == uuid;
+        });
+        totalQueuedLoads -= static_cast<uint64_t>(removed);
+    }
+
     void SectorEntityLoader::update(scene::SceneGraphSystem& sceneGraph, int maxEntitiesPerFrame)
     {
         int processed = 0;
@@ -97,7 +108,7 @@ namespace world
         }
     }
 
-    void SectorEntityLoader::spawn(scene::SceneGraphSystem& sceneGraph, const PendingLoad& pending)
+    void SectorEntityLoader::spawn(scene::SceneGraphSystem& sceneGraph, PendingLoad& pending)
     {
         // What a callback throws is its own failure: the entity is there, and the next callbacks must still hear of it.
         const auto notify = [&pending](const auto& callback, auto&&... arguments)
@@ -131,6 +142,8 @@ namespace world
                 return;
             }
         }
+
+        notify(onBeforeSpawn, pending.gridIndex, pending.coord, pending.entityJson);
 
         scene::Entity newEntity;
         try

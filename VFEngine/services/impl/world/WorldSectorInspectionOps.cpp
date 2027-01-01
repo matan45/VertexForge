@@ -1,4 +1,5 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "../common/ProjectPaths.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "components/Components.hpp"
@@ -9,6 +10,7 @@
 #include "world/SectorRepartitionPlanner.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <tuple>
 
 // VK-1845: what the MCP world tools read. An unknown grid gives an empty result here: clampGridIndex would answer
@@ -66,6 +68,18 @@ namespace services
                 return sectorUnloadCheck(query.gridIndex, query.coord);
             });
 
+        dispatcher.registerQueryHandler<::events::world::GetWorldJoinCountQuery>(
+            [this](const ::events::world::GetWorldJoinCountQuery& query)
+            {
+                return worldJoinCount(query.filePath);
+            });
+
+        dispatcher.registerQueryHandler<::events::world::GetWorldCloseCheckQuery>(
+            [this](const ::events::world::GetWorldCloseCheckQuery&) { return worldCloseCheck(); });
+
+        dispatcher.registerQueryHandler<::events::world::GetClosedWorldQuery>(
+            [this](const ::events::world::GetClosedWorldQuery&) { return closedWorldWithEntities(); });
+
         dispatcher.registerQueryHandler<::events::world::GetWorldStreamingStatusQuery>(
             [this](const ::events::world::GetWorldStreamingStatusQuery&)
             {
@@ -77,6 +91,56 @@ namespace services
             {
                 return setTestStreamingCentre(cmd.position);
             });
+    }
+
+    uint32_t WorldSectorServiceImpl::worldJoinCount(const std::string& worldPath) const
+    {
+        const auto normal = [](const std::string& path) { return std::filesystem::path(path).lexically_normal(); };
+        if (gameplaySession ||
+            (!closedWorldPath.empty() && normal(resolveProjectPath(worldPath)) == normal(closedWorldPath)))
+            return 0;
+
+        const auto children = sceneGraph->GetRoot().getChildren();
+        return static_cast<uint32_t>(std::ranges::count_if(
+            children, [this](const scene::Entity& child) { return resolveEntityAssignment(child).isSpatial(); }));
+    }
+
+    std::string WorldSectorServiceImpl::closedWorldWithEntities() const
+    {
+        if (worldMode || gameplaySession || closedWorldPath.empty())
+            return {};
+        const auto children = sceneGraph->GetRoot().getChildren();
+        const bool left = std::ranges::any_of(
+            children, [this](const scene::Entity& child) { return resolveEntityAssignment(child).isSpatial(); });
+        return left ? closedWorldPath : std::string{};
+    }
+
+    WorldCloseCheck WorldSectorServiceImpl::worldCloseCheck()
+    {
+        WorldCloseCheck check;
+        if (!worldMode || gameplaySession)
+            return check;
+
+        // clearWorld drops the queues: an entity that should leave would stay, and a sector would stay half spawned.
+        const WorldStreamingStatus streaming = worldStreamingStatus();
+        if (streaming.pendingFileLoads + streaming.pendingEntitySpawns + streaming.pendingEntityUnloads +
+                streaming.loadingSectors > 0)
+            check.refusal = "sectors are still loading or unloading";
+
+        const WorldFileStatus status = worldFileStatus(true);
+        check.unsavedEdits = status.settingsEdited || status.unsavedEntities + status.waitingEntities > 0 ||
+            std::ranges::any_of(status.dirtySectors, [](const auto& coords) { return !coords.empty(); });
+
+        check.entitiesKept = status.waitingEntities;
+        for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
+        {
+            gridRuntime(gridIndex).manager.forEachSector([&](const world::WorldSector& sector)
+            {
+                (sector.state == world::SectorState::Loaded ? check.entitiesKept : check.entitiesOnlyInFiles) +=
+                    summarizeSector(gridIndex, sector).entityCount;
+            });
+        }
+        return check;
     }
 
     WorldFileStatus WorldSectorServiceImpl::worldFileStatus(bool compareContent)
@@ -109,8 +173,6 @@ namespace services
             gameplaySession ? savedUnsavedSectorEntities.size() : unsavedSectorEntities.size());
         status.settingsEdited = gameplaySession ? savedWorldSettingsEdited : worldSettingsEdited;
         status.waitingEntities = static_cast<uint32_t>(pendingSectorAssignmentCount());
-        status.alwaysLoadedMigrations = alwaysLoadedMigrationCount;
-        findStrandedEntities(status);
 
         if (const char* refusal = saveRefusal())
             status.saveRefusal = refusal;
@@ -211,8 +273,12 @@ namespace services
         }
 
         std::lock_guard lock(pendingAssignmentsMutex);
-        if (std::ranges::find(pendingAssignments, rootUuid, &PendingSectorAssignment::uuid) != pendingAssignments.end())
+        if (const auto pending = std::ranges::find(pendingAssignments, rootUuid, &PendingSectorAssignment::uuid);
+            pending != pendingAssignments.end())
+        {
             info.membership = SectorMembership::Waiting;
+            info.mayBeInFile = pending->cameWithScene;
+        }
         return info;
     }
 

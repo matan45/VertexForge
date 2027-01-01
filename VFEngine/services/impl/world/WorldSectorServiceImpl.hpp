@@ -66,12 +66,13 @@ namespace services
         bool createWorld(const std::string& name, const std::string& filePath,
                          const world::SectorConfig& sectorConfig,
                          const world::SectorStreamingConfig& streamingConfig);
-        bool saveWorld(const std::string& filePath);
+        // The changed sector files and the .vfworld, without the scene: see saveWorldAndScene. `sceneSaved`: the scene
+        // file was written just before, so it has every entity that no sector file has.
+        bool saveWorld(bool sceneSaved = false);
         bool loadWorld(const std::string& filePath);
 
         void clearWorld();
 
-        bool saveSector(uint8_t gridIndex, const world::SectorCoord& coord, const std::string& filePath);
         bool loadSector(uint8_t gridIndex, const world::SectorCoord& coord);
         bool unloadSector(uint8_t gridIndex, const world::SectorCoord& coord);
 
@@ -88,6 +89,11 @@ namespace services
         // files - those must be migrated or deleted deliberately, never dropped as a side effect.
         // The refusal message is returned; empty means it happened.
         std::string removeGrid(uint8_t gridIndex);
+
+        // VK-1946: why this grid cannot get another cell size without a repartition; empty means it can.
+        [[nodiscard]] std::string resizeRefusal(uint8_t gridIndex) const;
+        // Precondition: resizeRefusal is empty. Its entities join their new sectors in the next drain.
+        void resizeGrid(uint8_t gridIndex, const world::SectorConfig& config);
 
         // ---- VK-1598: re-partition / cell-size migration (WorldSectorRepartitionOps.cpp) ----
 
@@ -281,6 +287,7 @@ namespace services
             uint8_t lastGrid = world::kMaxGrids; // kMaxGrids until the first drain resolved it
             world::SectorCoord lastCoord;
             uint8_t loadAttempts = 0;
+            bool cameWithScene = false; // VK-1950: the file of its sector may have an older copy
         };
         static constexpr uint8_t kMaxSectorLoadAttempts = 3;
         // Notifications may come from a frame-task worker; everything else here is main-thread only.
@@ -298,6 +305,7 @@ namespace services
             world::SectorCoord coord;
             // False: that sector was saved without it, and no other one with it yet.
             bool inFile = true;
+            uint64_t root = 0; // the root entity that the file has it in, or itself
             std::optional<world::WorldSectorSerialization::EntityContentHash> content; // root entities only
             // The components in the file that no loaded plugin reads; a save drops them. Root entities only.
             std::vector<std::string> missingPlugins;
@@ -308,6 +316,17 @@ namespace services
             }
         };
         std::unordered_map<uint64_t, SavedEntity> savedEntities;
+        // VK-1953: living entities that the file of a sector may have too, and nobody read that file yet: the scene
+        // brought them along, or they outlived a repartition. Edit mode only.
+        std::unordered_map<uint64_t, std::pair<uint8_t, world::SectorCoord>> unreadCopies;
+        // VK-1950: what the scene file holds of the living entities, children included, because no sector file did when
+        // it was written or opened. An unload by hand must not destroy such an entity before a sector file has it.
+        std::unordered_set<uint64_t> sceneFileEntities;
+        // VK-1950: what the unloads in flight take out of the scene, children included. Empty when none is in flight.
+        // Edit mode only.
+        std::unordered_set<uint64_t> unloadingSubtrees;
+        // VK-1950: what a sector file that is being loaded has more than once. Edit mode only.
+        std::unordered_set<uint64_t> repeatedFileEntities;
         // VK-1845: the registration ids of loaded sectors with an entity that could not be read. Saving one would drop
         // that entity from the file. Edit mode only: Play leaves them alone.
         std::unordered_set<uint64_t> incompleteSectors;
@@ -322,6 +341,8 @@ namespace services
         bool playRestorePending = false;
         bool debugDrawSectors = false;
         std::string currentWorldPath;
+        // Closed by command in the scene that is still open, so that world's entities are in it.
+        std::string closedWorldPath;
 
         // VK-1595: in-viewport overlay visibility. Session-only editor state, same shape as
         // debugDrawSectors above - the toggle lives in the World Sectors window while the drawing
@@ -396,13 +417,6 @@ namespace services
         ::events::SubscriptionToken terrainCreatedToken;
         ::events::SubscriptionToken terrainLoadedToken;
         ::events::SubscriptionToken streamingPolicyChangedToken; // VK-1597
-        ::events::SubscriptionToken sceneSavedToken;             // VK-1597
-
-        // VK-1597: entities pulled out of a sector because they are not spatially loaded, counted
-        // since the last scene save. They now persist ONLY in the .vfscene, and Save World is not
-        // what writes that - so the World Sectors window uses this to tell the user a Save Scene is
-        // still owed. Reset by SceneSavedNotification, deliberately NOT by saveWorld.
-        uint32_t alwaysLoadedMigrationCount = 0;
 
         glm::vec3 cachedCameraPos{0.0f};
         std::chrono::steady_clock::time_point lastUpdateTime = std::chrono::steady_clock::now();
@@ -420,6 +434,15 @@ namespace services
         // The edited world's sectors at Play entry, one manager per grid. loadWorld puts them back after
         // Stop: the files on disk lack every edit that was not saved before Play.
         std::vector<world::WorldSectorManager> editedSectors;
+        // The unloads that Play interrupted. The scene that Stop brings back has these entities again.
+        struct InterruptedUnload
+        {
+            uint8_t gridIndex = 0;
+            world::SectorCoord coord;
+            std::vector<uint64_t> uuids;
+        };
+        std::vector<InterruptedUnload> interruptedUnloads;
+        std::unordered_set<uint64_t> interruptedSubtrees; // their unloadingSubtrees
         // The edited world's session overrides when Stop cleared the scene, one per grid. loadWorld gives them
         // back with editedSectors.
         std::vector<std::optional<world::SectorStreamingConfig>> stoppedOverrides;
@@ -679,6 +702,15 @@ namespace services
                                 std::vector<nlohmann::json>& entityData,
                                 world::SectorDataLayers& dataLayers);
         void publishDataLayersLoaded(uint8_t gridIndex, const world::WorldSector& sector);
+        // These roots of the sector are destroyed, a few in every update().
+        void queueEntityUnload(uint8_t gridIndex, const world::SectorCoord& coord, const std::vector<uint64_t>& uuids);
+        // What came below this entity after its unload began does not go with it: no file may have it there. It becomes a
+        // root of the scene where it stands, and joins its sector once that is loaded. It does not load the sector.
+        void releaseArrivals(entt::entity leavingRoot);
+        // What the user takes out of a root that unloads does not go any more, wherever it is put next.
+        void keepTakenOut(entt::entity moved);
+        // Destroys everything that is queued for it now. What waits to be spawned goes on waiting.
+        void finishEntityUnloads();
         // The end of every sector load: state Loaded, SectorLoadedNotification.
         void finishSectorLoad(uint8_t gridIndex, world::WorldSector& sector);
         // Makes a sector resident without reading its file: its entities are alive already, and it lists them.
@@ -688,6 +720,22 @@ namespace services
         [[nodiscard]] bool editedWorldIsBack(const std::string& worldPath) const;
         // Why the world's files must not be written now, or nullptr.
         [[nodiscard]] const char* saveRefusal() const;
+
+        // ---- VK-1950: the scene file and the sector files share the entities (world::sectorFileHolds) ----
+        // What SaveWorldCommand does.
+        bool saveWorldAndScene();
+        // See PrepareSceneFileCommand.
+        std::unordered_set<uint64_t> prepareSceneFile();
+        // The root entities that a sector file holds as they are now. Also writes the loaded sectors into the scene's
+        // tag, for openSavedSectors.
+        std::unordered_set<uint64_t> rootsHeldBySectorFiles();
+        // The scene names this world from now on.
+        components::WorldSectorComponent& tagSceneRoot(const std::string& worldPath);
+        // Edit mode: loads the sectors again that were loaded when the scene was saved.
+        void openSavedSectors();
+        // The scene file that is open in the editor, or empty. A game has none.
+        [[nodiscard]] static std::string openScenePath();
+        static bool saveSceneFile(const std::string& scenePath);
         // VK-1845: why a new world must not be created at this path, or empty.
         [[nodiscard]] static std::string createWorldRefusal(const std::filesystem::path& worldPath);
         // The name of another .vfworld in this world's folder, or empty. It would share the sector files.
@@ -698,6 +746,9 @@ namespace services
         // The sector's file was just read. Its entities are not alive yet, except those that stayed alive.
         void rememberFileEntities(uint8_t gridIndex, const world::SectorCoord& coord,
                                   const std::vector<nlohmann::json>& entityData);
+        // A root of the sector's file is about to be created. A child that is alive under another entity by now must not
+        // come a second time with its old parent: the living one wins, as for a root (adoptLiveEntity).
+        void dropLivingChildren(uint8_t gridIndex, const world::SectorCoord& coord, nlohmann::json& rootJson);
         // The root entity as it is now is what the sector's file holds.
         void rememberSavedEntity(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
         // The same for a root that was alive before its sector loaded: the file decides, not the entity.
@@ -714,9 +765,24 @@ namespace services
         // Why unloading this loaded sector by hand would take a saved entity out of every file, or bring an old copy
         // of one back. Empty = it does not.
         [[nodiscard]] std::string unloadRefusal(uint8_t gridIndex, const world::WorldSector& sector);
-        // Fills the stranded entities of the status.
-        void findStrandedEntities(WorldFileStatus& status);
-        void warnAboutStrandedEntities();
+        // VK-1953: keeps worldDefinition.staleCopies right after a save. `sceneSaved`: see saveWorld.
+        void updateStaleCopies(const std::vector<std::pair<uint8_t, world::SectorCoord>>& writtenSectors,
+                               bool sceneSaved);
+        // Edit mode: the user deleted this entity while the sector whose file has it was not in memory.
+        void noteDeletedCopy(uint64_t uuid, entt::entity entity);
+        // The living entities of this file, which was written but not read. See unreadCopies.
+        void noteUnreadCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                              const std::vector<nlohmann::json>& entityData);
+        // Edit mode: lists what this file has although it was saved in another sector since.
+        void noteStaleCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                             const std::vector<nlohmann::json>& entityData);
+        // Whether it was not listed yet.
+        bool addStaleCopy(const world::StaleEntityCopy& copy);
+        [[nodiscard]] bool hasStaleCopy(uint8_t gridIndex, const world::SectorCoord& coord) const;
+        [[nodiscard]] std::unordered_set<uint64_t> staleCopiesOf(uint8_t gridIndex, const world::SectorCoord& coord) const;
+        // Takes the listed copies out of what was read from the sector's file.
+        void dropStaleCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                             std::vector<nlohmann::json>& entityData) const;
         [[nodiscard]] bool isIncomplete(uint8_t gridIndex, const world::SectorCoord& coord) const
         {
             return incompleteSectors.contains(world::sectorRegistrationId(gridIndex, coord));
@@ -732,16 +798,20 @@ namespace services
         void onEntityReparented(entt::entity entity, entt::entity newParent);
         // The topmost parent below the scene root, or the entity itself.
         [[nodiscard]] entt::entity rootEntityOf(entt::entity entity) const;
-        // Whether a sector file has the entity: its root is in a sector.
-        [[nodiscard]] bool isRootInSector(entt::entity entity) const;
+        // Below the scene root, and not in a prefab or UI layer that an editor window has open.
+        [[nodiscard]] bool isInScene(entt::entity entity) const;
         void onTransformChanged(uint64_t uuid, const glm::vec3& newPosition);
 
         // VK-1846: see PendingSectorAssignment. Queueing does nothing outside world mode or during
         // gameplay.
         void queueSectorAssignment(uint64_t uuid);
         void queueSectorAssignment(const EntityHandle& entity);
+        // VK-1950: what the scene brought along joins its sectors.
+        void queueRootEntities();
         // Main thread. Runs every update() and at the top of saveWorld.
         void drainPendingSectorAssignments();
+        // VK-1950: takes an entity that is about to join a sector out of the list of the one whose file has it.
+        void leaveListedSector(uint64_t uuid);
         // Edit mode. Precondition: canReceiveEntity. Lists the entity in the sector exactly once.
         void assignToResidentSector(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid);
         // VK-1866: a root the loader skipped because it is already alive. The sector's load listed it;
@@ -783,10 +853,16 @@ namespace services
         // no EntityStreamingPolicyChangedNotification (a script, undo, an entity edited after its
         // assignment was drained, VK-1846), so the notification path alone would leave such an
         // entity bucketed forever. Run at the top of saveWorld, which is the
-        // ticket's own "migrates it out on next Save World". Returns how many entities moved.
-        uint32_t reconcileAlwaysLoadedEntities();
+        // ticket's own "migrates it out on next Save World".
+        void reconcileAlwaysLoadedEntities();
 
-        void onTerrainAvailable(float worldTileSize);
+        // Metres per tile of the terrain that is loaded, 0 without one.
+        [[nodiscard]] static float activeTerrainTileSize();
+        // VK-1946: a primary grid that is not a whole number of terrain tiles wide follows the terrain when it may,
+        // and is reported otherwise. Returns whether it was resized; announceResizedGrid must follow then.
+        bool alignPrimaryGridToTerrain(float worldTileSize);
+        // The terrain, the ocean and the World Sectors window read the grid again.
+        void announceResizedGrid();
         // VK-1593: position plus the unit look direction of the play-mode camera. Replaces the
         // position-only getter - every caller wanted the pose. `forward` is left zero when there
         // is no primary camera, which SectorStreamer reads as "omni".
@@ -796,6 +872,11 @@ namespace services
             glm::vec3 forward{0.0f};
         };
         CameraPose getPrimaryCameraPose() const;
+        // Where streaming looks from, source 0: the test centre, else the play camera, else the editor viewport.
+        [[nodiscard]] CameraPose streamingOrigin() const;
+        // Whether it lies in another sector than at the last pass, on any grid. By sector: a camera that only moves
+        // would never let streaming settle.
+        [[nodiscard]] bool streamingOriginMoved() const;
         // VK-1593: fills StreamingSource::velocity for every source from its own position delta
         // over deltaTime. Deliberately unguarded - SectorStreamer owns the teleport guard and
         // discards the velocity on any frame it classifies as a jump, so there is exactly one
@@ -839,6 +920,9 @@ namespace services
 
         // ---- VK-1845: inspection and streaming tests (WorldSectorInspectionOps.cpp) ----
         void registerInspectionHandlers(::events::EventDispatcher& dispatcher);
+        [[nodiscard]] uint32_t worldJoinCount(const std::string& worldPath) const;
+        [[nodiscard]] std::string closedWorldWithEntities() const;
+        [[nodiscard]] WorldCloseCheck worldCloseCheck();
         [[nodiscard]] WorldFileStatus worldFileStatus(bool compareContent);
         [[nodiscard]] WorldSectorSummary summarizeSector(uint8_t gridIndex, const world::WorldSector& sector) const;
         [[nodiscard]] WorldSectorContents sectorContents(uint8_t gridIndex, const world::SectorCoord& coord) const;

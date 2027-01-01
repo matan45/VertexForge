@@ -63,6 +63,7 @@ namespace
             {".vfscatterprofile", AssetType::ScatterProfile}, // VK-1585
             {".vfeqsquery", AssetType::EQSQuery}, // VK-1660
             {".vfvolnav", AssetType::VolumetricNav}, // VK-1660
+            {".vfworld", AssetType::World}, // VK-1950
             {".mt", AssetType::Script},
         };
         return m;
@@ -78,7 +79,8 @@ namespace
             ".vfterrain", ".vfterrainmat", ".vfwater", ".vfnavmesh",
             ".vfnavindex", ".vfimposter", ".vfinputmapping",
             ".vfbehaviortree", ".vfphysanim", ".vfrig", ".vfretarget",
-            ".vftoonprofile", ".vfscatterprofile", ".vfeqsquery", ".vfvolnav", ".mt" // VK-1493, VK-1585, VK-1660
+            ".vftoonprofile", ".vfscatterprofile", ".vfeqsquery", ".vfvolnav", // VK-1493, VK-1585, VK-1660
+            ".vfworld", ".mt"
         };
         return s;
     }
@@ -90,7 +92,7 @@ namespace
             ".vfmatinstance", ".vfanimator", ".vfvfx", ".vfvfxsequence",
             ".vfterrainmat",
             ".vftheme", ".vfbehaviortree", ".vfinputmapping",
-            ".vfrig", ".vfretarget"
+            ".vfrig", ".vfretarget", ".vfworld"
         };
         return s;
     }

@@ -65,7 +65,18 @@ namespace components
 
     struct WorldSectorComponent
     {
+        struct OpenSector
+        {
+            uint8_t gridIndex = 0;
+            int32_t x = 0;
+            int32_t z = 0;
+        };
+
+        // Empty: the scene has no world, and none is looked for beside the scene file (VK-1947).
         std::string worldFilePath;
+        // VK-1950: the sectors that were loaded at the last save. The editor loads them again with the scene, whose
+        // file does not hold their entities. Play and a shipped game ignore them.
+        std::vector<OpenSector> openSectors;
     };
 
     // VK-1597: UE5 World Partition's "Is Spatially Loaded", per entity. false keeps the entity out

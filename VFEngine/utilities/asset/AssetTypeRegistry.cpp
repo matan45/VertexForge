@@ -72,6 +72,7 @@ namespace asset
                 {".vfscatterprofile", resource::AssetType::ScatterProfile}, // VK-1585
                 {".vfeqsquery", resource::AssetType::EQSQuery}, // VK-1660
                 {".vfvolnav", resource::AssetType::VolumetricNav}, // VK-1660 (binary)
+                {".vfworld", resource::AssetType::World}, // VK-1950
                 {".mt", resource::AssetType::Script},
             };
 
@@ -86,7 +87,8 @@ namespace asset
                 ".vfterrain", ".vfterrainmat", ".vfwater", ".vfnavmesh",
                 ".vfnavindex", ".vfimposter", ".vfinputmapping",
                 ".vfbehaviortree", ".vfphysanim", ".vfrig", ".vfretarget",
-                ".vftoonprofile", ".vfscatterprofile", ".vfeqsquery", ".vfvolnav", ".mt"
+                ".vftoonprofile", ".vfscatterprofile", ".vfeqsquery", ".vfvolnav",
+                ".vfworld", ".mt"
             };
 
             // JSON-based asset files that can reference other assets — the set
@@ -96,7 +98,7 @@ namespace asset
                 ".vfmatinstance", ".vfanimator", ".vfvfx", ".vfvfxsequence",
                 ".vfterrainmat",
                 ".vftheme", ".vfbehaviortree", ".vfinputmapping",
-                ".vfrig", ".vfretarget"
+                ".vfrig", ".vfretarget", ".vfworld"
             };
         }
 

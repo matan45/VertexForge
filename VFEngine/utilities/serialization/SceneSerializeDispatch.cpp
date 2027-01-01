@@ -32,8 +32,11 @@ namespace serialization
             out["ibl"] = serializeIBL(entity.getComponent<components::IBLComponent>());
         if (entity.hasComponent<components::WorldSectorComponent>())
         {
+            const auto& worldSector = entity.getComponent<components::WorldSectorComponent>();
             json wsJson;
-            wsJson["worldFilePath"] = entity.getComponent<components::WorldSectorComponent>().worldFilePath;
+            wsJson["worldFilePath"] = worldSector.worldFilePath;
+            for (const auto& sector : worldSector.openSectors)
+                wsJson["openSectors"].push_back(json::array({static_cast<int>(sector.gridIndex), sector.x, sector.z}));
             out["worldSector"] = wsJson;
         }
         if (entity.hasComponent<components::MeshComponent>())

@@ -1,7 +1,9 @@
 #pragma once
 
+#include "WorldClosePrompt.hpp"
 #include "imguiHandler/ImguiWindow.hpp"
 #include "events/EventTypes.hpp"
+#include "data/WorldInspectionData.hpp"
 #include "events/world/WorldSectorEvents.hpp" // VK-1599: WorldGridInfo, cached by the Grids tab
 #include "world/WorldTypes.hpp"
 #include "world/SectorDataLayerOps.hpp"
@@ -46,7 +48,6 @@ namespace windows
         };
         std::vector<CachedSectorInfo> cachedGrid;
         int cachedTilesPerSector = 4;
-        uint32_t strandedEntities = 0; // VK-1845: alive while their sector is not loaded
 
         // VK-1845: an unload by hand gives up the sector's unsaved edits, so the click asks first. Latched, because the
         // grid behind the dialog changes with the camera.
@@ -57,6 +58,16 @@ namespace windows
         };
         std::optional<PendingUnload> pendingUnload;
         bool openUnloadModal = false;
+
+        // The scene's own entities would join the world, so the click asks first.
+        struct PendingWorldLoad {
+            std::string path;
+            uint32_t joiningEntities = 0;
+        };
+        std::optional<PendingWorldLoad> pendingWorldLoad;
+        bool openWorldLoadModal = false;
+
+        WorldClosePrompt worldClose;
 
         // Grid navigation
         int gridCenterX = 0;
@@ -203,6 +214,8 @@ namespace windows
         void drawSectorGrid();
         void requestSectorUnload(const world::SectorCoord& coord);
         void drawUnloadModal(); // at the window root, like drawRepartitionModals
+        void requestWorldLoad(std::string path);
+        void drawWorldLoadModal(); // likewise
         void drawStreamingConfig();
         // VK-1595: one slider block, driven twice - once for the persisted config and once for the
         // session override - so the two can never drift apart. Callers wrap it in ImGui::PushID.

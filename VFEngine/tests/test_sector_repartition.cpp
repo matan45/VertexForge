@@ -170,6 +170,29 @@ TEST_SUITE("SectorRepartition")
         SUBCASE("ibl")          { auto e = makeEntity("I");  e.addComponent<components::IBLComponent>();         check(e); }
         SUBCASE("camera")       { auto e = makeEntity("C");  e.addComponent<components::CameraComponent>();      check(e); }
         SUBCASE("UI canvas")    { auto e = makeEntity("U");  e.addComponent<components::UICanvasComponent>();    check(e); }
+        SUBCASE("VK-1950: directional light")
+        {
+            auto e = makeEntity("Sun");
+            e.addComponent<components::DirectionalLightComponent>();
+            check(e);
+        }
+        SUBCASE("VK-1950: a camera two levels below")
+        {
+            const scene::SceneGraphSystem graph;
+            auto player = makeEntity("Player");
+            auto head = makeEntity("Head");
+            auto camera = makeEntity("Eyes");
+            graph.addChild(player, head);
+            graph.addChild(head, camera);
+            bool primary = false;
+            SUBCASE("the primary one") { primary = true; }
+            SUBCASE("another one") {}
+            camera.addComponent<components::CameraComponent>().isPrimary = primary;
+            CHECK(world::readEntityStreamingTraits(player).managedBySeparateSystem == primary);
+            check(player);
+            scene::EntityRegistry::getRegistry().destroy(head.getHandle());
+            scene::EntityRegistry::getRegistry().destroy(camera.getHandle());
+        }
     }
 
     TEST_CASE("a node with no transform reports hasTransform == false")

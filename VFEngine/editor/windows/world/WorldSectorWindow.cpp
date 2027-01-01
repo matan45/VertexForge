@@ -95,6 +95,7 @@ namespace windows
 
             if (isWorld)
             {
+                showCreationWizard = false; // a scene or an MCP tool may open a world while it is open
                 drawWorldInfo();
                 ImGui::Separator();
 
@@ -170,55 +171,12 @@ namespace windows
                     dispatcher.execute(cmd);
                 }
                 ImGui::EndDisabled();
-                if (isPlayMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("Stop Play mode before saving the world");
-                ImGui::SameLine();
-                if (ImGui::Button("Load World..."))
-                {
-                    nfd::FileDialog fileDialog;
-                    std::string path = fileDialog.openFileDialog(WORLD_FILE_TYPES);
-                    if (!path.empty())
-                    {
-                        events::world::LoadWorldCommand cmd;
-                        cmd.filePath = path;
-                        dispatcher.execute(cmd);
-                    }
-                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip(isPlayMode ? "Stop Play mode before saving the world"
+                                                 : "Saves the world and the scene.");
                 ImGui::SameLine();
                 if (ImGui::Button("Clear World"))
-                {
-                    events::world::ClearWorldCommand cmd;
-                    dispatcher.execute(cmd);
-                }
-
-                // VK-1597: an always-loaded entity is persisted by the SCENE file, and Save World
-                // does not write that. Deliberately a warning rather than an implicit Save Scene:
-                // saveScene is sector-unaware, so auto-saving here would bake every currently
-                // resident sector entity into the .vfscene and pin them all always-loaded.
-                const uint32_t pendingMigrations =
-                    dispatcher.query(events::world::GetAlwaysLoadedMigrationCountQuery{});
-                if (pendingMigrations > 0)
-                {
-                    ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.2f, 1.0f),
-                                       "%u entity(ies) moved to the always-loaded set - Save Scene to persist them.",
-                                       pendingMigrations);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("These entities were removed from their sector because\n"
-                                          "\"Spatially Loaded\" is unchecked. They now live in the\n"
-                                          "scene file, so File > Save Scene is what writes them.");
-                }
-
-                // VK-1845
-                if (strandedEntities > 0)
-                {
-                    ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.2f, 1.0f),
-                                       "%u entity(ies) are in the scene while their sector is not loaded - "
-                                       "Save World does not write them.",
-                                       strandedEntities);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Load their sectors before Save World to keep edits of them.\n"
-                                          "Save World names the sectors in the console.");
-                }
+                    worldClose.request();
             }
             else
             {
@@ -245,11 +203,7 @@ namespace windows
                     nfd::FileDialog fileDialog;
                     std::string path = fileDialog.openFileDialog(WORLD_FILE_TYPES);
                     if (!path.empty())
-                    {
-                        events::world::LoadWorldCommand cmd;
-                        cmd.filePath = path;
-                        dispatcher.execute(cmd);
-                    }
+                        requestWorldLoad(std::move(path));
                 }
             }
 
@@ -259,6 +213,8 @@ namespace windows
             // reachable on the frame after isWorld goes false.
             drawRepartitionModals();
             drawUnloadModal();
+            drawWorldLoadModal();
+            worldClose.draw();
 
             if (showCreationWizard)
             {
@@ -1102,6 +1058,17 @@ namespace windows
                                       "to the boundary sector.");
             }
 
+            if (const std::string closed = events::EventDispatcher::instance().query(events::world::GetClosedWorldQuery{});
+                !closed.empty())
+            {
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.2f, 1.0f));
+                ImGui::TextWrapped("This scene still has entities of the world that was closed. They go into the new world "
+                                   "too, and then both worlds have them: %s", closed.c_str());
+                ImGui::TextWrapped("To start without them, create the world in a new scene.");
+                ImGui::PopStyleColor();
+            }
+
             ImGui::Spacing();
             if (!canCreate) ImGui::BeginDisabled();
             if (ImGui::Button("Create"))
@@ -1213,12 +1180,71 @@ namespace windows
         ImGui::EndPopup();
     }
 
+    void WorldSectorWindow::requestWorldLoad(std::string path)
+    {
+        auto& dispatcher = events::EventDispatcher::instance();
+        events::world::GetWorldJoinCountQuery query;
+        query.filePath = path;
+        if (const uint32_t joining = dispatcher.query(query); joining > 0)
+        {
+            pendingWorldLoad = PendingWorldLoad{std::move(path), joining};
+            openWorldLoadModal = true;
+            return;
+        }
+
+        events::world::LoadWorldCommand cmd;
+        cmd.filePath = std::move(path);
+        dispatcher.execute(cmd);
+    }
+
+    void WorldSectorWindow::drawWorldLoadModal()
+    {
+        if (openWorldLoadModal)
+        {
+            ImGui::OpenPopup("Open World?");
+            openWorldLoadModal = false;
+        }
+
+        if (!ImGui::BeginPopupModal("Open World?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+
+        // An auto-resizing window has no width of its own for the text to wrap at.
+        ImGui::PushTextWrapPos(460.0f);
+        bool close = !pendingWorldLoad.has_value();
+        if (pendingWorldLoad)
+        {
+            ImGui::TextWrapped("Entities of this scene that would join the sectors of the world: %u. The next save "
+                               "writes them into its files, also those that are left from a world closed before.",
+                               pendingWorldLoad->joiningEntities);
+            ImGui::TextWrapped("%s", pendingWorldLoad->path.c_str());
+            ImGui::TextWrapped("An entity that the world has too is replaced by the one in this scene.");
+            ImGui::TextWrapped("To keep them out, open the world in another scene.");
+            ImGui::Spacing();
+            if (ImGui::Button("Open", ImVec2(110, 0)))
+            {
+                events::world::LoadWorldCommand cmd;
+                cmd.filePath = pendingWorldLoad->path;
+                events::EventDispatcher::instance().execute(cmd);
+                close = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(110, 0)))
+                close = true;
+        }
+        ImGui::PopTextWrapPos();
+
+        if (close)
+        {
+            pendingWorldLoad.reset();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     void WorldSectorWindow::refreshStats()
     {
         auto& dispatcher = events::EventDispatcher::instance();
         bool isWorld = dispatcher.query(events::world::IsWorldModeQuery{});
-        strandedEntities =
-            isWorld ? dispatcher.query(events::world::GetWorldFileStatusQuery{}).strandedEntities : 0; // VK-1845
         if (!isWorld)
         {
             totalSectors = loadedSectors = unloadedSectors = loadingSectors = 0;

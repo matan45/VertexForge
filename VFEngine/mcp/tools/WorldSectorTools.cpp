@@ -192,10 +192,10 @@ namespace mcp::tools
             case services::SectorMembership::AlwaysLoaded:
                 return "spatiallyLoaded is false: it never unloads, and only the scene file saves it.";
             case services::SectorMembership::NotStreamed:
-                return "Terrain, ocean, IBL, cameras and UI canvases never belong to a sector.";
+                return "Terrain, ocean, IBL, cameras, UI canvases, directional lights and whatever has the primary camera "
+                       "below it never belong to a sector.";
             case services::SectorMembership::Unassigned:
-                return "No sector in memory lists it. When the file of a sector does, it joins that sector once the sector "
-                       "loads; otherwise it never unloads, and only the scene file saves it.";
+                return "No sector has it, so only the scene file saves it.";
             }
             return {};
         }
@@ -208,9 +208,8 @@ namespace mcp::tools
             {
                 return {};
             }
-            return "Sector " + describeSector(sector->gridIndex, sector->coord) + " is not loaded, so edits to this "
-                "entity reach only the scene file, and an older copy in the sector's file comes back when it streams. "
-                "Load the sector with world_sector_load before you edit.";
+            return "Sector " + describeSector(sector->gridIndex, sector->coord) + " is not loaded, so the world does not "
+                "know yet whether its file has this entity too. Load the sector with world_sector_load before you edit.";
         }
 
         nlohmann::json sectorOfEntity(const services::EntityData& entity, std::size_t offset, std::size_t limit)
@@ -424,8 +423,8 @@ namespace mcp::tools
             tool.name = "world_sector_unload";
             tool.title = "Unload world sector";
             tool.description =
-                "Remove a sector's entities from memory; its file is untouched. Dynamic (isStatic false) and always-loaded "
-                "entities stay. Refused in Edit mode when the sector has unsaved edits, unless discardChanges is true, and "
+                "Remove a sector's entities from memory; its file is untouched. Always-loaded entities stay, and in Play "
+                "mode the dynamic ones (isStatic false) too. Refused in Edit mode when the sector has unsaved edits, unless discardChanges is true, and "
                 "always when a saved entity moved into or out of it since the last save (run scene_save first). "
                 "Give 'sector' or 'position'. The entities leave the scene over the next frames. Returns {grid, sector, "
                 "unloaded, state, entitiesKept, notes}; unloaded:false when it is not loaded. Not undoable. Refused while "
@@ -486,8 +485,7 @@ namespace mcp::tools
                     if (unsaved && !discardChanges)
                     {
                         return ToolResult::error("Sector " + name + " has unsaved edits, which would be lost. Run "
-                                                 "scene_save first (it writes the sector files and the scene file, which "
-                                                 "has copies of these entities), or pass discardChanges:true.");
+                                                 "scene_save first, or pass discardChanges:true.");
                     }
                     if (unsaved)
                     {
@@ -643,8 +641,7 @@ namespace mcp::tools
                 "current centre. waitMs waits until then (or until the time is over, settled:false), which saves "
                 "polling. settled does not mean every sector in range is loaded: see heldActions (budget or the "
                 "editor's selection), failedSectors (the first 20; failedSectorCount has the number) and dirtySectors "
-                "(sectors with unsaved edits are never unloaded: scene_save before play_start, because world_save alone "
-                "leaves older copies in the scene file). centre and centreSource are null while nothing streams; "
+                "(sectors with unsaved edits are never unloaded: scene_save before play_start). centre and centreSource are null while nothing streams; "
                 "centreSource is test (world_streaming_control), camera (Play) or viewport (Edit). Works in any mode.";
             tool.inputSchema = closedObject({
                 {"waitMs", schema::integerRange("Longest wait in milliseconds. Default 0: report at once.", 0, maxWaitMs)}
@@ -731,21 +728,22 @@ namespace mcp::tools
             tool.title = "Set entity streaming";
             tool.description =
                 "How an entity takes part in World mode's sector streaming; give at least one trait. isStatic: true (the "
-                "default of new entities) unloads with its sector, false stays alive once it is loaded. spatiallyLoaded: "
+                "default of new entities) unloads with its sector, false stays alive in Play mode once it is loaded. "
+                "spatiallyLoaded: "
                 "false is always loaded and saved only in the scene file. streamingGrid: the grid it streams on "
                 "(world_get lists them). A child streams with its root, so set all three on the root entity: a child "
-                "refuses the last two, and its isStatic does not change how it streams. Cameras, the IBL and UI canvases "
-                "never stream, and terrain and ocean are refused. Works without a world too, except a grid above 0. One "
+                "refuses the last two, and its isStatic does not change how it streams. Cameras, the IBL, UI canvases, "
+                "directional lights and whatever has the primary camera below it never stream, and terrain and ocean are "
+                "refused. Works without a world too, except a grid above 0. One "
                 "undo step, none when nothing changes. Refused in Play mode, while a scene load is pending, and when "
                 "spatiallyLoaded or streamingGrid takes the entity out of a sector whose file is not loaded (load it first "
                 "with world_sector_load). Returns {entity, changed, isStatic, spatiallyLoaded, streamingGrid, "
                 "membership (null without a world), sector "
-                "(null when it is in none), next, notes}; next is scene_save after a change, because the world and the "
-                "scene file both hold the entity, else null.";
+                "(null when it is in none), next, notes}; next is scene_save after a change, else null.";
             tool.inputSchema = closedObject({
                 {"entity", schema::entity()},
                 {"isStatic", schema::boolean("true (default of new entities): unloads with its sector. false: stays alive "
-                                             "once loaded.")},
+                                             "in Play mode once loaded.")},
                 {"spatiallyLoaded", schema::boolean("false: always loaded, saved only in the scene file.")},
                 {"streamingGrid", schema::integerRange("The grid it streams on.", 0, world::kMaxGrids - 1)}
             }, {"entity"});

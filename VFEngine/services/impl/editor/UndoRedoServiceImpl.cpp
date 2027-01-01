@@ -3,6 +3,10 @@
 #include "../../events/editor/UndoRedoEvents.hpp"
 #include "../../events/editor/EditorSettingsEvents.hpp"
 #include "../../events/project/SceneEvents.hpp"
+#include "../../events/world/WorldInspectionEvents.hpp"
+#include "../../events/world/WorldSectorEvents.hpp"
+
+#include <utility>
 
 namespace services
 {
@@ -15,6 +19,10 @@ namespace services
         auto& dispatcher = events::EventDispatcher::instance();
         if (sceneClearedToken.isValid())
             dispatcher.unsubscribe(sceneClearedToken);
+        if (worldLoadedToken.isValid())
+            dispatcher.unsubscribe(worldLoadedToken);
+        if (worldClosedToken.isValid())
+            dispatcher.unsubscribe(worldClosedToken);
         if (settingsChangedToken.isValid())
             dispatcher.unsubscribe(settingsChangedToken);
     }
@@ -70,6 +78,22 @@ namespace services
         sceneClearedToken = dispatcher.subscribe<events::scene::SceneClearedNotification>(
             [this](const events::scene::SceneClearedNotification&)
             {
+                openWorldPath.clear();
+                clear();
+            });
+
+        // VK-1950: an undone delete would bring an entity of the world before into the next one. A world whose sectors got
+        // another size is announced again, and keeps its history.
+        worldLoadedToken = dispatcher.subscribe<events::world::WorldLoadedNotification>(
+            [this](const events::world::WorldLoadedNotification& world)
+            {
+                if (std::exchange(openWorldPath, world.worldPath) != world.worldPath)
+                    clear();
+            });
+        worldClosedToken = dispatcher.subscribe<events::world::WorldClosedNotification>(
+            [this](const events::world::WorldClosedNotification&)
+            {
+                openWorldPath.clear();
                 clear();
             });
 

@@ -53,6 +53,30 @@ namespace events::world
         std::string_view getName() const override { return "GetSectorUnloadCheck"; }
     };
 
+    // Ask before LoadWorldCommand: how many root entities of the scene would join the sectors of the world in this
+    // file, and with the next save its files. They may be left from a world that was closed. 0 for the world closed
+    // last in this scene, whose entities they are, and in Play.
+    struct GetWorldJoinCountQuery : IQuery<uint32_t>
+    {
+        std::string filePath;
+
+        std::string_view getName() const override { return "GetWorldJoinCount"; }
+    };
+
+    // Ask before ClearWorldCommand. It compares every resident sector with its last saved content: never per frame.
+    // Empty while no world is open, and in Play.
+    struct GetWorldCloseCheckQuery : IQuery<services::WorldCloseCheck>
+    {
+        std::string_view getName() const override { return "GetWorldCloseCheck"; }
+    };
+
+    // Ask before CreateWorldCommand: the file of the world that was closed last in this scene, while entities that stream
+    // are left in it. They would go into the new world too, and then both worlds have them. Empty when there is none.
+    struct GetClosedWorldQuery : IQuery<std::string>
+    {
+        std::string_view getName() const override { return "GetClosedWorld"; }
+    };
+
     struct GetWorldStreamingStatusQuery : IQuery<services::WorldStreamingStatus>
     {
         std::string_view getName() const override { return "GetWorldStreamingStatus"; }

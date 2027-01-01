@@ -147,16 +147,38 @@ namespace services
                 this->sceneGraph->removeEntity(part);
         });
 
+        entityLoader.setOnBeforeSpawn([this](uint8_t gridIndex, const world::SectorCoord& coord, nlohmann::json& rootJson)
+        {
+            if (!gameplaySession && !playRestorePending)
+                dropLivingChildren(gridIndex, coord, rootJson);
+        });
+
         // VK-1866: the loader skips a root that is already alive, but the sector lists it by now.
         entityLoader.setOnEntityAlreadyAlive([this](uint64_t uuid, uint8_t gridIndex,
                                                     const world::SectorCoord& coord,
                                                     const nlohmann::json& fileContent)
         {
             adoptLiveEntity(uuid, gridIndex, coord);
+            if (gameplaySession || playRestorePending)
+                return;
 
             // VK-1845: the live entity may differ from the file, so it is the file that counts as saved.
-            if (!gameplaySession && !playRestorePending)
-                rememberFileContent(gridIndex, coord, uuid, fileContent);
+            rememberFileContent(gridIndex, coord, uuid, fileContent);
+
+            // Not for one that moved to another sector: this one no longer has it.
+            const auto& manager = gridRuntime(gridIndex).manager;
+            const auto saved = savedEntities.find(uuid);
+            if (!manager.hasEntitySector(uuid) || manager.getEntitySector(uuid) != coord ||
+                saved == savedEntities.end() || !saved->second.content)
+                return;
+            const entt::entity entity = scene::EntityRegistry::findByUUID(uuid);
+            if (world::WorldSectorSerialization::entityContentDiffers(entity, *saved->second.content))
+            {
+                vfLogWarning("[WorldSector] '{}' (uuid {}) in the scene differs from its copy in the file of sector ({},{}) "
+                             "on grid {}. The scene's version is kept, and the next save writes it into that file. To take "
+                             "the file's version, unload the sector without saving and load it again.",
+                             scene::Entity(entity).getName(), uuid, coord.x, coord.z, static_cast<int>(gridIndex));
+            }
         });
 
         entityLoader.setOnEntityUnloaded([this](uint64_t uuid, uint8_t gridIndex,
@@ -419,6 +441,14 @@ namespace services
         {
             services::EntityHandle handle{ entityHandleId };
             auto& dispatcher = ::events::EventDispatcher::instance();
+
+            if (!gameplaySession)
+                releaseArrivals(internal::fromHandle(handle));
+
+            internal::detachScripts(internal::collectSubtreeHandles(scene::Entity(internal::fromHandle(handle))));
+            // An onDestroy can delete the entity itself.
+            if (!internal::isValidHandle(handle, scene::EntityRegistry::getRegistry()))
+                return;
 
             // VK-1746: the payload's descendants got bodies at load too (see the post-load
             // callback), and only the root reaches this callback, so the whole subtree is visited.
@@ -848,32 +878,51 @@ namespace services
         dispatcher.registerCommandHandler<::events::world::CreateWorldCommand>(
             [this](const ::events::world::CreateWorldCommand& cmd)
             {
-                return createWorld(cmd.name, cmd.filePath, cmd.sectorConfig, cmd.streamingConfig);
+                // VK-1950: the entities of the open world would join the sectors of the new one.
+                if (worldMode && !gameplaySession)
+                {
+                    vfLogError("Cannot create the world '{}': the world '{}' is open. Close it first.", cmd.filePath,
+                               currentWorldPath);
+                    return false;
+                }
+                if (!createWorld(cmd.name, cmd.filePath, cmd.sectorConfig, cmd.streamingConfig))
+                    return false;
+                // VK-1950: the scene file still has every entity that a sector file has now, as it was at the last save.
+                if (const std::string scenePath = openScenePath(); !scenePath.empty() && !saveSceneFile(scenePath))
+                    vfLogWarning("The world '{}' was created, but the scene file '{}' could not be written. It still has the "
+                                 "entities as they were at its last save, and it does not name the new world. Save the "
+                                 "scene again.", currentWorldPath, scenePath);
+                return true;
             });
 
         dispatcher.registerCommandHandler<::events::world::SaveWorldCommand>(
-            [this](const ::events::world::SaveWorldCommand& cmd)
+            [this](const ::events::world::SaveWorldCommand&) { return saveWorldAndScene(); });
+
+        dispatcher.registerCommandHandler<::events::world::PrepareSceneFileCommand>(
+            [this](const ::events::world::PrepareSceneFileCommand&) { return prepareSceneFile(); });
+
+        dispatcher.registerCommandHandler<::events::world::WriteWorldFilesCommand>(
+            [this](const ::events::world::WriteWorldFilesCommand&)
             {
-                return saveWorld(cmd.filePath);
+                ::events::world::WorldFilesResult result;
+                if (!worldMode)
+                    return result;
+                result.saved = saveWorld(true);
+                result.leftOutRoots = prepareSceneFile();
+                return result;
             });
 
         dispatcher.registerCommandHandler<::events::world::LoadWorldCommand>(
             [this](const ::events::world::LoadWorldCommand& cmd)
             {
-                if (!loadWorld(cmd.filePath))
+                // VK-1950: the entities of the open world would join the sectors of the new one.
+                if (worldMode && !gameplaySession)
+                {
+                    vfLogError("Cannot open the world '{}': the world '{}' is open. Close it first.", cmd.filePath,
+                               currentWorldPath);
                     return false;
-
-                // The scene names its world from now on, as after createWorld and saveWorld. Without the tag Stop
-                // brought the scene back without a world.
-                sceneGraph->GetRoot().addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
-                    toProjectRelativePath(currentWorldPath);
-                return true;
-            });
-
-        dispatcher.registerCommandHandler<::events::world::SaveSectorCommand>(
-            [this](const ::events::world::SaveSectorCommand& cmd)
-            {
-                return saveSector(cmd.gridIndex, cmd.coord, cmd.filePath);
+                }
+                return loadWorld(cmd.filePath);
             });
 
         dispatcher.registerCommandHandler<::events::world::LoadSectorCommand>(
@@ -891,7 +940,21 @@ namespace services
         dispatcher.registerCommandHandler<::events::world::ClearWorldCommand>(
             [this](const ::events::world::ClearWorldCommand&)
             {
+                if (!worldMode || gameplaySession)
+                {
+                    clearWorld();
+                    return;
+                }
+
+                const WorldFileStatus status = worldFileStatus(false);
+                const bool sectorsChanged = std::ranges::any_of(
+                    status.dirtySectors, [](const auto& coords) { return !coords.empty(); });
+                if (sectorsChanged || status.settingsEdited)
+                    vfLogWarning("The world '{}' was closed with changes that its files do not have. Its entities in "
+                                 "memory stay in the scene with their edits. Deleted entities and changed world "
+                                 "settings are back when it opens again.", status.filePath);
                 clearWorld();
+                closedWorldPath = status.filePath;
             });
 
         // ---- VK-1599: named runtime grids ----
@@ -944,15 +1007,6 @@ namespace services
                     return false;
 
                 auto& definition = worldDefinition.grid(cmd.gridIndex);
-
-                // Renaming is always free. Re-bucketing is not: changing sectorWorldSize on a grid
-                // that already owns .vfsector files orphans every one of them - the paths in
-                // sectorFilePaths keep naming coords from the old partition while live entities
-                // re-bucket against the new size, and the next Save World writes a mixed set.
-                // ApplyRepartitionCommand (VK-1598) is the only safe way to make that change; it
-                // migrates the files cold, file-to-file, behind repartitionRefusal's guards.
-                // This command's own doc comment delegated the gating to "the editor", but no
-                // editor call site exists - so the guard has to live here.
                 world::SectorConfig requested = cmd.sectorConfig;
                 world::sanitizeSectorConfig(requested);
 
@@ -960,22 +1014,33 @@ namespace services
                     std::abs(requested.sectorWorldSize - definition.sectorConfig.sectorWorldSize) >= 0.001f ||
                     requested.tilesPerSector != definition.sectorConfig.tilesPerSector;
 
-                if (sizeChanged && !definition.sectorFilePaths.empty())
+                if (sizeChanged)
                 {
-                    vfLogError("SetWorldGridCommand: grid {} already owns {} sector file(s); "
-                               "changing its cell size needs ApplyRepartitionCommand.",
-                               static_cast<int>(cmd.gridIndex), definition.sectorFilePaths.size());
-                    return false;
+                    if (const std::string refusal = resizeRefusal(cmd.gridIndex); !refusal.empty())
+                    {
+                        vfLogError("The cell size of world grid {} cannot change: {}.",
+                                   static_cast<int>(cmd.gridIndex), refusal);
+                        return false;
+                    }
                 }
 
                 if (!cmd.name.empty())
                     definition.name = cmd.name;
+                worldSettingsEdited = true;
+
+                if (sizeChanged)
+                {
+                    resizeGrid(cmd.gridIndex, requested);
+                    drainPendingSectorAssignments(); // the caller may ask for the sectors next
+                    if (cmd.gridIndex == world::kPrimaryGridIndex)
+                        announceResizedGrid();
+                    return true;
+                }
 
                 definition.sectorConfig = requested;
                 // The manager owns the live copy; the streamer reads the size through it, so this
                 // is the only push needed.
                 gridRuntime(cmd.gridIndex).manager.setConfig(definition.sectorConfig);
-                worldSettingsEdited = true;
                 restartSettling();
                 return true;
             });
@@ -1335,12 +1400,6 @@ namespace services
                 return ring;
             });
 
-        dispatcher.registerQueryHandler<::events::world::GetAlwaysLoadedMigrationCountQuery>(
-            [this](const ::events::world::GetAlwaysLoadedMigrationCountQuery&)
-            {
-                return alwaysLoadedMigrationCount;
-            });
-
         dispatcher.registerCommandHandler<::events::world::MarkEntitySectorDirtyCommand>(
             [this](const ::events::world::MarkEntitySectorDirtyCommand& cmd)
             {
@@ -1533,6 +1592,8 @@ namespace services
                     savedWorldDefinition = {};
                     savedWorldPath.clear();
                     editedSectors.clear();
+                    interruptedUnloads.clear();
+                    interruptedSubtrees.clear();
                     stoppedOverrides.clear();
                 }
                 else
@@ -1587,6 +1648,19 @@ namespace services
                     // survive the mode change, so their in-flight reads are left alone.
                     drainSectorLoads();
                     clearStreamingResidency();
+
+                    // An unload that is under way ends now, and is done again after Stop: the scene from before Play
+                    // has these entities.
+                    for (const auto& unload : entityLoader.getPendingUnloads())
+                    {
+                        releaseArrivals(scene::EntityRegistry::findByUUID(unload.uuid));
+                        if (interruptedUnloads.empty() || interruptedUnloads.back().gridIndex != unload.gridIndex ||
+                            interruptedUnloads.back().coord != unload.coord)
+                            interruptedUnloads.push_back({unload.gridIndex, unload.coord, {}});
+                        interruptedUnloads.back().uuids.push_back(unload.uuid);
+                    }
+                    finishEntityUnloads();
+                    interruptedSubtrees = std::exchange(unloadingSubtrees, {});
                     entityLoader.clear();
 
                     // The file lacks this sector's unsaved edits. Reading it would drop a new prefab,
@@ -1597,44 +1671,33 @@ namespace services
                                (sector.dirty || sector.filePath.empty());
                     };
 
-                    int loadedCount = 0;
-                    int totalStaticEntities = 0;
-
-                    // Remove static sector entities from scene; keep dynamic ones alive, and those that
-                    // never stream (VK-1845: a camera added after the assignment went with its sector).
+                    // Remove the sector entities from the scene, dynamic ones too: a shipped game starts without
+                    // them (VK-1950). Not those that never stream (VK-1845: a camera added after the assignment
+                    // went with its sector). Also what a sector that still loads has spawned by now.
                     // VK-1599: every grid - a clutter-grid entity is just as resident as a
                     // landmark, and leaving it behind would double it when the grid re-streams.
                     for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
                     {
                         gridRuntime(gridIndex).manager.forEachSector([&](world::WorldSector& sector)
                         {
-                            if (sector.state != world::SectorState::Loaded || sector.entityUUIDs.empty())
+                            if (sector.state != world::SectorState::Loaded &&
+                                sector.state != world::SectorState::Loading)
                                 return;
 
                             if (keepsEdits(sector)) // VK-1846
                                 return;
 
-                            loadedCount++;
-                            std::vector<uint64_t> staticUUIDs;
+                            std::vector<uint64_t> streamingUUIDs;
 
                             for (uint64_t uuid : sector.entityUUIDs)
                             {
-                                bool staysAlive = false;
-                                auto ent = scene::EntityRegistry::findByUUID(uuid);
-                                if (ent != entt::null)
-                                {
-                                    scene::Entity sceneEntity(ent);
-                                    if (sceneEntity.hasComponent<components::TransformComponent>())
-                                        staysAlive = !sceneEntity.getComponent<components::TransformComponent>().isStatic;
-                                    staysAlive = staysAlive ||
-                                                 world::neverStreams(world::readEntityStreamingTraits(sceneEntity));
-                                }
-                                if (!staysAlive)
-                                    staticUUIDs.push_back(uuid);
+                                const auto ent = scene::EntityRegistry::findByUUID(uuid);
+                                if (ent != entt::null &&
+                                    !world::neverStreams(world::readEntityStreamingTraits(scene::Entity(ent))))
+                                    streamingUUIDs.push_back(uuid);
                             }
 
-                            totalStaticEntities += static_cast<int>(staticUUIDs.size());
-                            entityLoader.queueSectorUnload(gridIndex, sector.coord, staticUUIDs);
+                            entityLoader.queueSectorUnload(gridIndex, sector.coord, streamingUUIDs);
                         });
                     }
 
@@ -1810,15 +1873,6 @@ namespace services
                 onStreamingPolicyChanged(uuidComp->id.getValue(), notif.spatiallyLoaded);
             });
 
-        // VK-1597: the scene file is what actually persists an always-loaded entity, so a
-        // successful scene save - not Save World - is what clears the outstanding-migration
-        // warning.
-        sceneSavedToken = dispatcher.subscribe<::events::scene::SceneSavedNotification>(
-            [this](const ::events::scene::SceneSavedNotification&)
-            {
-                alwaysLoadedMigrationCount = 0;
-            });
-
         // Auto-unregister streaming sources whose owning entity is deleted
         entityDeletedToken = dispatcher.subscribe<::events::scene::EntityDeletedNotification>(
             [this](const ::events::scene::EntityDeletedNotification& notif)
@@ -1865,36 +1919,32 @@ namespace services
             [this](const ::events::scene::SceneLoadedNotification& notif)
             {
                 auto& root = sceneGraph->GetRoot();
+                std::string worldPath;
                 if (root.hasComponent<components::WorldSectorComponent>())
                 {
-                    const auto& wsComp = root.getComponent<components::WorldSectorComponent>();
-                    if (!wsComp.worldFilePath.empty())
-                    {
-                        loadWorld(wsComp.worldFilePath);
-                        return;
-                    }
+                    // Empty: the world was closed on purpose (VK-1947).
+                    worldPath = root.getComponent<components::WorldSectorComponent>().worldFilePath;
                 }
-
-                // Fallback: check for .vfworld file next to the scene file
-                if (!notif.scenePath.empty())
+                else if (!notif.scenePath.empty())
                 {
+                    // A scene that never named a world: one with its name beside it.
                     std::filesystem::path scenePath(notif.scenePath);
-                    std::filesystem::path worldPath = scenePath.parent_path() / (scenePath.stem().string() + ".vfworld");
-                    if (resource::VirtualFileSystem::instance().exists(worldPath.string()))
-                    {
-                        std::string wp = worldPath.string();
-                        loadWorld(wp);
-
-                        // Tag root so future saves include it — stored project-relative so the
-                        // scene still names this world once it ships inside a .vfpak
-                        root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
-                            toProjectRelativePath(wp);
-                        return;
-                    }
+                    std::string beside = (scenePath.parent_path() / (scenePath.stem().string() + ".vfworld")).string();
+                    if (resource::VirtualFileSystem::instance().exists(beside))
+                        worldPath = std::move(beside);
                 }
 
-                // The scene Stop brought back has no world, so nothing waits for a restore any more.
-                playRestorePending = false;
+                // Stop brings its own sectors back, unless it had to read the files.
+                const bool sectorsComeBack =
+                    playRestorePending && !worldPath.empty() && editedWorldIsBack(resolveProjectPath(worldPath));
+                if (worldPath.empty() || !loadWorld(worldPath))
+                {
+                    // Nothing waits for a restore any more.
+                    playRestorePending = false;
+                    return;
+                }
+                if (!sectorsComeBack)
+                    openSavedSectors();
             });
 
         // Track entities created in world mode. VK-1846: two notifications, because the creation
@@ -1987,18 +2037,15 @@ namespace services
         terrainCreatedToken = dispatcher.subscribe<::events::terrain::TerrainCreatedNotification>(
             [this](const ::events::terrain::TerrainCreatedNotification& notif)
             {
-                onTerrainAvailable(notif.config.worldTileSize);
+                if (alignPrimaryGridToTerrain(notif.config.worldTileSize))
+                    announceResizedGrid();
             });
 
         terrainLoadedToken = dispatcher.subscribe<::events::terrain::TerrainLoadedNotification>(
             [this](const ::events::terrain::TerrainLoadedNotification&)
             {
-                float tileSize = ::events::EventDispatcher::instance().query(
-                    ::events::terrain::GetActiveTerrainTileSizeQuery{});
-                if (tileSize > 0.0f)
-                {
-                    onTerrainAvailable(tileSize);
-                }
+                if (alignPrimaryGridToTerrain(activeTerrainTileSize()))
+                    announceResizedGrid();
             });
 
         registerInspectionHandlers(dispatcher);
@@ -2305,31 +2352,30 @@ namespace services
         // VK-1599: terrain alignment applies to the PRIMARY grid only - it is the grid the
         // terrain, ocean and navmesh notifications are bound to, and a clutter grid deliberately
         // uses a cell size unrelated to the terrain tile size.
-        const auto& config = primaryRuntime().manager.getConfig();
-        if (config.alignedToTerrain)
-        {
-            float expected = worldTileSize * static_cast<float>(config.tilesPerSector);
-            if (!world::isSectorAlignedToTerrain(config, worldTileSize))
-            {
-                vfLogWarning("Sector grid misaligned with terrain (sector={}, expected={}). Updating.",
-                          config.sectorWorldSize, expected);
+        const world::SectorConfig config = primaryRuntime().manager.getConfig();
+        if (world::isSectorAlignedToTerrain(config, worldTileSize))
+            return false;
 
-                world::SectorConfig newConfig = config;
-                newConfig.sectorWorldSize = expected;
-                primaryRuntime().manager.setConfig(newConfig);
-                worldDefinition.primaryGrid().sectorConfig = newConfig;
-                worldSettingsEdited = true;
-            }
-        }
-        else
+        if (config.alignedToTerrain && resizeRefusal(world::kPrimaryGridIndex).empty())
         {
-            if (!world::isSectorAlignedToTerrain(config, worldTileSize))
-            {
-                vfLogWarning("Sector grid not aligned to terrain. sectorWorldSize={} but tilesPerSector*worldTileSize={}.",
-                          config.sectorWorldSize,
-                          worldTileSize * static_cast<float>(config.tilesPerSector));
-            }
+            const auto aligned = world::alignSectorConfigToTerrain(worldTileSize, config.tilesPerSector);
+            vfLogInfo("The sectors are {} units wide now, {} terrain tiles of {} units (before: {}).",
+                      aligned.sectorWorldSize, aligned.tilesPerSector, worldTileSize, config.sectorWorldSize);
+            resizeGrid(world::kPrimaryGridIndex, aligned);
+            return true;
         }
+
+        vfLogWarning("The sectors are {} units wide, which is not {} terrain tiles of {} units. Everything streams at the "
+                     "right place, but sector borders cut through terrain tiles. World Sectors > Repartition changes the "
+                     "size.", config.sectorWorldSize, config.tilesPerSector, worldTileSize);
+        return false;
+    }
+
+    void WorldSectorServiceImpl::announceResizedGrid()
+    {
+        ::events::world::WorldLoadedNotification notif;
+        notif.worldPath = currentWorldPath;
+        ::events::EventDispatcher::instance().publish(notif);
     }
 
     void WorldSectorServiceImpl::clearStreamingSources()

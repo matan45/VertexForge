@@ -39,6 +39,29 @@ namespace world
         }
     }
 
+    namespace
+    {
+        // The twin of holdsPrimaryCamera in SectorAssignment.cpp.
+        bool holdsPrimaryCamera(const nlohmann::json& entityJson)
+        {
+            if (!entityJson.is_object())
+                return false;
+            if (const auto components = entityJson.find("components");
+                components != entityJson.end() && components->is_object())
+            {
+                if (const auto camera = components->find("camera"); camera != components->end() && camera->is_object())
+                {
+                    const auto primary = camera->find("isPrimary");
+                    if (primary != camera->end() && primary->is_boolean() && primary->get<bool>())
+                        return true;
+                }
+            }
+            const auto children = entityJson.find("children");
+            return children != entityJson.end() && children->is_array() &&
+                   std::ranges::any_of(*children, holdsPrimaryCamera);
+        }
+    }
+
     EntityStreamingTraits readEntityStreamingTraitsFromJson(const nlohmann::json& entityJson)
     {
         EntityStreamingTraits traits;
@@ -57,7 +80,8 @@ namespace world
                 || components->contains("ocean")
                 || components->contains("ibl")
                 || components->contains("camera")
-                || components->contains("uiCanvas");
+                || components->contains("uiCanvas")
+                || components->contains("directionalLight");
 
             // Absent means spatially loaded on the primary grid - see StreamingPolicyComponent
             // (VK-1597 for the flag, VK-1599 for the grid).
@@ -68,6 +92,8 @@ namespace world
                 traits.gridIndex = static_cast<uint8_t>(policy->value("gridIndex", 0));
             }
         }
+
+        traits.managedBySeparateSystem = traits.managedBySeparateSystem || holdsPrimaryCamera(entityJson);
 
         // serializeEntityImpl writes "transform" only when the entity has a TransformComponent,
         // so its presence IS hasTransform.

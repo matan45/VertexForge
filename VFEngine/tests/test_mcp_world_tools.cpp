@@ -20,6 +20,7 @@
 #include "events/world/WorldInspectionEvents.hpp"
 #include "impl/components/CameraComponentService.hpp"
 #include "impl/editor/EditorModeServiceImpl.hpp"
+#include "serialization/SceneSerialization.hpp"
 
 #include <array>
 #include <cstddef>
@@ -192,6 +193,29 @@ namespace
         {
             callOk("scene_load", {{"path", "Level.vfScene"}});
             persistence.update();
+        }
+
+        // The files as they were before VK-1950: the scene file has a copy of every entity and names no open sector.
+        void reloadOldScene()
+        {
+            callOk("scene_save", {{"path", "Level.vfScene"}});
+            scene::Entity root = sceneGraph->GetRoot();
+            root.getComponent<components::WorldSectorComponent>().openSectors.clear();
+            REQUIRE(serialization::SceneSerialization::saveScene(*sceneGraph, (project / "Level.vfScene").string()));
+            reloadScene();
+        }
+
+        // The uuids of the root entities in the scene file.
+        std::vector<uint64_t> savedRoots()
+        {
+            std::ifstream file(project / "Level.vfScene");
+            const json scene = json::parse(file);
+            std::vector<uint64_t> uuids;
+            for (const json& child : scene.at("root").value("children", json::array()))
+            {
+                uuids.push_back(child.at("uuid").get<uint64_t>());
+            }
+            return uuids;
         }
 
         void loadSector(int32_t x, int32_t z)
@@ -397,7 +421,7 @@ TEST_CASE("mcp world tools: build a world, save it, reload the scene and stream 
     const std::string path = f.createIsland();
     f.callOk("entity_create", {{"name", "Tower"}, {"position", {250, 0, 150}}});
 
-    // The scene file goes last: it names a world whose files are complete.
+    // Whoever hears of the save finds both files written.
     auto& dispatcher = events::EventDispatcher::instance();
     std::size_t savedWithTheScene = 0;
     const auto token = dispatcher.subscribe<events::scene::SceneSavedNotification>(
@@ -594,6 +618,23 @@ TEST_CASE("mcp world tools: world_set_grid renames, resizes and removes a grid")
     const json removed = f.callOk("world_set_grid", {{"grid", 1}, {"remove", true}});
     CHECK(removed.at("action") == "removed");
     CHECK(removed.at("grids").size() == 1);
+}
+
+TEST_CASE("mcp world tools: world_set_grid resizes a grid whose sectors have no files yet (VK-1946)")
+{
+    WorldToolFixture f("VertexForge_McpWorld_GridResize");
+    f.createIsland();
+    f.callOk("world_set_grid", {{"name", "Clutter"}, {"sectorSize", 50}});
+    const uint32_t bush = idOf(f.createEntity("Bush", glm::vec3(60.0f, 0.0f, 60.0f)));
+    f.callOk("entity_set_streaming", {{"entity", bush}, {"streamingGrid", 1}});
+    f.updateFrames(1);
+    REQUIRE(f.grid(1).at("sectors").at("total") == 1);
+
+    CHECK(f.callOk("world_set_grid", {{"grid", 1}, {"sectorSize", 25}}).at("action") == "changed");
+    CHECK(f.callOk("world_sector_get", {{"entity", bush}}).at("sector") == json({2, 2}));
+
+    f.callOk("world_save");
+    CHECK(contains(f.failure("world_set_grid", {{"grid", 1}, {"sectorSize", 50}}), "1 sector file, cut to the old size"));
 }
 
 TEST_CASE("mcp world tools: world_sector_get lists, filters and finds by entity")
@@ -816,26 +857,63 @@ TEST_CASE("mcp world tools: world_clear asks about unsaved edits and keeps what 
     CHECK(fs::is_regular_file(f.project / path));
     CHECK(contains(f.failure("world_clear"), "No world is open"));
 
-    // Opened again, the files still hold only the tower.
+    // Opened again, the files still hold only the tower. Both entities of the scene join their sectors.
     const json opened = f.callOk("world_load", {{"path", path}});
-    CHECK(opened.at("unassignedEntities") == 1);
-    CHECK(anyContains(opened.at("warnings"), "'Tower'"));
-    CHECK(anyContains(opened.at("warnings"), "1 entity of the scene lies in no sector")); // the hut
+    CHECK(opened.at("waitingEntities") == 2);
     CHECK(f.callOk("world_sector_get").at("total") == 1);
-    f.callOk("world_sector_load", {{"sector", {2, 1}}});
-    REQUIRE(f.updateUntil([&f] { return f.sectorState(2, 1) == "loaded"; }));
+    REQUIRE(f.updateUntil([&] { return f.assigned(tower) && f.assigned(hut); }));
+    CHECK(f.sectorState(2, 1) == "loaded");
 
     f.createEntity("Shed", glm::vec3(350.0f, 0.0f, 50.0f));
     const json saved = f.callOk("world_clear", {{"unsaved", "save"}});
     CHECK(saved.at("saved").get<bool>());
-    CHECK(saved.at("entitiesKept") == 2); // the tower and the shed; the hut belongs to no sector
+    CHECK(saved.at("entitiesKept") == 3);
     CHECK(saved.at("warnings").empty());
     world::WorldDefinition definition;
     REQUIRE(world::WorldDefinitionSerialization::load((f.project / path).string(), definition));
+    CHECK(definition.primaryGrid().sectorFilePaths.contains(world::SectorCoord(0, 0)));
     CHECK(definition.primaryGrid().sectorFilePaths.contains(world::SectorCoord(3, 0)));
 }
 
-TEST_CASE("mcp world tools: world_clear counts what stays in the files, and warns about a world the scene opens by name")
+TEST_CASE("mcp world tools: world_load asks before the scene's entities join another world")
+{
+    WorldToolFixture f("VertexForge_McpWorld_Join");
+    const uint64_t tower = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
+    f.createIsland();
+    f.writeOtherWorld(); // Other.vfworld
+    f.callOk("world_clear");
+
+    const std::string refusal = f.failure("world_load", {{"path", "Other.vfworld"}});
+    CHECK(contains(refusal, "World NOT opened: 1 entity of the scene"));
+    CHECK(contains(refusal, "sceneEntities:\"join\""));
+    CHECK_FALSE(f.worldService.isWorldMode());
+    CHECK(f.alive(tower));
+
+    const json opened = f.callOk("world_load", {{"path", "Other.vfworld"}, {"sceneEntities", "join"}});
+    CHECK(opened.at("waitingEntities") == 1);
+    REQUIRE(f.updateUntil([&] { return f.assigned(tower); }));
+}
+
+TEST_CASE("mcp world tools: world_create asks before it takes over the entities of a closed world")
+{
+    WorldToolFixture f("VertexForge_McpWorld_CreateAfterClose");
+    const uint64_t tower = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
+    f.createIsland(); // an ordinary scene needs no question
+    f.callOk("world_clear");
+
+    json args{{"name", "Second"}, {"sectorSize", 100}};
+    const std::string refusal = f.failure("world_create", args);
+    CHECK(contains(refusal, "World NOT created: the scene still has entities of the world 'worlds/Island/Island.vfworld'"));
+    CHECK(contains(refusal, "sceneEntities:\"join\""));
+    CHECK_FALSE(f.worldService.isWorldMode());
+    CHECK_FALSE(fs::exists(f.project / "worlds" / "Second"));
+
+    args["sceneEntities"] = "join";
+    CHECK(f.callOk("world_create", args).at("entitiesAssigned") == 1);
+    CHECK(f.assigned(tower));
+}
+
+TEST_CASE("mcp world tools: world_clear counts what stays in the files, and scene_save keeps the world closed")
 {
     WorldToolFixture f("VertexForge_McpWorld_ClearFiles");
     const auto tower = f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f));
@@ -849,7 +927,12 @@ TEST_CASE("mcp world tools: world_clear counts what stays in the files, and warn
     CHECK(closed.at("entitiesKept") == 0);
     CHECK(closed.at("entitiesLeftInFiles") == 1);
     CHECK(anyContains(closed.at("warnings"), "1 entity is only in the .vfsector files"));
-    CHECK(anyContains(closed.at("warnings"), "beside the scene file"));
+    CHECK(contains(closed.at("next").get<std::string>(), "scene_save"));
+
+    // VK-1947: although the world file lies beside the scene file and has its name.
+    f.callOk("scene_save");
+    f.reloadScene();
+    CHECK_FALSE(f.worldService.isWorldMode());
 }
 
 TEST_CASE("mcp world tools: world_convert_to_flat brings every entity back and keeps an older backup")
@@ -874,6 +957,7 @@ TEST_CASE("mcp world tools: world_convert_to_flat brings every entity back and k
     CHECK(flat.at("flattened").get<bool>());
     CHECK(flat.at("entities") == 2);
     CHECK(flat.at("backup") == "worlds/Island/sectors.bak");
+    CHECK(contains(flat.at("next").get<std::string>(), "Run scene_save now")); // the scene has no file
     CHECK_FALSE(f.worldService.isWorldMode());
     CHECK(f.alive(tower));
     CHECK(f.alive(hut));
@@ -909,7 +993,7 @@ TEST_CASE("mcp world tools: entity_set_streaming is one undo step, and a refusal
     const json changed =
         f.callOk("entity_set_streaming", {{"entity", idOf(tower)}, {"isStatic", false}, {"streamingGrid", 1}});
     CHECK(changed.at("changed").get<bool>());
-    CHECK(changed.at("next") == "scene_save"); // the scene file has a copy of the tower too
+    CHECK(changed.at("next") == "scene_save");
     CHECK(traits(tower) == after);
     REQUIRE(f.undoStack.size() == 1);
     f.undoStack[0]->undo();
@@ -1025,21 +1109,48 @@ TEST_CASE("mcp world tools: play_start warns about sectors that cannot stream")
     f.stop();
 }
 
-TEST_CASE("mcp world tools: after a scene_load nothing pretends that the world sees an edit")
+TEST_CASE("mcp world tools: a scene that has a file is written by world_create, world_save and world_convert_to_flat")
+{
+    WorldToolFixture f("VertexForge_McpWorld_SceneFile");
+    const uint64_t camera = f.uuidOf(f.createEntity("Camera", glm::vec3(0.0f)));
+    scene::Entity(scene::EntityRegistry::findByUUID(camera)).addComponent<components::CameraComponent>();
+    const auto tower = f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f));
+    const uint64_t uuid = f.uuidOf(tower);
+    f.callOk("scene_save", {{"path", "Level.vfScene"}});
+    REQUIRE(f.savedRoots() == std::vector<uint64_t>{camera, uuid});
+
+    const json created = f.callOk("world_create", {{"name", "Island"}, {"sectorSize", 100}});
+    CHECK(created.at("next").is_null());
+    CHECK(created.at("warnings").empty());
+    CHECK(f.savedRoots() == std::vector<uint64_t>{camera});
+    CHECK(f.savedUUIDs(world::SectorCoord(2, 1)) == std::vector<uint64_t>{uuid});
+
+    // One save is enough: the next session has the new position.
+    f.moveTo(tower, glm::vec3(260.0f, 0.0f, 150.0f));
+    const json saved = f.callOk("world_save");
+    CHECK(saved.at("sectorsWritten") == 1);
+    CHECK(saved.at("warnings").empty());
+    f.reloadScene();
+    REQUIRE(f.updateUntil([&] { return f.assigned(uuid); }));
+    CHECK(f.positionX(uuid) == 260.0f);
+
+    CHECK(f.callOk("world_convert_to_flat").at("next").is_null());
+    CHECK(f.savedRoots() == std::vector<uint64_t>{camera, uuid});
+}
+
+TEST_CASE("mcp world tools: an entity of an old scene file waits until its sector is loaded")
 {
     WorldToolFixture f("VertexForge_McpWorld_AfterLoad");
     const uint64_t uuid = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
     f.createIsland();
-    CHECK(f.callOk("world_get").at("world").at("unassignedEntities") == 0);
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-    f.reloadScene();
+    CHECK(f.callOk("world_get").at("world").at("unsaved").at("waitingEntities") == 0);
+    f.reloadOldScene();
 
     // The scene file brought the tower back, but its sector is not loaded.
-    const json world = f.callOk("world_get");
-    CHECK(world.at("world").at("unassignedEntities") == 1);
-    CHECK(anyContains(world.at("notes"), "('Tower')"));
-    CHECK(anyContains(world.at("notes"), "world_sector_load: [2, 1]."));
-    CHECK(anyContains(f.callOk("world_sector_get", {{"entity", f.liveId(uuid)}}).at("notes"), "Sector [2, 1]"));
+    CHECK(f.callOk("world_get").at("world").at("unsaved").at("waitingEntities") == 1);
+    const json membership = f.callOk("world_sector_get", {{"entity", f.liveId(uuid)}});
+    CHECK(membership.at("entity").at("membership") == "waiting");
+    CHECK(anyContains(membership.at("notes"), "Sector [2, 1] is not loaded"));
 
     const std::string refusal = f.failure("entity_delete", {{"entity", f.liveId(uuid)}});
     CHECK(contains(refusal, "its sector [2, 1] is not loaded"));
@@ -1049,19 +1160,19 @@ TEST_CASE("mcp world tools: after a scene_load nothing pretends that the world s
     f.callOk("entity_set_transform", {{"entity", f.liveId(uuid)}, {"position", {260, 0, 150}}});
     const json early = f.callOk("scene_save");
     CHECK(early.at("world").at("sectorsWritten") == 0);
-    CHECK(anyContains(early.at("warnings"), "('Tower')"));
-    CHECK(anyContains(early.at("warnings"), "then run scene_save"));
-    CHECK(anyContains(f.callOk("world_save").at("warnings"), "('Tower')"));
-    CHECK(anyContains(f.callOk("scene_save", {{"saveWorld", false}}).at("warnings"), "('Tower')"));
+    CHECK(anyContains(early.at("warnings"), "1 entity is not in a sector file yet"));
+    CHECK(f.savedRoots() == std::vector<uint64_t>{uuid});
+    CHECK(anyContains(f.callOk("scene_save", {{"saveWorld", false}}).at("warnings"), "1 entity without a sector yet"));
 
-    // Loaded, the edit counts and a save writes it.
-    f.loadSector(2, 1);
+    // Its sector loads by itself. Then the edit counts, and a save moves the entity there.
+    REQUIRE(f.updateUntil([&] { return f.assigned(uuid); }));
     CHECK(f.positionX(uuid) == 260.0f);
-    CHECK(f.callOk("world_get").at("world").at("unassignedEntities") == 0);
+    CHECK(f.callOk("world_get").at("world").at("unsaved").at("waitingEntities") == 0);
     CHECK(f.callOk("world_get").at("world").at("unsaved").at("sectors") == 1);
     const json saved = f.callOk("scene_save");
     CHECK(saved.at("world").at("sectorsWritten") == 1);
     CHECK(saved.at("warnings").empty());
+    CHECK(f.savedRoots().empty());
 
     f.callOk("entity_delete", {{"entity", f.liveId(uuid)}});
     f.callOk("scene_save");
@@ -1075,8 +1186,7 @@ TEST_CASE("mcp world tools: after a scene_load an entity leaves its sector only 
     const uint64_t shed = f.uuidOf(f.createEntity("Shed", glm::vec3(210.0f, 0.0f, 110.0f)));
     const uint64_t camp = f.uuidOf(f.createEntity("Camp", glm::vec3(50.0f, 0.0f, 50.0f)));
     f.createIsland();
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-    f.reloadScene();
+    f.reloadOldScene();
     f.undoStack.clear();
 
     const json move{{"entity", f.liveId(tower)}, {"position", {350, 0, 50}}};
@@ -1117,8 +1227,7 @@ TEST_CASE("mcp world tools: after a scene_load an entity gets a camera only once
     f.useCameras();
     const uint64_t tower = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
     f.createIsland();
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-    f.reloadScene();
+    f.reloadOldScene();
     f.undoStack.clear();
 
     const std::string refusal = f.failure("component_add", {{"entity", f.liveId(tower)}, {"type", "Camera"}});
@@ -1142,8 +1251,7 @@ TEST_CASE("mcp world tools: in Play mode an entity may leave a sector that is no
     WorldToolFixture f("VertexForge_McpWorld_LeaveInPlay");
     const uint64_t tower = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
     f.createIsland();
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-    f.reloadScene();
+    f.reloadOldScene();
 
     f.mode.setMode(EditorMode::Play);
     f.callOk("entity_set_transform", {{"entity", f.liveId(tower)}, {"position", {350, 0, 50}}});
@@ -1151,32 +1259,21 @@ TEST_CASE("mcp world tools: in Play mode an entity may leave a sector that is no
     f.stop();
 }
 
-TEST_CASE("mcp world tools: a move in the viewport out of a sector that is not loaded is reported until it is saved")
+TEST_CASE("mcp world tools: a move in the viewport while the sector still loads leaves no copy behind")
 {
     WorldToolFixture f("VertexForge_McpWorld_Outside");
     const uint64_t tower = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
     f.createIsland();
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-    f.reloadScene();
-    CHECK(f.callOk("world_get").at("world").at("outsideSectors") == 0);
+    f.reloadOldScene();
+    f.updateFrames(2); // asks for the sector
 
     f.moveTo(services::internal::toHandle(scene::EntityRegistry::findByUUID(tower)), glm::vec3(350.0f, 0.0f, 50.0f));
-    const json world = f.callOk("world_get");
-    CHECK(world.at("world").at("unassignedEntities") == 0);
-    CHECK(world.at("world").at("outsideSectors") == 1);
-    const std::string outside = "1 entity of the scene lies in no sector ('Tower')";
-    CHECK(anyContains(world.at("notes"), outside));
-    CHECK(anyContains(f.callOk("scene_save").at("warnings"), outside));
-    CHECK(anyContains(f.callOk("world_save").at("warnings"), outside));
-    CHECK(anyContains(f.callOk("scene_save", {{"saveWorld", false}}).at("warnings"), outside));
-
-    // As the warning says: load the sector it came from, then save.
-    f.loadSector(2, 1);
-    f.updateFrames(2);
-    CHECK(f.callOk("world_get").at("world").at("outsideSectors") == 0);
+    REQUIRE(f.updateUntil([&f] { return f.sectorState(2, 1) == "loaded"; }));
+    REQUIRE(f.updateUntil([&] { return f.assigned(tower); }));
     CHECK(f.callOk("scene_save").at("warnings").empty());
     CHECK(f.savedUUIDs(world::SectorCoord(2, 1)).empty());
     CHECK(f.savedUUIDs(world::SectorCoord(3, 0)) == std::vector<uint64_t>{tower});
+    CHECK(f.savedRoots().empty());
 }
 
 TEST_CASE("mcp world tools: an unreadable sector file stops no edit, and the reply says what it can bring back")
@@ -1187,8 +1284,7 @@ TEST_CASE("mcp world tools: an unreadable sector file stops no edit, and the rep
     const uint64_t shed = f.uuidOf(f.createEntity("Shed", glm::vec3(210.0f, 0.0f, 110.0f)));
     const uint64_t mast = f.uuidOf(f.createEntity("Mast", glm::vec3(220.0f, 0.0f, 120.0f)));
     f.createIsland();
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-    f.reloadScene();
+    f.reloadOldScene();
     writeFile(f.worldService.getSectorManager().getSector(world::SectorCoord(2, 1))->filePath);
     f.callOk("world_sector_load", {{"sector", {2, 1}}});
     REQUIRE(f.updateUntil([&f] { return f.callOk("world_sector_get", {{"sector", {2, 1}}}).at("failed").get<bool>(); }));
@@ -1206,7 +1302,7 @@ TEST_CASE("mcp world tools: an unreadable sector file stops no edit, and the rep
     CHECK(anyContains(deleted.at("warnings"), "It may still hold 'Tower'"));
 }
 
-TEST_CASE("mcp world tools: world_clear after a scene_load counts the scene file's copies as kept")
+TEST_CASE("mcp world tools: world_clear after a scene_load keeps the entities of the sectors that opened with it")
 {
     WorldToolFixture f("VertexForge_McpWorld_ClearCopies");
     const uint64_t tower = f.uuidOf(f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f)));
@@ -1216,8 +1312,11 @@ TEST_CASE("mcp world tools: world_clear after a scene_load counts the scene file
     f.callOk("world_sector_unload", {{"sector", {0, 0}}});
     f.settle();
     REQUIRE_FALSE(f.alive(hut));
-    f.callOk("scene_save"); // without the hut, which only its sector file has now
+    f.callOk("scene_save");
     f.reloadScene();
+    CHECK(contains(f.failure("world_clear"), "still loading or unloading"));
+    REQUIRE(f.updateUntil([&f] { return f.sectorState(2, 1) == "loaded"; }));
+    CHECK(f.sectorState(0, 0) == "unloaded");
 
     const json closed = f.callOk("world_clear");
     CHECK(f.alive(tower));
@@ -1244,26 +1343,7 @@ TEST_CASE("mcp world tools: an entity without a sector file is deleted at once")
     CHECK_FALSE(f.alive(tower));
 }
 
-TEST_CASE("mcp world tools: world_save points to scene_save, and after both the new state survives a scene_load")
-{
-    WorldToolFixture f("VertexForge_McpWorld_SaveBoth");
-    const auto tower = f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f));
-    const uint64_t uuid = f.uuidOf(tower);
-    f.createIsland();
-    f.callOk("scene_save", {{"path", "Level.vfScene"}});
-
-    f.moveTo(tower, glm::vec3(260.0f, 0.0f, 150.0f));
-    const json saved = f.callOk("world_save");
-    CHECK(saved.at("sectorsWritten") == 1);
-    CHECK(contains(saved.at("next").get<std::string>(), "Run scene_save to finish"));
-
-    f.callOk("scene_save");
-    f.reloadScene();
-    f.loadSector(2, 1);
-    CHECK(f.positionX(uuid) == 260.0f);
-}
-
-TEST_CASE("mcp world tools: nothing closes the world or writes the scene while an unloaded sector's entities leave")
+TEST_CASE("mcp world tools: nothing closes the world while an unloaded sector's entities leave, and no save keeps them")
 {
     WorldToolFixture f("VertexForge_McpWorld_Leaving");
     const auto tower = f.createEntity("Tower", glm::vec3(250.0f, 0.0f, 150.0f));
@@ -1284,16 +1364,14 @@ TEST_CASE("mcp world tools: nothing closes the world or writes the scene while a
     CHECK(contains(f.failure("world_convert_to_flat"), "while sectors load or unload"));
     CHECK(f.worldService.isWorldMode());
 
-    const auto written = fs::last_write_time(f.project / "Level.vfScene");
-    CHECK(contains(f.failure("scene_save"), "entities of an unloaded sector are still alive"));
-    CHECK(contains(f.failure("scene_save", {{"saveWorld", false}}), "nothing was written"));
-    CHECK(contains(f.failure("scene_save", {{"path", "New/Copy.vfScene"}}), "nothing was written"));
-    CHECK_FALSE(fs::exists(f.project / "New"));
-    CHECK(fs::last_write_time(f.project / "Level.vfScene") == written);
+    // VK-1950: a save now does not bring the discarded edit back.
+    f.callOk("scene_save", {{"saveWorld", false}});
+    CHECK(f.savedRoots().empty());
+    f.callOk("scene_save");
+    CHECK(f.savedRoots().empty());
 
     f.settle();
     CHECK_FALSE(f.alive(uuid));
-    f.callOk("scene_save");
     CHECK(f.callOk("world_clear").at("entitiesKept") == 0);
     CHECK_FALSE(f.alive(uuid));
 }

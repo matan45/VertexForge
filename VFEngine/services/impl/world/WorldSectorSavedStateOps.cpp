@@ -1,6 +1,7 @@
 #include "WorldSectorServiceImpl.hpp"
 #include "SectorEntitySubtree.hpp"
 #include "components/Components.hpp"
+#include "math/TransformUtils.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "scene/SceneGraphSystem.hpp"
@@ -16,7 +17,7 @@
 #include <utility>
 
 // VK-1845: what the sector files hold, compared with what is alive: unsaved edits, entities that moved to another
-// sector since the last save, entities whose sector is not loaded, and data that a save would drop.
+// sector since the last save, old copies in a file that could not be written, and data that a save would drop.
 namespace
 {
     constexpr std::string_view pluginComponentPrefix = "plugin:"; // as PluginManager writes them
@@ -66,6 +67,82 @@ namespace
     {
         return scene::Entity(scene::EntityRegistry::findByUUID(uuid)).getName();
     }
+
+    std::optional<uint64_t> uuidOf(const nlohmann::json& entityJson)
+    {
+        const auto uuid = entityJson.find("uuid");
+        if (uuid == entityJson.end() || !uuid->is_number_unsigned())
+            return std::nullopt;
+        return uuid->get<uint64_t>();
+    }
+
+    glm::vec3 vectorOf(const nlohmann::json& transform, const char* key, const glm::vec3& otherwise)
+    {
+        const auto it = transform.find(key);
+        if (it == transform.end() || !it->is_array() || it->size() < 3 ||
+            !std::ranges::all_of(*it, [](const nlohmann::json& value) { return value.is_number(); }))
+            return otherwise;
+        return {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>()};
+    }
+
+    // The child gets the transform that it needs beside its parent, to stand where it stood below it.
+    void moveBesideParent(nlohmann::json& childJson, const nlohmann::json& parentJson)
+    {
+        const auto parent = parentJson.find("transform");
+        if (parent == parentJson.end() || !parent->is_object() || !childJson.is_object())
+            return;
+        const auto child = childJson.find("transform");
+        if (child == childJson.end() || !child->is_object())
+            return;
+
+        const auto matrixOf = [](const nlohmann::json& transform)
+        {
+            return math::composeMatrix(vectorOf(transform, "position", glm::vec3(0.0f)),
+                                       vectorOf(transform, "rotation", glm::vec3(0.0f)),
+                                       vectorOf(transform, "scale", glm::vec3(1.0f)));
+        };
+        const math::DecomposedTransform placed = math::decomposeMatrix(matrixOf(*parent) * matrixOf(*child));
+        for (const auto& [key, value] : {std::pair("position", placed.position), std::pair("rotation", placed.rotation),
+                                         std::pair("scale", placed.scale)})
+        {
+            if (math::isFinite(value))
+                (*child)[key] = nlohmann::json::array({value.x, value.y, value.z});
+        }
+    }
+
+    // Also below the entities that stay. What is below an erased one, and is not to be erased itself, may have its only copy
+    // here: it takes the place of that one. TEntities: a json array or a vector of json.
+    template<typename TEntities>
+    void eraseEntities(TEntities& entities, const std::unordered_set<uint64_t>& uuids)
+    {
+        for (std::size_t i = 0; i < entities.size();)
+        {
+            if (!entities[i].is_object())
+            {
+                ++i;
+                continue;
+            }
+            if (const auto children = entities[i].find("children"); children != entities[i].end() && children->is_array())
+                eraseEntities(*children, uuids);
+            const auto uuid = uuidOf(entities[i]);
+            if (!uuid || !uuids.contains(*uuid))
+            {
+                ++i;
+                continue;
+            }
+
+            nlohmann::json erased = std::move(entities[i]);
+            entities.erase(entities.begin() + static_cast<std::ptrdiff_t>(i));
+            const auto left = erased.find("children");
+            if (left == erased.end() || !left->is_array())
+                continue;
+            for (auto& child : *left)
+            {
+                moveBesideParent(child, erased);
+                entities.insert(entities.begin() + static_cast<std::ptrdiff_t>(i++), std::move(child));
+            }
+        }
+    }
 }
 
 namespace services
@@ -74,6 +151,7 @@ namespace services
                                                       const std::vector<nlohmann::json>& entityData)
     {
         std::optional<std::vector<std::string>> loadedPlugins; // asked for once, and only when the file has such data
+        std::unordered_set<uint64_t> seen;
 
         for (const auto& root : entityData)
         {
@@ -98,30 +176,52 @@ namespace services
                     }
                 }
 
-                const auto uuidJson = entityJson.find("uuid");
-                if (uuidJson == entityJson.end() || !uuidJson->is_number_unsigned())
-                    return;
-                const uint64_t uuid = uuidJson->get<uint64_t>();
-
-                // Alive, and saved in another sector since: this file has an old copy, which the next save removes.
-                const auto known = savedEntities.find(uuid);
-                if (known != savedEntities.end() && known->second.inFile && !known->second.isIn(gridIndex, coord) &&
-                    scene::EntityRegistry::findByUUID(uuid) != entt::null)
+                const auto uuid = uuidOf(entityJson);
+                if (!uuid)
                     return;
 
-                SavedEntity& saved = savedEntities[uuid];
+                if (!seen.insert(*uuid).second)
+                    repeatedFileEntities.insert(*uuid);
+
+                SavedEntity& saved = savedEntities[*uuid];
                 saved = {};
                 saved.gridIndex = gridIndex;
                 saved.coord = coord;
+                saved.root = uuidOf(root).value_or(0);
             });
 
-            const auto rootUuid = root.find("uuid");
-            if (missingPlugins.empty() || rootUuid == root.end() || !rootUuid->is_number_unsigned())
-                continue;
-            const auto saved = savedEntities.find(rootUuid->get<uint64_t>());
-            if (saved != savedEntities.end() && saved->second.isIn(gridIndex, coord))
-                saved->second.missingPlugins = std::move(missingPlugins);
+            if (const auto uuid = uuidOf(root); uuid && !missingPlugins.empty())
+                savedEntities[*uuid].missingPlugins = std::move(missingPlugins);
         }
+    }
+
+    void WorldSectorServiceImpl::dropLivingChildren(uint8_t gridIndex, const world::SectorCoord& coord,
+                                                    nlohmann::json& rootJson)
+    {
+        const auto children = rootJson.find("children");
+        if (children == rootJson.end() || !children->is_array())
+            return;
+
+        std::unordered_set<uint64_t> living;
+        for (const auto& child : *children)
+        {
+            if (!child.is_object())
+                continue;
+            forEachEntityJson(child, [&](const nlohmann::json& entityJson)
+            {
+                const auto uuid = uuidOf(entityJson);
+                const entt::entity entity = uuid ? scene::EntityRegistry::findByUUID(*uuid) : entt::null;
+                // One that the file has twice was made from it a moment ago.
+                if (entity != entt::null && isInScene(entity) && !repeatedFileEntities.contains(*uuid))
+                    living.insert(*uuid);
+            });
+        }
+        if (living.empty())
+            return;
+
+        eraseEntities(*children, living);
+        if (auto* sector = gridRuntime(gridIndex).manager.getSector(coord))
+            sector->dirty = true; // its file still has them
     }
 
     void WorldSectorServiceImpl::rememberSavedEntity(uint8_t gridIndex, const world::SectorCoord& coord, uint64_t uuid)
@@ -132,6 +232,7 @@ namespace services
             saved.gridIndex = gridIndex;
             saved.coord = coord;
             saved.inFile = true;
+            saved.root = uuid;
             saved.content.reset();
         }
         if (const entt::entity entity = scene::EntityRegistry::findByUUID(uuid); entity != entt::null)
@@ -194,9 +295,179 @@ namespace services
         }
     }
 
+    bool WorldSectorServiceImpl::addStaleCopy(const world::StaleEntityCopy& copy)
+    {
+        if (std::ranges::find(worldDefinition.staleCopies, copy) != worldDefinition.staleCopies.end())
+            return false;
+        worldDefinition.staleCopies.push_back(copy);
+        return true;
+    }
+
+    bool WorldSectorServiceImpl::hasStaleCopy(uint8_t gridIndex, const world::SectorCoord& coord) const
+    {
+        return std::ranges::any_of(worldDefinition.staleCopies, [&](const world::StaleEntityCopy& copy)
+                                   { return copy.gridIndex == gridIndex && copy.coord == coord; });
+    }
+
+    std::unordered_set<uint64_t> WorldSectorServiceImpl::staleCopiesOf(uint8_t gridIndex,
+                                                                       const world::SectorCoord& coord) const
+    {
+        std::unordered_set<uint64_t> uuids;
+        for (const auto& copy : worldDefinition.staleCopies)
+        {
+            if (copy.gridIndex == gridIndex && copy.coord == coord)
+                uuids.insert(copy.entity);
+        }
+        return uuids;
+    }
+
+    void WorldSectorServiceImpl::updateStaleCopies(
+        const std::vector<std::pair<uint8_t, world::SectorCoord>>& writtenSectors, bool sceneSaved)
+    {
+        std::unordered_set<uint64_t> written;
+        for (const auto& [gridIndex, coord] : writtenSectors)
+            written.insert(world::sectorRegistrationId(gridIndex, coord));
+
+        std::erase_if(worldDefinition.staleCopies, [&written](const world::StaleEntityCopy& copy)
+                      { return written.contains(world::sectorRegistrationId(copy.gridIndex, copy.coord)); });
+
+        const auto checkCopy = [&](uint64_t uuid, uint8_t fileGrid, const world::SectorCoord& fileCoord)
+        {
+            if (written.contains(world::sectorRegistrationId(fileGrid, fileCoord)))
+                return;
+            // Never judge one that is not alive: its sector is unloaded, and this file is all there is of it.
+            // noteDeletedCopy knows the deleted ones.
+            const entt::entity entity = scene::EntityRegistry::findByUUID(uuid);
+            if (entity == entt::null || !isInScene(entity))
+                return;
+            const entt::entity root = rootEntityOf(entity);
+            const auto* rootUuid = scene::EntityRegistry::getRegistry().try_get<components::UUIDComponent>(root);
+            if (!rootUuid)
+                return;
+
+            // This copy is an old one as soon as another file has the entity: the file of the sector that it is in now, or
+            // the scene file.
+            bool savedElsewhere = sceneSaved;
+            if (const uint8_t gridIndex = findEntityGrid(rootUuid->id.getValue()); gridIndex < gridCount())
+            {
+                const auto coord = gridRuntime(gridIndex).manager.getEntitySector(rootUuid->id.getValue());
+                if (gridIndex == fileGrid && coord == fileCoord)
+                    return;
+                savedElsewhere = savedElsewhere || written.contains(world::sectorRegistrationId(gridIndex, coord));
+            }
+            else if (const auto next = resolveEntityAssignment(scene::Entity(root));
+                     next.isSpatial() && next.gridIndex == fileGrid && next.coord == fileCoord)
+            {
+                // It waits for this very sector. A root that is alive is not made again from the file. A child would be,
+                // with its old parent, and in a game nobody notices.
+                const auto saved = savedEntities.find(uuid);
+                if (saved == savedEntities.end() || saved->second.content)
+                    return;
+            }
+            if (savedElsewhere)
+                addStaleCopy({fileGrid, fileCoord, uuid});
+        };
+
+        for (const auto& [uuid, saved] : savedEntities)
+        {
+            if (saved.inFile)
+                checkCopy(uuid, saved.gridIndex, saved.coord);
+        }
+        for (const auto& [uuid, sector] : unreadCopies)
+            checkCopy(uuid, sector.first, sector.second);
+    }
+
+    void WorldSectorServiceImpl::noteDeletedCopy(uint64_t uuid, entt::entity entity)
+    {
+        if (!isInScene(entity))
+            return;
+        if (const auto unread = unreadCopies.find(uuid); unread != unreadCopies.end())
+        {
+            if (addStaleCopy({unread->second.first, unread->second.second, uuid}))
+                worldSettingsEdited = true;
+            unreadCopies.erase(unread);
+        }
+
+        const auto saved = savedEntities.find(uuid);
+        if (saved == savedEntities.end() || !saved->second.inFile)
+            return;
+
+        // In memory, the delete is an edit of the sector: a save writes it, and an unload without a save gives it up. Not
+        // while the sector still spawns: a save does not write it then, and Play and Stop read its file again.
+        auto* sector = gridRuntime(saved->second.gridIndex).manager.getSector(saved->second.coord);
+        if (sector && sector->state == world::SectorState::Loaded)
+        {
+            sector->dirty = true;
+            return;
+        }
+
+        if (addStaleCopy({saved->second.gridIndex, saved->second.coord, uuid}))
+            worldSettingsEdited = true; // the .vfworld has something new to say
+    }
+
+    void WorldSectorServiceImpl::noteUnreadCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                                                  const std::vector<nlohmann::json>& entityData)
+    {
+        for (const auto& root : entityData)
+        {
+            if (!root.is_object())
+                continue;
+            forEachEntityJson(root, [&](const nlohmann::json& entityJson)
+            {
+                const auto uuid = uuidOf(entityJson);
+                if (uuid && scene::EntityRegistry::findByUUID(*uuid) != entt::null)
+                    unreadCopies[*uuid] = {gridIndex, coord};
+            });
+        }
+    }
+
+    void WorldSectorServiceImpl::noteStaleCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                                                 const std::vector<nlohmann::json>& entityData)
+    {
+        size_t doubles = 0;
+        std::string firstDouble;
+        for (const auto& root : entityData)
+        {
+            if (!root.is_object())
+                continue;
+            forEachEntityJson(root, [&](const nlohmann::json& entityJson)
+            {
+                const auto uuid = uuidOf(entityJson);
+                const auto known = uuid ? savedEntities.find(*uuid) : savedEntities.end();
+                if (known == savedEntities.end() || !known->second.inFile || known->second.isIn(gridIndex, coord) ||
+                    !addStaleCopy({gridIndex, coord, *uuid}))
+                    return;
+                if (doubles++ == 0)
+                    firstDouble = std::format("'{}' (uuid {}) of sector {}", fileEntityName(entityJson), *uuid,
+                                              describeSector(known->second.gridIndex, known->second.coord));
+            });
+        }
+        if (doubles == 0)
+            return;
+        worldSettingsEdited = true; // forgotten without a save, and the next session may read the other file first
+
+        // Loaded first does not mean newer.
+        vfLogWarning("[WorldSector] The file of sector {} also has {} entities that the file of another sector has, the "
+                     "first is {}. The copies of the sector that was loaded first are kept, and the next save removes "
+                     "the others. If they are the wrong ones, do not save: open the world again and load sector {} "
+                     "first.",
+                     describeSector(gridIndex, coord), doubles, firstDouble, describeSector(gridIndex, coord));
+    }
+
+    void WorldSectorServiceImpl::dropStaleCopies(uint8_t gridIndex, const world::SectorCoord& coord,
+                                                 std::vector<nlohmann::json>& entityData) const
+    {
+        if (const auto uuids = staleCopiesOf(gridIndex, coord); !uuids.empty())
+            eraseEntities(entityData, uuids);
+    }
+
     void WorldSectorServiceImpl::forgetSavedState()
     {
         savedEntities.clear();
+        unreadCopies.clear();
+        sceneFileEntities.clear();
+        unloadingSubtrees.clear();
+        repeatedFileEntities.clear();
         incompleteSectors.clear();
     }
 
@@ -208,6 +479,12 @@ namespace services
             if (saved.gridIndex > removedGrid)
                 --saved.gridIndex;
         }
+        std::erase_if(unreadCopies, [removedGrid](const auto& item) { return item.second.first == removedGrid; });
+        for (auto& [uuid, sector] : unreadCopies)
+        {
+            if (sector.first > removedGrid)
+                --sector.first;
+        }
 
         for (const uint64_t id : std::exchange(incompleteSectors, {}))
         {
@@ -217,6 +494,13 @@ namespace services
             incompleteSectors.insert(world::sectorRegistrationId(
                 gridIndex > removedGrid ? static_cast<uint8_t>(gridIndex - 1) : gridIndex,
                 world::sectorCoordFromRegistrationId(id)));
+        }
+
+        // A grid with sector files is not removed, so none of these is in the removed one.
+        for (auto& copy : worldDefinition.staleCopies)
+        {
+            if (copy.gridIndex > removedGrid)
+                --copy.gridIndex;
         }
     }
 
@@ -233,6 +517,7 @@ namespace services
     bool WorldSectorServiceImpl::sectorContentEdited(uint8_t gridIndex, const world::WorldSector& sector) const
     {
         const auto& manager = gridRuntime(gridIndex).manager;
+        const auto staleCopies = staleCopiesOf(gridIndex, sector.coord);
         return std::ranges::any_of(sector.entityUUIDs, [&](uint64_t uuid)
         {
             // Listed but not mapped here: it never streams, and the next save takes it out (reconcileAlwaysLoadedEntities).
@@ -243,8 +528,12 @@ namespace services
                 return false;
             // A child counts as well: unloadRefusal asks for a save until this sector's file has it. One that no file
             // is known to have may be one that is never written, and would look edited for ever.
+            // VK-1950: one that is alive here while the file's copy of it counts as an old one is in no sector file, however
+            // it came to that: a delete was undone, or only the scene file has it. Its content may still equal the file's.
             for (const uint64_t id : expandLiveUUIDs({uuid}))
             {
+                if (staleCopies.contains(id))
+                    return true;
                 const auto home = savedEntities.find(id);
                 if (home != savedEntities.end() && !home->second.isIn(gridIndex, sector.coord))
                     return true;
@@ -311,13 +600,38 @@ namespace services
     std::string WorldSectorServiceImpl::unloadRefusal(uint8_t gridIndex, const world::WorldSector& sector)
     {
         const bool incomplete = isIncomplete(gridIndex, sector.coord);
+        const auto& manager = gridRuntime(gridIndex).manager;
+        const auto staleCopies = staleCopiesOf(gridIndex, sector.coord);
+        const auto goes = [&](uint64_t uuid)
+        {
+            const auto* root = scene::EntityRegistry::getRegistry().try_get<components::UUIDComponent>(
+                rootEntityOf(scene::EntityRegistry::findByUUID(uuid)));
+            return root && streamsWithSectors(uuid) && manager.hasEntitySector(root->id.getValue()) &&
+                   manager.getEntitySector(root->id.getValue()) == sector.coord;
+        };
         for (const uint64_t uuid : expandLiveUUIDs(sector.entityUUIDs))
         {
             const auto saved = savedEntities.find(uuid);
-            if (saved == savedEntities.end() || saved->second.isIn(gridIndex, sector.coord))
+            const bool staleHere = staleCopies.contains(uuid);
+            const bool inThisFile = saved != savedEntities.end() && saved->second.isIn(gridIndex, sector.coord) && !staleHere;
+            // The file is read again without the roots that are still alive, and so without what it has below them.
+            const bool rootStays = inThisFile && scene::EntityRegistry::findByUUID(saved->second.root) != entt::null &&
+                                   !goes(saved->second.root) && goes(uuid);
+            if (inThisFile && !rootStays)
                 continue;
-            return std::format("entity '{}' came here from sector {}, and this sector's file does not have it yet. {}",
-                               nameOf(uuid), describeSector(saved->second.gridIndex, saved->second.coord),
+
+            std::string why;
+            if (rootStays)
+                why = "was taken out of '" + nameOf(saved->second.root) + "', which stays in the scene";
+            else if (saved != savedEntities.end() && !saved->second.isIn(gridIndex, sector.coord))
+                why = "came here from sector " + describeSector(saved->second.gridIndex, saved->second.coord);
+            else if (sceneFileEntities.contains(uuid) && streamsWithSectors(uuid))
+                why = "is only in the scene file";
+            else if (staleHere)
+                why = "came back after it was deleted"; // the file's copy counts as the deleted one until the next save
+            else
+                continue; // never saved
+            return std::format("entity '{}' {}, and this sector's file does not have it yet. {}", nameOf(uuid), why,
                                incomplete ? "This sector cannot be saved, so move the entity out of it and run Save "
                                             "World first"
                                           : "Run Save World first");
@@ -328,7 +642,6 @@ namespace services
         if (incomplete)
             return {};
 
-        const auto& manager = gridRuntime(gridIndex).manager;
         for (const auto& [uuid, saved] : savedEntities)
         {
             if (!saved.isIn(gridIndex, sector.coord))
@@ -356,90 +669,5 @@ namespace services
                                nameOf(uuid));
         }
         return {};
-    }
-
-    void WorldSectorServiceImpl::findStrandedEntities(WorldFileStatus& status)
-    {
-        if (saveRefusal())
-            return;
-
-        const auto& registry = scene::EntityRegistry::getRegistry();
-        const auto* children = registry.try_get<components::ChildrenComponent>(sceneGraph->GetRoot().getHandle());
-        if (!children)
-            return;
-
-        std::unordered_set<uint64_t> waiting;
-        {
-            std::lock_guard lock(pendingAssignmentsMutex);
-            for (const auto& pending : pendingAssignments)
-                waiting.insert(pending.uuid);
-        }
-
-        const std::vector<world::SectorConfig> configs = gridSectorConfigs();
-        std::unordered_set<uint64_t> sectors;
-        for (const entt::entity entity : children->children)
-        {
-            if (!registry.valid(entity) ||
-                registry.any_of<components::PreviewSandboxTagComponent, components::UIPreviewTagComponent,
-                                components::HLODProxyComponent>(entity))
-                continue;
-            const auto* uuidComp = registry.try_get<components::UUIDComponent>(entity);
-            if (!uuidComp)
-                continue;
-
-            const auto assignment =
-                world::resolveSectorAssignment(world::readEntityStreamingTraits(scene::Entity(entity)), configs);
-            if (!assignment.isSpatial())
-                continue;
-
-            const uint64_t uuid = uuidComp->id.getValue();
-            uint8_t gridIndex = findEntityGrid(uuid);
-            const bool mapped = gridIndex < gridCount();
-            if (!mapped)
-            {
-                if (waiting.contains(uuid))
-                    continue; // counted as waiting
-                gridIndex = assignment.gridIndex;
-            }
-            const auto& manager = gridRuntime(gridIndex).manager;
-            const world::SectorCoord coord = mapped ? manager.getEntitySector(uuid) : assignment.coord;
-            const auto* sector = manager.getSector(coord);
-            if (isResident(sector))
-                continue;
-            // One of a loading sector is about to be read; one that is not listed is about to be destroyed.
-            if (mapped && (sector->state == world::SectorState::Loading ||
-                           std::ranges::find(sector->entityUUIDs, uuid) == sector->entityUUIDs.end()))
-                continue;
-
-            ++status.strandedEntities;
-            if (sectors.insert(world::sectorRegistrationId(gridIndex, coord)).second)
-                status.strandedSectors.emplace_back(gridIndex, coord);
-        }
-        std::ranges::sort(status.strandedSectors, [](const auto& a, const auto& b)
-        {
-            return std::tie(a.first, a.second.z, a.second.x) < std::tie(b.first, b.second.z, b.second.x);
-        });
-    }
-
-    void WorldSectorServiceImpl::warnAboutStrandedEntities()
-    {
-        WorldFileStatus status;
-        findStrandedEntities(status);
-        if (status.strandedEntities == 0)
-            return;
-
-        constexpr size_t maxNamed = 10;
-        const size_t named = std::min(status.strandedSectors.size(), maxNamed);
-        std::string sectors;
-        for (size_t i = 0; i < named; ++i)
-        {
-            const auto& [gridIndex, coord] = status.strandedSectors[i];
-            sectors += (sectors.empty() ? "" : ", ") + describeSector(gridIndex, coord);
-        }
-        if (status.strandedSectors.size() > named)
-            sectors += std::format(" and {} more", status.strandedSectors.size() - named);
-        vfLogWarning("[WorldSector] {} entities are in the scene while their sector is not loaded, so Save World does not "
-                     "write them. To save their edits, load these sectors and save again: {}.",
-                     status.strandedEntities, sectors);
     }
 }

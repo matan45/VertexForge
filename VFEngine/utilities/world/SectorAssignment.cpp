@@ -1,6 +1,8 @@
 #include "SectorAssignment.hpp"
 #include "../components/Components.hpp"
+#include "../scene/EditorSandbox.hpp"
 #include "../scene/Entity.hpp"
+#include "../scene/EntityRegistry.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -8,21 +10,39 @@ namespace world
 {
     namespace
     {
-        // VK-1588, moved verbatim out of WorldSectorManager.cpp's anonymous namespace: clamp in
-        // FLOAT space, before the int32 cast. Casting a NaN or an out-of-int32-range float is UB,
+        // VK-1588: clamp before the int32 cast. Casting a NaN or an out-of-int32-range value is UB,
         // so a post-cast range check would be checking a value the compiler was free to invent.
         // This also absorbs a zero or negative sectorWorldSize, which makes the division inf/NaN -
-        // those collapse to sector 0 rather than dividing into garbage. Both bounds are < 2^24, so
-        // they are exactly representable as float and the clamp is lossless.
-        int32_t floorToSectorAxis(float value) noexcept
+        // those collapse to sector 0 rather than dividing into garbage.
+        int32_t floorToSectorAxis(double value) noexcept
         {
             if (!std::isfinite(value))
                 return 0;
 
-            const float f = std::clamp(std::floor(value),
-                                       static_cast<float>(kMinSectorCoord),
-                                       static_cast<float>(kMaxSectorCoord));
-            return static_cast<int32_t>(f);
+            return static_cast<int32_t>(std::clamp(std::floor(value), static_cast<double>(kMinSectorCoord),
+                                                   static_cast<double>(kMaxSectorCoord)));
+        }
+
+        // How many terrain tiles wide a sector is. A whole number when only the rounding of the two sizes separates it
+        // from one: an aligned grid over tiles of 33.3 units would give the first tile of many sectors to the
+        // neighbour otherwise.
+        double tilesPerSectorEdge(float worldTileSize, const SectorConfig& config) noexcept
+        {
+            const double tiles = static_cast<double>(config.sectorWorldSize) / worldTileSize;
+            const double whole = std::round(tiles);
+            return std::abs(tiles - whole) < 1e-4 ? whole : tiles;
+        }
+
+        // The first tile, along one axis, whose origin lies in the sector or after it.
+        int32_t firstTileFrom(int32_t sector, double tilesPerEdge) noexcept
+        {
+            constexpr double limit = 1 << 30;
+            const auto tile = static_cast<int32_t>(std::clamp(std::ceil(sector * tilesPerEdge), -limit, limit));
+
+            // The product and the division of tileOriginToSectorCoord can round to different sides of a border.
+            if (floorToSectorAxis((tile - 1) / tilesPerEdge) >= sector)
+                return tile - 1;
+            return floorToSectorAxis(tile / tilesPerEdge) < sector ? tile + 1 : tile;
         }
     }
 
@@ -37,12 +57,18 @@ namespace world
     SectorCoord tileOriginToSectorCoord(int32_t tileX, int32_t tileZ, float worldTileSize,
                                         const SectorConfig& config) noexcept
     {
-        const float worldX = static_cast<float>(tileX) * worldTileSize;
-        const float worldZ = static_cast<float>(tileZ) * worldTileSize;
-        return SectorCoord(
-            floorToSectorAxis(worldX / config.sectorWorldSize),
-            floorToSectorAxis(worldZ / config.sectorWorldSize)
-        );
+        const double tiles = tilesPerSectorEdge(worldTileSize, config);
+        return SectorCoord(floorToSectorAxis(tileX / tiles), floorToSectorAxis(tileZ / tiles));
+    }
+
+    SectorTileRange sectorTileRange(const SectorCoord& coord, float worldTileSize, const SectorConfig& config) noexcept
+    {
+        const double tiles = tilesPerSectorEdge(worldTileSize, config);
+        if (!std::isfinite(tiles) || tiles <= 0.0)
+            return {};
+
+        return {firstTileFrom(coord.x, tiles), firstTileFrom(coord.z, tiles),
+                firstTileFrom(coord.x + 1, tiles), firstTileFrom(coord.z + 1, tiles)};
     }
 
     namespace
@@ -111,6 +137,31 @@ namespace world
         return result;
     }
 
+    namespace
+    {
+        // VK-1950: streaming starts around the primary camera, so its sector cannot bring the camera along: the Runtime
+        // would stream around the origin and never load it. By the flag alone, not by the active state, which changes in
+        // Play: the JSON reader must give the same answer. There are few cameras, and a walk down from every entity would
+        // cost far more than this climb.
+        bool holdsPrimaryCamera(entt::entity entity)
+        {
+            const auto& registry = scene::EntityRegistry::getRegistry();
+            for (const auto [camera, component] : registry.view<const components::CameraComponent>().each())
+            {
+                if (!component.isPrimary)
+                    continue;
+                for (entt::entity current = camera; registry.valid(current);)
+                {
+                    if (current == entity)
+                        return true;
+                    const auto* parent = registry.try_get<components::ParentComponent>(current);
+                    current = parent ? parent->parent : entt::entity{entt::null};
+                }
+            }
+            return false;
+        }
+    }
+
     EntityStreamingTraits readEntityStreamingTraits(const scene::Entity& entity)
     {
         EntityStreamingTraits traits;
@@ -123,7 +174,13 @@ namespace world
             || entity.hasComponent<components::CameraComponent>()
             // VK-1845: a canvas covers the screen, so its position says nothing about where it belongs. Its
             // widgets are its children and go with it.
-            || entity.hasComponent<components::UICanvasComponent>();
+            || entity.hasComponent<components::UICanvasComponent>()
+            // VK-1950: the sun shines everywhere, so it belongs to no place.
+            || entity.hasComponent<components::DirectionalLightComponent>()
+            // Neither is ever saved, so the JSON reader need not know them.
+            || entity.hasComponent<components::HLODProxyComponent>()
+            || scene::isInEditorSandbox(scene::EntityRegistry::getRegistry(), entity.getHandle())
+            || holdsPrimaryCamera(entity.getHandle());
 
         // Absent means spatially loaded on the primary grid - see StreamingPolicyComponent.
         if (entity.hasComponent<components::StreamingPolicyComponent>())

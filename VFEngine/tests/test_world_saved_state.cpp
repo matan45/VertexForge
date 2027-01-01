@@ -4,18 +4,31 @@
 
 #include "asset/AssetGUID.hpp"
 #include "asset/AssetRef.hpp"
+#include "events/render/HLODMeshEvents.hpp"
 #include "events/scene/PluginComponentEvents.hpp"
 #include "events/world/HLODEvents.hpp"
 #include "resource/ResourceLoadScheduler.hpp"
+#include "serialization/SerializationFileAccess.hpp"
+#include "undo/EntityIdRemap.hpp"
+#include "undo/McpUndoCommands.hpp"
 #include "world/HLODSerialization.hpp"
 
+#include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 // VK-1845: what the sector files hold against what is alive (WorldSectorSavedStateOps.cpp). No entity that a file has
-// may get lost: not by an unload before the next save, not by a sector that could be read only in part, and Save World
-// says which entities it does not write.
+// may get lost: not by an unload before the next save, not by a sector that could be read only in part.
+// test_scene_world_ownership.cpp has what goes to the scene file.
 
 using world::SectorState;
 using namespace world_test;
@@ -51,7 +64,8 @@ namespace
             return worldService.unloadSector(0, coord) && updateUntil([&] { return !alive(uuid); });
         }
 
-        // As after a scene load: Cart, saved in (0,0), and Crate, saved in (2,1), are alive and no sector is loaded.
+        // As after a load of an old scene: Cart, saved in (0,0), and Crate, saved in (2,1), are alive, no sector is loaded,
+        // and both wait for theirs.
         std::pair<uint64_t, uint64_t> openSceneWithCartAndCrate()
         {
             createWorld();
@@ -156,14 +170,14 @@ TEST_SUITE("WorldSavedState")
         {
             std::ifstream reader(f.sectorFile(home), std::ios::binary); // shares reading, not replacing
             REQUIRE(reader.is_open());
-            CHECK_FALSE(f.worldService.saveWorld({}));
+            CHECK_FALSE(f.worldService.saveWorld());
         }
         CHECK(f.savedUUIDs(origin).empty());
         CHECK_FALSE(f.unloadCheck(home).refusal.empty());
         CHECK_FALSE(f.worldService.unloadSector(0, home));
         CHECK(f.alive(rockUuid));
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK_FALSE(f.unloadCheck(home).unsavedEdits);
         CHECK(f.unloadCheck(home).refusal.empty());
         CHECK(f.unloadCheck(origin).refusal.empty());
@@ -190,7 +204,7 @@ TEST_SUITE("WorldSavedState")
         f.updateFrames(3);
         CHECK(f.alive(crateUuid));
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE(f.unloadAndWait(origin, cartUuid));
         CHECK(f.worldService.unloadSector(0, home));
         REQUIRE(f.loadAndWait(origin));
@@ -211,7 +225,7 @@ TEST_SUITE("WorldSavedState")
         CHECK_FALSE(f.worldService.unloadSector(0, origin));
 
         REQUIRE(f.updateUntil([&] { return f.assigned(rockUuid); }));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.worldService.unloadSector(0, origin));
         CHECK(f.savedUUIDs(home) == sorted({rockUuid, stone}));
     }
@@ -222,16 +236,17 @@ TEST_SUITE("WorldSavedState")
         const auto [cart, crate] = f.openSceneWithCartAndCrate();
         REQUIRE(f.reparent(f.live(crate), f.live(cart)));
         REQUIRE(f.loadAndWait(origin));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE(f.savedChildren(origin, cart) == 1);
 
+        f.unmarkStaleCopies();
         f.reopenWorld({}); // the next session. The file of (2,1), which still has the crate, is read first.
         REQUIRE(f.loadAndWait(home));
         REQUIRE(f.loadAndWait(origin));
         CHECK(contains(f.unloadCheck(origin).refusal, "'Crate' came here from sector (2,1)"));
         CHECK(f.unloadCheck(origin).unsavedEdits);
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.unloadCheck(origin).refusal.empty());
         CHECK_FALSE(f.unloadCheck(origin).unsavedEdits);
         CHECK(f.unloadCheck(home).refusal.empty());
@@ -248,11 +263,27 @@ TEST_SUITE("WorldSavedState")
         SavedStateFixture f("VertexForge_VK1845_ChildStreamer");
         const auto [cart, crate] = f.openSceneWithCartAndCrate();
         REQUIRE(f.reparent(f.live(crate), f.live(cart)));
+        f.setIntensity(f.live(crate), 7.0f);
         REQUIRE(f.loadAndWait(origin));
-        REQUIRE(f.worldService.saveWorld({}));
-        REQUIRE(f.loadAndWait(home)); // its file still has the crate
+        REQUIRE(f.worldService.saveWorld());
+        CHECK(f.staleCopiesInWorldFile() == 1); // that file was not read, and may have the crate too
+
+        SUBCASE("the session ends here, and the next one reads that file first")
+        {
+            f.reopenWorld({f.live(cart)}); // and the crate with it
+            REQUIRE_FALSE(f.alive(crate));
+            REQUIRE(f.loadAndWait(home));
+            CHECK_FALSE(f.alive(crate));
+            REQUIRE(f.loadAndWait(origin));
+            CHECK(f.intensityOf(crate) == 7.0f);
+            REQUIRE(f.worldService.saveWorld());
+            CHECK(f.savedUUIDs(home).empty());
+            CHECK(f.savedChildren(origin, cart) == 1);
+            return;
+        }
+
+        REQUIRE(f.loadAndWait(home)); // its file still has the crate: an old copy, which is skipped
         CHECK(f.listings(crate).empty());
-        CHECK(f.dirty(home));
 
         we::SetStreamingConfigOverrideCommand streaming;
         streaming.config.editModeStreaming = true;
@@ -260,15 +291,16 @@ TEST_SUITE("WorldSavedState")
         streaming.config.unloadRadius = 1.5f;
         f.dispatcher().execute(streaming);
         REQUIRE(f.setCentre(originPosition));
-        f.updateFrames(20);
-        CHECK(f.isLoaded(home)); // it has something to save
-        CHECK(f.alive(crate));
-
-        REQUIRE(f.worldService.saveWorld({}));
         REQUIRE(f.updateUntil([&] { return !f.isLoaded(home); }));
         f.updateFrames(5);
         CHECK(f.isLoaded(origin));
         CHECK(f.alive(crate));
+
+        // The next save with that sector loaded cleans its file.
+        f.dispatcher().execute(we::ClearStreamingConfigOverrideCommand{});
+        REQUIRE(f.loadAndWait(home));
+        CHECK(f.listings(crate).empty());
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home).empty());
         CHECK(f.savedChildren(origin, cart) == 1);
     }
@@ -279,19 +311,17 @@ TEST_SUITE("WorldSavedState")
         const auto [cart, crate] = f.openSceneWithCartAndCrate();
         f.setSpatiallyLoaded(f.live(cart), false);
         REQUIRE(f.reparent(f.live(crate), f.live(cart)));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE(f.savedUUIDs(home) == Uuids{crate});
-        CHECK(f.fileStatus().alwaysLoadedMigrations == 0);
 
         REQUIRE(f.loadAndWait(home));
         CHECK(f.unloadCheck(home).unsavedEdits);
         CHECK(f.unloadCheck(home).refusal.empty());
-        CHECK(f.fileStatus().alwaysLoadedMigrations == 1); // only the scene file has it once (2,1) is saved
 
         SUBCASE("before the save") {}
         SUBCASE("after the save")
         {
-            REQUIRE(f.worldService.saveWorld({}));
+            REQUIRE(f.worldService.saveWorld());
             CHECK(f.savedUUIDs(home).empty());
             CHECK_FALSE(f.unloadCheck(home).unsavedEdits);
         }
@@ -312,9 +342,9 @@ TEST_SUITE("WorldSavedState")
         SUBCASE("a script puts it there")
         {
             byScript = true;
-            REQUIRE(f.deleteEntity(f.live(crate))); // so that Play reads it from the file
+            REQUIRE(f.loadAndWait(home)); // saved and clean, so Play reads it from the file
         }
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE(f.savedUUIDs(home) == Uuids{crate});
 
         f.play();
@@ -341,33 +371,105 @@ TEST_SUITE("WorldSavedState")
         CHECK(f.alive(crate));
     }
 
+    // ---- An undo or a redo gives an entity its old uuid back, by which the service may know it as deleted ----
+
+    TEST_CASE("VK-1963: an entity that an undo or a redo brought back is once in the sector files")
+    {
+        using mcp::undo::EntityLifetimeUndo;
+        SavedStateFixture f("VertexForge_VK1963_UndoSectorFiles");
+        mcp::undo::EntityIdRemap::instance().clear();
+        f.createWorld();
+        const uint64_t pebble = f.uuidOf(f.createSaved("Pebble", originPosition));
+        const auto rock = f.createEntity("Rock", originPosition);
+        const uint64_t rockId = f.uuidOf(rock);
+        const uint64_t moss = f.uuidOf(f.createEntity("Moss", glm::vec3(0.0f), rock));
+        f.updateFrames(1);
+        const auto made = EntityLifetimeUndo::capture(EntityLifetimeUndo::Kind::Created, rock);
+        const auto saveWithout = [&]
+        {
+            REQUIRE_FALSE(f.alive(rockId));
+            REQUIRE(f.worldService.saveWorld());
+            REQUIRE(f.savedUUIDs(origin) == Uuids{pebble});
+        };
+
+        SUBCASE("made, undone, made again")
+        {
+            made->undo();
+            made->execute();
+        }
+        SUBCASE("made, saved, undone, saved, made again")
+        {
+            REQUIRE(f.worldService.saveWorld());
+            made->undo();
+            saveWithout();
+            made->execute();
+        }
+        SUBCASE("deleted, saved, undone")
+        {
+            REQUIRE(f.worldService.saveWorld());
+            const auto deleted = EntityLifetimeUndo::capture(EntityLifetimeUndo::Kind::Deleted, rock);
+            deleted->execute();
+            saveWithout();
+            deleted->undo();
+        }
+        SUBCASE("deleted, its sector unloaded, undone")
+        {
+            REQUIRE(f.worldService.saveWorld());
+            f.setIntensity(rock, 7.0f); // the file has the rock without it
+            const auto deleted = EntityLifetimeUndo::capture(EntityLifetimeUndo::Kind::Deleted, rock);
+            deleted->execute();
+            REQUIRE(f.unloadAndWait(origin, pebble)); // gives the delete up
+            REQUIRE(f.savedUUIDs(origin) == sorted({pebble, rockId}));
+            deleted->undo();
+            REQUIRE(f.updateUntil([&] { return f.isLoaded(origin); })); // the rock asks for it
+            CHECK(f.intensityOf(rockId) == 7.0f);
+        }
+
+        REQUIRE(f.updateUntil([&] { return f.assigned(rockId); }));
+        f.checkOnlyIn(rockId, origin);
+        REQUIRE(f.worldService.saveWorld());
+        CHECK(f.savedUUIDs(origin) == sorted({pebble, rockId}));
+        CHECK(f.savedChildren(origin, rockId) == 1);
+        CHECK(f.staleCopiesInWorldFile() == 0);
+        CHECK_FALSE(f.unloadCheck(origin).unsavedEdits);
+
+        f.reopenWorld({f.live(rockId), f.live(pebble)});
+        REQUIRE_FALSE(f.alive(moss));
+        REQUIRE(f.loadAndWait(origin));
+        CHECK(f.alive(rockId));
+        CHECK(f.alive(moss));
+        mcp::undo::EntityIdRemap::instance().clear();
+    }
+
     // ---- Changing the sector size ----
 
-    TEST_CASE("VK-1845: a repartition keeps an entity that outlived its sector, and what hangs under it")
+    TEST_CASE("VK-1845: a repartition keeps an entity that waits for its sector, and what hangs under it")
     {
-        SavedStateFixture f("VertexForge_VK1845_RepartitionOutlived");
-        f.createWorld();
-        const auto cart = f.createEntity("Cart", originPosition);
-        const auto crate = f.createEntity("Crate", homePosition);
-        f.registry().get<components::TransformComponent>(f.raw(cart)).isStatic = false;
-        const uint64_t cartUuid = f.uuidOf(cart);
-        const uint64_t crateUuid = f.uuidOf(crate);
-        const uint64_t stone = f.uuidOf(f.createSaved("Stone", originPosition));
-        REQUIRE(f.unloadAndWait(origin, stone));
-        REQUIRE(f.alive(cartUuid));
-        REQUIRE(f.reparent(crate, cart)); // no save writes it: the cart's sector is not loaded
+        SavedStateFixture f("VertexForge_VK1845_RepartitionWaiting");
+        const auto [cart, crate] = f.openSceneWithCartAndCrate();
+        REQUIRE(f.reparent(f.live(crate), f.live(cart))); // no save writes it: neither sector is loaded
 
         REQUIRE(f.repartition(50.0f));
-        f.updateFrames(3);
-        CHECK(f.alive(cartUuid));
-        REQUIRE(f.alive(crateUuid));
-        CHECK(f.fileStatus().strandedEntities == 1);
+        REQUIRE(f.alive(cart));
+        REQUIRE(f.alive(crate));
 
         const world::SectorCoord now(1, 1);
+        REQUIRE(f.updateUntil([&] { return f.assigned(cart); }));
+        f.checkOnlyIn(cart, now);
+        REQUIRE(f.worldService.saveWorld());
+        CHECK(f.savedUUIDs(now) == Uuids{cart});
+        CHECK(f.savedChildren(now, cart) == 1);
+
+        // The repartition wrote the crate's old copy into the file of its new sector.
+        f.reopenWorld({f.live(cart)});
+        REQUIRE_FALSE(f.alive(crate));
+        REQUIRE(f.loadAndWait(world::SectorCoord(5, 3)));
+        CHECK_FALSE(f.alive(crate));
         REQUIRE(f.loadAndWait(now));
-        REQUIRE(f.worldService.saveWorld({}));
-        CHECK(f.savedUUIDs(now) == sorted({cartUuid, stone}));
-        CHECK(f.savedChildren(now, cartUuid) == 1);
+        CHECK(f.alive(crate));
+        REQUIRE(f.worldService.saveWorld());
+        CHECK(f.savedUUIDs(world::SectorCoord(5, 3)).empty());
+        CHECK(f.savedChildren(now, cart) == 1);
     }
 
     TEST_CASE("VK-1845: a repartition does not forget the entities that no sector file has")
@@ -377,29 +479,26 @@ TEST_SUITE("WorldSavedState")
         const auto rock = f.createSaved("Rock", originPosition);
         uint64_t uuid = f.uuidOf(rock);
         const uint64_t stone = f.uuidOf(f.createSaved("Stone", homePosition));
+        const world::SectorCoord now(5, 3);
 
         SUBCASE("one that waits for its sector")
         {
             REQUIRE(f.unloadAndWait(home, stone));
             f.moveTo(rock, homePosition);
             REQUIRE(f.fileStatus().waitingEntities == 1);
+            REQUIRE(f.repartition(50.0f)); // it loads its new sector by itself
         }
-        SUBCASE("one that outlived its sector before the first save")
+        SUBCASE("a new one")
         {
-            const auto barrel = f.createEntity("Barrel", homePosition);
-            f.registry().get<components::TransformComponent>(f.raw(barrel)).isStatic = false;
-            uuid = f.uuidOf(barrel);
+            uuid = f.uuidOf(f.createEntity("Barrel", homePosition));
             f.updateFrames(1);
-            REQUIRE(f.unloadAndWait(home, stone));
-            REQUIRE(f.worldService.saveWorld({}));
-            CHECK(f.fileStatus().unsavedEntities == 1); // the sector is not loaded, so it was not written
+            CHECK(f.fileStatus().unsavedEntities == 1);
+            REQUIRE(f.repartition(50.0f)); // the save before it writes the entity, so it streams with its sector
+            REQUIRE(f.loadAndWait(now));
         }
-
-        REQUIRE(f.repartition(50.0f));
-        const world::SectorCoord now(5, 3);
         REQUIRE(f.updateUntil([&] { return f.assigned(uuid); }));
         f.checkOnlyIn(uuid, now);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(now) == sorted({uuid, stone}));
         CHECK(f.fileStatus().unsavedEntities == 0);
     }
@@ -414,7 +513,7 @@ TEST_SUITE("WorldSavedState")
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         f.updateFrames(1);
         CHECK(f.unloadCheck(home).unsavedEdits); // never saved
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK_FALSE(f.unloadCheck(home).unsavedEdits);
 
         f.setIntensity(lamp, 5.0f); // sets no dirty flag
@@ -425,78 +524,6 @@ TEST_SUITE("WorldSavedState")
 
         REQUIRE(f.unloadAndWait(home, uuid));
         CHECK_FALSE(f.unloadCheck(home).unsavedEdits);
-    }
-
-    // ---- Entities that Save World does not write ----
-
-    TEST_CASE("VK-1845: Save World names the sectors of live entities it does not write")
-    {
-        const LoggedErrors log;
-        const std::string_view warning = "entities are in the scene while their sector is not loaded";
-        const auto warnings = [&] { return log.count(warning, util::LogLevel::Warning); };
-        SavedStateFixture f("VertexForge_VK1845_Stranded");
-        f.createWorld();
-        const auto cart = f.createEntity("Cart", homePosition);
-        const auto rock = f.createEntity("Rock", homePosition);
-        const uint64_t cartUuid = f.uuidOf(cart);
-        const uint64_t rockUuid = f.uuidOf(rock);
-        f.registry().get<components::TransformComponent>(f.raw(cart)).isStatic = false;
-        f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
-        CHECK(f.fileStatus().strandedEntities == 0);
-        CHECK(warnings() == 0);
-
-        uint32_t expected = 1;
-        SUBCASE("a dynamic entity outlives its sector") { REQUIRE(f.unloadAndWait(home, rockUuid)); }
-        SUBCASE("they were alive before the world opened")
-        {
-            f.reopenWorld({});
-            expected = 2;
-        }
-        auto status = f.fileStatus();
-        CHECK(status.strandedEntities == expected);
-        REQUIRE(status.strandedSectors.size() == 1);
-        CHECK(status.strandedSectors[0].first == 0);
-        CHECK(status.strandedSectors[0].second == home);
-
-        REQUIRE(f.worldService.saveWorld({}));
-        CHECK(warnings() == 1);
-        CHECK(log.count("save again: (2,1).", util::LogLevel::Warning) == 1);
-
-        REQUIRE(f.loadAndWait(home));
-        CHECK(f.fileStatus().strandedEntities == 0);
-        CHECK(f.fileStatus().strandedSectors.empty());
-        REQUIRE(f.worldService.saveWorld({}));
-        CHECK(warnings() == 1);
-        CHECK(f.savedUUIDs(home) == sorted({cartUuid, rockUuid}));
-    }
-
-    TEST_CASE("VK-1845: entities that no sector file is for are not reported as unwritten")
-    {
-        SavedStateFixture f("VertexForge_VK1845_NotStranded");
-        f.createWorld();
-        const uint64_t rock = f.uuidOf(f.createSaved("Rock", homePosition));
-        REQUIRE(f.unloadAndWait(home, rock));
-
-        SUBCASE("one that waits for its sector")
-        {
-            f.createEntity("New", homePosition);
-            CHECK(f.fileStatus().waitingEntities == 1);
-            CHECK(f.fileStatus().strandedEntities == 0);
-        }
-        SUBCASE("one that belongs to no sector")
-        {
-            scene::Entity other("Other"); // announced to nobody, as the engine makes its own entities
-            f.sceneGraph->addChild(f.sceneGraph->GetRoot(), other);
-            other.getComponent<components::TransformComponent>().position = homePosition;
-            REQUIRE(f.fileStatus().strandedEntities == 1);
-
-            SUBCASE("an HLOD proxy") { other.addOrReplaceComponent<components::HLODProxyComponent>(); }
-            SUBCASE("a preview") { f.registry().emplace<components::PreviewSandboxTagComponent>(other.getHandle()); }
-            SUBCASE("a camera") { other.addOrReplaceComponent<components::CameraComponent>(); }
-            CHECK(f.fileStatus().strandedEntities == 0);
-            CHECK(f.fileStatus().strandedSectors.empty());
-        }
     }
 
     // ---- Loading ----
@@ -514,7 +541,7 @@ TEST_SUITE("WorldSavedState")
         f.updateFrames(1);
         // By code that announces no move: the file of (0,0) now has an entity that stands in (2,1).
         f.registry().get<components::TransformComponent>(f.raw(rock)).position = homePosition;
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE(f.savedUUIDs(origin) == sorted({rockUuid, pebbleUuid}));
         f.reopenWorld({rock, pebble, stone});
 
@@ -527,7 +554,7 @@ TEST_SUITE("WorldSavedState")
             CHECK_FALSE(f.dirty(home));
 
             f.moveTo(f.live(pebbleUuid), glm::vec3(60.0f, 0.0f, 50.0f));
-            REQUIRE(f.worldService.saveWorld({}));
+            REQUIRE(f.worldService.saveWorld());
             CHECK(f.savedUUIDs(origin) == sorted({rockUuid, pebbleUuid}));
             CHECK(bytesOf(f.sectorFile(home)) == homeBytes);
         }
@@ -540,7 +567,7 @@ TEST_SUITE("WorldSavedState")
             CHECK(f.dirty(home));
             CHECK_FALSE(f.worldService.unloadSector(0, home)); // only the file of (0,0) has it yet
 
-            REQUIRE(f.worldService.saveWorld({}));
+            REQUIRE(f.worldService.saveWorld());
             CHECK(f.savedUUIDs(origin) == Uuids{pebbleUuid});
             CHECK(f.savedUUIDs(home) == sorted({rockUuid, stoneUuid}));
         }
@@ -554,7 +581,7 @@ TEST_SUITE("WorldSavedState")
         f.registry().emplace<components::MeshComponent>(f.raw(rock)).meshRef =
             asset::AssetRef::fromGUID(asset::AssetGUID::generate());
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         int references = 0;
         f.rewriteFile(home, [&](nlohmann::json& entity)
@@ -573,7 +600,7 @@ TEST_SUITE("WorldSavedState")
 
         REQUIRE(f.loadAndWait(home));
         CHECK(f.fileStatus(true).dirtySectors[0].empty());
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(bytesOf(f.sectorFile(home)) == before);
     }
 
@@ -589,7 +616,7 @@ TEST_SUITE("WorldSavedState")
         f.createEntity("Bulb", glm::vec3(0.0f), lamp);
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.rewriteFile(home, [](nlohmann::json& entity)
         { entity.at("children").at(0)["components"]["plugin:Health"] = {{"points", 5}}; });
         const std::string before = bytesOf(f.sectorFile(home));
@@ -604,22 +631,22 @@ TEST_SUITE("WorldSavedState")
             f.reopenWorld({});
             REQUIRE(f.loadAndWait(home));
             CHECK(f.fileStatus(true).dirtySectors[0] == Coords{home});
-            REQUIRE(f.worldService.saveWorld({}));
+            REQUIRE(f.worldService.saveWorld());
             CHECK(warnings() == 0);
             return;
         }
 
         REQUIRE(f.loadAndWait(home));
         CHECK(f.fileStatus(true).dirtySectors[0].empty());
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(bytesOf(f.sectorFile(home)) == before);
         CHECK(warnings() == 0);
 
         f.setIntensity(f.live(uuid), 5.0f);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(warnings() == 1);
         f.setIntensity(f.live(uuid), 6.0f);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(warnings() == 1); // there is nothing left to lose
     }
 
@@ -653,7 +680,7 @@ TEST_SUITE("WorldSavedState")
         const uint64_t towerUuid = f.uuidOf(tower);
         const uint64_t flagUuid = f.uuidOf(flag);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         const std::string file = f.sectorFile(home);
         const std::string healthy = bytesOf(file);
 
@@ -674,13 +701,12 @@ TEST_SUITE("WorldSavedState")
         CHECK_FALSE(f.alive(towerUuid)); // not the half of it: Save Scene would write that
         CHECK_FALSE(f.alive(flagUuid));
         CHECK(f.contents(home).summary.incomplete);
-        REQUIRE(f.worldService.saveWorld({})); // nothing was edited
+        REQUIRE(f.worldService.saveWorld()); // nothing was edited
         CHECK(bytesOf(file) == broken);
 
         f.moveTo(f.live(rockUuid), glm::vec3(260.0f, 0.0f, 150.0f));
-        CHECK_FALSE(f.worldService.saveWorld({}));
+        CHECK_FALSE(f.worldService.saveWorld());
         CHECK(errors.count("Sector (2,1) on grid 0 was not saved") == 1);
-        CHECK_FALSE(f.worldService.saveSector(0, home, file));
         CHECK(bytesOf(file) == broken);
         CHECK(f.fileStatus().dirtySectors[0] == Coords{home}); // it still has something to save
 
@@ -691,7 +717,7 @@ TEST_SUITE("WorldSavedState")
         CHECK(f.isLoaded(home));
         CHECK(f.alive(rockUuid));
         CHECK(loads == 1);
-        // Logged by the service: what World.dll logs reaches neither the Console window nor logs_read.
+        // Logged by the service, which names the sector.
         CHECK(errors.count(std::format("Entity '{}' (uuid {}) of sector (2,1) on grid 0 could not be read",
                                        rootIsBroken ? "Unnamed" : "Tower", towerUuid)) == 1);
         CHECK(errors.count("Repair the sector's file, then unload the sector and load it again") == 1);
@@ -705,7 +731,7 @@ TEST_SUITE("WorldSavedState")
         CHECK(f.alive(flagUuid));
         CHECK_FALSE(f.contents(home).summary.incomplete);
         REQUIRE(f.updateUntil([&] { return f.assigned(added); }));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home) == sorted({rockUuid, towerUuid, added}));
     }
 

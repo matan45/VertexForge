@@ -99,7 +99,7 @@ namespace services
         void discardSnapshot();   // drop the snapshot
 
         bool newScene();
-        bool saveScene(const std::string& filePath);
+        bool saveScene(const std::string& filePath, bool withWorld = true);
         bool loadScene(const std::string& filePath);
 
         // VK-1687: QueueStartupSceneCommand (declared with its result in ScenePersistenceEvents.hpp).

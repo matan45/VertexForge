@@ -21,6 +21,8 @@ namespace windows::details {
             return;
 
         const auto& wsComp = entity.getComponent<components::WorldSectorComponent>();
+        if (wsComp.worldFilePath.empty())
+            return; // the scene has no world
 
         ImGui::PushID("WorldSectorComponent");
 
@@ -61,16 +63,17 @@ namespace windows::details {
             ImGui::Unindent(10.0f);
         }
 
-        ImGui::PopID();
-
         if (removeComponent)
         {
-            entity.removeComponent<components::WorldSectorComponent>();
-
-            auto& dispatcher = events::EventDispatcher::instance();
-            events::world::ClearWorldCommand cmd;
-            dispatcher.execute(cmd);
+            // The component stays, without a path: a scene without one would open a world of its own name (VK-1947).
+            if (events::EventDispatcher::instance().query(events::world::IsWorldModeQuery{}))
+                worldClose.request();
+            else
+                entity.getComponent<components::WorldSectorComponent>() = {};
         }
+        worldClose.draw();
+
+        ImGui::PopID();
     }
 
 }

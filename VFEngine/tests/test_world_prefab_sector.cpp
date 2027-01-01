@@ -38,7 +38,7 @@ TEST_SUITE("WorldPrefabSector")
         CHECK(sector->dirty);
         CHECK(sector->state == world::SectorState::Loaded);
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector) == std::vector<uint64_t>{uuid});
     }
 
@@ -115,7 +115,7 @@ TEST_SUITE("WorldPrefabSector")
         const auto old = f.createEntity("Old", dropPosition);
         const uint64_t oldUUID = f.uuidOf(old);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld({old});
         REQUIRE_FALSE(f.alive(oldUUID));
         REQUIRE(f.worldService.getSectorManager().getSector(dropSector)->state == world::SectorState::Unloaded);
@@ -123,7 +123,7 @@ TEST_SUITE("WorldPrefabSector")
         const uint64_t added = f.uuidOf(f.createEntity("New", dropPosition));
 
         // A save before the sector has loaded must not touch its file.
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector) == std::vector<uint64_t>{oldUUID});
 
         REQUIRE(f.updateUntil([&] { return f.assigned(added); }));
@@ -131,7 +131,7 @@ TEST_SUITE("WorldPrefabSector")
         f.checkOnlyIn(added, dropSector);
         f.checkOnlyIn(oldUUID, dropSector);
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         std::vector<uint64_t> both{oldUUID, added};
         std::sort(both.begin(), both.end());
         CHECK(f.savedUUIDs(dropSector) == both);
@@ -144,7 +144,7 @@ TEST_SUITE("WorldPrefabSector")
         const auto old = f.createEntity("Old", dropPosition);
         const uint64_t oldUUID = f.uuidOf(old);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld({old});
 
         const auto mover = f.createEntity("Mover", glm::vec3(10.0f, 0.0f, 10.0f));
@@ -165,7 +165,7 @@ TEST_SUITE("WorldPrefabSector")
         WorldServiceFixture f("VertexForge_VK1846_Play");
         f.createWorld();
         const std::string json = f.jsonAt(dropPosition);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         const uint64_t unsaved = f.uuidOf(f.instantiate(json));
         f.updateFrames(1);
         const uint64_t stillQueued = f.uuidOf(f.instantiate(json));
@@ -191,7 +191,7 @@ TEST_SUITE("WorldPrefabSector")
         WorldServiceFixture f("VertexForge_VK1889_Play");
         f.createWorld();
         const std::string json = f.jsonAt(dropPosition);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         const std::string other = f.writeOtherWorld();
         const uint64_t unsaved = f.uuidOf(f.instantiate(json));
         f.updateFrames(1);
@@ -209,13 +209,13 @@ TEST_SUITE("WorldPrefabSector")
         REQUIRE(f.updateUntil([&] { return f.assigned(unsaved) && f.assigned(stillQueued); }));
         f.checkOnlyIn(unsaved, dropSector);
         f.checkOnlyIn(stillQueued, dropSector);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         std::vector<uint64_t> both{unsaved, stillQueued};
         std::sort(both.begin(), both.end());
         CHECK(f.savedUUIDs(dropSector) == both);
     }
 
-    TEST_CASE("VK-1889: unsaved entities survive a second Play too, and stay with their own world")
+    TEST_CASE("VK-1889: unsaved entities survive a second Play too")
     {
         WorldServiceFixture f("VertexForge_VK1889_Twice");
         f.createWorld();
@@ -233,11 +233,6 @@ TEST_SUITE("WorldPrefabSector")
         }
         REQUIRE(f.updateUntil([&] { return f.assigned(unsaved); }));
         f.checkOnlyIn(unsaved, dropSector);
-
-        // The user opens another scene: this entity means nothing to its world.
-        f.switchScene(other);
-        f.updateFrames(5);
-        CHECK(f.listings(unsaved).empty());
     }
 
     TEST_CASE("VK-1846: a deleted entity leaves its sector's file, an unloaded one does not")
@@ -249,19 +244,19 @@ TEST_SUITE("WorldPrefabSector")
         const uint64_t keptUUID = f.uuidOf(kept);
         const uint64_t removedUUID = f.uuidOf(removed);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE(f.savedUUIDs(dropSector).size() == 2);
 
         REQUIRE(f.deleteEntity(removed));
         CHECK(f.listings(removedUUID).empty());
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector) == std::vector<uint64_t>{keptUUID});
 
         // The sector loader announces the entities it destroys as deleted too.
         REQUIRE(f.worldService.unloadSector(0, dropSector));
         REQUIRE(f.updateUntil([&] { return !f.alive(keptUUID); }));
         CHECK_FALSE(f.worldService.getSectorManager().getSector(dropSector)->dirty);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector) == std::vector<uint64_t>{keptUUID});
     }
 
@@ -271,14 +266,14 @@ TEST_SUITE("WorldPrefabSector")
         f.createWorld();
         const uint64_t saved = f.uuidOf(f.createEntity("Saved", dropPosition));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         const uint64_t unsaved = f.uuidOf(f.createEntity("Unsaved", dropPosition));
         f.updateFrames(1);
         REQUIRE(f.worldService.getSectorManager().getSector(dropSector)->dirty);
         REQUIRE(f.worldService.unloadSector(0, dropSector));
         REQUIRE(f.updateUntil([&] { return !f.alive(saved) && !f.alive(unsaved); }));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector) == std::vector<uint64_t>{saved});
     }
 
@@ -302,7 +297,7 @@ TEST_SUITE("WorldPrefabSector")
         const auto saved = f.createEntity("Saved", dropPosition);
         const uint64_t uuid = f.uuidOf(saved);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         // The Runtime's order: no world is open yet when Play is announced.
         f.worldService.clearWorld();
@@ -323,7 +318,7 @@ TEST_SUITE("WorldPrefabSector")
         f.createWorld();
         const uint64_t uuid = f.uuidOf(f.createEntity("Saved", dropPosition));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         f.setMode(EditorMode::Edit, EditorMode::Play);
         REQUIRE_FALSE(f.alive(uuid)); // Play entry destroys what the file holds
@@ -345,7 +340,7 @@ TEST_SUITE("WorldPrefabSector")
         const auto entity = f.createEntity("Live", dropPosition);
         const uint64_t uuid = f.uuidOf(entity);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld({}); // the entity stays alive
         REQUIRE_FALSE(f.assigned(uuid));
 
@@ -357,7 +352,7 @@ TEST_SUITE("WorldPrefabSector")
         // Within the sector: marked for save, and the file gets the new position.
         f.moveTo(entity, glm::vec3(160.0f, 0.0f, 260.0f));
         CHECK(f.dirty(dropSector));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         std::vector<nlohmann::json> saved;
         REQUIRE(world::WorldSectorSerialization::loadSector(
             f.worldService.getSectorManager().getSector(dropSector)->filePath, saved));
@@ -368,7 +363,7 @@ TEST_SUITE("WorldPrefabSector")
         // Across sectors: migrated.
         f.moveTo(entity, glm::vec3(10.0f, 0.0f, 10.0f));
         f.checkOnlyIn(uuid, world::SectorCoord(0, 0));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector).empty());
         CHECK(f.savedUUIDs(world::SectorCoord(0, 0)) == std::vector<uint64_t>{uuid});
     }
@@ -391,7 +386,7 @@ TEST_SUITE("WorldPrefabSector")
             unloaded.push_back(other);
         }
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld(unloaded);
 
         f.moveTo(mover, glm::vec3(20.0f, 0.0f, 20.0f)); // no sector knows the entity yet
@@ -402,7 +397,7 @@ TEST_SUITE("WorldPrefabSector")
         CHECK(f.dirty(dropSector));
 
         REQUIRE(f.updateUntil([&] { return f.stateOf(origin) == world::SectorState::Loaded; }));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector).empty());
         std::sort(expected.begin(), expected.end());
         CHECK(f.savedUUIDs(origin) == expected);
@@ -415,7 +410,7 @@ TEST_SUITE("WorldPrefabSector")
         const auto entity = f.createEntity("Pinned", dropPosition);
         const uint64_t uuid = f.uuidOf(entity);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld({});
         components::StreamingPolicyComponent policy;
         policy.spatiallyLoaded = false;
@@ -427,7 +422,7 @@ TEST_SUITE("WorldPrefabSector")
         CHECK_FALSE(f.assigned(uuid));
         CHECK(f.listings(uuid).size() == 1);
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector).empty());
         CHECK(f.alive(uuid));
     }
@@ -441,7 +436,7 @@ TEST_SUITE("WorldPrefabSector")
         const auto entity = f.createEntity("Live", dropPosition);
         const uint64_t uuid = f.uuidOf(entity);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.worldService.clearWorld();
         f.setMode(EditorMode::Edit, EditorMode::Play);
         REQUIRE(f.worldService.loadWorld(f.worldPath()));
@@ -470,7 +465,7 @@ TEST_SUITE("WorldPrefabSector")
         f.createWorld();
         const uint64_t uuid = f.uuidOf(f.createEntity("Saved", dropPosition));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE_FALSE(f.dirty(dropSector));
 
         events::world::SetSectorDataLayerCommand layer;

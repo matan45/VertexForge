@@ -250,12 +250,6 @@ namespace
                 [](const events::world::GetWorldStreamingStatusQuery&) { return services::WorldStreamingStatus{}; });
             d.registerQueryHandler<events::world::GetWorldGridsQuery>(
                 [](const events::world::GetWorldGridsQuery&) { return std::vector<events::world::WorldGridInfo>{}; });
-            d.registerCommandHandler<events::world::SaveWorldCommand>(
-                [this](const events::world::SaveWorldCommand&)
-                {
-                    log.push_back("SaveWorld");
-                    return worldSaveSucceeds;
-                });
             d.registerQueryHandler<authoring::IsTerrainSaveLockedQuery>(
                 [this](const authoring::IsTerrainSaveLockedQuery&) { return saveLocked; });
             d.registerQueryHandler<authoring::IsTerrainCreationPendingQuery>(
@@ -552,9 +546,14 @@ namespace
             d.registerCommandHandler<events::scene::SaveSceneCommand>(
                 [this](const events::scene::SaveSceneCommand& command)
                 {
-                    log.push_back("SaveScene");
+                    const bool withWorld = command.withWorld && worldMode;
+                    log.push_back(withWorld ? "SaveSceneAndWorld" : "SaveScene");
                     scenePath = command.filePath;
-                    return sceneSaveSucceeds;
+                    if (sceneSaveSucceeds)
+                    {
+                        events::EventDispatcher::instance().publish(events::scene::SceneSavedNotification{});
+                    }
+                    return sceneSaveSucceeds && (worldSaveSucceeds || !withWorld);
                 });
             d.registerQueryHandler<events::scripting::IsScriptsCompiledQuery>(
                 [](const events::scripting::IsScriptsCompiledQuery&) { return true; });
@@ -1647,27 +1646,28 @@ TEST_SUITE("McpTerrainTools")
             CHECK(fixture.engine.log == std::vector<std::string>{"SaveScene"});
         }
 
-        // VK-1845: the scene file goes last, because it names both.
-        SUBCASE("terrain, then world, then scene in World mode")
+        // VK-1950: one command writes the scene and the world.
+        SUBCASE("terrain, then scene and world in World mode")
         {
             fixture.engine.worldMode = true;
             const mcp::ToolResult result = fixture.call("scene_save", args);
             REQUIRE_FALSE(result.isError);
-            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveWorld", "SaveScene"});
+            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveSceneAndWorld"});
             CHECK(result.structured["terrains"].size() == 1);
             CHECK(result.structured["world"]["path"] == "worlds/Island/Island.vfworld");
             CHECK(result.structured["warnings"].empty());
         }
 
-        SUBCASE("a failed world save aborts")
+        SUBCASE("a failed world save says that the scene file has the rest")
         {
             fixture.engine.worldMode = true;
             fixture.engine.worldSaveSucceeds = false;
             const mcp::ToolResult result = fixture.call("scene_save", args);
             CHECK(result.isError);
-            CHECK(contains(result.text, "Scene NOT saved"));
+            CHECK(contains(result.text, "Level.vfScene' is written and holds what the world's files miss"));
+            CHECK(contains(result.text, "the save did not finish"));
+            CHECK_FALSE(contains(result.text, "world is NOT saved")); // perhaps only the scene's second write failed
             CHECK(contains(result.text, "Already written: terrain 'Terrain' (terrains/Terrain.vfTerrain)"));
-            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveWorld"});
         }
 
         SUBCASE("a failed scene save says what was written before it")
@@ -1676,9 +1676,9 @@ TEST_SUITE("McpTerrainTools")
             fixture.engine.sceneSaveSucceeds = false;
             const mcp::ToolResult result = fixture.call("scene_save", args);
             CHECK(result.isError);
-            CHECK(contains(result.text, "Already written: terrain 'Terrain' (terrains/Terrain.vfTerrain), world "
-                                        "worlds/Island/Island.vfworld"));
-            CHECK(fixture.engine.log == std::vector<std::string>{"SaveTerrains", "SaveWorld", "SaveScene"});
+            CHECK(contains(result.text, "Failed to save scene"));
+            CHECK(contains(result.text, "Already written: terrain 'Terrain' (terrains/Terrain.vfTerrain)"));
+            CHECK_FALSE(contains(result.text, "is written and holds"));
         }
 
         SUBCASE("a world that cannot be saved stops it before anything is written")

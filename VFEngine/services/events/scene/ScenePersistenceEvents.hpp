@@ -15,8 +15,11 @@ namespace events::scene {
         std::string_view getName() const override { return "NewScene"; }
     };
 
+    // False when a file could not be written. With a world open it writes the world too, unless told not to: the scene file
+    // then holds what the sector files miss (VK-1950).
     struct SaveSceneCommand : ICommand<bool> {
         std::string filePath;
+        bool withWorld = true;
 
         std::string_view getName() const override { return "SaveScene"; }
     };

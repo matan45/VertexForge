@@ -1,4 +1,5 @@
 #include "WorldSectorServiceImpl.hpp"
+#include "SectorEntitySubtree.hpp"
 #include "scene/SceneGraphSystem.hpp"
 #include "scene/Entity.hpp"
 #include "components/Components.hpp"
@@ -7,6 +8,7 @@
 #include "world/SectorAssignment.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/world/WorldSectorEvents.hpp"
+#include "../../events/scene/ScenePersistenceEvents.hpp"
 #include "../../events/render/HLODMeshEvents.hpp"
 #include "../../events/world/WorldInspectionEvents.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -22,6 +24,7 @@
 #include <cwctype>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace
@@ -144,15 +147,12 @@ namespace services
         worldMode = true;
         currentWorldPath = worldPath;
 
-        // Tag root entity so the world auto-loads with the scene
-        auto& root = sceneGraph->GetRoot();
-        root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
-            toProjectRelativePath(worldPath);
+        tagSceneRoot(worldPath);
 
         // Assign existing entities to sectors. The decision skips terrain/water/IBL/camera (they
         // have their own systems) and, since VK-1597, anything the user pinned as not spatially
         // loaded — those stay scene-graph children and are persisted by the scene file.
-        for (auto& child : root.getChildren())
+        for (auto& child : sceneGraph->GetRoot().getChildren())
         {
             // A brand-new world has exactly one grid, so every spatial entity lands on it - but
             // route through the grid-aware resolver anyway, so an entity carrying a
@@ -179,7 +179,7 @@ namespace services
         // references never pass through the sector spawn path. Register them once here.
         rescanEntityReferences();
 
-        if (!saveWorld(filePath))
+        if (!saveWorld())
         {
             // VK-1845: saveWorld logged why. Do not leave a world that has no files. The folder held no sector files
             // before (createWorldRefusal), so all of these are from this call.
@@ -211,7 +211,135 @@ namespace services
         return nullptr;
     }
 
-    bool WorldSectorServiceImpl::saveWorld(const std::string& filePath)
+    components::WorldSectorComponent& WorldSectorServiceImpl::tagSceneRoot(const std::string& worldPath)
+    {
+        auto& root = sceneGraph->GetRoot();
+        auto& tag = root.hasComponent<components::WorldSectorComponent>()
+                        ? root.getComponent<components::WorldSectorComponent>()
+                        : root.addOrReplaceComponent<components::WorldSectorComponent>();
+        if (tag.worldFilePath.empty() || resolveProjectPath(tag.worldFilePath) != worldPath)
+            tag = {toProjectRelativePath(worldPath), {}};
+        return tag;
+    }
+
+    void WorldSectorServiceImpl::openSavedSectors()
+    {
+        if (gameplaySession || isStreamingActive())
+            return;
+
+        // A copy: loading publishes.
+        const auto openSectors = sceneGraph->GetRoot().getComponent<components::WorldSectorComponent>().openSectors;
+        for (const auto& open : openSectors)
+        {
+            if (open.gridIndex >= gridCount())
+                continue;
+            const world::SectorCoord coord(open.x, open.z);
+            const auto* sector = gridRuntime(open.gridIndex).manager.getSector(coord);
+            if (sector && !sector->filePath.empty()) // the world may have changed since
+                loadSector(open.gridIndex, coord);
+        }
+    }
+
+    std::string WorldSectorServiceImpl::openScenePath()
+    {
+        try
+        {
+            return ::events::EventDispatcher::instance().query(::events::scene::GetCurrentScenePathQuery{});
+        }
+        catch (const std::exception&)
+        {
+            return {}; // only the editor answers it
+        }
+    }
+
+    bool WorldSectorServiceImpl::saveSceneFile(const std::string& scenePath)
+    {
+        ::events::scene::SaveSceneCommand save;
+        save.filePath = scenePath;
+        return ::events::EventDispatcher::instance().execute(save);
+    }
+
+    bool WorldSectorServiceImpl::saveWorldAndScene()
+    {
+        const std::string scenePath = openScenePath();
+        if (worldMode && !scenePath.empty())
+            return saveSceneFile(scenePath);
+
+        if (!saveWorld())
+            return false;
+        vfLogWarning("The world is saved, but the scene has no file yet. Save the scene too: only its file holds the "
+                     "entities that are in no sector, and the name of the world.");
+        return true;
+    }
+
+    std::unordered_set<uint64_t> WorldSectorServiceImpl::prepareSceneFile()
+    {
+        if (!worldMode || saveRefusal())
+            return {};
+        // An entity that is about to go must not be saved in a place it was moved to meanwhile.
+        finishEntityUnloads();
+        refreshDirtyFromContent(); // component edits set no dirty flag
+        std::unordered_set<uint64_t> held = rootsHeldBySectorFiles();
+
+        std::vector<uint64_t> others;
+        for (const auto& child : sceneGraph->GetRoot().getChildren())
+        {
+            if (const uint64_t uuid = child.getUUID().getValue(); !held.contains(uuid))
+                others.push_back(uuid);
+        }
+        const std::vector<uint64_t> inSceneFile = expandLiveUUIDs(others);
+        sceneFileEntities = {inSceneFile.begin(), inSceneFile.end()};
+        return held;
+    }
+
+    std::unordered_set<uint64_t> WorldSectorServiceImpl::rootsHeldBySectorFiles()
+    {
+        auto& openSectors = tagSceneRoot(currentWorldPath).openSectors;
+        openSectors.clear();
+        std::unordered_set<uint64_t> listedInLoaded;
+        for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
+        {
+            gridRuntime(gridIndex).manager.forEachSector([&](const world::WorldSector& sector)
+            {
+                if ((sector.state == world::SectorState::Loaded || sector.state == world::SectorState::Loading) &&
+                    !sector.filePath.empty())
+                    openSectors.push_back({gridIndex, sector.coord.x, sector.coord.z});
+                if (sector.state == world::SectorState::Loaded)
+                    listedInLoaded.insert(sector.entityUUIDs.begin(), sector.entityUUIDs.end());
+            });
+        }
+        std::ranges::sort(openSectors, {}, [](const components::WorldSectorComponent::OpenSector& open)
+                          { return std::tuple(open.gridIndex, open.z, open.x); });
+
+        std::unordered_set<uint64_t> held;
+        const auto& registry = scene::EntityRegistry::getRegistry();
+        const auto* children = registry.try_get<components::ChildrenComponent>(sceneGraph->GetRoot().getHandle());
+        if (!children)
+            return held;
+        for (const entt::entity child : children->children)
+        {
+            const auto* uuidComp = registry.valid(child) ? registry.try_get<components::UUIDComponent>(child) : nullptr;
+            if (!uuidComp)
+                continue;
+            const uint64_t uuid = uuidComp->id.getValue();
+            const uint8_t gridIndex = findEntityGrid(uuid);
+            if (gridIndex >= gridCount())
+                continue;
+            const auto& manager = gridRuntime(gridIndex).manager;
+            const auto* sector = manager.getSector(manager.getEntitySector(uuid));
+            if (!sector)
+                continue;
+            // A save of a loaded sector writes what its list names, not what is only mapped to it.
+            const bool loaded = sector->state == world::SectorState::Loaded;
+            const bool listed = loaded ? listedInLoaded.contains(uuid)
+                                       : std::ranges::find(sector->entityUUIDs, uuid) != sector->entityUUIDs.end();
+            if ((listed || !loaded) && world::sectorFileHolds(*sector, listed))
+                held.insert(uuid);
+        }
+        return held;
+    }
+
+    bool WorldSectorServiceImpl::saveWorld(bool sceneSaved)
     {
         if (!worldMode)
         {
@@ -235,7 +363,7 @@ namespace services
             return false;
         }
 
-        std::string path = resolveProjectPath(filePath.empty() ? currentWorldPath : filePath);
+        const std::string path = currentWorldPath;
         if (path.empty())
         {
             vfLogError("Cannot save world: no file path specified");
@@ -253,9 +381,7 @@ namespace services
             return false;
         }
 
-        auto& root = sceneGraph->GetRoot();
-        root.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
-            toProjectRelativePath(path);
+        finishEntityUnloads(); // see prepareSceneFile
 
         // VK-1846: entities created since the last update() join their sectors in this save.
         drainPendingSectorAssignments();
@@ -265,7 +391,7 @@ namespace services
         // checkbox; the component can also arrive via a script or undo, or be added after the
         // entity's deferred assignment was drained (VK-1846).
         // Runs BEFORE the save loop so the dirtied sectors it produces are written this pass.
-        alwaysLoadedMigrationCount += reconcileAlwaysLoadedEntities();
+        reconcileAlwaysLoadedEntities();
 
         // VK-1845: component edits set no dirty flag.
         refreshDirtyFromContent();
@@ -274,12 +400,9 @@ namespace services
         if (const size_t waiting = pendingSectorAssignmentCount(); waiting > 0)
         {
             vfLogWarning("[WorldSector] {} new or moved entities are not in a sector file yet: their sector is still "
-                         "loading, or its file could not be read. They are kept by the scene file; run Save World "
-                         "again once it has loaded.",
+                         "loading, or its file could not be read. The scene file keeps them until then.",
                          waiting);
         }
-
-        warnAboutStrandedEntities();
 
         // VK-1599: every grid writes into the same sectors/ directory; the filenames are what keep
         // them apart (world::sectorFileName prefixes grids 1+ with g<N>_). Only the PRIMARY grid
@@ -314,9 +437,12 @@ namespace services
                 if (!sector.dirty && sector.filePath.empty() && sector.entityUUIDs.empty() && sector.dataLayers.empty())
                     return;
 
-                if (sector.dirty || sector.filePath.empty())
+                // VK-1953: a file that still has a copy of an entity that lives elsewhere is written without it.
+                const bool incomplete = isIncomplete(gridIndex, sector.coord);
+                const bool onlyCleans = !sector.dirty && !incomplete && hasStaleCopy(gridIndex, sector.coord);
+                if (sector.dirty || sector.filePath.empty() || onlyCleans)
                 {
-                    if (isIncomplete(gridIndex, sector.coord))
+                    if (incomplete)
                     {
                         vfLogError("[WorldSector] Sector ({},{}) on grid {} was not saved: {}", sector.coord.x,
                                    sector.coord.z, static_cast<int>(gridIndex), incompleteReason);
@@ -352,6 +478,7 @@ namespace services
                 }
             });
         }
+        updateStaleCopies(writtenSectors, sceneSaved); // before the next line forgets where the entities were
         rememberSavedSectors(writtenSectors);
         if (failedSectors > 0)
         {
@@ -362,8 +489,14 @@ namespace services
         for (const auto& coord : staleHLODs)
             invalidateHLODForSector(coord);
 
-        currentWorldPath = path;
         bool result = world::WorldDefinitionSerialization::save(worldDefinition, path);
+        if (!result)
+        {
+            // The .vfworld on disk does not know what was just written, a new sector file least of all. Dirty again, so
+            // the scene file keeps these entities and the next save writes everything.
+            for (const auto& [gridIndex, coord] : writtenSectors)
+                gridRuntime(gridIndex).manager.getSector(coord)->dirty = true;
+        }
 
         if (result)
         {
@@ -399,7 +532,7 @@ namespace services
         // VK-1846: Stop opens the world again. Entities assigned since the last Save World (or still
         // waiting) are not in its files, so queue them again below. For any other world they mean nothing.
         std::vector<uint64_t> unsavedEntities;
-        if (playRestorePending || filePath == currentWorldPath)
+        if (playRestorePending)
         {
             stashPendingSectorAssignments();
             unsavedEntities.assign(unsavedSectorEntities.begin(), unsavedSectorEntities.end());
@@ -457,6 +590,7 @@ namespace services
         currentWorldPath = filePath;
 
         std::vector<std::pair<uint8_t, world::SectorCoord>> residentSectors;
+        std::vector<std::pair<uint8_t, world::SectorCoord>> interruptedLoads; // they still loaded when Play started
         for (uint8_t gridIndex = 0; gridIndex < gridCount(); ++gridIndex)
         {
         auto& manager = gridRuntime(gridIndex).manager;
@@ -467,6 +601,8 @@ namespace services
             {
                 if (sector.state == world::SectorState::Loaded)
                     residentSectors.emplace_back(gridIndex, sector.coord);
+                else if (sector.state == world::SectorState::Loading)
+                    interruptedLoads.emplace_back(gridIndex, sector.coord);
                 // Until activateResidentSector below: on WorldLoadedNotification the terrain and the
                 // ocean queue the tiles of every Loaded sector, and they do it again on activation.
                 sector.state = world::SectorState::Unloaded;
@@ -524,13 +660,15 @@ namespace services
         // the world opened — they never go through the sector spawn path.
         rescanEntityReferences();
 
-        // VK-1846: dead UUIDs drop out in the drain. A restored sector lists its own already.
-        for (const uint64_t uuid : unsavedEntities)
+        if (restoredSectors.empty())
         {
-            if (findEntityGrid(uuid) < gridCount())
-                unsavedSectorEntities.insert(uuid);
-            else
-                queueSectorAssignment(uuid);
+            // VK-1946: a scene brings its terrain before its world. After Stop nothing about the two has changed.
+            alignPrimaryGridToTerrain(activeTerrainTileSize());
+
+            // VK-1950: what the scene brought along joins its sector: an entity that waited for it, one whose sector could
+            // not be saved, a copy in a scene from before VK-1950. The drain loads the sector, and the live one wins
+            // (adoptLiveEntity).
+            queueRootEntities();
         }
 
         ::events::world::WorldLoadedNotification notif;
@@ -544,6 +682,8 @@ namespace services
             for (auto& grid : grids)
                 grid->streamer.setEnabled(true); // reseed: the streamer did not load these
         }
+        for (const auto& [gridIndex, coord] : interruptedLoads)
+            loadSector(gridIndex, coord);
 
         return true;
     }
@@ -568,58 +708,6 @@ namespace services
             });
         }
         return allAlive;
-    }
-
-    bool WorldSectorServiceImpl::saveSector(uint8_t gridIndex, const world::SectorCoord& coord,
-                                            const std::string& filePath)
-    {
-        if (const char* refusal = saveRefusal())
-        {
-            vfLogError("Cannot save sector ({},{}) on grid {}: {}",
-                       coord.x, coord.z, static_cast<int>(gridIndex), refusal);
-            return false;
-        }
-
-        auto* sector = gridRuntime(gridIndex).manager.getSector(coord);
-        if (!sector)
-        {
-            vfLogError("Cannot save sector ({},{}) on grid {}: not found",
-                       coord.x, coord.z, static_cast<int>(gridIndex));
-            return false;
-        }
-
-        // VK-1591: same data-loss guard as saveWorld — a prefetched sector has no live entities
-        // to serialize, so writing it would truncate the file to an empty entity array.
-        if (sector->state == world::SectorState::Prefetching ||
-            sector->state == world::SectorState::Prefetched)
-        {
-            vfLogWarning("Skipping save of prefetched sector ({},{}): it holds no entities",
-                         coord.x, coord.z);
-            return false;
-        }
-
-        // VK-1845: nor one whose file is not in memory, for the same reason.
-        if (!isResident(sector))
-        {
-            vfLogError("Cannot save sector ({},{}) on grid {}: it is not loaded, so its file would lose its entities",
-                       coord.x, coord.z, static_cast<int>(gridIndex));
-            return false;
-        }
-        if (isIncomplete(gridIndex, coord))
-        {
-            vfLogError("Cannot save sector ({},{}) on grid {}: {}", coord.x, coord.z, static_cast<int>(gridIndex),
-                       incompleteReason);
-            return false;
-        }
-
-        bool result = world::WorldSectorSerialization::saveSector(*sector, filePath);
-        if (result)
-        {
-            warnAboutMissingPlugins(gridIndex, *sector);
-            rememberSavedSectors({{gridIndex, coord}});
-            worldDefinition.grid(gridIndex).sectorFilePaths[coord] = toProjectRelativePath(filePath);
-        }
-        return result;
     }
 
     uint8_t WorldSectorServiceImpl::addGrid(const std::string& name,
@@ -753,11 +841,8 @@ namespace services
         for (auto& grid : grids)
             grid->manager.clear();
 
-        auto& root = sceneGraph->GetRoot();
-        if (root.hasComponent<components::WorldSectorComponent>())
-        {
-            root.removeComponent<components::WorldSectorComponent>();
-        }
+        // VK-1947: the tag stays, without a path. A root without one would open <scene>.vfworld again.
+        sceneGraph->GetRoot().addOrReplaceComponent<components::WorldSectorComponent>();
 
         // VK-1594: free the GPU geometry too. In-memory HLOD meshes are pinned in
         // MeshStreamManager precisely so the ordinary eviction sweep cannot drop them, which also
@@ -801,6 +886,7 @@ namespace services
             grid->streamer.setEnabled(false);
         worldMode = false;
         currentWorldPath.clear();
+        closedWorldPath.clear();
 
         // VK-1845: the terrain and the ocean stop following the sectors, and the editor drops its caches.
         ::events::world::WorldClosedNotification notif;

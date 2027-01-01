@@ -186,20 +186,7 @@ namespace services
 
         if (newConfig->alignedToTerrain)
         {
-            float worldTileSize = 0.0f;
-            try
-            {
-                worldTileSize = ::events::EventDispatcher::instance().query(
-                    ::events::terrain::GetActiveTerrainTileSizeQuery{});
-            }
-            catch (const std::exception&)
-            {
-                // query() throws with no handler registered, which is the normal state outside the
-                // Editor. With no terrain service there is nothing to align against, so the claim
-                // is simply not checkable rather than false.
-                worldTileSize = 0.0f;
-            }
-
+            const float worldTileSize = activeTerrainTileSize();
             if (worldTileSize > 0.0f && !world::isSectorAlignedToTerrain(*newConfig, worldTileSize))
             {
                 return "Sector size " + std::to_string(newConfig->sectorWorldSize) +
@@ -246,6 +233,7 @@ namespace services
                 out.clear();
                 return false;
             }
+            dropStaleCopies(gridIndex, coord, source.entities);
 
             std::error_code ec;
             const auto size = fs::file_size(sectorPath, ec);
@@ -369,11 +357,9 @@ namespace services
         }
 
         // The migration reads the SAVED world, so make the saved world current before reading it.
-        // Failing here is the safe failure: nothing has been touched.
-        //
-        // Empty path, not currentWorldPath: saveWorld reassigns that member, so passing it would
-        // hand the function a reference into the very string it overwrites.
-        if (!saveWorld({}))
+        // Failing here is the safe failure: nothing has been touched. With the scene, whose file must not hold a
+        // copy from the old partition.
+        if (!saveWorldAndScene())
         {
             vfLogError("[Repartition] Save World failed - refusing to migrate an unsaved world.");
             if (outSummary)
@@ -447,6 +433,8 @@ namespace services
         world::WorldDefinition newDefinition = worldDefinition;
         newDefinition.grid(gridIndex).sectorConfig = newConfig;
         newDefinition.grid(gridIndex).sectorFilePaths.clear();
+        std::erase_if(newDefinition.staleCopies, [gridIndex](const world::StaleEntityCopy& copy)
+                      { return copy.gridIndex == gridIndex; });
         for (const auto& target : plan.targets)
         {
             const fs::path finalPath = sectorsDir / world::sectorFileName(gridIndex, target.coord);
@@ -541,25 +529,18 @@ namespace services
         // back empty and every entity is stranded at its old coord.
         destroyAllSectorEntities();
 
-        // VK-1845: the entities that no sector file has, e.g. one that waits for its sector. clearWorld forgets them.
-        stashPendingSectorAssignments();
-        const std::unordered_set<uint64_t> unsavedEntities = std::exchange(unsavedSectorEntities, {});
         clearWorld();
 
+        // Queues the entities that no sector file has, e.g. one that waits for its sector.
         if (!loadWorld(worldPath))
         {
             vfLogError("[Repartition] The new world was written but could not be reloaded: '{}'.",
                        worldPath);
             return false;
         }
-        for (const uint64_t uuid : unsavedEntities)
-            queueSectorAssignment(uuid);
-
-        // clearWorld dropped the root's world tag and loadWorld does not re-add it (only
-        // createWorld and saveWorld do), so restore it here or the scene stops auto-loading its
-        // world until the next Save World.
-        sceneGraph->GetRoot().addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
-            toProjectRelativePath(worldPath);
+        // E.g. one that hangs under another entity by now: the new file has its old copy.
+        for (const auto& target : plan.targets)
+            noteUnreadCopies(gridIndex, target.coord, target.entities);
 
         vfLogInfo("[Repartition] {} -> {} world units: {} sector(s) -> {} sector(s), {} entities, "
                   "{} moved, {} duplicate(s) dropped, {} data-layer copies.",
@@ -598,7 +579,7 @@ namespace services
             return false;
         }
 
-        if (!saveWorld({})) // see applyRepartition - saveWorld reassigns currentWorldPath
+        if (!saveWorldAndScene()) // see applyRepartition
         {
             vfLogError("[Flatten] Save World failed - refusing to flatten an unsaved world.");
             return false;
@@ -608,8 +589,8 @@ namespace services
         const fs::path worldDir = fs::path(worldPath).parent_path();
         const fs::path backupDir = worldDir / "sectors.bak";
 
-        // VK-1845: every file is read, and moved to the backup, before the first entity is spawned. So a
-        // file that cannot be read or moved leaves the world as it is.
+        // VK-1845: every file is read before the first entity is spawned, so a file that cannot be read leaves the world
+        // as it is.
         //
         // VK-1599: EVERY grid. Flattening dissolves the world into a plain scene, so an entity left
         // in a clutter grid's .vfsector would simply be lost. The dedupe set spans grids too - a
@@ -659,21 +640,6 @@ namespace services
         outgoing.push_back(asset::AssetMetadataSerializer::getMetaPath(fs::path(worldPath)));
         outgoing.push_back(worldPath);
 
-        // Per-sector data layers are a sector concept and do not survive flattening - the backup is
-        // the only copy, which is exactly why the files are moved rather than deleted.
-        //
-        // One backup generation, same policy as a repartition: a leftover sectors.bak from an
-        // earlier migration would otherwise interleave with this one and neither would be a usable
-        // snapshot of anything.
-        std::error_code ec;
-        fs::remove_all(backupDir, ec);
-        if (!moveFilesToBackup(outgoing, backupDir))
-        {
-            vfLogError("[Flatten] Could not back up the world files - aborting. The world is still open and "
-                       "complete.");
-            return false;
-        }
-
         // Spawn everything, synchronously. Deliberately NOT the streaming path: loadSector is
         // async and drainSectorLoads CANCELS rather than waits, so it is the wrong tool for
         // "bring the whole world in". queueSectorLoadFromData + flush is the same spawn code the
@@ -682,25 +648,57 @@ namespace services
             entityLoader.queueSectorLoadFromData(payload.gridIndex, payload.coord, payload.entities);
 
         entityLoader.flush(*sceneGraph);
-        if (!incompleteSectors.empty())
-        {
-            vfLogError("[Flatten] Some entities could not be read and are not in the scene (see the errors above). Their "
-                       "data is only in '{}'.", backupDir.string());
-        }
-
+        const bool incomplete = !incompleteSectors.empty();
         const auto entityCount = static_cast<uint32_t>(uniqueUUIDs.size());
 
-        // Drops WorldSectorComponent from the root and leaves World mode. It deliberately does NOT
-        // destroy the entities - that is what makes this the flat world.
+        // Leaves World mode. It deliberately does NOT destroy the entities - that is what makes this the flat world.
         clearWorld();
 
-        vfLogInfo("[Flatten] {} entities are now plain scene entities. The world files were moved "
-                  "to '{}'. The scene is UNSAVED - use File > Save Scene to persist them.",
-                  entityCount, backupDir.string());
+        // VK-1950: the scene file gets everything before the world's files go. So whatever fails, or ends the editor in
+        // between, the scene still names a world that is there, or has the entities itself.
+        const std::string scenePath = openScenePath();
+        const bool sceneSaved = !scenePath.empty() && saveSceneFile(scenePath);
+
+        // Per-sector data layers are a sector concept and do not survive flattening - the backup is
+        // the only copy, which is exactly why the files are moved rather than deleted.
+        //
+        // One backup generation, same policy as a repartition: a leftover sectors.bak from an
+        // earlier migration would otherwise interleave with this one and neither would be a usable
+        // snapshot of anything.
+        bool filesMoved = false;
+        if (sceneSaved || scenePath.empty())
+        {
+            std::error_code ec;
+            fs::remove_all(backupDir, ec);
+            filesMoved = moveFilesToBackup(outgoing, backupDir);
+        }
+        const std::string filesAt = filesMoved ? backupDir.string() : worldDir.string();
+
+        vfLogInfo("[Flatten] {} entities are now plain scene entities. The world files are in '{}'.", entityCount, filesAt);
+        if (incomplete)
+        {
+            vfLogError("[Flatten] Some entities could not be read and are not in the scene (see the errors above). Their "
+                       "data is only in '{}'.", filesAt);
+        }
+        if (scenePath.empty())
+        {
+            vfLogWarning("[Flatten] The scene has no file yet. Until you save it, its entities are only in '{}'.", filesAt);
+        }
+        else if (!sceneSaved)
+        {
+            vfLogError("[Flatten] The scene could not be saved, so the world files stay in '{}', and the scene file still "
+                       "names that world. Save the scene to keep the flat one.", filesAt);
+        }
+        else if (!filesMoved)
+        {
+            vfLogWarning("[Flatten] The world files could not be moved and stay in '{}'. The scene does not need them any "
+                         "more.", filesAt);
+        }
 
         ::events::world::WorldFlattenedNotification notif;
         notif.entityCount = entityCount;
-        notif.backupDirectory = backupDir.string();
+        notif.backupDirectory = filesMoved ? backupDir.string() : std::string{};
+        notif.sceneSaved = sceneSaved;
         ::events::EventDispatcher::instance().publish(notif);
 
         return true;

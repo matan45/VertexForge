@@ -4,6 +4,7 @@
 #include "HLODTypes.hpp"
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace world
@@ -24,6 +25,17 @@ namespace world
         SectorStreamingConfig streamingConfig;
 
         std::unordered_map<SectorCoord, std::string, SectorCoordHash> sectorFilePaths;
+    };
+
+    // VK-1953: the file of this sector still has the entity although it belongs elsewhere by now: the file could not be
+    // written when the entity left. Whoever reads the file skips that copy, or the older one could win.
+    struct StaleEntityCopy
+    {
+        uint8_t gridIndex = kPrimaryGridIndex;
+        SectorCoord coord;
+        uint64_t entity = 0;
+
+        bool operator==(const StaleEntityCopy&) const = default;
     };
 
     struct WorldDefinition
@@ -49,6 +61,11 @@ namespace world
         // serialized into the .vfworld, so an absolute path here would only resolve on the machine
         // that baked it. Resolve before doing IO (WorldSectorServiceImpl::resolveHLODCellPath).
         std::unordered_map<HLODCellCoord, std::string, HLODCellCoordHash> hlodCells;
+
+        // VK-1955: the cells whose sectors have changed since their bake. The bake stays until a new one replaces it.
+        std::unordered_set<HLODCellCoord, HLODCellCoordHash> staleHlodCells;
+
+        std::vector<StaleEntityCopy> staleCopies; // empty as long as every sector file could be written
 
         // ---- VK-1599 grid access ----
         //

@@ -51,7 +51,7 @@ namespace world_test
         {
             const auto entity = createEntity(name, position);
             updateFrames(1);
-            REQUIRE(worldService.saveWorld({}));
+            REQUIRE(worldService.saveWorld());
             return entity;
         }
 

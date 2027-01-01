@@ -558,7 +558,7 @@ namespace mcp::tools::worldtool
                                                        const services::EntitySectorInfo& info, const SectorTable& table)
         {
             const bool mapped = info.membership == services::SectorMembership::Sector;
-            if (!mapped && info.membership != services::SectorMembership::Unassigned)
+            if (!mapped && info.membership != services::SectorMembership::Unassigned && !info.mayBeInFile)
             {
                 return std::nullopt;
             }
@@ -639,95 +639,36 @@ namespace mcp::tools::worldtool
     RootCounts countRoots()
     {
         RootCounts counts;
-        const SectorTable table = readSectorTable();
-        if (table.configs.empty())
-        {
-            return counts;
-        }
-        const std::optional<services::EntityData> root = findEntity(sceneRoot());
+        const std::optional<services::EntityData> root = isWorldModeActive() ? findEntity(sceneRoot()) : std::nullopt;
         if (!root.has_value())
         {
             return counts;
         }
         for (const services::EntityHandle& child : root->children)
         {
-            const services::EntitySectorInfo info = sectorInfo(child);
-            const bool mapped = info.membership == services::SectorMembership::Sector;
-            if (mapped)
+            const services::SectorMembership membership = sectorInfo(child).membership;
+            if (membership == services::SectorMembership::AlwaysLoaded ||
+                membership == services::SectorMembership::NotStreamed)
             {
-                ++counts.inSectors;
-                events::scene::IsEntityStaticQuery isStatic;
-                isStatic.entity = child;
-                if (events::EventDispatcher::instance().query(isStatic))
-                {
-                    continue; // unloads with its sector, so it is alive only while that is loaded
-                }
+                ++counts.alwaysLoaded;
             }
-            else if (info.membership != services::SectorMembership::Unassigned)
-            {
-                counts.alwaysLoaded += info.membership != services::SectorMembership::Waiting ? 1 : 0;
-                continue;
-            }
-
-            const std::optional<services::EntityData> entity = findEntity(child);
-            // The proxies of distant sectors hang below the scene root too (HLODProxyManager names them so).
-            if (!entity.has_value() || (!mapped && entity->name.starts_with("HLOD_")))
+            if (membership != services::SectorMembership::Sector)
             {
                 continue;
             }
-            if (mapped)
+            ++counts.inSectors;
+            events::scene::IsEntityStaticQuery isStatic;
+            isStatic.entity = child;
+            if (events::EventDispatcher::instance().query(isStatic))
+            {
+                continue;
+            }
+            if (const std::optional<services::EntityData> entity = findEntity(child); entity.has_value())
             {
                 counts.dynamicNames.push_back(entity->name);
             }
-            const std::optional<UnloadedSector> sector = unloadedSectorOf(*entity, info, table);
-            if (sector.has_value() && !(mapped && sector->loading))
-            {
-                counts.unassignedNames.push_back(entity->name);
-                const std::string text = describeSector(sector->gridIndex, sector->coord);
-                if (std::find(counts.unassignedSectors.begin(), counts.unassignedSectors.end(), text) ==
-                    counts.unassignedSectors.end())
-                {
-                    counts.unassignedSectors.push_back(text);
-                }
-            }
-            else if (!mapped)
-            {
-                counts.outsideNames.push_back(entity->name);
-            }
         }
         return counts;
-    }
-
-    namespace
-    {
-        // Why edits to the unassigned entities get lost.
-        std::string unassignedText(const RootCounts& roots)
-        {
-            return countText(roots.unassignedNames.size(), "entity of the scene belongs", "entities of the scene belong") +
-                " to no loaded sector (" + namesText(roots.unassignedNames) + "), so edits reach only the scene file, and an "
-                "older copy in a sector file comes back when that sector streams. Load these sectors with "
-                "world_sector_load: " + sectorListText(roots.unassignedSectors) + ". Do it before you edit; after an edit, "
-                "load them and then run scene_save.";
-        }
-    }
-
-    std::vector<std::string> sectorWarnings(const RootCounts& roots)
-    {
-        std::vector<std::string> out;
-        if (!roots.unassignedNames.empty())
-        {
-            out.push_back(unassignedText(roots));
-        }
-        if (!roots.outsideNames.empty())
-        {
-            out.push_back(countText(roots.outsideNames.size(), "entity of the scene lies", "entities of the scene lie") +
-                          " in no sector (" + namesText(roots.outsideNames) + "). Such an entity never unloads, and only "
-                          "the scene file keeps it. If it was moved here from a sector that was not loaded, for example in "
-                          "the viewport, that sector's file still holds it at the old place: load that sector with "
-                          "world_sector_load, then run scene_save. entity_set_streaming {spatiallyLoaded:false} marks one "
-                          "that shall always stay loaded.");
-        }
-        return out;
     }
 
     // ------------------------------------------------------------------
@@ -821,10 +762,6 @@ namespace mcp::tools::worldtool
     // Saving
     // ------------------------------------------------------------------
 
-    const char* const finishWithSceneSave =
-        "The scene file can still hold older copies of the entities in loaded sectors, and at the next scene_load those "
-        "win over what world_save wrote. Run scene_save to finish.";
-
     uint32_t dirtySectorCount(const services::WorldFileStatus& status)
     {
         std::size_t count = 0;
@@ -859,9 +796,8 @@ namespace mcp::tools::worldtool
         return out;
     }
 
-    WorldSaveReport saveOpenWorld()
+    WorldSaveReport saveOpenWorld(const std::function<bool()>& save)
     {
-        auto& dispatcher = events::EventDispatcher::instance();
         WorldSaveReport report;
 
         // Component edits do not mark their sector by themselves, so compare the content first.
@@ -884,9 +820,9 @@ namespace mcp::tools::worldtool
         std::string failure;
         try
         {
-            if (!dispatcher.execute(events::world::SaveWorldCommand{}))
+            if (!save())
             {
-                failure = "the world file could not be written";
+                failure = "a file could not be written";
             }
         }
         catch (const std::exception& e)
@@ -930,11 +866,7 @@ namespace mcp::tools::worldtool
             report.warnings.push_back(
                 countText(report.after.waitingEntities, "entity is", "entities are") +
                 " not in a sector file yet: the sector is still loading, or its file could not be read "
-                "(failedSectors in world_streaming_status). Run scene_save again when streaming is settled.");
-        }
-        for (std::string& warning : sectorWarnings(countRoots()))
-        {
-            report.warnings.push_back(std::move(warning));
+                "(failedSectors in world_streaming_status). The scene file keeps them until then.");
         }
         report.ok = true;
         return report;

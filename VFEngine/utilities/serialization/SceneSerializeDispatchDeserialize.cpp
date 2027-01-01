@@ -31,8 +31,23 @@ namespace serialization
         {
             const auto& wsJson = c["worldSector"];
             if (wsJson.contains("worldFilePath") && wsJson["worldFilePath"].is_string())
-                entity.addOrReplaceComponent<components::WorldSectorComponent>().worldFilePath =
-                    wsJson["worldFilePath"].get<std::string>();
+            {
+                auto& worldSector = entity.addOrReplaceComponent<components::WorldSectorComponent>();
+                worldSector.worldFilePath = wsJson["worldFilePath"].get<std::string>();
+                if (const auto open = wsJson.find("openSectors"); open != wsJson.end() && open->is_array())
+                {
+                    for (const auto& sector : *open)
+                    {
+                        if (!sector.is_array() || sector.size() != 3 || !sector[0].is_number_integer() ||
+                            !sector[1].is_number_integer() || !sector[2].is_number_integer())
+                            continue;
+                        const int gridIndex = sector[0].get<int>();
+                        if (gridIndex >= 0 && gridIndex <= 255)
+                            worldSector.openSectors.push_back({static_cast<uint8_t>(gridIndex), sector[1].get<int32_t>(),
+                                                               sector[2].get<int32_t>()});
+                    }
+                }
+            }
         }
         if (c.contains("mesh"))
         {

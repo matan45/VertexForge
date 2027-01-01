@@ -2,10 +2,14 @@
 
 #include "test_world_inspection_fixture.hpp"
 
+#include "events/terrain/TerrainEvents.hpp"
 #include "events/vfx/VFXSnapshotEvents.hpp"
+#include "impl/editor/UndoRedoServiceImpl.hpp"
 
+#include <cstdio>
 #include <fstream>
 #include <limits>
+#include <share.h>
 
 // VK-1845: what the MCP world tools read (WorldInspectionEvents.hpp), and the bugs found on the way: a sector was
 // Loaded before its entities came, Save World could then replace its file with fewer entities, edits that set no dirty
@@ -67,11 +71,11 @@ TEST_SUITE("WorldInspection")
         f.updateFrames(1); // the streamer starts the read; the result is taken in the next frame at the earliest
         REQUIRE(f.stateOf(home) == SectorState::Loading);
         CHECK_FALSE(f.assigned(added));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home) == Uuids{oldUuid});
 
         REQUIRE(f.updateUntil([&] { return f.alive(oldUuid) && f.assigned(added); }));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home) == sorted({oldUuid, added}));
     }
 
@@ -102,12 +106,12 @@ TEST_SUITE("WorldInspection")
         CHECK(info.coord == clutter);
         CHECK(f.contents(clutter, 1).summary.state == SectorState::Loaded);
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         const std::string file = f.contents(clutter, 1).filePath;
         CHECK(f.savedEntity(file, uuid).at("transform").at("position").at(0).get<float>() == doctest::Approx(250.0f));
 
         f.moveTo(entity, glm::vec3(260.0f, 0.0f, 150.0f)); // the same 50 m sector
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedEntity(file, uuid).at("transform").at("position").at(0).get<float>() == doctest::Approx(260.0f));
     }
 
@@ -141,7 +145,7 @@ TEST_SUITE("WorldInspection")
         SUBCASE("UI canvas") { f.registry().emplace<components::UICanvasComponent>(f.raw(entity)); }
         CHECK(f.sectorOf(entity).membership == SectorMembership::NotStreamed);
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.listings(uuid).empty());
         CHECK_FALSE(f.assigned(uuid));
         CHECK(f.savedUUIDs(home).empty());
@@ -165,7 +169,7 @@ TEST_SUITE("WorldInspection")
         f.updateFrames(3);
         CHECK(f.stateOf(home) == SectorState::Loaded);
         CHECK(f.dirty(home));
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home) == sorted({old, added}));
     }
 
@@ -277,7 +281,7 @@ TEST_SUITE("WorldInspection")
         toClutter.gridIndex = 1;
         REQUIRE(f.dispatcher().execute(toClutter));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld({rock, bush});
 
         const fs::path rockFile = f.sectorFile(home);
@@ -303,10 +307,22 @@ TEST_SUITE("WorldInspection")
         }
         SUBCASE("a file cannot be moved")
         {
-            std::ifstream reader(bushFile, std::ios::binary); // shares reading, not renaming
-            REQUIRE(reader.is_open());
-            CHECK_FALSE(f.worldService.convertWorldToFlat());
-            checkUntouched();
+            std::string backupFolder = "none";
+            f.dispatcher().subscribe<we::WorldFlattenedNotification>(
+                [&backupFolder](const we::WorldFlattenedNotification& done) { backupFolder = done.backupDirectory; });
+            {
+                std::ifstream reader(bushFile, std::ios::binary); // shares reading, not renaming
+                REQUIRE(reader.is_open());
+                CHECK(f.worldService.convertWorldToFlat());
+            }
+            CHECK(backupFolder.empty());
+            CHECK_FALSE(f.worldService.isWorldMode());
+            CHECK(f.alive(rockUuid));
+            CHECK(f.alive(bushUuid));
+            // All of them stay, so the world can still be opened.
+            CHECK(fs::exists(f.worldPath()));
+            CHECK(fs::exists(rockFile));
+            CHECK(fs::exists(bushFile));
         }
         SUBCASE("nothing is in the way")
         {
@@ -344,6 +360,209 @@ TEST_SUITE("WorldInspection")
         CHECK(closed == std::vector<std::string>{path});
     }
 
+    TEST_CASE("VK-1950: the entities left from a closed world are counted before they join another one")
+    {
+        InspectionFixture f("VertexForge_VK1950_JoinCount");
+        const auto joining = [&f](const std::string& path)
+        {
+            we::GetWorldJoinCountQuery query;
+            query.filePath = path;
+            return f.dispatcher().query(query);
+        };
+        const std::string first = f.worldPath();
+        f.createWorld();
+        const std::string other = f.writeOtherWorld();
+        f.setSpatiallyLoaded(f.createEntity("Tower", originPosition), false); // belongs to the scene
+        const uint64_t rock = f.uuidOf(f.createSaved("Rock", homePosition));
+
+        f.dispatcher().execute(we::ClearWorldCommand{});
+        REQUIRE(f.alive(rock));
+        CHECK(joining(first) == 0); // its own
+        CHECK(joining(other) == 1);
+
+        SUBCASE("it joined the other world, and that one was closed too")
+        {
+            we::LoadWorldCommand load;
+            load.filePath = other;
+            REQUIRE(f.dispatcher().execute(load));
+            REQUIRE(f.updateUntil([&] { return f.assigned(rock); }));
+            f.dispatcher().execute(we::ClearWorldCommand{});
+            CHECK(joining(other) == 0);
+            CHECK(joining(first) == 1);
+        }
+        SUBCASE("another scene that has such an entity")
+        {
+            f.switchScene();
+            CHECK(joining(first) == 1);
+        }
+        SUBCASE("Play joins nothing, and Stop changes nothing")
+        {
+            f.play();
+            CHECK(joining(other) == 0);
+            f.stop();
+            CHECK(joining(other) == 1);
+            CHECK(joining(first) == 0);
+        }
+    }
+
+    TEST_CASE("VK-1950: what closing a world takes out of the scene is known before")
+    {
+        InspectionFixture f("VertexForge_VK1950_CloseCheck");
+        const auto check = [&f] { return f.dispatcher().query(we::GetWorldCloseCheckQuery{}); };
+        CHECK(check().refusal.empty()); // no world is open
+        f.createWorld();
+        const auto rock = f.createSaved("Rock", originPosition);
+        const uint64_t stone = f.uuidOf(f.createSaved("Stone", homePosition));
+        const uint64_t moss = f.uuidOf(f.createSaved("Moss", homePosition));
+        CHECK(check().refusal.empty());
+        CHECK_FALSE(check().unsavedEdits);
+        CHECK(check().entitiesKept == 3);
+        CHECK(check().entitiesOnlyInFiles == 0);
+
+        REQUIRE(f.worldService.unloadSector(0, home));
+        CHECK(check().refusal == "sectors are still loading or unloading");
+        REQUIRE(f.updateUntil([&] { return !f.alive(stone) && !f.alive(moss); }));
+        CHECK(check().refusal.empty());
+        CHECK_FALSE(check().unsavedEdits);
+        CHECK(check().entitiesKept == 1);
+        CHECK(check().entitiesOnlyInFiles == 2);
+
+        SUBCASE("a component edit, which sets no dirty flag") { f.setIntensity(rock, 5.0f); }
+        SUBCASE("an entity that no file has") { f.createEntity("Barrel", originPosition); }
+        SUBCASE("a delete") { REQUIRE(f.deleteEntity(rock)); }
+        CHECK(check().unsavedEdits);
+        f.play();
+        CHECK_FALSE(check().unsavedEdits); // Play may close it: Stop brings it back
+        CHECK(check().entitiesOnlyInFiles == 0);
+        f.stop();
+    }
+
+    TEST_CASE("VK-1950: a new world is announced to hold what is left from the closed one")
+    {
+        InspectionFixture f("VertexForge_VK1950_ClosedWorld");
+        const auto closed = [&f] { return f.dispatcher().query(we::GetClosedWorldQuery{}); };
+        const std::string first = f.worldPath();
+        f.createEntity("Tower", originPosition);
+        CHECK(closed().empty()); // an ordinary scene
+        f.createWorld();
+        const uint64_t rock = f.uuidOf(f.createSaved("Rock", homePosition));
+        CHECK(closed().empty());
+
+        f.dispatcher().execute(we::ClearWorldCommand{});
+        CHECK(closed() == first);
+        SUBCASE("nothing that streams is left")
+        {
+            for (auto& child : f.sceneGraph->GetRoot().getChildren())
+                f.setSpatiallyLoaded(services::internal::toHandle(child.getHandle()), false);
+            CHECK(closed().empty());
+        }
+        SUBCASE("another scene")
+        {
+            f.switchScene();
+            REQUIRE(f.alive(rock));
+            CHECK(closed().empty());
+        }
+        SUBCASE("it is open again")
+        {
+            REQUIRE(f.worldService.loadWorld(first));
+            CHECK(closed().empty());
+        }
+        SUBCASE("a create that failed")
+        {
+            const fs::path folder = f.project / "Second";
+            fs::create_directories(folder / "sectors" / world::sectorFileName(0, home) / "in the way");
+            world::SectorConfig config;
+            config.sectorWorldSize = 100.0f;
+            REQUIRE_FALSE(f.worldService.createWorld("Second", (folder / "Second.vfworld").string(), config, {}));
+            CHECK(closed() == first);
+        }
+    }
+
+    TEST_CASE("VK-1950: the undo history ends where a world opens or closes")
+    {
+        struct Edit : services::IUndoableCommand
+        {
+            void execute() override {}
+            void undo() override {}
+            std::string getDescription() const override { return "Edit"; }
+        };
+        InspectionFixture f("VertexForge_VK1950_UndoHistory");
+        services::UndoRedoServiceImpl history;
+        history.registerEventHandlers();
+        const auto edit = [&] { history.pushCommand(std::make_unique<Edit>()); };
+        edit();
+        CHECK(history.canUndo());
+        f.createWorld();
+        CHECK_FALSE(history.canUndo());
+        edit();
+        we::SetWorldGridCommand resize;
+        resize.sectorConfig.sectorWorldSize = 50.0f;
+        REQUIRE(f.dispatcher().execute(resize)); // announces the same world again
+        REQUIRE(f.worldService.saveWorld());
+        CHECK(history.canUndo());
+        f.dispatcher().execute(we::ClearWorldCommand{});
+        CHECK_FALSE(history.canUndo());
+
+        REQUIRE(f.worldService.loadWorld(f.worldPath()));
+        f.switchScene();
+        edit();
+        REQUIRE(f.worldService.loadWorld(f.worldPath())); // the same world, and another scene before it
+        CHECK_FALSE(history.canUndo());
+    }
+
+    TEST_CASE("VK-1950: no world opens or is created while another one is open")
+    {
+        InspectionFixture f("VertexForge_VK1950_OneWorld");
+        f.createWorld();
+        const std::string other = f.writeOtherWorld();
+        const uint64_t rock = f.uuidOf(f.createSaved("Rock", homePosition));
+        const fs::path target = f.project / "Second" / "Second.vfworld";
+        fs::create_directories(target.parent_path());
+        we::CreateWorldCommand create;
+        create.name = "Second";
+        create.filePath = target.string();
+        create.sectorConfig.sectorWorldSize = 100.0f;
+        we::LoadWorldCommand load;
+        load.filePath = other;
+
+        const LoggedErrors log;
+        CHECK_FALSE(f.dispatcher().execute(load));
+        CHECK_FALSE(f.dispatcher().execute(create));
+        CHECK(log.count("is open. Close it first.") == 2);
+        CHECK_FALSE(fs::exists(target));
+        CHECK(f.fileStatus().filePath == f.worldPath());
+        f.checkOnlyIn(rock, home);
+
+        f.dispatcher().execute(we::ClearWorldCommand{});
+        CHECK(f.dispatcher().execute(create));
+        CHECK(fs::exists(target));
+    }
+
+    TEST_CASE("VK-1950: closing a world says when its files lack a change that the scene does not keep")
+    {
+        InspectionFixture f("VertexForge_VK1950_CloseUnsaved");
+        const char* message = "was closed with changes that its files do not have";
+        f.createWorld();
+        const auto rock = f.createSaved("Rock", homePosition);
+        const auto close = [&f] { f.dispatcher().execute(we::ClearWorldCommand{}); };
+
+        SUBCASE("everything is saved")
+        {
+            const LoggedErrors log;
+            close();
+            CHECK(log.count(message, util::LogLevel::Warning) == 0);
+        }
+        SUBCASE("an entity was deleted")
+        {
+            REQUIRE(f.deleteEntity(rock));
+            const LoggedErrors log;
+            close();
+            CHECK(log.count(message, util::LogLevel::Warning) == 1);
+            close(); // no world is open any more
+            CHECK(log.count(message, util::LogLevel::Warning) == 1);
+        }
+    }
+
     TEST_CASE("VK-1845: the VFX state of a streamed entity survives until it is taken")
     {
         InspectionFixture f("VertexForge_VK1845_VFX");
@@ -363,7 +582,7 @@ TEST_SUITE("WorldInspection")
         const uint64_t uuid = f.uuidOf(fire);
         f.registry().emplace<components::VFXComponent>(f.raw(fire));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.play();
         REQUIRE(f.updateUntil([&] { return f.alive(uuid) && f.stateOf(home) == SectorState::Loaded; }));
 
@@ -402,7 +621,7 @@ TEST_SUITE("WorldInspection")
         CHECK(f.fileStatus().unsavedEntities == 0);
         REQUIRE(f.updateUntil([&] { return !f.alive(oldUuid) && !f.alive(added); }));
 
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home) == Uuids{oldUuid});
         REQUIRE(f.loadAndWait(home));
         REQUIRE(f.alive(oldUuid));
@@ -424,7 +643,7 @@ TEST_SUITE("WorldInspection")
         {
             REQUIRE(f.worldService.unloadSector(0, home));
             REQUIRE(f.updateUntil([&] { return !f.alive(added); }));
-            REQUIRE(f.worldService.saveWorld({}));
+            REQUIRE(f.worldService.saveWorld());
             const auto* sector = f.worldService.getSectorManager().getSector(home);
             REQUIRE(sector != nullptr);
             CHECK(sector->filePath.empty());
@@ -432,32 +651,33 @@ TEST_SUITE("WorldInspection")
         }
         SUBCASE("still in memory")
         {
-            REQUIRE(f.worldService.saveWorld({}));
+            REQUIRE(f.worldService.saveWorld());
             CHECK(f.savedUUIDs(home) == Uuids{added});
             CHECK(fs::exists(file));
         }
     }
 
-    TEST_CASE("VK-1845: an unsaved dynamic entity is still saved after its sector went and came back")
+    TEST_CASE("VK-1950: a dynamic entity unloads with its sector in Edit, and its edits count")
     {
-        InspectionFixture f("VertexForge_VK1845_Dynamic");
+        InspectionFixture f("VertexForge_VK1950_Dynamic");
         f.createWorld();
-        const uint64_t old = f.uuidOf(f.createSaved("Old", homePosition));
         const auto cart = f.createEntity("Cart", homePosition);
         const uint64_t cartUuid = f.uuidOf(cart);
         f.registry().get<components::TransformComponent>(f.raw(cart)).isStatic = false;
         f.updateFrames(1);
+        REQUIRE(f.worldService.saveWorld());
+
+        f.registry().get<components::TransformComponent>(f.raw(cart)).position.x += 5.0f; // announced to nobody
+        CHECK(f.unloadCheck(home).unsavedEdits);
+        REQUIRE(f.worldService.saveWorld());
+        CHECK_FALSE(f.unloadCheck(home).unsavedEdits);
 
         REQUIRE(f.worldService.unloadSector(0, home));
-        REQUIRE(f.updateUntil([&] { return !f.alive(old); }));
-        REQUIRE(f.alive(cartUuid)); // dynamic entities outlive their sector
-        CHECK(f.fileStatus().unsavedEntities == 1);
-
+        REQUIRE(f.updateUntil([&] { return !f.alive(cartUuid); }));
         REQUIRE(f.loadAndWait(home));
         f.checkOnlyIn(cartUuid, home);
-        CHECK(f.dirty(home));
-        REQUIRE(f.worldService.saveWorld({}));
-        CHECK(f.savedUUIDs(home) == sorted({old, cartUuid}));
+        CHECK(f.positionX(cartUuid) == doctest::Approx(homePosition.x + 5.0f));
+        CHECK_FALSE(f.dirty(home));
     }
 
     TEST_CASE("VK-1845: an entity put under another one is saved inside it, and joins a sector when it comes back")
@@ -469,13 +689,13 @@ TEST_SUITE("WorldInspection")
         const uint64_t cartUuid = f.uuidOf(cart);
         const uint64_t crateUuid = f.uuidOf(crate);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         REQUIRE(f.reparent(crate, cart));
         CHECK(f.listings(crateUuid).empty());
         CHECK(f.sectorOf(crate).root == cart);
         CHECK(f.sectorOf(crate).coord == origin);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(home).empty());
         CHECK(f.savedUUIDs(origin) == Uuids{cartUuid});
         const auto savedCart = f.savedEntity(f.sectorFile(origin), cartUuid);
@@ -487,7 +707,7 @@ TEST_SUITE("WorldInspection")
         const auto back = f.sectorOf(crate);
         REQUIRE(back.membership == SectorMembership::Sector);
         f.checkOnlyIn(crateUuid, back.coord);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         const Uuids saved = f.savedUUIDs(back.coord);
         CHECK(std::find(saved.begin(), saved.end(), crateUuid) != saved.end());
         const auto alone = f.savedEntity(f.sectorFile(origin), cartUuid);
@@ -505,12 +725,12 @@ TEST_SUITE("WorldInspection")
 
         const uint64_t uuid = f.uuidOf(f.createEntity("Rock", homePosition));
         f.updateFrames(1);
-        CHECK_FALSE(f.worldService.saveWorld({}));
+        CHECK_FALSE(f.worldService.saveWorld());
         CHECK(f.fileStatus().dirtySectors[0] == Coords{home});
         CHECK(f.fileStatus().unsavedEntities == 1);
 
         fs::remove_all(blocked);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.fileStatus().dirtySectors[0].empty());
         CHECK(f.fileStatus().unsavedEntities == 0);
         CHECK(f.savedUUIDs(home) == Uuids{uuid});
@@ -635,7 +855,7 @@ TEST_SUITE("WorldInspection")
             }
         }
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.play();
         REQUIRE(f.settle());
         REQUIRE(f.streaming().loadedSectors == 12);
@@ -692,7 +912,7 @@ TEST_SUITE("WorldInspection")
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         f.registry().emplace<components::ColliderComponent>(f.raw(lamp));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         f.updateFrames(100);
         CHECK(f.fileStatus(true).dirtySectors[0].empty()); // nothing was edited
@@ -700,7 +920,7 @@ TEST_SUITE("WorldInspection")
         f.setIntensity(lamp, 5.0f);
         CHECK(f.fileStatus(false).dirtySectors[0].empty()); // cheap, and blind to this edit
         CHECK(f.fileStatus(true).dirtySectors[0] == Coords{home});
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.fileStatus(true).dirtySectors[0].empty());
 
         f.reopenWorld({lamp});
@@ -719,7 +939,7 @@ TEST_SUITE("WorldInspection")
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         const uint64_t clean = f.uuidOf(f.createEntity("Clean", originPosition));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.setIntensity(lamp, 5.0f);
 
         f.play();
@@ -740,7 +960,7 @@ TEST_SUITE("WorldInspection")
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         const uint64_t clean = f.uuidOf(f.createEntity("Clean", originPosition));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.setEditModeStreaming();
         f.setIntensity(lamp, 5.0f);
 
@@ -760,7 +980,7 @@ TEST_SUITE("WorldInspection")
         const uint64_t selectedUuid = f.uuidOf(selected);
         const uint64_t other = f.uuidOf(f.createEntity("Other", homePosition));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         events::scene::SelectEntityCommand select;
         select.entity = selected;
         f.dispatcher().execute(select);
@@ -785,7 +1005,7 @@ TEST_SUITE("WorldInspection")
         const auto lamp = f.createEntity("Lamp", homePosition);
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         f.reopenWorld({}); // the entity stays alive
 
         bool edited = false;
@@ -849,7 +1069,7 @@ TEST_SUITE("WorldInspection")
         const uint64_t uuid = f.uuidOf(lamp); // now: Play destroys this entity and reads it from the file again
         f.registry().emplace<components::PointLightComponent>(f.raw(lamp));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         auto status = f.fileStatus();
         CHECK(status.worldMode);
         CHECK(status.name == "Test");
@@ -867,7 +1087,7 @@ TEST_SUITE("WorldInspection")
         status = f.fileStatus(true);
         REQUIRE_FALSE(status.saveRefusal.empty());
         CHECK(status.saveRefusal.back() != '.'); // the tools print it inside a sentence
-        CHECK_FALSE(f.worldService.saveWorld({}));
+        CHECK_FALSE(f.worldService.saveWorld());
 
         // Gameplay changes components too. Marked as an edit, they would keep the sector loaded for the session.
         REQUIRE(f.updateUntil([&] { return f.alive(uuid) && f.stateOf(home) == SectorState::Loaded; }));
@@ -877,6 +1097,112 @@ TEST_SUITE("WorldInspection")
 
         f.stop();
         CHECK_FALSE(f.fileStatus().saveRefusal.empty()); // the scene from before Play is not back yet
-        CHECK_FALSE(f.worldService.saveWorld({}));
+        CHECK_FALSE(f.worldService.saveWorld());
+    }
+
+    // ---- VK-1946: the cell size of a grid ----
+
+    TEST_CASE("VK-1946: another cell size sorts the entities again, as long as the grid has no files")
+    {
+        InspectionFixture f("VertexForge_WorldInspection_Resize");
+        f.createWorld();
+        const uint64_t tower = f.uuidOf(f.createEntity("Tower", homePosition));
+        f.updateFrames(1);
+        f.checkOnlyIn(tower, home);
+
+        int announced = 0;
+        f.dispatcher().subscribe<we::WorldLoadedNotification>([&](const we::WorldLoadedNotification&) { ++announced; });
+        const auto resize = [&f](float size)
+        {
+            we::SetWorldGridCommand command;
+            command.sectorConfig.sectorWorldSize = size;
+            return f.dispatcher().execute(command);
+        };
+
+        REQUIRE(resize(50.0f));
+        CHECK(announced == 1); // the terrain and the ocean read the grid again
+        f.checkOnlyIn(tower, {5, 3});
+        CHECK(f.worldService.getSectorManager().getAllSectorCoords().size() == 1);
+        CHECK(f.fileStatus().settingsEdited);
+
+        REQUIRE(f.worldService.saveWorld());
+        CHECK(f.savedUUIDs({5, 3}) == Uuids{tower});
+
+        const LoggedErrors errors;
+        CHECK_FALSE(resize(100.0f));
+        CHECK(errors.count("sector file(s), cut to the old size") == 1);
+        CHECK(f.worldService.getSectorManager().getConfig().sectorWorldSize == 50.0f);
+        f.checkOnlyIn(tower, {5, 3});
+        CHECK(announced == 1);
+    }
+
+    TEST_CASE("VK-1946: the sectors follow the terrain only while they have no files, and never in Play")
+    {
+        InspectionFixture f("VertexForge_WorldInspection_TerrainSize");
+        float tileSize = 0.0f; // no terrain
+        f.dispatcher().registerQueryHandler<events::terrain::GetActiveTerrainTileSizeQuery>(
+            [&tileSize](const events::terrain::GetActiveTerrainTileSizeQuery&) { return tileSize; });
+        const auto bringTerrain = [&](float size)
+        {
+            tileSize = size;
+            f.dispatcher().publish(events::terrain::TerrainLoadedNotification{});
+        };
+        const auto sectorSize = [&f] { return f.worldService.getSectorManager().getConfig().sectorWorldSize; };
+        const auto warnings = [log = LoggedErrors{}]
+        { return log.count("sector borders cut through terrain tiles", util::LogLevel::Warning); };
+
+        // Four tiles of 25 units: the 100 units of the other tests.
+        REQUIRE(f.worldService.createWorld("Test", f.worldPath(), world::alignSectorConfigToTerrain(25.0f, 4),
+                                           world::SectorStreamingConfig{}));
+
+        SUBCASE("without files they follow, and the entities with them")
+        {
+            const uint64_t tower = f.uuidOf(f.createEntity("Tower", homePosition));
+            f.updateFrames(1);
+            bringTerrain(10.0f);
+            CHECK(sectorSize() == 40.0f);
+            f.updateFrames(1);
+            f.checkOnlyIn(tower, {6, 3});
+            REQUIRE(f.worldService.saveWorld());
+            CHECK(f.savedUUIDs({6, 3}) == Uuids{tower});
+            CHECK(warnings() == 0);
+        }
+        SUBCASE("with files they stay, and one warning says so")
+        {
+            const uint64_t tower = f.uuidOf(f.createSaved("Tower", homePosition));
+            bringTerrain(10.0f);
+            CHECK(sectorSize() == 100.0f);
+            f.updateFrames(1);
+            f.checkOnlyIn(tower, home);
+            CHECK(f.savedUUIDs(home) == Uuids{tower});
+            CHECK_FALSE(f.fileStatus().settingsEdited);
+            CHECK(warnings() == 1);
+        }
+        SUBCASE("in Play nothing changes")
+        {
+            f.play();
+            bringTerrain(10.0f);
+            CHECK(sectorSize() == 100.0f);
+            CHECK(warnings() == 0);
+        }
+        SUBCASE("a scene brings its terrain before its world")
+        {
+            const auto tower = f.createSaved("Tower", homePosition);
+            f.worldService.clearWorld();
+            REQUIRE(f.deleteEntity(tower));
+            bringTerrain(10.0f);
+            CHECK(warnings() == 0); // no world yet
+            REQUIRE(f.worldService.loadWorld(f.worldPath()));
+            CHECK(sectorSize() == 100.0f);
+            CHECK(warnings() == 1);
+        }
+        SUBCASE("the same for a world that has no files")
+        {
+            f.worldService.clearWorld();
+            bringTerrain(10.0f);
+            REQUIRE(f.worldService.loadWorld(f.worldPath()));
+            CHECK(sectorSize() == 40.0f);
+            CHECK(f.fileStatus().settingsEdited);
+        }
     }
 }

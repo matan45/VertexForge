@@ -185,6 +185,77 @@ TEST_SUITE("SectorAssignment")
               == world::tileOriginToSectorCoord(tile.x, tile.z, 32.0f, config));
     }
 
+    TEST_CASE("VK-1946: the tiles of a sector on an aligned grid are its tiles by index")
+    {
+        for (const float tileSize : {0.1f, 1.0f, 32.0f, 33.3f, 12.7f, 100.1f})
+        {
+            for (const int32_t tiles : {1, 3, 4, 7, 16})
+            {
+                const auto config = world::alignSectorConfigToTerrain(tileSize, tiles);
+                CAPTURE(tileSize);
+                CAPTURE(tiles);
+                int wrong = 0;
+                for (int32_t c = -2000; c <= 2000; ++c)
+                {
+                    const auto range = world::sectorTileRange({c, -c}, tileSize, config);
+                    if (range.minX != c * tiles || range.endX != (c + 1) * tiles ||
+                        range.minZ != -c * tiles || range.endZ != (-c + 1) * tiles)
+                        ++wrong;
+                }
+                CHECK(wrong == 0);
+            }
+        }
+    }
+
+    TEST_CASE("VK-1946: each tile lies in exactly one sector, at any tile size")
+    {
+        struct Grid
+        {
+            float sectorSize;
+            float tileSize;
+        };
+        // The last three: a tile is wider than a sector, so some sectors have none.
+        for (const Grid& grid : {Grid{128.0f, 50.0f}, Grid{128.0f, 64.0f}, Grid{100.0f, 33.3f}, Grid{100.0f, 0.7f},
+                                 Grid{16.0f, 32.0f}, Grid{10.0f, 33.3f}, Grid{128.0f, 1000.0f}})
+        {
+            CAPTURE(grid.sectorSize);
+            CAPTURE(grid.tileSize);
+            const auto config = makeConfig(grid.sectorSize);
+            int wrong = 0;
+            for (int32_t tile = -50; tile <= 50; ++tile)
+            {
+                const auto home = world::tileOriginToSectorCoord(tile, 0, grid.tileSize, config);
+                for (int32_t offset = -2; offset <= 2; ++offset)
+                {
+                    const auto range = world::sectorTileRange({home.x + offset, 0}, grid.tileSize, config);
+                    const bool inside = tile >= range.minX && tile < range.endX;
+                    if (inside != (offset == 0))
+                        ++wrong;
+                }
+                // The origin of the tile lies in the sector on the ground too.
+                const float x = static_cast<float>(tile) * grid.tileSize;
+                if (x < (static_cast<float>(home.x) - 0.001f) * grid.sectorSize ||
+                    x > (static_cast<float>(home.x) + 1.001f) * grid.sectorSize)
+                    ++wrong;
+            }
+            CHECK(wrong == 0);
+        }
+    }
+
+    TEST_CASE("VK-1946: a tile size that is no size gives no tiles")
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        for (const float tileSize : {0.0f, -32.0f, nan, inf})
+        {
+            const auto range = world::sectorTileRange({3, -2}, tileSize, makeConfig());
+            CHECK(range.endX <= range.minX);
+            CHECK(range.endZ <= range.minZ);
+        }
+        const auto noSector = world::sectorTileRange({3, -2}, 32.0f, makeConfig(0.0f));
+        CHECK(noSector.endX <= noSector.minX);
+    }
+
     TEST_CASE("assignEntityToSector(coord) matches the position overload")
     {
         const auto config = makeConfig(100.0f);
@@ -288,6 +359,44 @@ TEST_SUITE("SectorAssignment")
             e.addComponent<components::UICanvasComponent>();
             CHECK(world::resolveEntitySectorAssignment(e, config).kind
                   == world::SectorAssignmentKind::ManagedBySeparateSystem);
+        }
+        {
+            // VK-1950: it lights the whole world.
+            auto e = makeEntity("Sun");
+            e.addComponent<components::DirectionalLightComponent>();
+            CHECK(world::resolveEntitySectorAssignment(e, config).kind
+                  == world::SectorAssignmentKind::ManagedBySeparateSystem);
+        }
+        {
+            // VK-1950: a scene file held both as plain entities.
+            auto proxy = makeEntity("Proxy");
+            proxy.addComponent<components::HLODProxyComponent>();
+            CHECK(world::readEntityStreamingTraits(proxy).managedBySeparateSystem);
+            auto preview = makeEntity("Preview");
+            preview.addComponent<components::PreviewSandboxTagComponent>();
+            CHECK(world::readEntityStreamingTraits(preview).managedBySeparateSystem);
+        }
+    }
+
+    TEST_CASE("VK-1950: a sector file holds an entity only while the sector is loaded and unchanged")
+    {
+        world::WorldSector sector;
+        sector.filePath = "sector_0_0.vfsector";
+        sector.state = world::SectorState::Loaded;
+        CHECK(world::sectorFileHolds(sector, true));
+
+        sector.dirty = true;
+        CHECK_FALSE(world::sectorFileHolds(sector, true));
+        sector.dirty = false;
+        sector.filePath.clear(); // never saved
+        CHECK_FALSE(world::sectorFileHolds(sector, true));
+        sector.filePath = "sector_0_0.vfsector";
+        for (const auto state : {world::SectorState::Unloaded, world::SectorState::Loading,
+                                 world::SectorState::Prefetching, world::SectorState::Prefetched})
+        {
+            sector.state = state;
+            CHECK_FALSE(world::sectorFileHolds(sector, true));
+            CHECK(world::sectorFileHolds(sector, false)); // it is on its way out
         }
     }
 

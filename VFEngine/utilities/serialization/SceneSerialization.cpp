@@ -46,7 +46,8 @@ namespace serialization
     }
 
     json SceneSerialization::serializeEntityImpl(scene::Entity& entity, bool parallelChildren,
-                                                 std::string_view sourceFilename)
+                                                 std::string_view sourceFilename,
+                                                 const std::unordered_set<uint64_t>& leftOutChildren)
     {
         json entityJson;
 
@@ -67,9 +68,12 @@ namespace serialization
 
         auto children = entity.getChildren();
         json childrenJson = json::array();
+        const auto isLeftOut = [&leftOutChildren](const scene::Entity& child)
+        {
+            return isEngineMade(child) ||
+                   (!leftOutChildren.empty() && leftOutChildren.contains(child.getUUID().getValue()));
+        };
 
-        // List-view item instances are engine-managed (rebuilt from the item template on
-        // load) — baking them would duplicate items, so they are skipped at every level.
         if (parallelChildren && children.size() > 1)
         {
             // Each child subtree is disjoint and serialization is read-only (no structural
@@ -80,12 +84,7 @@ namespace serialization
             futures.reserve(children.size());
             for (auto& child : children)
             {
-                if (child.hasComponent<components::UIListItemComponent>())
-                    continue;
-                // VK-1435 / VK-1433 Phase 4 — the UI Layer Builder's and Prefab Rig Preview's
-                // tagged sandbox subtrees are editor-only and must never bake into the saved scene.
-                if (child.hasComponent<components::UIPreviewTagComponent>() ||
-                    child.hasComponent<components::PreviewSandboxTagComponent>())
+                if (isLeftOut(child))
                     continue;
                 futures.push_back(threading::JobSystem::instance().submit(
                     [child, sourceFilename]() mutable -> json {
@@ -100,12 +99,7 @@ namespace serialization
         {
             for (auto& child : children)
             {
-                if (child.hasComponent<components::UIListItemComponent>())
-                    continue;
-                // VK-1435 / VK-1433 Phase 4 — the UI Layer Builder's and Prefab Rig Preview's
-                // tagged sandbox subtrees are editor-only and must never bake into the saved scene.
-                if (child.hasComponent<components::UIPreviewTagComponent>() ||
-                    child.hasComponent<components::PreviewSandboxTagComponent>())
+                if (isLeftOut(child))
                     continue;
                 childrenJson.push_back(serializeEntityImpl(child, false, sourceFilename));
             }
@@ -576,13 +570,15 @@ namespace serialization
         }
     }
 
-    json SceneSerialization::serializeRootEntity(scene::Entity& root, std::string_view sourceFilename)
+    json SceneSerialization::serializeRootEntity(scene::Entity& root, std::string_view sourceFilename,
+                                                 const std::unordered_set<uint64_t>& leftOutRoots)
     {
         // Parallelize across the root's direct children (the top-level scene entities).
-        return serializeEntityImpl(root, true, sourceFilename);
+        return serializeEntityImpl(root, true, sourceFilename, leftOutRoots);
     }
 
-    bool SceneSerialization::saveScene(scene::SceneGraphSystem& sceneGraph, std::string_view filename)
+    bool SceneSerialization::saveScene(scene::SceneGraphSystem& sceneGraph, std::string_view filename,
+                                       const std::unordered_set<uint64_t>& leftOutRoots)
     {
         try
         {

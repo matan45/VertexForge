@@ -138,6 +138,39 @@ TEST_SUITE("TerrainWorldMode")
         CHECK(TerrainWorldFixture::pendingActions() == 0);
     }
 
+    TEST_CASE("terrain_world_mode: a sector that does not fit the tiles streams the ones that begin in it (VK-1946)")
+    {
+        TerrainWorldFixture fixture;
+        fixture.saveTerrain(fixture.createTerrain());
+        fixture.openWorld();
+
+        // Half a tile wide: tile (-1, 0) begins at x = -32, in sector -2. By index it would be a tile of sector -1.
+        world::SectorConfig config;
+        config.sectorWorldSize = kTileSize / 2.0f;
+        config.tilesPerSector = 1;
+        const auto announce = [&config](auto notification, const world::SectorCoord& coord)
+        {
+            notification.coord = coord;
+            notification.sectorConfig = config;
+            events::EventDispatcher::instance().publish(notification);
+        };
+
+        announce(events::world::SectorDeactivatedNotification{}, {-1, 0});
+        CHECK(TerrainWorldFixture::pendingActions() == 0);
+        announce(events::world::SectorDeactivatedNotification{}, {-2, 0});
+        CHECK(TerrainWorldFixture::pendingActions() == 1);
+        fixture.tick();
+        CHECK_FALSE(fixture.hasTile(-1, 0));
+        CHECK(fixture.hasTile(0, 0));
+
+        announce(events::world::SectorActivatedNotification{}, {-2, 0});
+        CHECK(TerrainWorldFixture::pendingActions() == 1);
+        announce(events::world::SectorDeactivatedNotification{}, {-1, 0}); // takes nothing back that is not its own
+        CHECK(TerrainWorldFixture::pendingActions() == 1);
+        fixture.tick();
+        CHECK(fixture.hasTile(-1, 0));
+    }
+
     TEST_CASE("terrain_world_mode: a tile action that cannot succeed leaves the queue")
     {
         TerrainWorldFixture fixture;
@@ -145,6 +178,7 @@ TEST_SUITE("TerrainWorldMode")
         fixture.saveTerrain(terrain);
         fixture.openWorld();
         fixture.deactivateSector({0, 0});
+        uint32_t queued = 1;
 
         SUBCASE("the tile is gone already")
         {
@@ -159,8 +193,9 @@ TEST_SUITE("TerrainWorldMode")
         SUBCASE("the terrain is gone")
         {
             REQUIRE(fixture.service.deleteTerrain(terrain));
+            queued = 0; // it took its actions with it
         }
-        REQUIRE(TerrainWorldFixture::pendingActions() == 1);
+        REQUIRE(TerrainWorldFixture::pendingActions() == queued);
         fixture.tick(); // the loading screen waits for this count
         CHECK(TerrainWorldFixture::pendingActions() == 0);
     }

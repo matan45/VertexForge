@@ -5,6 +5,8 @@
 #include <asset/AssetMetadata.hpp>
 #include <asset/AssetMetadataSerializer.hpp>
 #include <asset/DependencyScanner.hpp>
+#include <world/WorldDefinitionSerialization.hpp>
+#include <world/WorldSectorSerialization.hpp>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -213,6 +215,55 @@ TEST_CASE("theme and behavior tree containers are scanned")
 
     // Non-container binary assets are skipped entirely
     CHECK(asset::DependencyScanner::scanAsset(texGuid, texPath.string(), proj.root.string()).empty());
+}
+
+TEST_CASE("VK-1950: a world depends on what the entities in its sector files use")
+{
+    TempProject proj("vf_depscan_world_sectors");
+    auto& db = asset::AssetDatabase::instance();
+    REQUIRE(db.rebuildFromMetaFiles(proj.root.string()));
+
+    const auto treeGuid = registerAsset(proj.writeFile("meshes/tree.vfmesh", "binary"), resource::AssetType::Mesh);
+    const auto rockGuid = registerAsset(proj.writeFile("meshes/rock.vfmesh", "binary"), resource::AssetType::Mesh);
+
+    // One sector in each of two grids, and the mesh of the second is named by a child only.
+    const auto saveSector = [&](const world::SectorCoord& coord, const nlohmann::json& entity, const std::string& file)
+    {
+        REQUIRE(world::WorldSectorSerialization::saveSectorFromEntityData(coord, {entity}, {}, (proj.root / file).string()));
+    };
+    const nlohmann::json mesh = {{"meshRef", rockGuid.toString()}};
+    saveSector({0, 0}, {{"uuid", 1}, {"components", {{"mesh", {{"meshPath", "meshes/tree.vfmesh"}}}}}}, "near.vfsector");
+    saveSector({3, -1}, {{"uuid", 2}, {"components", nlohmann::json::object()},
+                         {"children", {{{"uuid", 3}, {"components", {{"mesh", mesh}}}}}}}, "far.vfsector");
+
+    world::WorldDefinition definition;
+    definition.grids.resize(2);
+    definition.grids[0].sectorFilePaths[{0, 0}] = "near.vfsector";
+    definition.grids[1].name = "Far";
+    definition.grids[1].sectorFilePaths[{3, -1}] = "far.vfsector";
+    const auto worldPath = proj.root / "island.vfWorld";
+    REQUIRE(world::WorldDefinitionSerialization::save(definition, worldPath.string()));
+    const auto worldGuid = registerAsset(worldPath, resource::AssetType::World);
+
+    asset::DependencyScanner::scanAsset(worldGuid, worldPath.string(), proj.root.string());
+    CHECK(contains(db.getDependencies(worldGuid), treeGuid));
+    CHECK(contains(db.getDependencies(worldGuid), rockGuid));
+
+    SUBCASE("a sector that cannot be read takes nothing off the list")
+    {
+        fs::remove(proj.root / "far.vfsector");
+        asset::DependencyScanner::scanAsset(worldGuid, worldPath.string(), proj.root.string());
+        CHECK(contains(db.getDependencies(worldGuid), treeGuid));
+        CHECK(contains(db.getDependencies(worldGuid), rockGuid));
+    }
+
+    SUBCASE("an asset that no sector uses any more goes off the list")
+    {
+        saveSector({3, -1}, {{"uuid", 2}, {"components", nlohmann::json::object()}}, "far.vfsector");
+        asset::DependencyScanner::scanAsset(worldGuid, worldPath.string(), proj.root.string());
+        CHECK(contains(db.getDependencies(worldGuid), treeGuid));
+        CHECK_FALSE(contains(db.getDependencies(worldGuid), rockGuid));
+    }
 }
 
 TEST_CASE("meta v2 dependencies round-trip sorted; v1 loads with empty deps")

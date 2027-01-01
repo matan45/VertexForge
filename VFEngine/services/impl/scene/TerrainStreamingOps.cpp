@@ -7,6 +7,7 @@
 #include "terrain/TerrainTypes.hpp"
 #include "terrain/TerrainTile.hpp"
 #include "terrain/TerrainSerializer.hpp"
+#include "world/SectorAssignment.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/terrain/TerrainEvents.hpp"
@@ -425,11 +426,12 @@ namespace services
 
     void TerrainService::dropPendingTileActions(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
-        const int32_t tps = config.tilesPerSector;
         const auto isInSector = [&](const PendingTileStreamAction& action)
         {
-            return action.coord.x >= coord.x * tps && action.coord.x < (coord.x + 1) * tps &&
-                   action.coord.z >= coord.z * tps && action.coord.z < (coord.z + 1) * tps;
+            const auto gridIt = terrainGrids.find(action.terrainEntityId);
+            return gridIt == terrainGrids.end() ||
+                   world::tileOriginToSectorCoord(action.coord.x, action.coord.z,
+                                                  gridIt->second->getTileConfig().worldTileSize, config) == coord;
         };
         std::erase_if(pendingSectorTileActions, isInSector);
         std::erase_if(unloadsAfterSave, isInSector);
@@ -438,10 +440,6 @@ namespace services
     void TerrainService::onSectorActivated(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
         dropPendingTileActions(coord, config);
-        if (terrainGrids.empty())
-            return;
-
-        int32_t tps = config.tilesPerSector;
 
         for (auto& [entityId, grid] : terrainGrids)
         {
@@ -450,10 +448,11 @@ namespace services
                 continue;
 
             auto& fileCache = *cacheIt->second;
+            const auto range = world::sectorTileRange(coord, grid->getTileConfig().worldTileSize, config);
 
-            for (int32_t tx = coord.x * tps; tx < (coord.x + 1) * tps; ++tx)
+            for (int32_t tx = range.minX; tx < range.endX; ++tx)
             {
-                for (int32_t tz = coord.z * tps; tz < (coord.z + 1) * tps; ++tz)
+                for (int32_t tz = range.minZ; tz < range.endZ; ++tz)
                 {
                     terrain::TileCoord tileCoord{tx, tz};
                     if (!grid->hasTile(tileCoord) && fileCache.hasCoord(tileCoord))
@@ -468,16 +467,14 @@ namespace services
     void TerrainService::onSectorDeactivated(const world::SectorCoord& coord, const world::SectorConfig& config)
     {
         dropPendingTileActions(coord, config);
-        if (terrainGrids.empty())
-            return;
-
-        int32_t tps = config.tilesPerSector;
 
         for (auto& [entityId, grid] : terrainGrids)
         {
-            for (int32_t tx = coord.x * tps; tx < (coord.x + 1) * tps; ++tx)
+            const auto range = world::sectorTileRange(coord, grid->getTileConfig().worldTileSize, config);
+
+            for (int32_t tx = range.minX; tx < range.endX; ++tx)
             {
-                for (int32_t tz = coord.z * tps; tz < (coord.z + 1) * tps; ++tz)
+                for (int32_t tz = range.minZ; tz < range.endZ; ++tz)
                 {
                     terrain::TileCoord tileCoord{tx, tz};
                     if (grid->hasTile(tileCoord))

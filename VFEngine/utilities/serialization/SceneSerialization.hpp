@@ -125,7 +125,10 @@ namespace serialization
         static bool loadSceneAdditive(std::string_view filename, scene::SceneGraphSystem& sceneGraph,
                                       scene::Entity& containerParent,
                                       SceneLoadProgressCallback progressCallback = nullptr);
-        static bool saveScene(scene::SceneGraphSystem& sceneGraph, std::string_view filename);
+        // `leftOutRoots`: uuids of root entities that a sector file holds (World mode, VK-1950). Snapshots never leave
+        // any out.
+        static bool saveScene(scene::SceneGraphSystem& sceneGraph, std::string_view filename,
+                              const std::unordered_set<uint64_t>& leftOutRoots = {});
 
         static json createSnapshot(scene::SceneGraphSystem& sceneGraph);
         static json createSnapshot(scene::SceneGraphSystem& sceneGraph, std::string_view filename);
@@ -166,12 +169,14 @@ namespace serialization
                                                const std::filesystem::path& settingsPath);
 
     private:
-        static json serializeRootEntity(scene::Entity& root, std::string_view sourceFilename = {});
+        static json serializeRootEntity(scene::Entity& root, std::string_view sourceFilename = {},
+                                        const std::unordered_set<uint64_t>& leftOutRoots = {});
         // Shared serializer for serializeEntity (serial children) and serializeRootEntity
         // (parallelChildren=true: each top-level subtree serialized concurrently, collected
         // in child order for deterministic output).
         static json serializeEntityImpl(scene::Entity& entity, bool parallelChildren,
-                                        std::string_view sourceFilename);
+                                        std::string_view sourceFilename,
+                                        const std::unordered_set<uint64_t>& leftOutChildren = {});
         static json serializeEntityComponents(scene::Entity& entity, std::string_view sourceFilename);
         static void deserializeEntityComponents(const json& componentsJson, scene::Entity& entity,
                                                 std::string_view sourceFilename);

@@ -275,7 +275,7 @@ TEST_SUITE("UnreadableVfmeta")
     {
         world_test::WorldServiceFixture f("VertexForge_VK1903_World");
         f.createWorld();
-        checkGuidStays(f.worldPath(), AssetType::World, [&] { CHECK(f.worldService.saveWorld({})); });
+        checkGuidStays(f.worldPath(), AssetType::World, [&] { CHECK(f.worldService.saveWorld()); });
         AssetDatabase::instance().clear();
     }
 

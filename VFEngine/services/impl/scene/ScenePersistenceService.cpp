@@ -35,6 +35,7 @@
 #include "../../events/project/ProjectEvents.hpp"
 #include "../../events/input/ActionMappingEvents.hpp"
 #include "../../events/ui/UIAuthoringEvents.hpp"
+#include "../../events/world/WorldSectorEvents.hpp"
 #include "asset/AssetMetadataSerializer.hpp"
 #include "atmosphere/AtmosphereSettings.hpp"
 #include "atmosphere/SunEntitySync.hpp"
@@ -49,6 +50,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_set>
 
 namespace services
 {
@@ -182,7 +184,7 @@ namespace services
                     vfLogError("Cannot save the scene: the scene from before Play is still being restored.");
                     return false;
                 }
-                return saveScene(cmd.filePath);
+                return saveScene(cmd.filePath, cmd.withWorld);
             });
 
         dispatcher.registerCommandHandler<events::scene::LoadSceneCommand>(
@@ -748,7 +750,7 @@ namespace services
         return saved;
     }
 
-    bool ScenePersistenceService::saveScene(const std::string& filePath)
+    bool ScenePersistenceService::saveScene(const std::string& filePath, bool withWorld)
     {
         if (!sceneGraph)
         {
@@ -762,18 +764,41 @@ namespace services
             return false;
         }
 
-        if (!serialization::SceneSerialization::saveScene(*sceneGraph, filePath))
+        // VK-1950: the scene file goes first and holds every entity that no sector file holds as it is now. So wherever
+        // this stops, each entity is in one of the files. Once the sectors are written, the scene file gives those
+        // entities up.
+        auto& dispatcher = events::EventDispatcher::instance();
+        const bool hasWorldService = dispatcher.hasCommandHandler<events::world::PrepareSceneFileCommand>();
+        std::unordered_set<uint64_t> leftOutRoots;
+        if (hasWorldService)
+            leftOutRoots = dispatcher.execute(events::world::PrepareSceneFileCommand{});
+        if (!serialization::SceneSerialization::saveScene(*sceneGraph, filePath, leftOutRoots))
         {
             return false;
         }
 
-        // VK-1597: the scene file is where always-loaded entities actually live, so this is the
-        // signal the World Sectors window uses to drop its "Save Scene still owed" warning.
+        bool saved = true;
+        if (hasWorldService && withWorld)
+        {
+            const auto world = dispatcher.execute(events::world::WriteWorldFilesCommand{});
+            saved = world.saved;
+            if (world.leftOutRoots != leftOutRoots &&
+                !serialization::SceneSerialization::saveScene(*sceneGraph, filePath, world.leftOutRoots))
+            {
+                saved = false;
+                if (world.saved)
+                {
+                    vfLogError("The world is saved, but the scene file '{}' could not be written again after it. It may "
+                               "still hold entities that the sector files have by now; save again.", filePath);
+                }
+            }
+        }
+
         events::scene::SceneSavedNotification notification;
         notification.scenePath = filePath;
-        events::EventDispatcher::instance().publish(notification);
+        dispatcher.publish(notification);
 
-        return true;
+        return saved;
     }
 
     void ScenePersistenceService::setIncrementalLoadBudget(int entitiesPerFrame)

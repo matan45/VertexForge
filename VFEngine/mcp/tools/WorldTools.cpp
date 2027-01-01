@@ -45,6 +45,7 @@ namespace mcp::tools
         constexpr double maxSectorSize = 8192.0;
 
         const std::vector<std::string> unsavedModes{"refuse", "save", "discard"};
+        const std::vector<std::string> sceneEntityModes{"refuse", "join"};
         const std::vector<std::string> scopeNames{"world", "session"};
 
         bool hasExtension(const fs::path& path, const char* extension)
@@ -242,19 +243,6 @@ namespace mcp::tools
             };
         }
 
-        // Does loading the scene open this world by its name alone? The world service looks for <scene name>.vfworld
-        // beside a scene that names no world.
-        bool opensWithScene(const std::string& worldFile)
-        {
-            const std::string scene = events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{});
-            if (scene.empty())
-            {
-                return false;
-            }
-            std::error_code ec;
-            return fs::equivalent(fs::path(scene).replace_extension(".vfworld"), fs::path(worldFile), ec);
-        }
-
         std::string openWorldText()
         {
             return "World '" + shownPath(worldFileStatus(false).filePath) + "' is open.";
@@ -268,10 +256,9 @@ namespace mcp::tools
             tool.description =
                 "World mode state: the open .vfworld and what is unsaved in it, every grid (sector size in metres, "
                 "sector counts, the saved streaming config, the session override and the effective config), pause, and "
-                "HLOD config with bake progress. Radii count sectors, not metres. unassignedEntities (null in Play "
-                "mode) counts root entities whose sector has a file that is not loaded, as after every scene_load: a "
-                "note names the sectors to load before you edit them. outsideSectors (null in Play mode) counts root "
-                "entities that no sector has. ranges:true adds the valid ranges of "
+                "HLOD config with bake progress; staleCells counts the bakes whose sectors have changed since. Radii "
+                "count sectors, not metres. unsaved.waitingEntities counts root "
+                "entities that have no sector yet. ranges:true adds the valid ranges of "
                 "world_set_streaming. Works in any mode; returns worldMode:false in an ordinary scene.";
             tool.inputSchema = closedObject({
                 {"ranges", schema::boolean("Add the valid ranges of every streaming key. Default false.")}
@@ -314,18 +301,6 @@ namespace mcp::tools
                     notes.push_back("The world file lies outside the project: world_load cannot open it, and an exported "
                                     "game does not contain it.");
                 }
-                if (status.alwaysLoadedMigrations > 0)
-                {
-                    notes.push_back(countText(status.alwaysLoadedMigrations, "entity has", "entities have") +
-                                    " become always loaded since the last scene_save. Only the scene file keeps them: "
-                                    "run scene_save.");
-                }
-                // Play saves nothing, so nothing can get lost there.
-                const RootCounts roots = playing ? RootCounts{} : countRoots();
-                for (std::string& note : sectorWarnings(roots))
-                {
-                    notes.push_back(std::move(note));
-                }
 
                 out["worldMode"] = true;
                 out["world"] = {
@@ -335,12 +310,8 @@ namespace mcp::tools
                         {"sectors", dirtySectorCount(status)},
                         {"entities", status.unsavedEntities},
                         {"waitingEntities", status.waitingEntities},
-                        {"settings", status.settingsEdited},
-                        {"alwaysLoadedMigrations", status.alwaysLoadedMigrations}
+                        {"settings", status.settingsEdited}
                     }},
-                    {"unassignedEntities", playing ? nlohmann::json(nullptr)
-                                                   : nlohmann::json(roots.unassignedNames.size())},
-                    {"outsideSectors", playing ? nlohmann::json(nullptr) : nlohmann::json(roots.outsideNames.size())},
                     {"saveBlocked", status.saveRefusal.empty() ? nlohmann::json(nullptr)
                                                                : nlohmann::json(status.saveRefusal)}
                 };
@@ -356,14 +327,11 @@ namespace mcp::tools
                 out["notes"] = std::move(notes);
 
                 const std::string unsaved = unsavedText(status);
-                const std::size_t loose = roots.unassignedNames.size() + roots.outsideNames.size();
-                const std::string unassigned =
-                    loose == 0 ? std::string() : ", " + countText(loose, "entity", "entities") + " in no loaded sector";
                 return reply(std::move(out), "World '" + status.name + "': " +
                                                  std::to_string(streaming.loadedSectors) + " of " +
                                                  countText(streaming.totalSectors, "sector", "sectors") + " loaded, " +
                                                  (unsaved.empty() ? std::string("nothing unsaved")
-                                                                  : "unsaved: " + unsaved) + unassigned + ".");
+                                                                  : "unsaved: " + unsaved) + ".");
             };
             registry.add(std::move(tool));
         }
@@ -414,6 +382,12 @@ namespace mcp::tools
             return withStreamingSettings(config, settings);
         }
 
+        // For saveOpenWorld: the world, and the scene when it has a file.
+        bool saveWorldFiles()
+        {
+            return events::EventDispatcher::instance().execute(events::world::SaveWorldCommand{});
+        }
+
         // Leaves World mode after a world_create or world_load that failed halfway.
         void leaveBrokenWorld()
         {
@@ -433,9 +407,10 @@ namespace mcp::tools
                 "position, except terrain, ocean, IBL, cameras, UI canvases and entities with spatiallyLoaded false "
                 "(entity_set_streaming). sectorSize is in metres, the radii count sectors. With a terrain, "
                 "alignToTerrain (default true) makes sectorSize = terrain tile size x tilesPerSector. Unsaved terrains "
-                "are saved first. Writes the .vfworld and one file per sector, by default to "
-                "worlds/<name>/<name>.vfworld; each world needs its own folder. Run scene_save afterwards: the scene "
-                "file names its world. Not undoable (world_convert_to_flat reverses it). Refused in Play mode, while a "
+                "are saved first. Entities left from a world that was closed in this scene would then be in both worlds: "
+                "sceneEntities decides about them, refuse (default) or join. Writes the .vfworld and one file per sector, by default to "
+                "worlds/<name>/<name>.vfworld; each world needs its own folder. The scene file, which names its world, is "
+                "written too; a scene without a file needs scene_save {path}. Not undoable (world_convert_to_flat reverses it). Refused in Play mode, while a "
                 "scene load is pending, while a world is open and while an HLOD bake runs.";
             tool.inputSchema = closedObject({
                 {"name", schema::string("The world's name.")},
@@ -447,14 +422,18 @@ namespace mcp::tools
                                                    "terrain it does nothing.")},
                 {"loadRadius", schema::numberRange("Sectors. Default 4.", 1, 32)},
                 {"prefetchRadius", schema::numberRange("Sectors. 0 (default) = loadRadius.", 0, 40)},
-                {"unloadRadius", schema::numberRange("Sectors. Default: the larger of the two + 1.", 2, 48)}
+                {"unloadRadius", schema::numberRange("Sectors. Default: the larger of the two + 1.", 2, 48)},
+                {"sceneEntities", schema::enumString("Entities left from a closed world: refuse (default), join.",
+                                                     sceneEntityModes)}
             }, {"name"});
             tool.timeout = std::chrono::milliseconds(300000);
             tool.handler = [](const nlohmann::json& args) -> ToolResult
             {
                 env::rejectUnknownArgs(args, {"name", "path", "sectorSize", "tilesPerSector", "alignToTerrain",
-                                              "loadRadius", "prefetchRadius", "unloadRadius"}, "world_create");
+                                              "loadRadius", "prefetchRadius", "unloadRadius", "sceneEntities"},
+                                       "world_create");
                 const ArgReader reader(args);
+                const bool join = reader.optEnum("sceneEntities", sceneEntityModes, "refuse") == "join";
                 auto& dispatcher = events::EventDispatcher::instance();
 
                 events::world::CreateWorldCommand command;
@@ -511,6 +490,16 @@ namespace mcp::tools
                     return ToolResult::error("World NOT created: " + problem);
                 }
 
+                if (const std::string closed = join ? std::string{} : dispatcher.query(events::world::GetClosedWorldQuery{});
+                    !closed.empty())
+                {
+                    return ToolResult::error("World NOT created: the scene still has entities of the world '" +
+                                             shownPath(closed) + "', which was closed. They would go into the new world "
+                                             "too, and then both worlds have them. Pass sceneEntities:\"join\" if you "
+                                             "want that. To start without them, create the world in another scene "
+                                             "(scene_new, scene_load).");
+                }
+
                 // The scene file written afterwards refers to the terrains, as scene_save's does.
                 TerrainSaveReport terrains = saveUnsavedTerrains();
                 if (!terrains.ok)
@@ -529,6 +518,10 @@ namespace mcp::tools
                 }
 
                 command.filePath = target.string();
+                const bool sceneHasFile = !dispatcher.query(events::scene::GetCurrentScenePathQuery{}).empty();
+                bool sceneSaved = false;
+                const events::ScopedSubscription subscription(dispatcher.subscribe<events::scene::SceneSavedNotification>(
+                    [&sceneSaved](const events::scene::SceneSavedNotification&) { sceneSaved = true; }));
                 std::string failure;
                 try
                 {
@@ -559,16 +552,21 @@ namespace mcp::tools
                     warnings.push_back("alignToTerrain did nothing: the scene has no terrain. A terrain made later is not "
                                        "aligned, so create the terrain before the world.");
                 }
-                if (dispatcher.query(events::scene::GetCurrentScenePathQuery{}).empty())
+                if (!sceneHasFile)
                 {
                     warnings.push_back("The scene has no file yet, so nothing names this world: run scene_save with a "
                                        "'path'.");
                 }
+                else if (!sceneSaved)
+                {
+                    warnings.push_back("The scene file could not be written (see logs_read), so nothing names this world: "
+                                       "run scene_save.");
+                }
                 if (!roots.dynamicNames.empty())
                 {
                     warnings.push_back(countText(roots.dynamicNames.size(), "entity has", "entities have") +
-                                       " isStatic false (" + namesText(roots.dynamicNames) + "): such an entity stays "
-                                       "alive when its sector unloads. entity_set_streaming changes it.");
+                                       " isStatic false (" + namesText(roots.dynamicNames) + "): in Play mode such an "
+                                       "entity stays alive when its sector unloads. entity_set_streaming changes it.");
                 }
                 if (const std::vector<std::string> streamed = streamedRoutesAndWater(); !streamed.empty())
                 {
@@ -593,12 +591,13 @@ namespace mcp::tools
                     {"entitiesAssigned", roots.inSectors},
                     {"alwaysLoaded", roots.alwaysLoaded},
                     {"terrains", std::move(terrains.saved)},
-                    {"next", "Run scene_save so the scene file names this world."},
+                    {"next", sceneSaved ? nlohmann::json(nullptr)
+                                        : nlohmann::json("Run scene_save so the scene file names this world.")},
                     {"warnings", warnings}
                 };
                 return reply(std::move(out), "Created world '" + command.name + "' with " +
                                                  countText(sectors, "sector", "sectors") +
-                                                 ". Run scene_save so the scene file names it.");
+                                                 (sceneSaved ? "." : ". Run scene_save so the scene file names it."));
             };
             registry.add(std::move(tool));
         }
@@ -610,18 +609,24 @@ namespace mcp::tools
             tool.title = "Load world";
             tool.description =
                 "Open a .vfworld in the current scene. Usually not needed: scene_load opens the world a scene was saved "
-                "with. No sector is in memory afterwards: use world_sector_load, or turn on editModeStreaming with "
-                "world_set_streaming. An entity already in the scene joins a sector only when that sector loads and its file "
-                "lists the entity. Refused in Play mode, while a scene load is pending and while a world is open.";
+                "with. Root entities that are in the scene join the sectors under them in the next frames, and those "
+                "sectors load for it; the next save writes them into this world's files. sceneEntities decides about "
+                "that: refuse (default), join. The world closed last in this scene needs no join: they are its own. For "
+                "the other sectors use world_sector_load, or turn on editModeStreaming with world_set_streaming. An "
+                "entity that the world has too is replaced by the one in the scene. Refused in Play mode, while a scene "
+                "load is pending and while a world is open.";
             tool.inputSchema = closedObject({
-                {"path", schema::string("Project-relative path of an existing .vfworld.")}
+                {"path", schema::string("Project-relative path of an existing .vfworld.")},
+                {"sceneEntities", schema::enumString("The scene's own entities: refuse (default), join.",
+                                                     sceneEntityModes)}
             }, {"path"});
             tool.timeout = std::chrono::milliseconds(120000);
             tool.handler = [](const nlohmann::json& args) -> ToolResult
             {
-                env::rejectUnknownArgs(args, {"path"}, "world_load");
+                env::rejectUnknownArgs(args, {"path", "sceneEntities"}, "world_load");
                 const ArgReader reader(args);
                 const std::string requested = reader.requireString("path");
+                const bool join = reader.optEnum("sceneEntities", sceneEntityModes, "refuse") == "join";
 
                 if (const std::optional<std::string> blocked = env::editBlocker("open a world"))
                 {
@@ -646,6 +651,19 @@ namespace mcp::tools
                                              "lists the project's worlds.");
                 }
 
+                events::world::GetWorldJoinCountQuery joinQuery;
+                joinQuery.filePath = file->string();
+                if (const uint32_t joining = join ? 0 : events::EventDispatcher::instance().query(joinQuery);
+                    joining > 0)
+                {
+                    return ToolResult::error("World NOT opened: " + countText(joining, "entity", "entities") +
+                                             " of the scene would join its sectors, and the next save would write them "
+                                             "into its files, also those left from a world closed before. One that the "
+                                             "world has too would be replaced by the one in the scene. Pass "
+                                             "sceneEntities:\"join\" if they belong to this world. To keep them out, "
+                                             "open it in another scene (scene_new, scene_load).");
+                }
+
                 events::world::LoadWorldCommand command;
                 command.filePath = file->string();
                 std::string failure;
@@ -667,7 +685,6 @@ namespace mcp::tools
                 }
 
                 const services::WorldFileStatus status = worldFileStatus(false);
-                const RootCounts roots = countRoots();
                 nlohmann::json grids = nlohmann::json::array();
                 std::size_t sectors = 0;
                 for (const events::world::WorldGridInfo& grid : worldGrids())
@@ -675,7 +692,6 @@ namespace mcp::tools
                     sectors += grid.sectorCount;
                     grids.push_back({{"grid", grid.gridIndex}, {"name", grid.name}, {"sectors", grid.sectorCount}});
                 }
-                const std::vector<std::string> warnings = sectorWarnings(roots);
                 const std::string next = "Load sectors with world_sector_load, or stream around the viewport with "
                                          "world_set_streaming {config:{editModeStreaming:true}}. scene_save writes this "
                                          "world's name into the scene file.";
@@ -684,12 +700,16 @@ namespace mcp::tools
                     {"path", shownPath(status.filePath)},
                     {"name", status.name},
                     {"grids", std::move(grids)},
-                    {"unassignedEntities", roots.unassignedNames.size()},
-                    {"next", next},
-                    {"warnings", warnings}
+                    {"waitingEntities", status.waitingEntities},
+                    {"next", next}
                 };
                 return reply(std::move(out), "Opened world '" + status.name + "' with " +
-                                                 countText(sectors, "sector", "sectors") + ", none in memory yet.");
+                                                 countText(sectors, "sector", "sectors") + ", none in memory yet." +
+                                                 (status.waitingEntities == 0
+                                                      ? std::string{}
+                                                      : " " + countText(status.waitingEntities, "entity", "entities") +
+                                                            " of the scene join in the next frames, and their sectors "
+                                                            "load for it."));
             };
             registry.add(std::move(tool));
         }
@@ -700,12 +720,9 @@ namespace mcp::tools
             tool.name = "world_save";
             tool.title = "Save world";
             tool.description =
-                "Write the open world: the .vfworld (grids, streaming, HLOD config) and the file of every changed sector "
-                "in memory. Entities created since the last save get their sector now. Not written: terrain "
-                "(terrain_save) and the scene file, which names the world and holds the always-loaded entities. The scene "
-                "file can also hold older copies of the entities in loaded sectors, and at the next scene_load those win "
-                "over what world_save wrote. scene_save writes all three in the right order, so prefer it; after "
-                "world_save run it to finish. Refused in Play mode, while a scene load is pending and while an HLOD bake "
+                "Same as scene_save without the terrains: writes the scene file, the .vfworld (grids, streaming, HLOD "
+                "config) and the file of every changed sector in memory. Entities created since the last save get their "
+                "sector now. A scene that has no file yet is not written: run scene_save {path}. Refused in Play mode, while a scene load is pending and while an HLOD bake "
                 "runs.";
             tool.inputSchema = closedObject(nlohmann::json::object());
             tool.timeout = std::chrono::milliseconds(300000);
@@ -718,23 +735,26 @@ namespace mcp::tools
                     return ToolResult::error(*blocked);
                 }
 
-                const WorldSaveReport report = saveOpenWorld();
+                WorldSaveReport report = saveOpenWorld(saveWorldFiles);
                 if (!report.ok)
                 {
                     return ToolResult::error(report.error);
+                }
+                if (events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{}).empty())
+                {
+                    report.warnings.push_back("The scene has no file yet, so nothing names this world or holds the entities "
+                                              "that are in no sector: run scene_save with a 'path'.");
                 }
                 nlohmann::json out{
                     {"saved", true},
                     {"path", report.path},
                     {"sectorsWritten", report.sectorsWritten},
                     {"waitingEntities", report.after.waitingEntities},
-                    {"alwaysLoadedMigrations", report.after.alwaysLoadedMigrations},
-                    {"next", finishWithSceneSave},
                     {"warnings", report.warnings}
                 };
                 return reply(std::move(out), "Saved the world, " +
                                                  countText(report.sectorsWritten, "sector file", "sector files") +
-                                                 " written. Run scene_save to finish.");
+                                                 " written.");
             };
             registry.add(std::move(tool));
         }
@@ -747,8 +767,8 @@ namespace mcp::tools
             tool.description =
                 "Close the open world. The scene goes back to an ordinary scene that keeps only the entities in memory "
                 "now; entities of unloaded sectors stay in the .vfsector files. No file is deleted, and world_load opens "
-                "it again. To keep every entity in the scene use world_convert_to_flat. Run scene_save afterwards or the "
-                "next scene_load opens the world again. 'unsaved' decides about edits the world's files do not have yet: "
+                "it again. To keep every entity in the scene use world_convert_to_flat. Run scene_save afterwards to keep "
+                "it closed. 'unsaved' decides about edits the world's files do not have yet: "
                 "refuse (default), save (world_save first), discard (close without writing them). Refused in Play mode, "
                 "while a scene load is pending, while sectors load or unload and while an HLOD bake runs.";
             tool.inputSchema = closedObject({
@@ -771,14 +791,11 @@ namespace mcp::tools
                     return ToolResult::error("Cannot close the world while an HLOD bake runs. Finish or cancel it in the "
                                              "World Sectors window.");
                 }
-                // Closing drops what is queued: an entity that should leave would stay, and a sector would stay half
-                // spawned.
-                const services::WorldStreamingStatus streaming = worldStreamingStatus();
-                if (streaming.pendingFileLoads + streaming.pendingEntitySpawns + streaming.pendingEntityUnloads +
-                        streaming.loadingSectors > 0)
+                const auto closeCheck = []
+                { return events::EventDispatcher::instance().query(events::world::GetWorldCloseCheckQuery{}); };
+                if (const std::string refusal = closeCheck().refusal; !refusal.empty())
                 {
-                    return ToolResult::error("World NOT closed: sectors are still loading or unloading. " +
-                                             std::string(waitUntilSettled));
+                    return ToolResult::error("World NOT closed: " + refusal + ". " + std::string(waitUntilSettled));
                 }
 
                 const services::WorldFileStatus status = worldFileStatus(true);
@@ -793,7 +810,7 @@ namespace mcp::tools
                 }
                 if (save)
                 {
-                    WorldSaveReport report = saveOpenWorld();
+                    const WorldSaveReport report = saveOpenWorld(saveWorldFiles);
                     if (!report.ok)
                     {
                         return ToolResult::error("World NOT closed: " + report.error);
@@ -814,19 +831,8 @@ namespace mcp::tools
                                        "it is.");
                 }
 
-                // After a scene_load the copies from the scene file are alive while their sectors are not loaded: they
-                // stay in the scene too, although the header of the sector's file counts them.
-                const uint64_t copies = countRoots().unassignedNames.size();
-                uint64_t kept = copies + (save ? 0 : status.waitingEntities); // waiting: in the scene, in no sector yet
-                uint64_t left = 0;
-                for (const events::world::WorldGridInfo& grid : worldGrids())
-                {
-                    for (const services::WorldSectorSummary& sector : gridSectors(grid.gridIndex))
-                    {
-                        (sector.state == world::SectorState::Loaded ? kept : left) += sector.entityCount;
-                    }
-                }
-                left -= std::min(left, copies);
+                const services::WorldCloseCheck check = closeCheck();
+                const uint32_t left = check.entitiesOnlyInFiles;
 
                 events::EventDispatcher::instance().execute(events::world::ClearWorldCommand{});
                 if (isWorldModeActive())
@@ -834,11 +840,6 @@ namespace mcp::tools
                     return ToolResult::error(engineFailure("The engine did not close the world"));
                 }
 
-                if (opensWithScene(status.filePath))
-                {
-                    warnings.push_back("The world file lies beside the scene file and has its name, so every scene_load "
-                                       "opens it, whatever the scene file says. Move or rename the .vfworld to stop that.");
-                }
                 if (left > 0)
                 {
                     warnings.push_back(countText(left, "entity is", "entities are") + " only in the .vfsector files of '" +
@@ -848,9 +849,9 @@ namespace mcp::tools
                     {"closed", true},
                     {"path", path},
                     {"saved", save},
-                    {"entitiesKept", kept},
+                    {"entitiesKept", check.entitiesKept},
                     {"entitiesLeftInFiles", left},
-                    {"next", "Run scene_save, or the next scene_load opens the world again."},
+                    {"next", "Run scene_save to keep it closed: until then the scene file still names the world."},
                     {"warnings", warnings}
                 };
                 return reply(std::move(out), "Closed the world '" + path + "'.");
@@ -864,10 +865,11 @@ namespace mcp::tools
             tool.name = "world_convert_to_flat";
             tool.title = "Convert world to an ordinary scene";
             tool.description =
-                "Load every sector into the scene and close the world for good. The world is saved first, then its files "
-                "move to sectors.bak beside it. Per-sector data layers, and an entity that could not be read (logs_read "
-                "names it), survive only in that backup. The scene is unsaved afterwards: run scene_save, or the "
-                "entities exist only in memory. Refused in Play mode, while a scene load is pending, while "
+                "Load every sector into the scene and close the world for good. The world is saved first, then the scene "
+                "file with every entity, and last the world's files move to sectors.bak beside it. They stay where they "
+                "are when the scene could not be saved or a file not be moved (backup null). Per-sector data layers, and "
+                "an entity that could not be read (logs_read names it), survive only there. A scene without a file needs "
+                "scene_save {path}, or its entities exist only in memory. Refused in Play mode, while a scene load is pending, while "
                 "sectors load or unload and while an HLOD bake runs.";
             tool.inputSchema = closedObject({
                 {"replaceBackup", schema::boolean("Delete an older sectors.bak. Default false: its presence is an error.")}
@@ -916,13 +918,15 @@ namespace mcp::tools
 
                 uint32_t entities = 0;
                 std::string backupFolder;
+                bool sceneSaved = false;
                 auto& dispatcher = events::EventDispatcher::instance();
                 const events::ScopedSubscription subscription(
                     dispatcher.subscribe<events::world::WorldFlattenedNotification>(
-                        [&entities, &backupFolder](const events::world::WorldFlattenedNotification& notification)
+                        [&](const events::world::WorldFlattenedNotification& notification)
                         {
                             entities = notification.entityCount;
                             backupFolder = notification.backupDirectory;
+                            sceneSaved = notification.sceneSaved;
                         }));
                 if (!dispatcher.execute(events::world::ConvertWorldToFlatCommand{}))
                 {
@@ -930,14 +934,26 @@ namespace mcp::tools
                                                            "added to the scene"));
                 }
 
+                std::vector<std::string> warnings;
+                if (backupFolder.empty())
+                {
+                    warnings.push_back(sceneSaved ? "The world's files could not be moved (see logs_read) and stay beside "
+                                                    "the world. The scene does not need them any more."
+                                                  : "The scene file could not be written (see logs_read), so the world's "
+                                                    "files stay in place, and the scene file still names the world.");
+                }
                 nlohmann::json out{
                     {"flattened", true},
                     {"entities", entities},
-                    {"backup", shownPath(backupFolder)},
-                    {"next", "Run scene_save now: the entities exist only in memory and in the backup."}
+                    {"backup", backupFolder.empty() ? nlohmann::json(nullptr) : nlohmann::json(shownPath(backupFolder))},
+                    {"next", sceneSaved ? nlohmann::json(nullptr)
+                                        : nlohmann::json("Run scene_save now: the entities exist only in memory and in "
+                                                         "the world's files.")},
+                    {"warnings", warnings}
                 };
                 return reply(std::move(out), countText(entities, "entity is", "entities are") +
-                                                 " now part of the ordinary scene. Run scene_save now.");
+                                                 " now part of the ordinary scene." +
+                                                 (sceneSaved ? "" : " Run scene_save now."));
             };
             registry.add(std::move(tool));
         }
@@ -1130,11 +1146,15 @@ namespace mcp::tools
             command.sectorConfig.sectorWorldSize = static_cast<float>(reader.optNumberInRange(
                 "sectorSize", minSectorSize, maxSectorSize, grid.sectorConfig.sectorWorldSize));
             const bool resized = command.sectorConfig.sectorWorldSize != grid.sectorConfig.sectorWorldSize;
-            if (resized && grid.sectorCount > 0)
+            if (resized)
             {
-                throw std::runtime_error("Cannot change the sector size of " + describeGrid(grid) + ": it has " +
-                                         countText(grid.sectorCount, "sector", "sectors") + ", cut to the old size. "
-                                         "Repartition it in the World Sectors window.");
+                const std::vector<services::WorldSectorSummary> sectors = gridSectors(grid.gridIndex);
+                if (const auto files = std::ranges::count_if(sectors, &services::WorldSectorSummary::hasFile); files > 0)
+                {
+                    throw std::runtime_error("Cannot change the sector size of " + describeGrid(grid) + ": it has " +
+                                             countText(static_cast<std::size_t>(files), "sector file", "sector files") +
+                                             ", cut to the old size. Repartition it in the World Sectors window.");
+                }
             }
             if (!resized && command.name == grid.name)
             {
@@ -1156,7 +1176,7 @@ namespace mcp::tools
             tool.description =
                 "A world can have up to 8 grids over the same ground, for example small sectors for clutter. Without "
                 "'grid' a new one is added ('name' and 'sectorSize' required); with 'grid' that one is renamed, resized "
-                "(only while it has no sectors) or removed (remove:true, only while it has no sector files or "
+                "(only while it has no sector files) or removed (remove:true, only while it has no sector files or "
                 "entities). Removing one moves the indices above it down by one, for its entities too. Grid 0 "
                 "'Default' drives terrain, ocean, navmesh and HLOD and cannot be removed. Put an entity on a grid with "
                 "entity_set_streaming, and change a grid's streaming with world_set_streaming. Not undoable. Refused in "

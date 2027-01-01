@@ -18,14 +18,10 @@ namespace services
         std::string name;
         std::string filePath; // absolute
         std::array<std::vector<world::SectorCoord>, world::kMaxGrids> dirtySectors;
-        uint32_t unsavedEntities = 0;        // assigned to a sector whose file does not have them yet
-        uint32_t waitingEntities = 0;        // created, not in a sector yet
-        uint32_t alwaysLoadedMigrations = 0; // a Save Scene is owed
-        // Entities that are alive while their sector is not loaded: Save World does not write them. Edit mode only.
-        uint32_t strandedEntities = 0;
-        std::vector<std::pair<uint8_t, world::SectorCoord>> strandedSectors; // by grid, z, x
-        bool settingsEdited = false;         // grids, streaming or HLOD config
-        std::string saveRefusal;             // "" = Save World is allowed now
+        uint32_t unsavedEntities = 0; // assigned to a sector whose file does not have them yet
+        uint32_t waitingEntities = 0; // not in a sector yet: the scene file keeps them
+        bool settingsEdited = false;  // grids, streaming or HLOD config
+        std::string saveRefusal;      // "" = Save World is allowed now
     };
 
     struct WorldSectorSummary
@@ -47,6 +43,15 @@ namespace services
         std::string refusal;       // "" = UnloadSectorCommand does it; else why it refuses
     };
 
+    // What closing the open world would do in Edit mode.
+    struct WorldCloseCheck
+    {
+        std::string refusal;       // not now: what is in the queues would be lost
+        bool unsavedEdits = false; // the world's files do not have them
+        uint32_t entitiesKept = 0; // root entities of the sectors in memory, and those that wait for one
+        uint32_t entitiesOnlyInFiles = 0; // they leave the scene, and stay in the sector files
+    };
+
     struct WorldSectorEntity
     {
         EntityHandle entity;
@@ -66,9 +71,9 @@ namespace services
     enum class SectorMembership : uint8_t
     {
         Sector,
-        Waiting,      // created, assigned to its sector in the next frame
+        Waiting,      // joins its sector in the next frame, or once that has loaded
         AlwaysLoaded, // spatiallyLoaded false
-        NotStreamed,  // terrain, ocean, IBL, camera, UI canvas
+        NotStreamed,  // terrain, ocean, IBL, camera, UI canvas, directional light, or the primary camera is below it
         Unassigned
     };
 
@@ -79,6 +84,7 @@ namespace services
         uint64_t uuid = 0; // of the queried entity
         uint8_t gridIndex = 0;
         world::SectorCoord coord; // valid for Sector only
+        bool mayBeInFile = false; // Waiting: it came with the scene, so the file of its sector may have an older copy
     };
 
     struct WorldStreamingStatus

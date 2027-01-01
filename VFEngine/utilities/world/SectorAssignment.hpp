@@ -27,7 +27,7 @@ namespace world
     enum class SectorAssignmentKind : uint8_t
     {
         Spatial,                 // bucketed - SectorAssignment::coord is meaningful
-        ManagedBySeparateSystem, // terrain / terrain tile / ocean / IBL / camera / UI canvas
+        ManagedBySeparateSystem, // not placed in a sector, whatever its position: readEntityStreamingTraits lists them
         NotSpatiallyLoaded,      // StreamingPolicyComponent{ spatiallyLoaded = false }
         NoTransform,             // nothing to derive a position from
     };
@@ -80,6 +80,20 @@ namespace world
                                                                    float worldTileSize,
                                                                    const SectorConfig& config) noexcept;
 
+    // VK-1946: the tiles whose origin lies in the sector, the other way round of tileOriginToSectorCoord. So each tile
+    // belongs to exactly one sector, also when the sector is not a whole number of tiles wide.
+    struct SectorTileRange
+    {
+        int32_t minX = 0;
+        int32_t minZ = 0;
+        int32_t endX = 0; // the first one that does not belong to it
+        int32_t endZ = 0;
+    };
+
+    // Empty for a tile size that is not a positive number.
+    [[nodiscard]] VF_WORLD_API SectorTileRange sectorTileRange(const SectorCoord& coord, float worldTileSize,
+                                                               const SectorConfig& config) noexcept;
+
     // VK-1599: `gridConfigs` is the world's grids in index order, so the entity's own gridIndex
     // selects the sector size its coord is derived against. An out-of-range gridIndex - a scene
     // authored against a world that has since lost a grid - falls back to the primary grid rather
@@ -123,6 +137,14 @@ namespace world
     [[nodiscard]] inline bool canMigrateEntity(const WorldSector& sector) noexcept
     {
         return sector.state == SectorState::Loaded;
+    }
+
+    // VK-1950: whether the sector's file holds this root entity as it is now, so that the scene file leaves it out.
+    // Everything else is in the scene file. `listed`: whether the sector still lists the entity. False while the sector
+    // unloads: the entity is about to go, and what was not saved of it was given up.
+    [[nodiscard]] inline bool sectorFileHolds(const WorldSector& sector, bool listed) noexcept
+    {
+        return !listed || (sector.state == SectorState::Loaded && !sector.dirty && !sector.filePath.empty());
     }
 
 } // namespace world

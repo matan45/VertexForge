@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -146,10 +147,10 @@ namespace mcp::tools::worldtool
         bool loadFailed = false;
     };
 
-    // Edit mode. The sector of a live root entity when that sector's file is not in memory: after a scene_load the
-    // copies from the scene file are alive, but no sector has them, so the world never sees an edit or a delete.
-    // nullopt for an entity that is always loaded, that waits for its sector, or that no such sector lies under,
-    // and without a world.
+    // Edit mode. The sector of a live root entity when that sector's file is not in memory: an entity that came with
+    // the scene file waits for its sector for a moment, and the world does not know yet that the file has it too.
+    // nullopt for an entity that is always loaded, that was created since, or that no such sector lies under, and
+    // without a world.
     std::optional<UnloadedSector> unloadedSectorOf(const services::EntityHandle& root);
 
     // What the file of an unloaded sector means for an edit that takes a root entity out of that sector.
@@ -170,19 +171,12 @@ namespace mcp::tools::worldtool
     struct RootCounts
     {
         uint32_t inSectors = 0;
-        uint32_t alwaysLoaded = 0;                  // spatiallyLoaded false, or a kind that never streams
-        std::vector<std::string> outsideNames;      // no sector has it, and none with an unloaded file lies under it
-        std::vector<std::string> dynamicNames;      // isStatic false, in a sector
-        std::vector<std::string> unassignedNames;   // unloadedSectorOf() has a sector for it
-        std::vector<std::string> unassignedSectors; // those sectors, as describeSector
+        uint32_t alwaysLoaded = 0;             // spatiallyLoaded false, or a kind that never streams
+        std::vector<std::string> dynamicNames; // isStatic false, in a sector
     };
 
     // The scene root's children by what streaming does with them.
     RootCounts countRoots();
-
-    // Any thread. One text for the unassigned entities, whose edits get lost, and one for those outside every sector.
-    // Each says what to do. Empty when there are none.
-    std::vector<std::string> sectorWarnings(const RootCounts& roots);
 
     // ------------------------------------------------------------------
     // Streaming status
@@ -201,10 +195,6 @@ namespace mcp::tools::worldtool
     // Saving
     // ------------------------------------------------------------------
 
-    // Why world_save alone is not enough. The scene file holds every entity that was in memory when it was saved, and
-    // the sector loader keeps an entity that is alive already.
-    extern const char* const finishWithSceneSave;
-
     // Any thread. Over all grids.
     uint32_t dirtySectorCount(const services::WorldFileStatus& status);
 
@@ -221,8 +211,9 @@ namespace mcp::tools::worldtool
         std::vector<std::string> warnings;
     };
 
-    // Writes the open world, component edits included. The caller has checked World mode.
-    WorldSaveReport saveOpenWorld();
+    // Runs `save`, SaveWorldCommand or SaveSceneCommand: both write the open world and the scene. Reports what it did to
+    // the world. The caller has checked World mode.
+    WorldSaveReport saveOpenWorld(const std::function<bool()>& save);
 
     // ------------------------------------------------------------------
     // New entities

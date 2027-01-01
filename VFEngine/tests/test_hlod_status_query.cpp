@@ -129,7 +129,7 @@ TEST_SUITE("HLODStatusQuery")
         hlod::SetHLODConfigCommand config;
         config.config = world::HLODConfig::defaultConfig();
         dispatcher.execute(config);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
 
         const auto progress = [&] { return dispatcher.query(hlod::GetHLODBakeProgressQuery{}); };
         const std::filesystem::path otherWorld = f.project / "other" / "Other.vfworld";

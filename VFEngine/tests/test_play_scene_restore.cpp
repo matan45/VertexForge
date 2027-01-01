@@ -1,11 +1,9 @@
 #include <doctest.h>
 
-#include "test_scene_stubs.hpp"
-#include "test_world_service_fixture.hpp"
+#include "test_play_scene_fixture.hpp"
 
 #include "dispatch/MainThreadQueue.hpp"
 #include "events/scripting/ScriptingEvents.hpp"
-#include "impl/editor/EditorModeServiceImpl.hpp"
 #include "protocol/ToolRegistry.hpp"
 #include "time/Timer.hpp"
 #include "tools/CoreTools.hpp"
@@ -21,65 +19,7 @@
 namespace
 {
     using services::EditorMode;
-
-    struct PlaySceneFixture : world_test::WorldServiceFixture
-    {
-        services::EditorModeServiceImpl mode;
-
-        explicit PlaySceneFixture(const char* directory) : WorldServiceFixture(directory), mode(sceneGraph)
-        {
-            test_scene_stubs::stubSceneLoadCommands();
-            mode.registerEventHandlers(); // after the stubs: it answers GetCurrentScenePathQuery itself
-        }
-
-        // Replaces the open scene with a flat one that holds one entity, and saves it.
-        std::string saveFlatScene(const char* file)
-        {
-            const std::string path = (project / file).string();
-            REQUIRE(persistence.newScene());
-            createEntity("FromFile", glm::vec3(0.0f));
-            REQUIRE(persistence.saveScene(path));
-            return path;
-        }
-
-        void open(const std::string& path)
-        {
-            REQUIRE(persistence.loadScene(path));
-            persistence.update();
-            REQUIRE(currentScene() == path);
-        }
-
-        void stop()
-        {
-            mode.setMode(EditorMode::Edit);
-            persistence.update();
-        }
-
-        static std::string currentScene()
-        {
-            return events::EventDispatcher::instance().query(events::scene::GetCurrentScenePathQuery{});
-        }
-
-        bool saveSceneCommand(const char* file)
-        {
-            events::scene::SaveSceneCommand command;
-            command.filePath = (project / file).string();
-            return events::EventDispatcher::instance().execute(command);
-        }
-
-        static float savedPositionX(const std::string& sectorFile, uint64_t uuid)
-        {
-            std::vector<nlohmann::json> entities;
-            REQUIRE(world::WorldSectorSerialization::loadSector(sectorFile, entities));
-            for (const auto& entity : entities)
-            {
-                if (entity.at("uuid").get<uint64_t>() == uuid)
-                    return entity.at("transform").at("position").at(0).get<float>();
-            }
-            FAIL("the sector file does not hold the entity");
-            return 0.0f;
-        }
-    };
+    using world_test::PlaySceneFixture;
 
     std::vector<uint64_t> sorted(std::vector<uint64_t> uuids)
     {
@@ -172,7 +112,7 @@ TEST_SUITE("PlaySceneRestore")
         const uint64_t neighbour = f.uuidOf(f.createEntity("Neighbour", originPosition));
         const uint64_t untouched = f.uuidOf(f.createEntity("Untouched", glm::vec3(-150.0f, 0.0f, -250.0f)));
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         REQUIRE_FALSE(f.dirty(dropSector));
 
         f.moveTo(moved, glm::vec3(160.0f, 0.0f, 260.0f)); // stays in its sector
@@ -217,7 +157,7 @@ TEST_SUITE("PlaySceneRestore")
         CHECK(f.dirty(cleanSector));
 
         f.updateFrames(2);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         CHECK(f.savedUUIDs(dropSector) == std::vector<uint64_t>{movedUUID});
         CHECK(f.savedUUIDs(origin) == sorted({crossingUUID, neighbour}));
         const auto& manager = f.worldService.getSectorManager();
@@ -331,14 +271,13 @@ TEST_SUITE("PlaySceneRestore")
         const auto entity = f.createEntity("Saved", glm::vec3(150.0f, 0.0f, 250.0f));
         const uint64_t uuid = f.uuidOf(entity);
         f.updateFrames(1);
-        REQUIRE(f.worldService.saveWorld({}));
+        REQUIRE(f.worldService.saveWorld());
         const std::string sectorFile = f.worldService.getSectorManager().getSector(sector)->filePath;
         f.moveTo(entity, glm::vec3(160.0f, 0.0f, 260.0f)); // an unsaved edit, so the sector stays loaded in Play
 
         const auto checkRefused = [&]
         {
-            CHECK_FALSE(f.worldService.saveWorld({}));
-            CHECK_FALSE(f.worldService.saveSector(0, sector, sectorFile));
+            CHECK_FALSE(f.worldService.saveWorld());
             CHECK_FALSE(f.saveSceneCommand("Level.vfScene"));
             CHECK_FALSE(std::filesystem::exists(f.project / "Level.vfScene"));
             CHECK(f.savedPositionX(sectorFile, uuid) == doctest::Approx(150.0f));
@@ -354,7 +293,7 @@ TEST_SUITE("PlaySceneRestore")
         checkRefused();
 
         f.persistence.update();
-        CHECK(f.worldService.saveWorld({}));
+        CHECK(f.worldService.saveWorld());
         CHECK(f.savedPositionX(sectorFile, uuid) == doctest::Approx(160.0f));
         CHECK(f.saveSceneCommand("Level.vfScene"));
     }

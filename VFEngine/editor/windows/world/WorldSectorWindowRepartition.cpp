@@ -315,7 +315,6 @@ namespace windows
             ImGui::TextWrapped("Every sector's entities are loaded into the scene and the world is "
                                "closed. This is the inverse of the creation wizard.");
             ImGui::Spacing();
-            ImGui::TextColored(kWarnColor, "The result is NOT saved anywhere until you Save Scene.");
             ImGui::TextDisabled("The sector files, the HLOD bakes and the .vfworld are moved to\n"
                                 "sectors.bak/. Per-sector data layers do not survive flattening -\n"
                                 "that backup is their only copy.");
@@ -323,12 +322,23 @@ namespace windows
 
             if (ImGui::Button("Convert", ImVec2(110, 0)))
             {
+                bool sceneSaved = false;
+                bool filesMoved = false;
+                const events::ScopedSubscription flattened(
+                    dispatcher.subscribe<events::world::WorldFlattenedNotification>(
+                        [&](const events::world::WorldFlattenedNotification& notification)
+                        {
+                            sceneSaved = notification.sceneSaved;
+                            filesMoved = !notification.backupDirectory.empty();
+                        }));
                 const bool ok = dispatcher.execute(events::world::ConvertWorldToFlatCommand{});
                 repartitionStatusIsError = !ok;
-                repartitionStatus = ok ? "World flattened - Save Scene to persist it."
-                                       : "Convert to flat failed - see the console.";
-                if (ok)
-                    openSaveScenePrompt = true;
+                repartitionStatus = !ok ? "Convert to flat failed - see the console."
+                                  : sceneSaved && !filesMoved
+                                      ? "World flattened, and the scene is saved. The world files stay (see the console)."
+                                  : sceneSaved ? "World flattened, and the scene is saved."
+                                               : "World flattened - Save Scene to persist it.";
+                openSaveScenePrompt = ok && !sceneSaved;
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();

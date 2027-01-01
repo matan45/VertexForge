@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <string>
-#include <string_view>
+#include <tuple>
 
 namespace world
 {
@@ -131,6 +131,63 @@ namespace world
             return out;
         }
 
+        json writeStaleHlodCells(const std::unordered_set<HLODCellCoord, HLODCellCoordHash>& stale)
+        {
+            std::vector<HLODCellCoord> cells(stale.begin(), stale.end());
+            std::ranges::sort(cells, {}, [](const HLODCellCoord& cell)
+                              { return std::tuple(cell.tier, cell.z, cell.x); });
+            json out = json::array();
+            for (const auto& cell : cells)
+                out.push_back({cell.x, cell.z, cell.tier});
+            return out;
+        }
+
+        void readStaleHlodCells(const json& in, std::unordered_set<HLODCellCoord, HLODCellCoordHash>& cells)
+        {
+            if (!in.is_array())
+                return;
+            for (const auto& entry : in)
+            {
+                const bool isCell = entry.is_array() && entry.size() == 3 &&
+                    std::ranges::all_of(entry, [](const json& value) { return value.is_number_integer(); });
+                if (isCell)
+                    cells.insert(HLODCellCoord(entry[0].get<int32_t>(), entry[1].get<int32_t>(),
+                                               entry[2].get<uint8_t>()));
+            }
+        }
+
+        json writeStaleCopies(std::vector<StaleEntityCopy> copies)
+        {
+            std::ranges::sort(copies, {}, [](const StaleEntityCopy& copy)
+                              { return std::tuple(copy.gridIndex, copy.coord.z, copy.coord.x, copy.entity); });
+            json out = json::array();
+            for (const auto& copy : copies)
+            {
+                json entry;
+                entry["grid"] = static_cast<int>(copy.gridIndex);
+                entry["x"] = copy.coord.x;
+                entry["z"] = copy.coord.z;
+                entry["uuid"] = copy.entity;
+                out.push_back(entry);
+            }
+            return out;
+        }
+
+        void readStaleCopies(const json& in, std::vector<StaleEntityCopy>& copies)
+        {
+            if (!in.is_array())
+                return;
+            for (const auto& entry : in)
+            {
+                StaleEntityCopy copy;
+                copy.gridIndex = static_cast<uint8_t>(entry.value("grid", 0));
+                copy.coord = SectorCoord(entry.value("x", 0), entry.value("z", 0));
+                copy.entity = entry.value("uuid", uint64_t{0});
+                if (copy.entity != 0)
+                    copies.push_back(copy);
+            }
+        }
+
         void readSectorPaths(const json& in, GridDefinition& grid)
         {
             grid.sectorFilePaths.clear();
@@ -244,6 +301,11 @@ namespace world
 
                 worldJson["hlodCells"] = cellsJson;
             }
+            if (!definition.staleHlodCells.empty())
+                worldJson["hlodStale"] = writeStaleHlodCells(definition.staleHlodCells);
+
+            if (!definition.staleCopies.empty())
+                worldJson["staleCopies"] = writeStaleCopies(definition.staleCopies);
 
             // VK-1845: a write that fails half way must leave the old file whole. It lists every sector of the world.
             std::string error;
@@ -320,6 +382,10 @@ namespace world
             if (worldJson.contains("sectors"))
                 readSectorPaths(worldJson["sectors"], primary);
 
+            outDefinition.staleCopies.clear();
+            if (worldJson.contains("staleCopies"))
+                readStaleCopies(worldJson["staleCopies"], outDefinition.staleCopies);
+
             // VK-1599: an absent "grids" key is the normal state for a world saved before this
             // change, and for any world that only ever used one grid - the primary grid is already
             // fully populated from the top-level keys above, so there is nothing more to do.
@@ -379,6 +445,9 @@ namespace world
                     outDefinition.hlodCells[cell] = path;
                 }
             }
+            outDefinition.staleHlodCells.clear();
+            if (worldJson.contains("hlodStale"))
+                readStaleHlodCells(worldJson["hlodStale"], outDefinition.staleHlodCells);
 
             vfLogInfo("World loaded from: {}", filePath);
             return true;

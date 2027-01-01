@@ -37,6 +37,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // The REAL WorldSectorServiceImpl over a private scene graph and the real scene services. Only what
@@ -44,6 +45,10 @@
 namespace world_test
 {
     namespace fs = std::filesystem;
+
+    // Runs once, after the dispatcher was cleared and before the services of the next fixture subscribe: for a handler that
+    // hears of Play before the world service does, as in the Editor.
+    inline std::function<void()> subscribeBeforeServices;
 
     struct WorldServiceFixture
     {
@@ -54,6 +59,8 @@ namespace world_test
             {
                 events::EventDispatcher::instance().clear();
                 scene::EntityRegistry::init(); // UUID lookups (idempotent): a filtered run has nobody else to do it
+                if (const auto subscribe = std::exchange(subscribeBeforeServices, nullptr))
+                    subscribe();
             }
         } clearDispatcher;
 
@@ -120,7 +127,14 @@ namespace world_test
         {
             const fs::path directory = fs::temp_directory_path() / name;
             std::error_code ec;
-            fs::remove_all(directory, ec);
+            // A virus scanner may hold a file of the last run for a moment.
+            for (int attempt = 0; attempt < 50 && fs::exists(directory, ec); ++attempt)
+            {
+                if (attempt > 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                fs::remove_all(directory, ec);
+            }
+            REQUIRE_FALSE(fs::exists(directory, ec));
             fs::create_directories(directory);
             return fs::weakly_canonical(directory);
         }
@@ -280,6 +294,24 @@ namespace world_test
                 uuids.push_back(entity.at("uuid").get<uint64_t>());
             std::sort(uuids.begin(), uuids.end());
             return uuids;
+        }
+
+        world::WorldDefinition worldFile() const
+        {
+            world::WorldDefinition definition;
+            REQUIRE(world::WorldDefinitionSerialization::load(worldPath(), definition));
+            return definition;
+        }
+
+        std::size_t staleCopiesInWorldFile() const { return worldFile().staleCopies.size(); }
+
+        // As a build from before VK-1953 left the world file: it marked no old copies.
+        void unmarkStaleCopies() const
+        {
+            world::WorldDefinition definition = worldFile();
+            REQUIRE_FALSE(definition.staleCopies.empty());
+            definition.staleCopies.clear();
+            REQUIRE(world::WorldDefinitionSerialization::save(definition, worldPath()));
         }
 
         world::SectorState stateOf(const world::SectorCoord& coord)
