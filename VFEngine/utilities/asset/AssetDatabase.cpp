@@ -4,6 +4,7 @@
 #include "../launch/ProjectPathRules.hpp"
 #include "../print/Log.hpp"
 #include "../resource/AtomicFileWriter.hpp"
+#include "../resource/PathKey.hpp"
 #include "../resource/VFSHelpers.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>

@@ -38,6 +38,8 @@ namespace archive
 	private:
 		std::filesystem::path filePath;
 		uint64_t archiveSize = 0;
+		// Keyed by the hash of resource::foldedPathKey: Windows ignores case, so a reference may be spelled differently
+		// from the file.
 		std::unordered_map<uint64_t, std::vector<size_t>> hashToIndices;
 		std::vector<VFPakEntry> entries;
 

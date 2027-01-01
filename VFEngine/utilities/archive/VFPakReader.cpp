@@ -1,5 +1,6 @@
 #include "VFPakReader.hpp"
 #include "../print/Log.hpp"
+#include "../resource/PathKey.hpp"
 
 #include <lz4.h>
 #include <fstream>
@@ -144,7 +145,7 @@ namespace archive
 				return false;
 			}
 
-			hashToIndices[entry.pathHash].push_back(entries.size());
+			hashToIndices[hashPath(resource::foldedPathKey(entry.path))].push_back(entries.size());
 			entries.push_back(std::move(entry));
 		}
 
@@ -258,22 +259,27 @@ namespace archive
 
 	const VFPakEntry* VFPakReader::findEntry(const std::string& path) const
 	{
-		uint64_t hash = hashPath(path);
-		auto it = hashToIndices.find(hash);
+		const std::string key = resource::foldedPathKey(path);
+		auto it = hashToIndices.find(hashPath(key));
 		if (it == hashToIndices.end())
 		{
 			return nullptr;
 		}
 
-		// Handle hash collisions by checking full path
+		// Two entries may differ only in case: the exact spelling wins.
+		const VFPakEntry* otherCase = nullptr;
 		for (size_t idx : it->second)
 		{
 			if (entries[idx].path == path)
 			{
 				return &entries[idx];
 			}
+			if (!otherCase && resource::foldedPathKey(entries[idx].path) == key)
+			{
+				otherCase = &entries[idx];
+			}
 		}
 
-		return nullptr;
+		return otherCase;
 	}
 }

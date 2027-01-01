@@ -18,7 +18,7 @@ namespace asset
         const std::string second = database.resolveAssetPath(b);
         if (launch::componentEquals(first, second)) return true;
 
-        const auto guid = database.getGUIDIgnoringCase(first);
-        return guid.has_value() && guid == database.getGUIDIgnoringCase(second);
+        const auto guid = database.getGUID(first);
+        return guid.has_value() && guid == database.getGUID(second);
     }
 }

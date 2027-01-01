@@ -29,7 +29,7 @@ namespace core
         static asset::AssetGUID guidOf(const std::string& path)
         {
             const auto& database = asset::AssetDatabase::instance();
-            return database.getGUIDIgnoringCase(database.resolveAssetPath(path)).value_or(asset::AssetGUID::invalid());
+            return database.getGUID(database.resolveAssetPath(path)).value_or(asset::AssetGUID::invalid());
         }
 
         // keyGuid = guidOf the key's path when it was loaded.

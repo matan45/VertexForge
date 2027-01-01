@@ -884,8 +884,8 @@ TEST_SUITE("AssetMetadataRecovery")
         fs::remove_all(foreign.parent_path(), ec);
     }
 
-    // The output is named after the source: ROCK.tga gives ROCK.vfImage. The file on disk stays rock.vfImage, and the
-    // names in a .vfpak are case-sensitive.
+    // The output is named after the source: ROCK.tga gives ROCK.vfImage. The file on disk stays rock.vfImage, and so
+    // does the name that the lists and the .vfpak show.
     TEST_CASE("VK-1937: an asset keeps the spelling it has on disk when it is named in another case")
     {
         const Project project("VertexForge_VK1937_Spelling");
