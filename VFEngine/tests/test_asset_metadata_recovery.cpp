@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -23,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "test_junction.hpp"
 #include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
 
 // VK-1933: the GUID of an asset lives in its .vfmeta. When that file is damaged, gone or could not be written, the
@@ -213,33 +213,6 @@ namespace
         fs::path top;
     };
 
-    // A second path to a folder.
-    class Junction
-    {
-    public:
-        explicit Junction(const fs::path& folder)
-            : link(fs::path(folder) += "_link")
-        {
-            remove();
-            const std::string command = "mklink /J \"" + fs::path(link).make_preferred().string() + "\" \"" +
-                fs::path(folder).make_preferred().string() + "\" >nul";
-            REQUIRE(std::system(command.c_str()) == 0);
-        }
-        ~Junction() { remove(); }
-        Junction(const Junction&) = delete;
-        Junction& operator=(const Junction&) = delete;
-
-        const fs::path& path() const { return link; }
-
-    private:
-        void remove() const
-        {
-            std::error_code ec;
-            fs::remove(link, ec); // only the link
-        }
-
-        fs::path link;
-    };
 
     // Readable, but no save can replace it.
     class HeldForReading
@@ -463,6 +436,8 @@ TEST_SUITE("AssetMetadataRecovery")
         const auto refused = Project::regenerate();
         CHECK(refused.failures.size() == 1);
         CHECK(refused.metaFilesCreated == 0);
+        CHECK(guidInDatabase(rock) == 0xa1); // VK-1976: else the next reference to it would give it a new one
+        CHECK(asset::AssetRef::fromPath(rock.string()).getGUID().getValue() == 0xa1);
         CHECK_FALSE(fs::exists(metaOf(rock)));
 
         SUBCASE("until the project is opened again")

@@ -4,14 +4,10 @@
 #include <material/MaterialTypes.hpp>
 #include <material/MaterialAsset.hpp>
 #include <material/ToonProfileManager.hpp>
-#include <asset/AssetMetadata.hpp>
-#include <asset/AssetDatabase.hpp>
-#include <asset/AssetMetadataSerializer.hpp>
-#include <asset/AssetGUID.hpp>
+#include <asset/AssetMetadataRecovery.hpp>
 #include <resource/AssetTypes.hpp>
 #include <time/Timer.hpp>
 #include "imgui.h"
-#include <ctime>
 
 namespace windows
 {
@@ -111,29 +107,7 @@ namespace windows
         }
 
         // .vfmeta sidecar so the content browser + game export recognise the asset. Saving again keeps its GUID.
-        auto metaPath = asset::AssetMetadataSerializer::getMetaPath(path);
-        const auto existing = asset::AssetMetadataSerializer::load(metaPath);
-        if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
-        {
-            asset::AssetMetadata metadata;
-            auto& db = asset::AssetDatabase::instance();
-            metadata.guid = existing ? existing->guid : db.guidForNewMeta(path);
-            metadata.type = resource::AssetType::ToonProfile;
-            metadata.importSourcePath = "editor://toonprofile";
-            metadata.formatVersion = 1;
-            auto t = std::time(nullptr);
-            std::tm tm{};
-#ifdef _WIN32
-            localtime_s(&tm, &t);
-#else
-            localtime_r(&t, &tm);
-#endif
-            char buf[32];
-            std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-            metadata.importTimestamp = buf;
-            if (!asset::AssetMetadataSerializer::save(metadata, metaPath) && !existing)
-                db.noteMetaNotSaved(metadata.guid);
-        }
+        asset::refreshAssetMeta(path, resource::AssetType::ToonProfile, "editor://toonprofile");
 
         currentPath = path;
         dirty = false;

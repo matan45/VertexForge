@@ -17,8 +17,7 @@ namespace resource
     namespace
     {
         constexpr uint32_t sidecarMagic = 0x58434656; // 'VFCX' little-endian
-        constexpr uint32_t sidecarVersion = 2;
-        constexpr uint32_t sidecarVersionWithoutHash = 1; // before VK-1902
+        constexpr uint32_t sidecarVersion = 2; // version 1 had no hash
         constexpr uint32_t maxEntryCount = 10'000;
         constexpr uint32_t maxConvexHullCount = 256;
         constexpr uint32_t maxHullVertexCount = 256;
@@ -175,10 +174,11 @@ namespace resource
 
         const uint32_t magic = endian::readLE<uint32_t>(file);
         const uint32_t version = endian::readLE<uint32_t>(file);
-        if (magic != sidecarMagic || (version != sidecarVersion && version != sidecarVersionWithoutHash))
+        if (magic != sidecarMagic || version != sidecarVersion)
         {
-            vfLogError("ConvexDecompositionSidecar: Unsupported sidecar {} (magic={}, version={})",
-                       path.string(), magic, version);
+            vfLogError("The convex hulls in '{}' cannot be used: the file is damaged or was made by another version of "
+                       "the engine (magic={}, version={}). Open the mesh in the Mesh Preview and press 'Regenerate "
+                       "Convex Decomposition'.", path.string(), magic, version);
             return false;
         }
 
@@ -193,8 +193,7 @@ namespace resource
         for (auto& entry : outEntries)
         {
             entry.submeshIndex = endian::readLE<uint32_t>(file);
-            if (version == sidecarVersion)
-                entry.geometryHash = endian::readLE<uint64_t>(file);
+            entry.geometryHash = endian::readLE<uint64_t>(file);
 
             if (!readDecomposition(file, entry.data))
             {

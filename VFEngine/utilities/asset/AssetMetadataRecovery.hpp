@@ -51,4 +51,14 @@ namespace asset
 
     // What a new .vfmeta can say about an asset that the database knows.
     AssetMetadata metadataFromEntry(const AssetDatabaseEntry& entry);
+
+    void stampImportTimestamp(AssetMetadata& metadata);
+
+    // VK-1976: the .vfmeta of an asset that the editor has just written, and its place in the database. Everything that
+    // an existing .vfmeta holds stays (dependencies, import options, fracture data, plugin type); only the type, the
+    // source and the time are set. A new one gets `minted` when that is valid, else guidForNewMeta(). The result is the
+    // GUID of the asset, also when the .vfmeta could not be written (then it is written later). Invalid when a .vfmeta is
+    // there that cannot be read and nobody knows its GUID.
+    AssetGUID refreshAssetMeta(const std::string& assetPath, resource::AssetType type, const std::string& importSource,
+                               const AssetGUID& minted = {});
 }

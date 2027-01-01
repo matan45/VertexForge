@@ -15,7 +15,7 @@ namespace resource
     {
         None,       // the sidecar has no hulls for the submesh
         Current,    // made from the geometry the mesh has now
-        Unverified, // saved before VK-1902, without a hash: used as before
+        Unverified, // the mesh's LOD0 cannot be read, so there is nothing to compare with: used
         Outdated    // made from other geometry, or for a submesh that is gone: not used
     };
 

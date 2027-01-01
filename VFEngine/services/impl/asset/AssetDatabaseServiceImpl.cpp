@@ -15,9 +15,6 @@
 #include "print/Log.hpp"
 #include <algorithm>
 #include <filesystem>
-#include <chrono>
-#include <sstream>
-#include <iomanip>
 #include <system_error>
 #include <utility>
 
@@ -40,16 +37,6 @@ namespace services
             return {};
         }
 
-        void stampImportTimestamp(asset::AssetMetadata& metadata)
-        {
-            auto now = std::chrono::system_clock::now();
-            auto time = std::chrono::system_clock::to_time_t(now);
-            std::tm tm{};
-            localtime_s(&tm, &time);
-            std::ostringstream oss;
-            oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
-            metadata.importTimestamp = oss.str();
-        }
 
         // The GUID is already registered; without a .vfmeta it must not get lost (VK-1933).
         void saveNewMeta(const asset::AssetMetadata& metadata, const fs::path& metaPath)
@@ -185,7 +172,7 @@ namespace services
                 metadata.type = cmd.type;
                 metadata.importSourcePath = cmd.importSource;
                 metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
-                stampImportTimestamp(metadata);
+                asset::stampImportTimestamp(metadata);
                 if (existingMeta)
                     asset::AssetMetadataSerializer::save(metadata, metaPath);
                 else
@@ -391,7 +378,7 @@ namespace services
         }
 
         // Scan dependencies and save index
-        asset::DependencyScanner::scanAll(projectRoot, scanned);
+        asset::DependencyScanner::scanAll(projectRoot);
         saveIndex(projectRoot);
         saveMissingMetadata();
 
@@ -598,7 +585,7 @@ namespace services
             metadata.guid = guid;
             metadata.type = type;
             metadata.importSourcePath = sourcePath;
-            stampImportTimestamp(metadata);
+            asset::stampImportTimestamp(metadata);
             saveNewMeta(metadata, metaPath);
         }
 
@@ -659,7 +646,7 @@ namespace services
                     metadata.guid = guid;
                     metadata.type = type;
                     metadata.pluginTypeId = pluginTypeId;
-                    stampImportTimestamp(metadata);
+                    asset::stampImportTimestamp(metadata);
                     saveNewMeta(metadata, metaPath);
                 }
 
@@ -693,8 +680,8 @@ namespace services
                         existingMeta->pluginTypeId = pluginTypeId;
                         existingMeta->formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
                         asset::AssetMetadataSerializer::save(*existingMeta, metaPath);
-                        db.registerAssetWithGUID(existingMeta->guid, filePath, effectiveType,
-                                                 existingMeta->importSourcePath, pluginTypeId);
+                        asset::registerFromMeta(existingMeta->guid, filePath, effectiveType,
+                                                existingMeta->importSourcePath, pluginTypeId);
                     }
                 }
             }
@@ -707,8 +694,7 @@ namespace services
                 {
                     const std::string pluginTypeId = pluginTypeIdForAsset(filePath, entry->type);
                     if (!pluginTypeId.empty())
-                        db.registerAssetWithGUID(entry->guid, filePath, entry->type,
-                                                 entry->importSource, pluginTypeId);
+                        asset::registerFromMeta(entry->guid, filePath, entry->type, entry->importSource, pluginTypeId);
                 }
             }
         }

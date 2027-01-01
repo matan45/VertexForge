@@ -8,10 +8,7 @@
 #include "events/render/MaterialEvents.hpp"
 #include <material/MaterialAsset.hpp>
 #include <material/ToonProfileManager.hpp>
-#include <asset/AssetMetadata.hpp>
-#include <asset/AssetDatabase.hpp>
-#include <asset/AssetMetadataSerializer.hpp>
-#include <asset/AssetGUID.hpp>
+#include <asset/AssetMetadataRecovery.hpp>
 #include <resource/AssetTypes.hpp>
 #include <resource/AtomicFileWriter.hpp>
 #include <animator/AnimatorAsset.hpp>
@@ -125,19 +122,7 @@ namespace windows
                     if (material::ToonProfileManager::instance().save(pathStr, material::ToonProfileManager::defaultProfile()))
                     {
                         // .vfmeta sidecar so the browser + export recognise the asset.
-                        auto metaPath = asset::AssetMetadataSerializer::getMetaPath(pathStr);
-                        const auto existing = asset::AssetMetadataSerializer::load(metaPath); // of a deleted profile
-                        if (existing || asset::AssetMetadataSerializer::mayCreate(metaPath))
-                        {
-                            asset::AssetMetadata metadata;
-                            auto& db = asset::AssetDatabase::instance();
-                            metadata.guid = existing ? existing->guid : db.guidForNewMeta(pathStr);
-                            metadata.type = resource::AssetType::ToonProfile;
-                            metadata.importSourcePath = "editor://toonprofile";
-                            metadata.formatVersion = 1;
-                            if (!asset::AssetMetadataSerializer::save(metadata, metaPath) && !existing)
-                                db.noteMetaNotSaved(metadata.guid);
-                        }
+                        asset::refreshAssetMeta(pathStr, resource::AssetType::ToonProfile, "editor://toonprofile");
 
                         events::resource::AssetSavedNotification assetNotif;
                         assetNotif.filePath = pathStr;

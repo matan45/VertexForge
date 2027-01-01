@@ -58,16 +58,13 @@ namespace resource
 
     ConvexSidecarState ConvexHullSource::compareWithMesh(const ConvexDecompositionSidecarEntry& entry)
     {
-        // Before the hash: a submesh that is gone proves the mesh changed, also for an entry without one.
         if (entry.submeshIndex >= mesh.getHeader().numSubmeshes)
             return ConvexSidecarState::Outdated;
-        if (entry.geometryHash == 0)
-            return ConvexSidecarState::Unverified;
 
         std::vector<Vertex> vertices;
         std::vector<uint32_t> indices;
         if (!mesh.readLODLevel(entry.submeshIndex, 0, vertices, indices))
-            return ConvexSidecarState::Unverified; // the stream logged it; there is nothing to compare with
+            return ConvexSidecarState::Unverified; // the stream logged it
 
         return ConvexDecompositionSidecar::geometryHash(vertices, indices) == entry.geometryHash
             ? ConvexSidecarState::Current

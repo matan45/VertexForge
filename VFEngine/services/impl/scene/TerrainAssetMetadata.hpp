@@ -30,8 +30,8 @@ namespace services
     //
     // Call only after the terrain binary has been written successfully — on failure the sidecar
     // is left alone, which keeps data and metadata mutually consistent. Returns an invalid GUID
-    // if the sidecar could not be written, or could not be read and the database does not know the
-    // terrain; the terrain file itself is still valid in that case.
+    // if the sidecar could not be read and the database does not know the terrain; the terrain
+    // file itself is still valid in that case.
     asset::AssetGUID refreshTerrainSidecar(const std::string& terrainPath,
                                            asset::AssetGUID minted = {});
 }

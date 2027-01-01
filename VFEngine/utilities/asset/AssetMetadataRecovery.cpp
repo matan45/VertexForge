@@ -2,7 +2,11 @@
 #include "AssetDatabaseMigrator.hpp"
 #include "../launch/ProjectPathRules.hpp"
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
@@ -151,6 +155,10 @@ namespace asset
             const auto known = db.getPath(guid);
             if (const auto other = db.otherAssetWithGUID(guid, path))
             {
+                // A file operation moves the .vfmeta first: the asset is still at the old place, and no copy of it.
+                std::error_code missing;
+                if (!fs::exists(path, missing))
+                    return false;
                 if (db.addPath(guid, path))
                     db.noteSharedGuid(path, *other);
                 return false;
@@ -176,5 +184,39 @@ namespace asset
         metadata.importSourcePath = entry.importSource;
         metadata.pluginTypeId = entry.pluginTypeId;
         return metadata;
+    }
+
+    void stampImportTimestamp(AssetMetadata& metadata)
+    {
+        const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        std::tm local{};
+        localtime_s(&local, &now);
+        std::ostringstream text;
+        text << std::put_time(&local, "%Y-%m-%d %H:%M:%S");
+        metadata.importTimestamp = text.str();
+    }
+
+    AssetGUID refreshAssetMeta(const std::string& assetPath, resource::AssetType type, const std::string& importSource,
+                               const AssetGUID& minted)
+    {
+        auto& db = AssetDatabase::instance();
+        const fs::path metaPath = AssetMetadataSerializer::getMetaPath(assetPath);
+        const auto existing = AssetMetadataSerializer::load(metaPath);
+        if (!existing && !AssetMetadataSerializer::mayCreate(metaPath))
+            return db.getGUID(assetPath).value_or(AssetGUID::invalid());
+
+        AssetMetadata metadata = existing.value_or(AssetMetadata{});
+        if (!existing)
+            metadata.guid = minted.isValid() ? minted : db.guidForNewMeta(assetPath);
+        metadata.type = type;
+        metadata.importSourcePath = importSource;
+        metadata.formatVersion = AssetMetadata::kCurrentFormatVersion;
+        stampImportTimestamp(metadata);
+        const bool saved = AssetMetadataSerializer::save(metadata, metaPath);
+
+        registerFromMeta(metadata.guid, assetPath, type, importSource, metadata.pluginTypeId);
+        if (!saved && !existing)
+            db.noteMetaNotSaved(metadata.guid);
+        return metadata.guid;
     }
 }

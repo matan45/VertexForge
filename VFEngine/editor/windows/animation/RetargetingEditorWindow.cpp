@@ -8,8 +8,7 @@
 #include "retargeting/HumanoidBoneAutoMap.hpp"
 #include "asset/AssetPathMatch.hpp"
 #include "asset/AssetRef.hpp"
-#include "asset/AssetDatabase.hpp"
-#include "asset/AssetMetadataSerializer.hpp"
+#include "asset/AssetMetadataRecovery.hpp"
 #include "nfd/FileDialog.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/project/ResourceEvents.hpp"
@@ -18,7 +17,6 @@
 
 #include <glm/gtc/quaternion.hpp>
 #include <filesystem>
-#include <ctime>
 #include <algorithm>
 #include <utility>
 
@@ -47,43 +45,7 @@ namespace windows
 
         void writeMeta(const std::string& assetPath, resource::AssetType type, std::string& outGuidHex)
         {
-            const auto metaPath = asset::AssetMetadataSerializer::getMetaPath(assetPath);
-
-            auto& db = asset::AssetDatabase::instance();
-            asset::AssetMetadata meta;
-            const auto existing = asset::AssetMetadataSerializer::load(metaPath);
-            if (existing)
-                meta.guid = existing->guid; // preserve GUID across re-saves
-            else if (asset::AssetMetadataSerializer::mayCreate(metaPath))
-                meta.guid = db.guidForNewMeta(assetPath);
-            else
-            {
-                outGuidHex = asset::AssetRef::fromPath(assetPath).getGUID().toString(); // the known one, or invalid
-                return;
-            }
-
-            meta.type = type;
-            meta.importSourcePath = "editor://retargeting";
-            meta.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
-
-            std::time_t t = std::time(nullptr);
-            std::tm tm{};
-#ifdef _WIN32
-            localtime_s(&tm, &t);
-#else
-            localtime_r(&t, &tm);
-#endif
-            char buf[32];
-            std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-            meta.importTimestamp = buf;
-
-            if (!asset::AssetMetadataSerializer::save(meta, metaPath) && !existing)
-            {
-                // The .vfRetarget refers to this GUID, so the asset has to be known under it.
-                db.registerAssetWithGUID(meta.guid, assetPath, type, meta.importSourcePath);
-                db.noteMetaNotSaved(meta.guid);
-            }
-            outGuidHex = meta.guid.toString();
+            outGuidHex = asset::refreshAssetMeta(assetPath, type, "editor://retargeting").toString();
         }
     }
 

@@ -304,19 +304,17 @@ TEST_SUITE("ConvexHullSource")
         CHECK(stateOf(path, 0) == ConvexSidecarState::Current);
     }
 
-    TEST_CASE("VK-1902: a sidecar without a hash is used as before")
+    TEST_CASE("VK-1976: hulls without a hash are not used")
     {
-        const MeshFolder folder("VertexForge_VK1902_Unverified");
+        const MeshFolder folder("VertexForge_VK1976_NoHash");
         const std::string path = folder.path("crate.vfMesh");
         writeBoxes(path, {1.0f});
         REQUIRE(Sidecar::save(path, {entry(0, 5.0f, 0)}));
-        writeBoxes(path, {2.0f});
 
         HullReader reader(path);
-        CHECK(reader.source.sidecarState(0) == ConvexSidecarState::Unverified);
+        CHECK(reader.source.sidecarState(0) == ConvexSidecarState::Outdated);
         resource::ConvexDecompositionData hulls;
-        REQUIRE(reader.source.read(0, hulls));
-        CHECK(hulls.hulls[0].vertices[0].x == doctest::Approx(5.0f));
+        CHECK_FALSE(reader.source.read(0, hulls));
     }
 
     TEST_CASE("VK-1902: an outdated submesh keeps a collision when the whole mesh is asked for")
@@ -375,20 +373,6 @@ TEST_SUITE("ConvexHullSource")
         CHECK(hulls.hulls.size() == 1);
     }
 
-    TEST_CASE("VK-1902: a hash is not needed to see that a submesh is gone")
-    {
-        const MeshFolder folder("VertexForge_VK1902_Past");
-        const std::string path = folder.path("crate.vfMesh");
-        writeBoxes(path, {1.0f});
-        REQUIRE(Sidecar::save(path, {entry(0, 5.0f, 0), entry(1, 6.0f, 0)}));
-
-        HullReader reader(path);
-        CHECK(reader.source.sidecarState(0) == ConvexSidecarState::Unverified);
-        CHECK(reader.source.sidecarState(1) == ConvexSidecarState::Outdated);
-        resource::ConvexDecompositionData hulls;
-        CHECK_FALSE(reader.source.read(1, hulls)); // the wireframe drew these, while physics used a box
-        CHECK_FALSE(hulls.isValid());
-    }
 
     TEST_CASE("VK-1902: an outdated sidecar is reported once, until it is made again")
     {

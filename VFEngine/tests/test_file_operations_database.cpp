@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "test_junction.hpp"
 #include "test_repo_scan_helpers.hpp" // pulls <windows.h>: keep it last
 
 // VK-1930: the asset database did not hear of a copy, so nothing could refer to it until the next project open. It

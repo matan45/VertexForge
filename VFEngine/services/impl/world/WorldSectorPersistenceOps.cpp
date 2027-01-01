@@ -10,18 +10,16 @@
 #include "../../events/render/HLODMeshEvents.hpp"
 #include "../../events/world/WorldInspectionEvents.hpp"
 #include "scene/EntityRegistry.hpp"
-#include "asset/AssetMetadataSerializer.hpp"
-#include "asset/AssetDatabase.hpp"
+#include "asset/AssetMetadataRecovery.hpp"
+#include "resource/AtomicFileWriter.hpp"
+#include "resource/VFSHelpers.hpp"
 #include "resource/VirtualFileSystem.hpp"
 #include "serialization/SerializationFileAccess.hpp"
 #include "../common/ProjectPaths.hpp"
 #include "print/Log.hpp"
 #include <algorithm>
 #include <filesystem>
-#include <chrono>
 #include <cwctype>
-#include <sstream>
-#include <iomanip>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -386,36 +384,7 @@ namespace services
                 return false;
             worldSettingsEdited = false;
 
-            // Create or update .vfmeta sidecar for the .vfworld file
-            auto metaPath = asset::AssetMetadataSerializer::getMetaPath(std::filesystem::path(path));
-            auto existingMeta = asset::AssetMetadataSerializer::load(metaPath);
-            if (!existingMeta && !asset::AssetMetadataSerializer::mayCreate(metaPath))
-                return result; // the world itself is saved
-
-            auto& db = asset::AssetDatabase::instance();
-            asset::AssetMetadata metadata = existingMeta.value_or(asset::AssetMetadata{});
-            if (!existingMeta)
-                metadata.guid = db.guidForNewMeta(path);
-            metadata.formatVersion = asset::AssetMetadata::kCurrentFormatVersion;
-            metadata.type = resource::AssetType::World;
-            metadata.importSourcePath = path;
-            {
-                auto now = std::chrono::system_clock::now();
-                auto time = std::chrono::system_clock::to_time_t(now);
-                std::tm tm{};
-                localtime_s(&tm, &time);
-                std::ostringstream oss;
-                oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
-                metadata.importTimestamp = oss.str();
-            }
-            const bool saved = asset::AssetMetadataSerializer::save(metadata, metaPath);
-
-            if (!db.getGUID(path).has_value())
-            {
-                db.registerAssetWithGUID(metadata.guid, path, resource::AssetType::World);
-            }
-            if (!saved && !existingMeta)
-                db.noteMetaNotSaved(metadata.guid);
+            asset::refreshAssetMeta(path, resource::AssetType::World, path);
         }
 
         return result;

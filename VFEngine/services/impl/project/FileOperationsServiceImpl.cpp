@@ -9,6 +9,7 @@
 #include "asset/DependencyScanner.hpp"
 #include "launch/ProjectPathRules.hpp"
 #include "resource/ConvexDecompositionSidecar.hpp"
+#include "resource/PathKey.hpp"
 #include "resource/ResourceManager.hpp"
 #include "terrain/TerrainLayerSidecar.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -168,28 +169,52 @@ namespace
         return writtenGuid;
     }
 
-    // A copied folder holds the .vfmeta files of its originals byte for byte, and two assets with one GUID make every
-    // reference to it ambiguous. Each copy gets a GUID of its own, the one in `guids` (by .vfmeta path) on a redo.
-    void renewFolderGuids(const fs::path& folder, std::map<std::string, uint64_t>& guids)
+    struct FolderFiles
     {
-        // Collected first: saving replaces files in the folder being listed.
         std::vector<fs::path> metaPaths;
+        std::vector<fs::path> others;
+    };
+
+    FolderFiles filesInCopy(const fs::path& folder)
+    {
+        FolderFiles files;
         std::error_code ec;
         for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
         {
+            std::error_code entryError;
             if (it->path().extension() == ".vfmeta")
-                metaPaths.push_back(it->path());
+                files.metaPaths.push_back(it->path());
+            else if (it->is_regular_file(entryError))
+                files.others.push_back(it->path());
         }
         if (ec)
             vfLogWarning("Could not list all of the copied folder {}: {}", folder.string(), ec.message());
+        return files;
+    }
 
-        for (const fs::path& metaPath : metaPaths)
+    // The key of CopyFileUndoCommand::folderGuids.
+    std::string keyInFolder(const fs::path& folder, const fs::path& metaPath)
+    {
+        const auto inside = launch::lexicallyRelativeInside(folder, metaPath);
+        return resource::foldedPathKey((inside ? *inside : metaPath).string());
+    }
+
+    // A copied folder holds the .vfmeta files of its originals byte for byte, and two assets with one GUID make every
+    // reference to it ambiguous. Each copy gets a GUID of its own, the one in `guids` on a redo.
+    void renewFolderGuids(const fs::path& folder, std::map<std::string, uint64_t>& guids)
+    {
+        // Collected first: saving replaces files in the folder being listed.
+        const FolderFiles files = filesInCopy(folder);
+        std::set<std::string> withMeta;
+        for (const fs::path& metaPath : files.metaPaths)
         {
+            const std::string key = keyInFolder(folder, metaPath);
+            withMeta.insert(key);
             auto meta = asset::AssetMetadataSerializer::load(metaPath);
             if (!meta)
                 continue;
 
-            uint64_t& guid = guids[metaPath.string()];
+            uint64_t& guid = guids[key];
             if (guid == 0)
                 guid = asset::AssetGUID::generate().getValue();
             meta->guid = asset::AssetGUID::fromValue(guid);
@@ -199,6 +224,39 @@ namespace
                 rebindTerrainLayers(terrain::terrainLayerSidecarPath(file), meta->guid);
             else
                 vfLogWarning("The copy's {} still has the GUID of its original.", metaPath.string());
+        }
+
+        // VK-1976: an original without a .vfmeta. Its copy got a GUID later, and this is a redo.
+        for (const fs::path& file : files.others)
+        {
+            const fs::path metaPath = asset::AssetMetadataSerializer::getMetaPath(file);
+            const std::string key = keyInFolder(folder, metaPath);
+            const auto remembered = guids.find(key);
+            if (remembered == guids.end() || withMeta.contains(key))
+                continue;
+
+            asset::AssetMetadata meta;
+            meta.guid = asset::AssetGUID::fromValue(remembered->second);
+            meta.type = asset::AssetDatabaseMigrator::detectAssetTypeFromPath(file.string());
+            if (!asset::AssetMetadataSerializer::save(meta, metaPath))
+                vfLogWarning("The copy {} does not have its GUID back.", file.string());
+        }
+    }
+
+    // Before the undo of a copy removes the folder: what was saved since may refer to an asset in it.
+    void rememberFolderGuids(const fs::path& folder, std::map<std::string, uint64_t>& guids)
+    {
+        std::error_code ec;
+        for (const asset::AssetDatabaseEntry& entry : asset::AssetDatabase::instance().getAssetsAt(folder.string()))
+        {
+            const fs::path metaPath = asset::AssetMetadataSerializer::getMetaPath(entry.path);
+            if (!fs::exists(metaPath, ec))
+                guids[keyInFolder(folder, metaPath)] = entry.guid.getValue();
+        }
+        for (const fs::path& metaPath : filesInCopy(folder).metaPaths)
+        {
+            if (const auto meta = asset::AssetMetadataSerializer::load(metaPath))
+                guids[keyInFolder(folder, metaPath)] = meta->guid.getValue();
         }
     }
 
@@ -826,6 +884,8 @@ namespace services
     void CopyFileUndoCommand::undo()
     {
         std::error_code ec;
+        if (fs::is_directory(destPath, ec))
+            rememberFolderGuids(destPath, folderGuids);
         fs::remove_all(destPath, ec);
         if (ec)
         {

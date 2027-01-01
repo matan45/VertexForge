@@ -129,6 +129,9 @@ namespace asset
         // path that two GUIDs claim is left out. Does not touch the database.
         static std::vector<AssetDatabaseEntry> readIndex(const std::string& projectRoot);
         bool rebuildFromMetaFiles(const std::string& searchRoot, MetaFileProblems* problems = nullptr);
+        // False when the last rebuildFromMetaFiles() stopped early, so the database holds only a part of the project
+        // (VK-1976): the saved index and the dependency lists in the .vfmeta files know more, so nobody writes them.
+        bool scanWasComplete() const;
 
         // The form every stored path has: "/" between the parts and none at the end.
         static std::string normalizePath(const std::string& path);
@@ -148,6 +151,7 @@ namespace asset
 
         std::string lastSearchRoot;
         std::string projectRoot;   // normalized project root for relative-path resolution
+        bool scanComplete = true;
 
         std::unordered_map<AssetGUID, AssetDatabaseEntry, AssetGUID::Hash> guidToEntry;
         std::unordered_map<std::string, AssetGUID> pathToGuid;

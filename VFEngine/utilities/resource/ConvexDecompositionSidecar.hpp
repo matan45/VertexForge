@@ -16,7 +16,7 @@ namespace resource
     {
         uint32_t submeshIndex = 0;
         ConvexDecompositionData data;
-        // VK-1902: geometryHash() of the LOD0 the hulls were made from. 0 = saved before VK-1902.
+        // VK-1902: geometryHash() of the LOD0 the hulls were made from.
         uint64_t geometryHash = 0;
     };
 

@@ -810,7 +810,7 @@ namespace windows
         if (unverified)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("Saved by an older version: not checked against the mesh. Regenerate after a reimport.");
+            ImGui::TextWrapped("The mesh could not be read, so its hulls were not checked against it.");
             ImGui::PopStyleColor();
         }
 

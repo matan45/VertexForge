@@ -313,7 +313,10 @@ TEST_SUITE("UnreadableVfmeta")
                 const fs::path& path = entry.path();
                 if (path.extension() != ".cpp" && path.extension() != ".hpp")
                     continue;
-                const std::string text = repo_scan::readFile(path);
+                const std::string source = repo_scan::readFile(path);
+                if (source.find("AssetMetadataSerializer") == std::string::npos)
+                    continue;
+                const std::string text = repo_scan::stripComments(source); // a comment may name the calls
                 const auto has = [&text](const char* part) { return text.find(part) != std::string::npos; };
                 if (!has("AssetMetadataSerializer") ||
                     (!has("AssetGUID::generate()") && !has("guidForNewMeta(") && !has(".registerAsset(")))

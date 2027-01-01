@@ -4,6 +4,7 @@
 #include "../components/Components.hpp"
 #include "../asset/AssetDatabase.hpp"
 #include "../asset/AssetRef.hpp"
+#include "../asset/AssetMetadataRecovery.hpp"
 #include "../asset/AssetMetadataSerializer.hpp"
 #include "../resource/AtomicFileWriter.hpp"
 #include "../print/Log.hpp"
@@ -437,9 +438,8 @@ namespace serialization
 
             if (settingsRef.isValid() && serializationFileExists(settingsPathString))
             {
-                asset::AssetDatabase::instance().registerAssetWithGUID(
-                    settingsRef.getGUID(), settingsPathString, resource::AssetType::Scene);
-                settingsRef.invalidateCache();
+                asset::registerFromMeta(settingsRef.getGUID(), settingsPathString, resource::AssetType::Scene, "", "");
+
             }
         }
 

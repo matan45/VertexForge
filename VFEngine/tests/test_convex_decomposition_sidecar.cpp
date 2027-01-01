@@ -125,7 +125,7 @@ TEST_SUITE("ConvexDecompositionSidecar")
         cleanupSidecar(meshPath);
     }
 
-    TEST_CASE("VK-1902: a sidecar saved before the hash existed still loads")
+    TEST_CASE("VK-1976: a sidecar saved before the hash existed is refused")
     {
         const auto meshPath = uniqueMeshPath();
         cleanupSidecar(meshPath);
@@ -154,14 +154,14 @@ TEST_SUITE("ConvexDecompositionSidecar")
         }
 
         std::vector<resource::ConvexDecompositionSidecarEntry> loaded;
+        CHECK_FALSE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
+        CHECK(loaded.empty());
+
+        // Regenerate Convex Decomposition replaces it.
+        REQUIRE(resource::ConvexDecompositionSidecar::upsert(meshPath.string(), {{0, makeConvexData(0.0f, true)}}));
         REQUIRE(resource::ConvexDecompositionSidecar::load(meshPath.string(), loaded));
         REQUIRE(loaded.size() == 1);
-        CHECK(loaded[0].submeshIndex == 5);
-        CHECK(loaded[0].geometryHash == 0);
-        CHECK(loaded[0].data.params.resolution == 12345);
-        REQUIRE(loaded[0].data.hulls.size() == 1);
-        REQUIRE(loaded[0].data.hulls[0].vertices.size() == 1);
-        CHECK(loaded[0].data.hulls[0].vertices[0].z == doctest::Approx(8.0f));
+        CHECK(loaded[0].submeshIndex == 0);
 
         cleanupSidecar(meshPath);
     }

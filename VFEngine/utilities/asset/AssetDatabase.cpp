@@ -653,6 +653,12 @@ namespace asset
         }
     }
 
+    bool AssetDatabase::scanWasComplete() const
+    {
+        std::shared_lock lock(dbMutex);
+        return scanComplete;
+    }
+
     std::optional<std::string> AssetDatabase::tryResolveByMetaScan(const AssetGUID& guid)
     {
         // Collect directories to search: lastSearchRoot + directories of all registered assets
@@ -724,5 +730,6 @@ namespace asset
         sharedGuids.clear();
         lastSearchRoot.clear();
         projectRoot.clear();
+        scanComplete = true;
     }
 }

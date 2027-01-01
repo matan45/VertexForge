@@ -4,6 +4,8 @@
 #include "AssetMetadataSerializer.hpp"
 #include "../print/Log.hpp"
 #include "../resource/VFSHelpers.hpp"
+#include "../world/WorldDefinitionSerialization.hpp"
+#include "../world/WorldSectorSerialization.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -51,110 +53,157 @@ namespace asset
         {
             return key.size() >= 3 && key.compare(key.size() - 3, 3, "Ref") == 0;
         }
-    }
 
-    bool DependencyScanner::isAssetPath(const std::string& str)
-    {
-        if (str.size() < 4) return false;
-
-        auto dot = str.find_last_of('.');
-        if (dot == std::string::npos || dot == 0) return false;
-
-        return extensions::isAssetExtension(str.substr(dot));
-    }
-
-    std::vector<AssetGUID> DependencyScanner::extractDependenciesFromJson(const AssetGUID& selfGuid,
-                                                                          const std::string& filePath)
-    {
-        std::vector<AssetGUID> deps;
-        std::unordered_set<AssetGUID, AssetGUID::Hash> seen;
-        auto& db = AssetDatabase::instance();
-
-        auto addDep = [&](const AssetGUID& guid)
+        bool isAssetPath(const std::string& str)
         {
-            if (guid == selfGuid) return;
-            if (seen.insert(guid).second) deps.push_back(guid);
-        };
+            if (str.size() < 4) return false;
 
-        try
+            auto dot = str.find_last_of('.');
+            if (dot == std::string::npos || dot == 0) return false;
+
+            return extensions::isAssetExtension(str.substr(dot));
+        }
+
+        // The assets that one container refers to: path strings with a known asset extension, plus strict 16-hex GUID
+        // strings that resolve in the AssetDatabase (covers GUID-only refs with no path fallback).
+        class DependencyCollector
         {
-            json j = resource::readJsonFile(filePath);
-            if (j.is_null()) return deps;
+        public:
+            explicit DependencyCollector(const AssetGUID& self) : self(self) {}
 
-            std::vector<KeyedString> strings;
-            collectJsonStrings(j, "", strings);
-
-            for (const auto& [key, value] : strings)
+            // `filePath` only names the file in a warning.
+            void add(const json& content, const std::string& filePath)
             {
-                if (value.empty()) continue;
+                std::vector<KeyedString> strings;
+                collectJsonStrings(content, "", strings);
 
-                if (isAssetPath(value))
+                auto& db = AssetDatabase::instance();
+                for (const auto& [key, value] : strings)
                 {
-                    // resolveAssetPath normalizes separators and anchors
-                    // project-relative refs to the project root
-                    auto refGuid = db.getGUID(db.resolveAssetPath(value));
-                    if (refGuid) addDep(*refGuid);
-                    continue;
-                }
+                    if (value.empty()) continue;
 
-                if (AssetGUID::isStrictHex16(value))
-                {
-                    AssetGUID guid = AssetGUID::fromString(value);
-                    if (!guid.isValid()) continue;
-
-                    if (db.getEntry(guid).has_value())
+                    if (isAssetPath(value))
                     {
-                        addDep(guid);
+                        // resolveAssetPath normalizes separators and anchors
+                        // project-relative refs to the project root
+                        if (const auto guid = db.getGUID(db.resolveAssetPath(value))) add(*guid);
+                        continue;
                     }
-                    else if (keyLooksLikeAssetRef(key))
+
+                    if (AssetGUID::isStrictHex16(value))
                     {
-                        vfLogWarning("Dangling asset reference in {}: {}={}", filePath, key, value);
+                        const AssetGUID guid = AssetGUID::fromString(value);
+                        if (!guid.isValid()) continue;
+
+                        if (db.getEntry(guid).has_value())
+                        {
+                            add(guid);
+                        }
+                        else if (keyLooksLikeAssetRef(key))
+                        {
+                            vfLogWarning("Dangling asset reference in {}: {}={}", filePath, key, value);
+                        }
                     }
                 }
             }
-        }
-        catch (const std::exception&)
+
+            // For a container that cannot be read completely: what it was known to use stays.
+            void keepKnown()
+            {
+                for (const AssetGUID& guid : AssetDatabase::instance().getDependencies(self)) add(guid);
+            }
+
+            const std::vector<AssetGUID>& found() const { return deps; }
+
+        private:
+            void add(const AssetGUID& guid)
+            {
+                if (guid != self && seen.insert(guid).second) deps.push_back(guid);
+            }
+
+            AssetGUID self;
+            std::vector<AssetGUID> deps;
+            std::unordered_set<AssetGUID, AssetGUID::Hash> seen;
+        };
+
+        // The entities of a world are in its sector files, and nowhere else (VK-1950).
+        void addSectorEntities(const std::string& worldPath, DependencyCollector& dependencies)
         {
-            // Silently skip files that can't be parsed
+            world::WorldDefinition definition;
+            bool complete = world::WorldDefinitionSerialization::load(worldPath, definition);
+
+            const auto& db = AssetDatabase::instance();
+            for (const auto& grid : definition.grids)
+            {
+                for (const auto& [coord, sectorPath] : grid.sectorFilePaths)
+                {
+                    if (sectorPath.empty()) continue;
+
+                    std::vector<json> entities;
+                    if (!world::WorldSectorSerialization::loadSector(db.resolveAssetPath(sectorPath), entities))
+                    {
+                        complete = false; // loadSector logged it
+                        continue;
+                    }
+                    for (const json& entity : entities) dependencies.add(entity, sectorPath);
+                }
+            }
+
+            if (complete) return;
+            vfLogWarning("Not every sector of {} can be read: the assets it was known to use stay listed", worldPath);
+            dependencies.keepKnown();
         }
 
-        return deps;
-    }
+        // Persist the dependency list into the asset's .vfmeta (formatVersion 2)
+        void updateMetaDependencies(const std::string& assetPath, std::vector<AssetGUID> deps)
+        {
+            auto metaPath = AssetMetadataSerializer::getMetaPath(assetPath);
+            auto metadata = AssetMetadataSerializer::load(metaPath);
+            if (!metadata) return;
 
-    void DependencyScanner::updateMetaDependencies(const std::string& assetPath,
-                                                   std::vector<AssetGUID> deps)
-    {
-        auto metaPath = AssetMetadataSerializer::getMetaPath(assetPath);
-        auto metadata = AssetMetadataSerializer::load(metaPath);
-        if (!metadata) return;
+            std::sort(deps.begin(), deps.end());
+            auto existing = metadata->dependencies;
+            std::sort(existing.begin(), existing.end());
+            if (existing == deps) return;
 
-        std::sort(deps.begin(), deps.end());
-        auto existing = metadata->dependencies;
-        std::sort(existing.begin(), existing.end());
-        if (existing == deps) return;
-
-        metadata->dependencies = std::move(deps);
-        metadata->formatVersion = AssetMetadata::kCurrentFormatVersion;
-        AssetMetadataSerializer::save(*metadata, metaPath);
+            metadata->dependencies = std::move(deps);
+            metadata->formatVersion = AssetMetadata::kCurrentFormatVersion;
+            AssetMetadataSerializer::save(*metadata, metaPath);
+        }
     }
 
     std::vector<AssetGUID> DependencyScanner::scanAsset(const AssetGUID& guid, const std::string& assetPath,
-                                                        const std::string& projectRoot, bool updateMeta)
+                                                        const std::string& projectRoot)
     {
         (void)projectRoot;
 
         std::string ext = fs::path(assetPath).extension().string();
-        if (!extensions::isJsonContainerExtension(ext)) return {};
+        std::error_code ec;
+        if (!extensions::isJsonContainerExtension(ext) || !fs::exists(assetPath, ec)) return {};
 
-        auto deps = extractDependenciesFromJson(guid, assetPath);
+        DependencyCollector dependencies(guid);
+        try
+        {
+            const json content = resource::readJsonFile(assetPath);
+            if (content.is_null()) return {}; // readJsonFile logged it
+            dependencies.add(content, assetPath);
+            if (extensions::typeForExtension(ext) == resource::AssetType::World)
+                addSectorEntities(assetPath, dependencies);
+        }
+        catch (const std::exception& e)
+        {
+            vfLogWarning("The references in {} cannot be read: {}", assetPath, e.what());
+            return {};
+        }
 
-        AssetDatabase::instance().setDependencies(guid, deps);
-        if (updateMeta) updateMetaDependencies(assetPath, deps);
+        auto& db = AssetDatabase::instance();
+        db.setDependencies(guid, dependencies.found());
+        if (db.scanWasComplete()) updateMetaDependencies(assetPath, dependencies.found());
 
-        return deps;
+        return dependencies.found();
     }
 
-    void DependencyScanner::scanAll(const std::string& projectRoot, bool updateMeta)
+    void DependencyScanner::scanAll(const std::string& projectRoot)
     {
         auto& db = AssetDatabase::instance();
         auto allAssets = db.getAllAssets();
@@ -162,7 +211,7 @@ namespace asset
         uint32_t scanned = 0;
         for (const auto& entry : allAssets)
         {
-            scanAsset(entry.guid, entry.path, projectRoot, updateMeta);
+            scanAsset(entry.guid, entry.path, projectRoot);
             scanned++;
         }
 
