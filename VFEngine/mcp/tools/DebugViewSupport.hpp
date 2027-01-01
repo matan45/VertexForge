@@ -59,8 +59,7 @@ namespace mcp::tools::debugview
     };
 
     // Reads every requested view first, then writes the ones whose value differs, in table order. A view that already
-    // holds the value is NOT written: SetShowOverdrawCommand stores the view mode it replaces, so a second `true`
-    // would store the overdraw mode itself, and a `false` while it is off would reset the user's view mode.
+    // holds the value is NOT written: a write is not free (the navmesh view uploads its mesh again).
     // Main thread only. Throws only what a read throws, before anything was written.
     Outcome apply(events::EventDispatcher& dispatcher, const std::vector<Request>& requests);
 

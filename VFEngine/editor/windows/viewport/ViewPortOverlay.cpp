@@ -233,6 +233,8 @@ namespace windows
             // Query current state
             currentViewMode = static_cast<int>(dispatcher.query(events::render::GetViewModeQuery{}));
             bool wireframe = dispatcher.query(events::render::GetShowWireframeQuery{});
+            // No entry of its own: only the agent's debug_view_set switches it on.
+            const bool overdraw = !wireframe && dispatcher.query(events::render::GetShowOverdrawQuery{});
 
             // Unified dropdown entries:
             // 0-11: View modes (Color, Meshlet, LOD, ... Shadow Level, Shadow UV)
@@ -268,14 +270,14 @@ namespace windows
             static constexpr int TOTAL_COUNT = 14;
 
             ImGui::SetNextItemWidth(dropdownWidth);
-            if (ImGui::BeginCombo("##ViewMode", allLabels[unifiedIdx]))
+            if (ImGui::BeginCombo("##ViewMode", overdraw ? "Overdraw" : allLabels[unifiedIdx]))
             {
                 // View modes section
                 ImGui::TextDisabled("View Mode");
                 ImGui::Separator();
                 for (int i = 0; i < VIEW_MODE_COUNT; ++i)
                 {
-                    bool selected = (unifiedIdx == i);
+                    bool selected = (unifiedIdx == i) && !overdraw;
                     if (ImGui::Selectable(allLabels[i], selected))
                     {
                         // Clear debug modes

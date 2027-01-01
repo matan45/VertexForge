@@ -273,7 +273,7 @@ namespace mcp::tools::debugview
                 outcome.failure = e.what();
 
                 // The write may have got half way: the navmesh flag is set before its mesh is read. It is written
-                // back only when it really changed, because writing an overdraw that is off resets the view mode.
+                // back only when it really changed.
                 try
                 {
                     if (request.view->read(dispatcher) != previous)

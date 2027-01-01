@@ -1,5 +1,7 @@
 #include <doctest.h>
 
+#include "test_repo_scan_helpers.hpp" // pulls in <windows.h>
+
 #include "dispatch/MainThreadQueue.hpp"
 #include "protocol/ArgReader.hpp"
 #include "protocol/ToolRegistry.hpp"
@@ -12,26 +14,29 @@
 #include "events/render/DebugDrawEvents.hpp"
 #include "events/render/RenderEvents.hpp"
 #include "events/world/WorldSectorEvents.hpp"
+#include "impl/render/OverdrawView.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-// VK-1815: debug_view_get / debug_view_set over fake engine handlers. The fake overdraw handler stores and restores
-// the view mode as EditorRenderServiceImpl does, so a write the tool should have skipped shows as a wrong view mode.
+// VK-1815: debug_view_get / debug_view_set over fake engine handlers. The fake overdraw handler keeps the view mode with
+// the class that EditorRenderServiceImpl uses (VK-1989).
 
 namespace
 {
     namespace er = events::render;
     using nlohmann::json;
 
-    constexpr std::uint32_t overdrawViewMode = 20;
+    using services::OverdrawView;
 
     struct DispatcherScope
     {
@@ -62,7 +67,7 @@ namespace
 
         // Overdraw, as the editor's handler keeps it.
         std::uint32_t viewMode = 3;
-        std::uint32_t savedViewMode = 0;
+        OverdrawView overdrawView;
 
         // Navmesh overlay.
         bool hasNavmesh = true;
@@ -78,7 +83,7 @@ namespace
             dispatcher.registerQueryHandler<Query>([this, key](const Query&)
             {
                 ++reads;
-                return flags.at(key);
+                return key == "overdraw" ? OverdrawView::isOn(viewMode) : flags.at(key);
             });
             dispatcher.registerCommandHandler<Command>([this, key](const Command& command)
             {
@@ -91,15 +96,7 @@ namespace
                 flags[key] = value;
                 if (key == "overdraw")
                 {
-                    if (value)
-                    {
-                        savedViewMode = viewMode;
-                        viewMode = overdrawViewMode;
-                    }
-                    else
-                    {
-                        viewMode = savedViewMode;
-                    }
+                    viewMode = overdrawView.switchTo(value, viewMode).value_or(viewMode);
                 }
             });
         }
@@ -370,21 +367,58 @@ TEST_SUITE("MCP debug view tools")
         Fixture f;
         REQUIRE(f.viewMode == 3);
 
-        // Off while it is off: a write would set the view mode to the stored 0.
         f.ok("debug_view_set", {{"overdraw", false}});
         CHECK(f.viewMode == 3);
 
         f.ok("debug_view_set", {{"overdraw", true}});
-        CHECK(f.viewMode == overdrawViewMode);
-        CHECK(f.savedViewMode == 3);
+        CHECK(f.viewMode == OverdrawView::viewMode);
 
-        // On while it is on: a write would store the overdraw mode as the one to go back to.
         f.ok("debug_view_set", {{"overdraw", true}});
-        CHECK(f.savedViewMode == 3);
+        CHECK(f.viewMode == OverdrawView::viewMode);
 
         f.ok("debug_view_set", {{"overdraw", false}});
         CHECK(f.viewMode == 3);
         CHECK(f.writes == std::vector<std::string>{"overdraw=true", "overdraw=false"});
+    }
+
+    TEST_CASE("VK-1989: a view mode that the user picks while overdraw is on wins")
+    {
+        Fixture f;
+        f.ok("debug_view_set", {{"overdraw", true}});
+        f.viewMode = 5;
+
+        CHECK(f.ok("debug_view_get", json::object())["views"]["overdraw"] == false);
+        f.writes.clear();
+        f.ok("debug_view_set", {{"overdraw", false}});
+        CHECK(f.writes.empty());
+        CHECK(f.viewMode == 5);
+    }
+
+    TEST_CASE("VK-1989: the overdraw view goes back to the mode it replaced, and changes nothing twice")
+    {
+        OverdrawView view;
+        CHECK(view.switchTo(false, 3) == std::nullopt); // off already: the user's mode stays
+
+        CHECK(view.switchTo(true, 3) == OverdrawView::viewMode);
+        CHECK(view.switchTo(true, OverdrawView::viewMode) == std::nullopt); // does not remember itself
+        CHECK(view.switchTo(false, OverdrawView::viewMode) == 3u);
+
+        CHECK(view.switchTo(true, 7) == OverdrawView::viewMode);
+        CHECK(view.switchTo(false, 5) == std::nullopt); // the user picked another mode meanwhile
+        CHECK(view.switchTo(true, 5) == OverdrawView::viewMode);
+        CHECK(view.switchTo(false, OverdrawView::viewMode) == 5u);
+    }
+
+    TEST_CASE("VK-1989: the editor's overdraw switch follows the renderer's view mode")
+    {
+        const auto root = repo_scan::findRepoRoot();
+        REQUIRE(root.has_value());
+        std::string code = repo_scan::stripComments(repo_scan::readFile(
+            *root / "VFEngine" / "services" / "impl" / "render" / "EditorRenderServiceViewport.cpp"));
+        std::erase_if(code, [](unsigned char c) { return std::isspace(c) != 0; });
+        CHECK(code.find("overdrawView.switchTo(cmd.show,offScreenProvider->getViewMode())") != std::string::npos);
+        CHECK(code.find("returnoffScreenProvider&&OverdrawView::isOn(offScreenProvider->getViewMode());") !=
+              std::string::npos);
     }
 
     TEST_CASE("a setter that throws puts the earlier views back, the last one first")

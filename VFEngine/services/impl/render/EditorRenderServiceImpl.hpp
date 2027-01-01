@@ -6,6 +6,7 @@
 #include "../../providers/render/IEditorTextureProvider.hpp"
 #include "../../providers/render/IPostProcessProvider.hpp"
 #include "../../data/EntityHandle.hpp"
+#include "OverdrawView.hpp"
 #include <functional>
 #include <unordered_map>
 
@@ -27,9 +28,7 @@ namespace services
         uint32_t viewportHeight = 0;
         uint64_t frameCounter = 0;
         bool showNavmeshDebug = false;
-        bool showOverdraw = false;
-        uint32_t savedViewModeBeforeOverdraw = 0;
-        ViewportTextureHandle lastViewportHandle{};
+        OverdrawView overdrawView;
         bool viewportPrepared = false;  // true after prepare, consumed by render thread
 
         std::unordered_map<void*, EditorTextureHandle> loadedTextures;

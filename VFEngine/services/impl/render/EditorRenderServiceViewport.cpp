@@ -127,25 +127,16 @@ namespace services
         dispatcher.registerCommandHandler<events::render::SetShowOverdrawCommand>(
             [this](const events::render::SetShowOverdrawCommand& cmd)
             {
-                showOverdraw = cmd.show;
-                if (offScreenProvider)
-                {
-                    if (cmd.show)
-                    {
-                        savedViewModeBeforeOverdraw = offScreenProvider->getViewMode();
-                        offScreenProvider->setViewMode(20); // Overdraw visualization mode
-                    }
-                    else
-                    {
-                        offScreenProvider->setViewMode(savedViewModeBeforeOverdraw);
-                    }
-                }
+                if (!offScreenProvider)
+                    return;
+                if (const auto mode = overdrawView.switchTo(cmd.show, offScreenProvider->getViewMode()))
+                    offScreenProvider->setViewMode(*mode);
             });
 
         dispatcher.registerQueryHandler<events::render::GetShowOverdrawQuery>(
             [this](const events::render::GetShowOverdrawQuery&)
             {
-                return showOverdraw;
+                return offScreenProvider && OverdrawView::isOn(offScreenProvider->getViewMode());
             });
 
         dispatcher.registerCommandHandler<events::render::SetShowNavmeshDebugCommand>(
