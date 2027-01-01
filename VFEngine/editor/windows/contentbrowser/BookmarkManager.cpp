@@ -1,6 +1,7 @@
 #include "BookmarkManager.hpp"
 #include "events/EventDispatcher.hpp"
 #include "events/save/ConfigEvents.hpp"
+#include "print/Log.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <algorithm>
@@ -55,6 +56,7 @@ namespace windows
 
     void BookmarkManager::load()
     {
+        bookmarks.clear();
         events::save::GetConfigStringQuery q;
         q.key = "contentBrowser.bookmarks";
         q.defaultValue = "[]";
@@ -63,7 +65,6 @@ namespace windows
         try
         {
             json arr = json::parse(data);
-            bookmarks.clear();
             for (const auto& item : arr)
             {
                 Bookmark b;
@@ -73,6 +74,9 @@ namespace windows
                     bookmarks.push_back(std::move(b));
             }
         }
-        catch (...) {}
+        catch (const std::exception& e)
+        {
+            vfLogError("[ContentBrowser] The bookmarks of this project could not be read: {}", e.what());
+        }
     }
 }

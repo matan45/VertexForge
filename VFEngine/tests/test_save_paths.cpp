@@ -6,6 +6,12 @@
 #include "events/save/SaveEvents.hpp"
 #include "impl/save/ConfigService.hpp"
 #include "impl/save/SaveService.hpp"
+#include "test_repo_scan_helpers.hpp"
+
+// Editor code that no library holds.
+#include "windows/contentbrowser/BookmarkManager.cpp"
+
+#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -14,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #ifndef NOMINMAX
@@ -77,6 +84,45 @@ namespace
             std::error_code ec;
             fs::remove_all(folder, ec);
         }
+    };
+
+    std::string textOf(const fs::path& path)
+    {
+        std::ifstream stream(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    }
+
+    // Two project folders; GetProjectPathQuery answers `open`, which a case changes as the editor would.
+    struct TwoProjects
+    {
+        DispatcherScope dispatcherScope;
+        fs::path root = fs::temp_directory_path() / (L"VertexForge_SavePaths_TwoProjects_" + kHebrewWide);
+        std::optional<std::string> open;
+
+        TwoProjects()
+        {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+            events::EventDispatcher::instance().registerQueryHandler<events::project::GetProjectPathQuery>(
+                [this](const events::project::GetProjectPathQuery&) { return open; });
+        }
+
+        ~TwoProjects()
+        {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+
+        std::string project(const char* name) const { return (root / name / "Game.vfproj").string(); }
+        fs::path configOf(const char* name) const { return root / name / ".vertexforge" / "config.json"; }
+
+        void writeConfig(const char* name, const char* text) const
+        {
+            fs::create_directories(configOf(name).parent_path());
+            std::ofstream(configOf(name)) << text;
+        }
+
+        nlohmann::json savedConfig(const char* name) const { return nlohmann::json::parse(textOf(configOf(name))); }
     };
 }
 
@@ -208,8 +254,10 @@ TEST_SUITE("SavePaths")
 
         services::ConfigService config{root};
         config.setInt("answer", 41);
+        config.finishWrites();
         fs::create_hard_link(file, root / L"old.json"); // a second name shows what a save does to the old file
         config.setInt("answer", 42);
+        config.finishWrites();
         CHECK(services::ConfigService{root}.getInt("answer", 0) == 42);
         fs::remove(file);
         fs::rename(root / L"old.json", file);
@@ -218,6 +266,7 @@ TEST_SUITE("SavePaths")
         fs::permissions(file, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
                         fs::perm_options::remove);
         config.setInt("answer", 43); // logs an error
+        config.finishWrites();
         CHECK(services::ConfigService{root}.getInt("answer", 0) == 41);
         fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
         fs::remove_all(root, ec);
@@ -231,12 +280,6 @@ TEST_SUITE("SavePaths")
         fs::remove_all(root, ec);
         const fs::path file = root / L"config.json";
         const fs::path copy = root / L"config.unreadable.json";
-        const auto textOf = [](const fs::path& path)
-        {
-            std::ifstream stream(path, std::ios::binary);
-            return std::string(std::istreambuf_iterator<char>(stream), {});
-        };
-
         const std::string broken = "{\"volume\": 0.5, \"answer\": }";
         fs::create_directories(root);
         std::ofstream(file, std::ios::binary) << broken;
@@ -246,18 +289,174 @@ TEST_SUITE("SavePaths")
         const HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         REQUIRE(lock != INVALID_HANDLE_VALUE);
         config.setInt("answer", 41); // logs an error
+        config.finishWrites();
         CloseHandle(lock);
         CHECK(textOf(file) == broken);
         CHECK_FALSE(fs::exists(copy));
         CHECK(config.getInt("answer", 7) == 41); // still valid for this session
 
         config.setInt("answer", 42);
+        config.finishWrites();
         CHECK(textOf(copy) == broken);
         CHECK(services::ConfigService{root}.getInt("answer", 0) == 42);
 
         config.setInt("answer", 43); // the file is good now
+        config.finishWrites();
         CHECK(textOf(copy) == broken);
         fs::remove_all(root, ec);
+    }
+
+    TEST_CASE("VK-1971: the config of a project that opens after the first use is read")
+    {
+        // The editor asks for the bookmarks before its startup project is open.
+        TwoProjects projects;
+        projects.writeConfig("A", R"({"answer": 7, "name": "a"})");
+        services::ConfigService config{fs::path(L".vertexforge")};
+        CHECK(config.getInt("answer", 1) == 1);
+        config.setInt("noProject", 3);
+
+        projects.open = projects.project("A");
+        CHECK(config.getInt("answer", 1) == 7);
+        config.setInt("answer", 8);
+        config.finishWrites();
+        CHECK(projects.savedConfig("A") == nlohmann::json{{"answer", 8}, {"name", "a"}});
+    }
+
+    TEST_CASE("VK-1971: every project keeps its own config")
+    {
+        TwoProjects projects;
+        projects.writeConfig("A", R"({"a": 1})");
+        projects.writeConfig("B", R"({"b": 2})");
+        services::ConfigService config{fs::path(L".vertexforge")};
+
+        projects.open = projects.project("A");
+        config.setInt("a", 10);
+        config.setInt("a", 11); // still waits for its write when the project changes
+        projects.open = projects.project("B");
+        CHECK(config.getInt("a", 0) == 0);
+        CHECK(projects.savedConfig("A") == nlohmann::json{{"a", 11}});
+        config.setInt("b", 20);
+
+        projects.open.reset();
+        CHECK(config.getInt("b", 0) == 0);
+        CHECK(projects.savedConfig("B") == nlohmann::json{{"b", 20}});
+
+        projects.open = projects.project("A");
+        CHECK(config.getInt("a", 0) == 11);
+    }
+
+    TEST_CASE("VK-1971: a value that is there already is not written again")
+    {
+        TwoProjects projects;
+        projects.open = projects.project("A");
+        services::ConfigService config{fs::path(L".vertexforge")};
+        config.setInt("whole", 1);
+        config.setString("name", "a");
+        config.finishWrites();
+
+        std::ofstream(projects.configOf("A")) << "{}"; // shows whether a set writes
+        config.setInt("whole", 1);
+        config.setString("name", "a");
+        config.finishWrites();
+        CHECK(textOf(projects.configOf("A")) == "{}");
+
+        config.setFloat("whole", 1.0); // equal as JSON, but getInt would not find it any more
+        config.finishWrites();
+        CHECK(projects.savedConfig("A")["whole"].is_number_float());
+        CHECK(config.getFloat("whole", 0.0) == 1.0);
+    }
+
+    TEST_CASE("VK-1971: many sets, from several threads, end with every last value in the file")
+    {
+        TwoProjects projects;
+        projects.open = projects.project("A");
+        {
+            services::ConfigService config{fs::path(L".vertexforge")};
+            std::vector<std::thread> threads;
+            for (int thread = 0; thread < 4; ++thread)
+            {
+                threads.emplace_back([&config, thread]
+                {
+                    for (int value = 0; value <= 1000; ++value)
+                        config.setInt("thread" + std::to_string(thread), value);
+                });
+            }
+            for (std::thread& thread : threads)
+                thread.join();
+            CHECK(config.getInt("thread0", 0) == 1000);
+        }
+        CHECK(projects.savedConfig("A") ==
+              nlohmann::json{{"thread0", 1000}, {"thread1", 1000}, {"thread2", 1000}, {"thread3", 1000}});
+    }
+
+    TEST_CASE("VK-1971: a write that failed is tried again by the next set, also of the same value")
+    {
+        TwoProjects projects;
+        projects.writeConfig("A", R"({"answer": 1})");
+        projects.open = projects.project("A");
+        const fs::path file = projects.configOf("A");
+        services::ConfigService config{fs::path(L".vertexforge")};
+
+        fs::permissions(file, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                        fs::perm_options::remove);
+        config.setInt("answer", 2);
+        config.finishWrites();
+        fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
+        CHECK(projects.savedConfig("A") == nlohmann::json{{"answer", 1}});
+
+        config.setInt("answer", 2);
+        config.finishWrites();
+        CHECK(projects.savedConfig("A") == nlohmann::json{{"answer", 2}});
+    }
+
+    TEST_CASE("VK-1971: the loaded values stay when nobody answers for the project any more")
+    {
+        TwoProjects projects;
+        projects.writeConfig("A", R"({"answer": 7})");
+        projects.open = projects.project("A");
+        services::ConfigService config{fs::path(L".vertexforge")};
+        REQUIRE(config.getInt("answer", 1) == 7);
+
+        events::EventDispatcher::instance().clear(); // as while the editor closes
+        CHECK(config.getInt("answer", 1) == 7);
+        config.setInt("answer", 8);
+        config.finishWrites();
+        CHECK(projects.savedConfig("A") == nlohmann::json{{"answer", 8}});
+    }
+
+    TEST_CASE("VK-1971: the bookmarks are those of the open project")
+    {
+        TwoProjects projects;
+        services::ConfigService config{fs::path(L".vertexforge")};
+        config.registerEventHandlers(events::EventDispatcher::instance());
+        windows::BookmarkManager bookmarks; // no project is open yet
+
+        projects.open = projects.project("A");
+        bookmarks.load();
+        bookmarks.addBookmark("Assets/Trees");
+        projects.open = projects.project("B");
+        bookmarks.load();
+        CHECK(bookmarks.getBookmarks().empty());
+        bookmarks.addBookmark("Assets/Cars");
+
+        projects.open = projects.project("A");
+        bookmarks.load();
+        REQUIRE(bookmarks.getBookmarks().size() == 1);
+        CHECK(bookmarks.getBookmarks()[0].path == "Assets/Trees");
+
+        config.setString("contentBrowser.bookmarks", "[1"); // damaged by hand
+        bookmarks.load();
+        CHECK(bookmarks.getBookmarks().empty());
+
+        const auto repo = repo_scan::findRepoRoot();
+        REQUIRE(repo.has_value());
+        const std::string browser =
+            repo_scan::readFile(*repo / "VFEngine/editor/windows/contentbrowser/ContentBrowser.cpp");
+        const std::size_t loaded = browser.find("subscribe<events::project::ProjectLoadedNotification>");
+        REQUIRE(loaded != std::string::npos);
+        const std::size_t reload = browser.find("bookmarkManager->load();", loaded);
+        REQUIRE(reload != std::string::npos);
+        CHECK(reload < browser.find("dispatcher.subscribe<", loaded + 1));
     }
 
     TEST_CASE("a service unregisters its handlers on destruction, only when it registered them")

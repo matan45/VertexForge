@@ -24,6 +24,7 @@ namespace windows
         bool isBookmarked(const std::string& path) const;
 
         void save();
+        // The bookmarks of the open project.
         void load();
     };
 }

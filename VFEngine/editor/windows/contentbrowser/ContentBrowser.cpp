@@ -90,6 +90,7 @@ namespace windows
             {
                 typeCache.clear();
                 thumbnailCache.invalidateAll();
+                bookmarkManager->load();
                 if (!notification.project.workingDirectory.empty())
                 {
                     navigateTo(notification.project.workingDirectory);
