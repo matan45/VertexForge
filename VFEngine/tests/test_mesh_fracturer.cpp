@@ -52,6 +52,30 @@ namespace
         "f 12/1/4 16/1/4 15/1/4 11/1/4\n"
         "f 9/1/5 13/1/5 16/1/5 12/1/5\n"
         "f 10/1/6 11/1/6 15/1/6 14/1/6\n";
+
+    // How far the vertex that lies farthest outside of the hull is from it, 0 when the hull holds them all.
+    float farthestOutside(const resource::ConvexHull& hull, const std::vector<resource::Vertex>& vertices)
+    {
+        glm::vec3 inside(0.0f);
+        for (const glm::vec3& corner : hull.vertices)
+            inside += corner / static_cast<float>(hull.vertices.size());
+
+        float farthest = 0.0f;
+        for (size_t i = 0; i + 2 < hull.indices.size(); i += 3)
+        {
+            const glm::vec3 corner = hull.vertices.at(hull.indices[i]);
+            glm::vec3 normal = glm::cross(hull.vertices.at(hull.indices[i + 1]) - corner,
+                                          hull.vertices.at(hull.indices[i + 2]) - corner);
+            if (glm::length(normal) < 1e-8f)
+                continue;
+            normal = glm::normalize(normal);
+            if (glm::dot(normal, inside - corner) > 0.0f)
+                normal = -normal;
+            for (const resource::Vertex& vertex : vertices)
+                farthest = std::max(farthest, glm::dot(normal, vertex.position - corner));
+        }
+        return farthest;
+    }
 }
 
 TEST_SUITE("MeshFracturer")
@@ -171,6 +195,32 @@ TEST_SUITE("MeshFracturer")
                   .successCount == 1);
         checkBounds(boundsOf(project.mesh()), {-1.0f, -1.0f, -1.0f}, {7.0f, 1.0f, 1.0f});
         checkBounds(boundsOfPieces(project), {-1.0f, -1.0f, -1.0f}, {7.0f, 1.0f, 1.0f});
+    }
+
+    TEST_CASE("The collision hull of a slanted piece holds the whole piece")
+    {
+        const CubeProject project("VertexForge_FractureHulls");
+        project.import(Options{});
+        REQUIRE(fracture(project, Options{{"fractureFragmentCount", int32_t{6}}, {"fractureRandomSeed", int32_t{7}}})
+                    .successCount == 1);
+
+        const auto stream = resource::MeshStreamResource::openStream(project.fractured().string());
+        REQUIRE(stream != nullptr);
+        REQUIRE(stream->getHeader().numSubmeshes >= 2);
+        for (uint32_t piece = 0; piece < stream->getHeader().numSubmeshes; ++piece)
+        {
+            CAPTURE(piece);
+            std::vector<resource::Vertex> vertices;
+            std::vector<uint32_t> indices;
+            REQUIRE(stream->readLODLevel(piece, 0, vertices, indices));
+            resource::ConvexDecompositionData collision;
+            REQUIRE(stream->readConvexDecomposition(piece, collision));
+            REQUIRE(collision.hulls.size() == 1);
+            REQUIRE(collision.hulls[0].indices.size() >= 12);
+
+            // 32 corners cannot follow every edge: 0.085 is the farthest of these pieces of a cube of size 2.
+            CHECK(farthestOutside(collision.hulls[0], vertices) < 0.1f);
+        }
     }
 
     TEST_CASE("VK-1844: a cancelled fracture changes nothing")

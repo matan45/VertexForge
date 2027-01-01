@@ -2,6 +2,7 @@
 
 #include "ConvexHullGenerator.hpp"
 #include <algorithm>
+#include <limits>
 
 namespace destruction
 {
@@ -33,6 +34,8 @@ namespace destruction
         params.m_resolution = config.resolution;
         params.m_maxNumVerticesPerCH = config.maxVerticesPerHull;
         params.m_shrinkWrap = config.shrinkWrap;
+        // Any error is allowed, or V-HACD splits a slanted piece up to 1024 times and merges it all back into the one hull.
+        params.m_minimumVolumePercentErrorAllowed = std::numeric_limits<double>::max();
 
         VHACD::IVHACD* vhacd = VHACD::CreateVHACD();
 
