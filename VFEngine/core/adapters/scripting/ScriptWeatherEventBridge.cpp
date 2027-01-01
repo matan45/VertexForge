@@ -3,7 +3,6 @@
 #include <value/NativeArray.hpp>
 
 #include "ScriptWeatherEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "../api/NativeHelpers.hpp"
 #include "../../services/events/EventDispatcher.hpp"
 #include "events/weather/WeatherEvents.hpp"
@@ -18,9 +17,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptWeatherEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -73,58 +70,13 @@ namespace core
     void ScriptWeatherEventBridge::dispatchGlobalCallback(
         const char* methodName, const std::vector<value::Value>& args)
     {
-        const std::string requiredInterface = kWeatherEventListener;
-
-        for (const auto& [instanceId, entityHandle] : instanceToEntity)
-        {
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(requiredInterface) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(entityHandle, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName, args);
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptWeatherEventBridge] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.everywhere(kWeatherEventListener), methodName, args);
     }
 
     void ScriptWeatherEventBridge::dispatchEntityCallback(
         const char* methodName, uint32_t entityId)
     {
-        const std::string requiredInterface = kWeatherEventListener;
-
-        for (const auto& [instanceId, entityHandle] : instanceToEntity)
-        {
-            if (static_cast<uint32_t>(entityHandle.id) != entityId) continue;
-
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(requiredInterface) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(entityHandle, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName, {});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptWeatherEventBridge] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.onEntity({entityId}, kWeatherEventListener), methodName,
+                           std::vector<value::Value>{});
     }
 }

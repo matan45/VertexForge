@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptUIEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/ui/UIEvents.hpp"
 
 #include "print/Log.hpp"
@@ -14,46 +13,16 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptUIEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
     void ScriptUIEventBridge::dispatchToListeners(
-        const std::string& interfaceName,
+        const char* interfaceName,
         const char* methodName,
         ArgsBuilder buildArgs)
     {
-        for (const auto& [instanceId, interfaces] : instanceToInterfaces)
-        {
-            if (interfaces.find(interfaceName) == interfaces.end())
-            {
-                continue;
-            }
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end())
-            {
-                continue;
-            }
-
-            auto entityIt = instanceToEntity.find(instanceId);
-            auto entity = entityIt != instanceToEntity.end()
-                ? entityIt->second
-                : ::services::EntityHandle::invalid();
-
-            try
-            {
-                AmbientScriptContext ctx(entity, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName, buildArgs());
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptingAdapter] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.everywhere(interfaceName), methodName, buildArgs());
     }
 
     // ============================================

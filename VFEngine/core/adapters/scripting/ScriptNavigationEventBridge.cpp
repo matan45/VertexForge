@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptNavigationEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/navmesh/NavmeshEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
@@ -16,9 +15,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptNavigationEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -64,30 +61,7 @@ namespace core
             static_cast<entt::entity>(entity.id));
         if (!scriptComp) return;
 
-        const std::string requiredInterface = kNavigationEventListener;
-
-        for (const auto& [instanceId, entityHandle] : instanceToEntity)
-        {
-            if (entityHandle.id != entity.id) continue;
-
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(requiredInterface) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(entity, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName, {});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptNavigationEventBridge] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.onEntity(entity, kNavigationEventListener), methodName,
+                           std::vector<value::Value>{});
     }
 }

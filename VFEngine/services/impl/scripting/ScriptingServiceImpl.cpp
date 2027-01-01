@@ -4,6 +4,7 @@
 #include "../../events/scripting/ScriptingEvents.hpp"
 #include "../../events/editor/EditorModeEvents.hpp"
 #include "../../events/project/ProjectEvents.hpp"
+#include "../../events/scene/SceneSettingsEvents.hpp"
 #include "../../events/input/ActionMappingEvents.hpp"
 #include "../../events/scene/EntityTransformEvents.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -22,6 +23,32 @@ namespace services
 {
     using internal::fromHandle;
     using internal::toHandle;
+
+    namespace
+    {
+        // Null when a callback has ended this script meanwhile.
+        components::ScriptEntry* findInstance(entt::registry& registry, entt::entity entity, uint64_t instanceId)
+        {
+            if (!registry.valid(entity)) return nullptr;
+            auto* scriptComp = registry.try_get<components::ScriptComponent>(entity);
+            if (!scriptComp) return nullptr;
+
+            const auto it = std::ranges::find(scriptComp->scripts, instanceId, &components::ScriptEntry::instanceId);
+            return it == scriptComp->scripts.end() ? nullptr : &*it;
+        }
+
+        // The entry that is still to get its instance; null when it is gone or another one by now.
+        components::ScriptEntry* findWaitingEntry(entt::registry& registry, entt::entity entity, size_t scriptIndex,
+                                                  const std::string& scriptPath)
+        {
+            if (!registry.valid(entity)) return nullptr;
+            auto* scriptComp = registry.try_get<components::ScriptComponent>(entity);
+            if (!scriptComp || scriptIndex >= scriptComp->scripts.size()) return nullptr;
+
+            components::ScriptEntry& entry = scriptComp->scripts[scriptIndex];
+            return entry.instanceId == 0 && entry.scriptPath == scriptPath ? &entry : nullptr;
+        }
+    }
 
     ScriptingServiceImpl::ScriptingServiceImpl(IScriptingProvider* scriptingProvider,
                                                std::shared_ptr<scene::SceneGraphSystem> sceneGraph)
@@ -63,8 +90,28 @@ namespace services
             if (entry.instanceId != 0)
             {
                 errorReporter.forget(entry.instanceId);
+                orphanedInstances.push_back(entry.instanceId);
             }
         }
+    }
+
+    void ScriptingServiceImpl::unloadOrphanedInstances()
+    {
+        if (orphanedInstances.empty()) return;
+
+        // Only the scripts of the old scene can hear its onSceneUnloaded and the onSceneLoaded of the next one: the
+        // scripts of the new scene have no instance yet. So they stay until the load is over.
+        try
+        {
+            if (::events::EventDispatcher::instance().query(events::scene::IsSceneLoadPendingQuery{})) return;
+        }
+        catch (const std::exception&) {} // no scene service: nothing is loading
+
+        for (const uint64_t instanceId : orphanedInstances)
+        {
+            scriptingProvider->unloadScript(instanceId);
+        }
+        orphanedInstances.clear();
     }
 
     template<std::invocable Call>
@@ -100,6 +147,41 @@ namespace services
             // VK-1835: reported once per instance and hook, then only as repeat counts, instead of one line per
             // frame (or, for every hook but onUpdate, nothing at all).
             errorReporter.report(instanceId, hook, scriptPath, entityName, e.what());
+        }
+    }
+
+    void ScriptingServiceImpl::collectStartedScripts(entt::registry& registry, std::vector<StartedScript>& scripts)
+    {
+        scripts.clear();
+        for (const auto [entity, scriptComp] : registry.view<components::ScriptComponent>().each())
+        {
+            for (const auto& entry : scriptComp.scripts)
+            {
+                if (entry.started && entry.instanceId != 0) scripts.push_back({entity, entry.instanceId});
+            }
+        }
+    }
+
+    template<std::invocable<uint64_t> Call>
+    void ScriptingServiceImpl::forEachStartedScript(ScriptHook hook, Call&& call)
+    {
+        auto& registry = scene::EntityRegistry::getRegistry();
+        collectStartedScripts(registry, startedScratch);
+
+        for (const StartedScript& script : startedScratch)
+        {
+            const auto* entry = findInstance(registry, script.entity, script.instanceId);
+            if (!entry || !entry->enabled || !scene::isActiveInScene(registry, script.entity)) continue;
+
+            // VK-1835: copied for the error report and the breadcrumb, as in updateScripts.
+            entityNameScratch.clear();
+            if (const auto* nameComp = registry.try_get<components::NameComponent>(script.entity))
+            {
+                entityNameScratch.assign(nameComp->name);
+            }
+            scriptPathScratch.assign(entry->scriptPath);
+            invokeScriptHook(hook, script.instanceId, scriptPathScratch, entityNameScratch,
+                             [&call, instanceId = script.instanceId]() { call(instanceId); });
         }
     }
 
@@ -358,32 +440,37 @@ namespace services
         auto enttEntity = fromHandle(entity);
         auto& registry = scene::EntityRegistry::getRegistry();
 
-        if (!registry.all_of<components::ScriptComponent>(enttEntity))
+        if (!registry.valid(enttEntity) || !registry.all_of<components::ScriptComponent>(enttEntity))
         {
             return;
         }
 
-        auto& scriptComp = registry.get<components::ScriptComponent>(enttEntity);
-        auto* entry = scriptComp.findByPath(scriptPath);
+        auto* entry = registry.get<components::ScriptComponent>(enttEntity).findByPath(scriptPath);
 
         if (!entry)
         {
             return;
         }
 
+        const uint64_t instanceId = entry->instanceId;
+
         // Call onDestroy if script was started
         if (entry->started)
         {
-            scriptingProvider->callOnDestroy(entry->instanceId);
+            // First, or an onDestroy that destroys its own entity would come back here without end.
+            entry->started = false;
+            scriptingProvider->callOnDestroy(instanceId);
+            if (!findInstance(registry, enttEntity, instanceId)) return; // it did, and this script is detached
         }
 
         // VK-1835: log this instance's uncounted error repeats now and forget its errors.
-        errorReporter.forget(entry->instanceId);
+        errorReporter.forget(instanceId);
 
         // Unload from provider
-        scriptingProvider->unloadScript(entry->instanceId);
+        scriptingProvider->unloadScript(instanceId);
 
         // Remove from component (shifts the remaining entries' indices)
+        auto& scriptComp = registry.get<components::ScriptComponent>(enttEntity);
         scriptComp.removeByPath(scriptPath);
         scriptListDirty = true;
 
@@ -519,6 +606,8 @@ namespace services
         try { dispatcher.execute(events::input::ClearConsumedActionsCommand{}); }
         catch (...) {}
 
+        unloadOrphanedInstances();
+
         auto& registry = scene::EntityRegistry::getRegistry();
 
         if (scriptListDirty)
@@ -583,26 +672,37 @@ namespace services
                     }
                 }
 
+                const std::string waitingPath = entry.scriptPath;
                 auto info = scriptingProvider->loadScript(path, toHandle(entity));
                 if (info.has_value())
                 {
-                    entry.instanceId = info->instanceId;
-                    entry.playbackState = ScriptPlaybackState::Playing;
-                    scriptingProvider->setInstancePriority(entry.instanceId, entry.inputPriority);
+                    // The constructor ran: it may have destroyed this entity, or attached and detached scripts of it.
+                    components::ScriptEntry* loaded = findWaitingEntry(registry, entity, scriptIndex, waitingPath);
+                    if (!loaded)
+                    {
+                        scriptingProvider->unloadScript(info->instanceId);
+                        continue;
+                    }
+
+                    loaded->instanceId = info->instanceId;
+                    loaded->playbackState = ScriptPlaybackState::Playing;
+                    scriptingProvider->setInstancePriority(info->instanceId, loaded->inputPriority);
 
                     // VK-1726: a loaded save slot restores this instance's @Saveable fields here (SaveService),
                     // before playVFX runs its onStart.
                     events::scripting::ScriptInstanceCreatedNotification created;
-                    created.instanceId = entry.instanceId;
+                    created.instanceId = info->instanceId;
                     created.entity = toHandle(entity);
                     if (registry.all_of<components::UUIDComponent>(entity))
                     {
                         created.entityUUID = registry.get<components::UUIDComponent>(entity).id.getValue();
                     }
-                    created.className = scriptingProvider->getInstanceClassName(entry.instanceId);
+                    created.className = scriptingProvider->getInstanceClassName(info->instanceId);
                     dispatcher.publish(created);
 
-                    scriptingProvider->playVFX(entry.instanceId);
+                    // onStart may destroy this entity or detach a script of it: then `entry` is gone or another one.
+                    scriptingProvider->playVFX(info->instanceId);
+                    if (findInstance(registry, entity, info->instanceId) != &entry) continue;
                 }
                 else
                 {
@@ -613,7 +713,9 @@ namespace services
             if (!entry.started && entry.playbackState == ScriptPlaybackState::Stopped)
             {
                 entry.playbackState = ScriptPlaybackState::Playing;
-                scriptingProvider->playVFX(entry.instanceId);
+                const uint64_t instanceId = entry.instanceId;
+                scriptingProvider->playVFX(instanceId);
+                if (findInstance(registry, entity, instanceId) != &entry) continue;
             }
 
             if (entry.playbackState == ScriptPlaybackState::Playing && !entry.started)
@@ -622,11 +724,13 @@ namespace services
                 if (entry.enabled)
                 {
                     scriptPathScratch.assign(entry.scriptPath);
-                    invokeScriptHook(ScriptHook::Enable, entry.instanceId, scriptPathScratch, entityNameScratch,
-                                     [this, instanceId = entry.instanceId]()
+                    const uint64_t instanceId = entry.instanceId;
+                    invokeScriptHook(ScriptHook::Enable, instanceId, scriptPathScratch, entityNameScratch,
+                                     [this, instanceId]()
                                      {
                                          scriptingProvider->callOnEnable(instanceId);
                                      });
+                    if (findInstance(registry, entity, instanceId) != &entry) continue;
                 }
             }
 
@@ -670,32 +774,10 @@ namespace services
 
     void ScriptingServiceImpl::fixedUpdateScripts(float fixedDeltaTime)
     {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::ScriptComponent>();
-
-        for (auto entity : view)
+        forEachStartedScript(ScriptHook::FixedUpdate, [this, fixedDeltaTime](uint64_t instanceId)
         {
-            // VK-1835: copied for the error report and the breadcrumb, as in updateScripts.
-            entityNameScratch.clear();
-            if (registry.all_of<components::NameComponent>(entity))
-            {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive) continue;
-                entityNameScratch.assign(nameComp.name);
-            }
-
-            auto& scriptComp = view.get<components::ScriptComponent>(entity);
-            for (auto& entry : scriptComp.scripts)
-            {
-                if (!entry.enabled || !entry.started || entry.instanceId == 0) continue;
-                scriptPathScratch.assign(entry.scriptPath);
-                invokeScriptHook(ScriptHook::FixedUpdate, entry.instanceId, scriptPathScratch, entityNameScratch,
-                                 [this, instanceId = entry.instanceId, fixedDeltaTime]()
-                                 {
-                                     scriptingProvider->callOnFixedUpdate(instanceId, fixedDeltaTime);
-                                 });
-            }
-        }
+            scriptingProvider->callOnFixedUpdate(instanceId, fixedDeltaTime);
+        });
 
         // Re-point the breadcrumb away from the last script, as updateScripts does before its coroutine tick.
         crashContextScratch.assign("script fixed-update coroutines tick");
@@ -706,32 +788,10 @@ namespace services
 
     void ScriptingServiceImpl::lateUpdateScripts(float deltaTime)
     {
-        auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::ScriptComponent>();
-
-        for (auto entity : view)
+        forEachStartedScript(ScriptHook::LateUpdate, [this, deltaTime](uint64_t instanceId)
         {
-            // VK-1835: copied for the error report and the breadcrumb, as in updateScripts.
-            entityNameScratch.clear();
-            if (registry.all_of<components::NameComponent>(entity))
-            {
-                const auto& nameComp = registry.get<components::NameComponent>(entity);
-                if (!nameComp.isActive) continue;
-                entityNameScratch.assign(nameComp.name);
-            }
-
-            auto& scriptComp = view.get<components::ScriptComponent>(entity);
-            for (auto& entry : scriptComp.scripts)
-            {
-                if (!entry.enabled || !entry.started || entry.instanceId == 0) continue;
-                scriptPathScratch.assign(entry.scriptPath);
-                invokeScriptHook(ScriptHook::LateUpdate, entry.instanceId, scriptPathScratch, entityNameScratch,
-                                 [this, instanceId = entry.instanceId, deltaTime]()
-                                 {
-                                     scriptingProvider->callOnLateUpdate(instanceId, deltaTime);
-                                 });
-            }
-        }
+            scriptingProvider->callOnLateUpdate(instanceId, deltaTime);
+        });
 
         // A native fault in later frame work must not be attributed to the last onLateUpdate that ran.
         util::setCrashLogContext("");
@@ -740,33 +800,40 @@ namespace services
     void ScriptingServiceImpl::stopAllScripts()
     {
         auto& registry = scene::EntityRegistry::getRegistry();
-        auto view = registry.view<components::ScriptComponent>();
+        std::vector<StartedScript> scripts;
+        collectStartedScripts(registry, scripts);
 
-        for (auto entity : view)
+        // Call onDisable then onDestroy for started scripts
+        for (const auto [entity, instanceId] : scripts)
         {
-            auto& scriptComp = view.get<components::ScriptComponent>(entity);
+            auto* entry = findInstance(registry, entity, instanceId);
+            if (entry && entry->started && entry->enabled)
+            {
+                // VK-1835: reported here, so a throwing onDisable no longer skips onDestroy and the reset.
+                entityNameScratch.clear();
+                if (const auto* nameComp = registry.try_get<components::NameComponent>(entity))
+                {
+                    entityNameScratch.assign(nameComp->name);
+                }
+                scriptPathScratch.assign(entry->scriptPath);
+                invokeScriptHook(ScriptHook::Disable, instanceId, scriptPathScratch, entityNameScratch,
+                                 [this, id = instanceId]()
+                                 {
+                                     scriptingProvider->callOnDisable(id);
+                                 });
+                entry = findInstance(registry, entity, instanceId);
+            }
+            if (entry && entry->started)
+            {
+                entry->started = false; // first, as in detachScript
+                scriptingProvider->callOnDestroy(instanceId);
+            }
+        }
+
+        for (auto [entity, scriptComp] : registry.view<components::ScriptComponent>().each())
+        {
             for (auto& entry : scriptComp.scripts)
             {
-                // Call onDisable then onDestroy for started scripts
-                if (entry.started)
-                {
-                    if (entry.enabled)
-                    {
-                        // VK-1835: reported here, so a throwing onDisable no longer skips onDestroy and the reset.
-                        entityNameScratch.clear();
-                        if (const auto* nameComp = registry.try_get<components::NameComponent>(entity))
-                        {
-                            entityNameScratch.assign(nameComp->name);
-                        }
-                        scriptPathScratch.assign(entry.scriptPath);
-                        invokeScriptHook(ScriptHook::Disable, entry.instanceId, scriptPathScratch, entityNameScratch,
-                                         [this, instanceId = entry.instanceId]()
-                                         {
-                                             scriptingProvider->callOnDisable(instanceId);
-                                         });
-                    }
-                    scriptingProvider->callOnDestroy(entry.instanceId);
-                }
                 // Reset script entry state
                 entry.instanceId = 0;
                 entry.started = false;
@@ -780,6 +847,7 @@ namespace services
         // VK-1835: before the unload, which starts the instance ids again at 1.
         errorReporter.flush();
         scriptingProvider->unloadAllScripts();
+        orphanedInstances.clear();
         scriptListDirty = true;
         vfLogInfo("[Script] All scripts stopped");
     }

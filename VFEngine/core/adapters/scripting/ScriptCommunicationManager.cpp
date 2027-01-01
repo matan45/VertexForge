@@ -161,10 +161,16 @@ namespace core
         auto it = eventListeners.find(eventName);
         if (it == eventListeners.end()) return;
 
-        // Copy the listener list in case callbacks modify it
-        auto listeners = it->second;
+        // Copied, and each looked up again: a callback may add listeners, and take away others with their scripts.
+        const auto listeners = it->second;
         for (const auto& listener : listeners)
         {
+            const auto current = eventListeners.find(eventName);
+            if (current == eventListeners.end() ||
+                std::none_of(current->second.begin(), current->second.end(),
+                    [&listener](const Listener& l) { return l.token == listener.token; }))
+                continue;
+
             try
             {
                 auto entityIt = instanceToEntity.find(listener.ownerInstanceId);

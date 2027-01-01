@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace services
 {
@@ -41,6 +42,18 @@ namespace services
         // script may destroy its own entity (and the entry holding the path) inside the hook.
         std::string scriptPathScratch;
 
+        // A callback may destroy any entity and detach any script. So a pass over the scripts walks a list like this one
+        // and looks each script up again.
+        struct StartedScript
+        {
+            entt::entity entity;
+            uint64_t instanceId;
+        };
+        std::vector<StartedScript> startedScratch;
+
+        // The instances whose entity went away another way than detachScript, until unloadOrphanedInstances.
+        std::vector<uint64_t> orphanedInstances;
+
         // VK-1835: script hook errors, logged once per instance and hook, then only as repeat counts.
         ScriptErrorReporter errorReporter;
 
@@ -51,6 +64,14 @@ namespace services
         template<std::invocable Call>
         void invokeScriptHook(ScriptHook hook, uint64_t instanceId, std::string_view scriptPath,
                               std::string_view entityName, Call&& call);
+
+        static void collectStartedScripts(entt::registry& registry, std::vector<StartedScript>& scripts);
+
+        // Runs a hook of every started and enabled script on an active entity.
+        template<std::invocable<uint64_t> Call>
+        void forEachStartedScript(ScriptHook hook, Call&& call);
+
+        void unloadOrphanedInstances();
 
         void onScriptComponentChanged(entt::registry& registry, entt::entity entity);
         void onScriptComponentDestroyed(entt::registry& registry, entt::entity entity);

@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptAnimationEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "../../services/events/animation/AnimationEventEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
@@ -16,9 +15,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptAnimationEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -61,31 +58,7 @@ namespace core
             static_cast<entt::entity>(entity.id));
         if (!scriptComp) return;
 
-        for (const auto& [instanceId, entityHandle] : instanceToEntity)
-        {
-            if (entityHandle.id != entity.id) continue;
-
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(kAnimationEventListener) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(entity, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, "onAnimationEvent",
-                                        {value::Value(eventName),
-                                         value::Value(stateName),
-                                         value::Value(payload)});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptAnimationEventBridge] onAnimationEvent callback error: {}", e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.onEntity(entity, kAnimationEventListener), "onAnimationEvent",
+                           std::vector{value::Value(eventName), value::Value(stateName), value::Value(payload)});
     }
 }

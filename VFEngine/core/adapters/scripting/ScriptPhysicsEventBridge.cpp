@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptPhysicsEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/physics/PhysicsEvents.hpp"
 #include "events/physics/PhysicsAnimationEvents.hpp"
 #include "scene/EntityRegistry.hpp"
@@ -17,9 +16,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptPhysicsEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -97,29 +94,8 @@ namespace core
             static_cast<entt::entity>(self.id));
         if (!scriptComp) return;
 
-        for (const auto& [instanceId, entityHandle] : instanceToEntity)
-        {
-            if (entityHandle.id != self.id) continue;
-
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(kRagdollListener) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(self, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName, {});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptPhysicsEventBridge] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.onEntity(self, kRagdollListener), methodName,
+                           std::vector<value::Value>{});
     }
 
     void ScriptPhysicsEventBridge::dispatchCollisionCallback(
@@ -133,7 +109,7 @@ namespace core
             static_cast<entt::entity>(self.id));
         if (!scriptComp) return;
 
-        std::string requiredInterface;
+        const char* requiredInterface = nullptr;
         std::string methodStr(methodName);
         if (methodStr == "onCollisionEnter" || methodStr == "onCollisionExit")
             requiredInterface = kCollisionListener;
@@ -142,29 +118,7 @@ namespace core
         else
             return;
 
-        for (const auto& [instanceId, entityHandle] : instanceToEntity)
-        {
-            if (entityHandle.id != self.id) continue;
-
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(requiredInterface) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(self, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName,
-                                        {value::Value(static_cast<int>(other.id))});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptPhysicsEventBridge] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.onEntity(self, requiredInterface), methodName,
+                           std::vector{value::Value(static_cast<int>(other.id))});
     }
 }

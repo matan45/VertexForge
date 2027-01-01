@@ -33,19 +33,21 @@ namespace core
         }
 
         void callScriptMethod(::services::ScriptInterpreter* interpreter,
-                              std::unordered_map<uint64_t, std::any>& instanceToObject,
-                              std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity,
+                              const std::unordered_map<uint64_t, std::any>& instanceToObject,
+                              const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity,
                               uint64_t instanceId, const char* methodName,
                               const std::vector<value::Value>& args,
                               HookKind kind = HookKind::Required)
         {
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) return;
+            const auto objIt = instanceToObject.find(instanceId);
+            const auto entityIt = instanceToEntity.find(instanceId);
+            if (objIt == instanceToObject.end() || entityIt == instanceToEntity.end()) return;
 
-            auto& instance = std::any_cast<value::Value&>(objIt->second);
+            // A copy: the call may unload the script and take it out of the map.
+            const auto instance = std::any_cast<const value::Value&>(objIt->second);
             if (kind == HookKind::Optional && !declaresInstanceMethod(instance, methodName, args.size())) return;
 
-            AmbientScriptContext ctx(instanceToEntity[instanceId], instanceId);
+            AmbientScriptContext ctx(entityIt->second, instanceId);
             interpreter->callMethod(instance, methodName, args);
         }
     }
@@ -226,13 +228,14 @@ namespace core
     {
         if (!isScriptLoaded(instanceId)) return "";
 
-        auto objIt = instanceToObject.find(instanceId);
-        if (objIt == instanceToObject.end()) return "";
+        const auto objIt = instanceToObject.find(instanceId);
+        const auto entityIt = instanceToEntity.find(instanceId);
+        if (objIt == instanceToObject.end() || entityIt == instanceToEntity.end()) return "";
 
         try
         {
-            AmbientScriptContext ctx(instanceToEntity[instanceId], instanceId);
-            auto& instance = std::any_cast<value::Value&>(objIt->second);
+            AmbientScriptContext ctx(entityIt->second, instanceId);
+            const auto instance = std::any_cast<const value::Value&>(objIt->second); // a copy, as in callScriptMethod
 
             std::vector<value::Value> valueArgs;
             for (const auto& arg : args)
@@ -296,15 +299,15 @@ namespace core
             return;
         }
 
-        auto& state = instanceToPlaybackState[instanceId];
-        if (state == services::ScriptPlaybackState::Stopped)
+        if (instanceToPlaybackState[instanceId] == services::ScriptPlaybackState::Stopped)
             callOnStart(instanceId);
-        state = services::ScriptPlaybackState::Playing;
+        if (!isScriptLoaded(instanceId)) return; // onStart destroyed its own entity
+        instanceToPlaybackState[instanceId] = services::ScriptPlaybackState::Playing;
         vfLogInfo("[ScriptingAdapter] Script {} now playing", instanceId);
     }
 
     void ScriptingAdapter::setInstancePriority(uint64_t instanceId, int priority)
     {
-        instanceToPriority[instanceId] = priority;
+        if (isScriptLoaded(instanceId)) instanceToPriority[instanceId] = priority;
     }
 }

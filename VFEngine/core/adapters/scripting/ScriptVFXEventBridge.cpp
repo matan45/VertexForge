@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptVFXEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "../../services/events/vfx/VFXEventNotifications.hpp"
 
 #include "print/Log.hpp"
@@ -14,9 +13,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptVFXEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -69,38 +66,9 @@ namespace core
         value::Value velocityObj = interpreter->createObject("Vec3f",
             {value::Value(velX), value::Value(velY), value::Value(velZ)});
 
-        // Snapshot the (instanceId, entityHandle) pairs before dispatching: a script's
-        // onVFXParticleEvent can synchronously destroy or spawn an entity, which erases
-        // from / rehashes instanceToEntity mid-iteration and would invalidate a live
-        // iterator. Iterating a copy keeps the loop valid; the find() calls below
-        // re-validate that each instance still exists before we touch it.
-        const std::vector<std::pair<uint64_t, ::services::EntityHandle>> listeners(
-            instanceToEntity.begin(), instanceToEntity.end());
-        for (const auto& [instanceId, entityHandle] : listeners)
-        {
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(kVFXEventListener) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(entityHandle, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, "onVFXParticleEvent",
-                                        {value::Value(static_cast<int>(eventType)),
-                                         positionObj,
-                                         velocityObj,
-                                         value::Value(static_cast<int>(entityId))});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptVFXEventBridge] onVFXParticleEvent callback error: {}", e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.everywhere(kVFXEventListener), "onVFXParticleEvent",
+                           std::vector{value::Value(static_cast<int>(eventType)), positionObj, velocityObj,
+                                       value::Value(static_cast<int>(entityId))});
     }
 
     void ScriptVFXEventBridge::dispatchComboCue(
@@ -124,36 +92,7 @@ namespace core
              value::Value(col.a),
              value::Value(hasScl), value::Value(scl)});
 
-        // Snapshot the (instanceId, entityHandle) pairs before dispatching: a script's
-        // onComboCue can synchronously destroy or spawn an entity (the hook is meant for
-        // exactly that), which erases from / rehashes instanceToEntity mid-iteration and
-        // would invalidate a live iterator. Iterating a copy keeps the loop valid; the
-        // find() calls below re-validate that each instance still exists before we touch it.
-        const std::vector<std::pair<uint64_t, ::services::EntityHandle>> listeners(
-            instanceToEntity.begin(), instanceToEntity.end());
-        for (const auto& [instanceId, entityHandle] : listeners)
-        {
-            auto interfaceIt = instanceToInterfaces.find(instanceId);
-            if (interfaceIt == instanceToInterfaces.end() ||
-                interfaceIt->second.find(kVFXComboCueListener) == interfaceIt->second.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(entityHandle, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, "onComboCue",
-                                        {value::Value(static_cast<int>(comboId)),
-                                         value::Value(cueName),
-                                         payloadObj});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptVFXEventBridge] onComboCue callback error: {}", e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.everywhere(kVFXComboCueListener), "onComboCue",
+                           std::vector{value::Value(static_cast<int>(comboId)), value::Value(cueName), payloadObj});
     }
 }

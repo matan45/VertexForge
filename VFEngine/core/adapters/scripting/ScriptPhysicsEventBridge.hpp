@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ScriptListeners.hpp"
 #include "../../services/events/EventDispatcher.hpp"
 #include "../../services/providers/scripting/IScriptingProvider.hpp"
 #include <array>
@@ -46,9 +47,7 @@ namespace core
         void dispatchRagdollCallback(const char* methodName, ::services::EntityHandle self);
 
         ::services::ScriptInterpreter* interpreter;
-        const std::unordered_map<uint64_t, std::unordered_set<std::string>>& instanceToInterfaces;
-        std::unordered_map<uint64_t, std::any>& instanceToObject;
-        const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity;
+        ScriptListeners listeners;
 
         std::vector<::events::SubscriptionToken> tokens;
     };

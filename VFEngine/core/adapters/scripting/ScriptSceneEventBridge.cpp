@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptSceneEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/scene/ScenePersistenceEvents.hpp"
 #include "events/scene/SceneManagementEvents.hpp"
 
@@ -16,9 +15,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptSceneEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -79,30 +76,8 @@ namespace core
 
     void ScriptSceneEventBridge::dispatchSceneCallback(const char* methodName, const std::string& sceneName)
     {
-        for (const auto& [instanceId, interfaces] : instanceToInterfaces)
-        {
-            if (interfaces.find(kSceneEventListener) == interfaces.end())
-                continue;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            auto entityIt = instanceToEntity.find(instanceId);
-            auto entity = entityIt != instanceToEntity.end()
-                ? entityIt->second
-                : ::services::EntityHandle::invalid();
-
-            try
-            {
-                AmbientScriptContext ctx(entity, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                interpreter->callMethod(instance, methodName, {value::Value(sceneName)});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptSceneEventBridge] {} callback error: {}", methodName, e.what());
-            }
-        }
+        listeners.callEach(*interpreter, listeners.everywhere(kSceneEventListener), methodName,
+                           std::vector{value::Value(sceneName)});
     }
 
     void ScriptSceneEventBridge::resolveAsyncCallback(const std::string& scenePath, bool success)

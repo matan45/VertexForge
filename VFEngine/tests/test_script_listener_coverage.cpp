@@ -16,6 +16,11 @@
 //      assets/scripts/lib/engine/<Name>.mt (the IWeatherEventListener
 //      reverse gap: cached + dispatched but impossible to implement).
 //
+// The second case: nothing calls a script while it walks one of the adapter's
+// instance maps, and every bridge calls through ScriptListeners.hpp. A script
+// may destroy its own entity in a callback, which takes its instance out of
+// these maps.
+//
 // Zero allowlist. CPU-only, file-scanning — Tests.exe does not link Core.
 
 #include "test_repo_scan_helpers.hpp"
@@ -149,4 +154,50 @@ TEST_CASE("script listener coverage: bridge gates, aggregation, and .mt interfac
         CHECK_MESSAGE(mtText.find("interface " + iface) != std::string::npos,
                       mtFile.string() << " does not declare 'interface " << iface << "'");
     }
+}
+
+TEST_CASE("script listener coverage: no callback runs while an instance map is walked")
+{
+    auto rootOpt = repo_scan::findRepoRoot();
+    REQUIRE(rootOpt.has_value());
+    const fs::path scriptingDir = *rootOpt / "VFEngine" / "core" / "adapters" / "scripting";
+
+    static const std::regex kMapLoop(R"(for\s*\([^;{}]*:\s*instanceTo\w+\s*\))");
+    static const std::regex kCall(R"(\b(callMethod|callLambda|callEach)\s*\(|\.call\s*\()");
+    static const std::regex kDirectCall(R"(\b(callMethod|callLambda)\s*\()");
+    int files = 0;
+    int calls = 0;
+    for (const auto& entry : fs::directory_iterator(scriptingDir))
+    {
+        if (entry.path().extension() != ".cpp" && entry.path().extension() != ".hpp") continue;
+        ++files;
+        const std::string fileName = entry.path().filename().string();
+        const std::string text = repo_scan::stripComments(repo_scan::readFile(entry.path()));
+        if (fileName.find("EventBridge") != std::string::npos)
+        {
+            // The one exception is the callback of Scene.loadAsync: no listener, and taken out of its map first.
+            const int allowed = fileName == "ScriptSceneEventBridge.cpp" ? 1 : 0;
+            CHECK_MESSAGE(std::distance(std::sregex_iterator(text.begin(), text.end(), kDirectCall),
+                                        std::sregex_iterator()) == allowed,
+                          fileName << " calls a script itself; ScriptListeners looks the listener up again");
+        }
+        calls += static_cast<int>(std::distance(std::sregex_iterator(text.begin(), text.end(), kCall),
+                                                std::sregex_iterator()));
+        for (auto it = std::sregex_iterator(text.begin(), text.end(), kMapLoop); it != std::sregex_iterator(); ++it)
+        {
+            const size_t open = text.find('{', static_cast<size_t>(it->position() + it->length()));
+            REQUIRE(open != std::string::npos);
+            size_t end = open;
+            for (int depth = 0; end < text.size(); ++end)
+            {
+                if (text[end] == '{') ++depth;
+                if (text[end] == '}' && --depth == 0) break;
+            }
+            const std::string body = text.substr(open, end - open);
+            CHECK_MESSAGE(!std::regex_search(body, kCall),
+                          fileName << " calls scripts inside '" << it->str() << "'");
+        }
+    }
+    CHECK(files >= 12);
+    CHECK(calls >= 12); // the scan sees the calls at all
 }

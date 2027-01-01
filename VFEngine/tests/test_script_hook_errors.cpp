@@ -539,7 +539,7 @@ TEST_SUITE("ScriptHookErrors")
         // script's errors before its id is unloaded.
         const std::string service = compactSource("VFEngine/services/impl/scripting/ScriptingServiceImpl.cpp");
         CHECK(service.find("errorReporter.flush();scriptingProvider->unloadAllScripts();") != std::string::npos);
-        CHECK(service.find("errorReporter.forget(entry->instanceId);scriptingProvider->unloadScript(entry->instanceId);")
+        CHECK(service.find("errorReporter.forget(instanceId);scriptingProvider->unloadScript(instanceId);")
               != std::string::npos);
     }
 }

@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptOceanEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/terrain/OceanEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
@@ -17,9 +16,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptOceanEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -58,72 +55,25 @@ namespace core
                                                     const glm::vec3& position,
                                                     float verticalSpeed)
     {
-        for (const auto& [instanceId, interfaces] : instanceToInterfaces)
+        const std::vector ownArgs{value::Value(verticalSpeed)};
+        const std::vector args{value::Value(static_cast<int>(entity.id)), value::Value(position.x),
+                               value::Value(position.y), value::Value(position.z), value::Value(verticalSpeed)};
+        for (const ScriptListener& listener : listeners.everywhere(kWaterListener))
         {
-            if (interfaces.find(kWaterListener) == interfaces.end()) continue;
-
-            auto entityIt = instanceToEntity.find(instanceId);
-            bool isSelf = entityIt != instanceToEntity.end() && entityIt->second.id == entity.id;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(
-                    entityIt != instanceToEntity.end() ? entityIt->second
-                                                       : ::services::EntityHandle::invalid(),
-                    instanceId);
-
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                if (isSelf)
-                {
-                    interpreter->callMethod(instance, "onWaterEnter",
-                                            {value::Value(verticalSpeed)});
-                }
-                interpreter->callMethod(instance, "onEntityWaterEnter",
-                                        {value::Value(static_cast<int>(entity.id)),
-                                         value::Value(position.x), value::Value(position.y),
-                                         value::Value(position.z), value::Value(verticalSpeed)});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptOceanEventBridge] onWaterEnter callback error: {}", e.what());
-            }
+            if (listener.entity == entity)
+                listeners.call(*interpreter, listener, "onWaterEnter", ownArgs);
+            listeners.call(*interpreter, listener, "onEntityWaterEnter", args);
         }
     }
 
     void ScriptOceanEventBridge::dispatchWaterExit(::services::EntityHandle entity)
     {
-        for (const auto& [instanceId, interfaces] : instanceToInterfaces)
+        const std::vector args{value::Value(static_cast<int>(entity.id))};
+        for (const ScriptListener& listener : listeners.everywhere(kWaterListener))
         {
-            if (interfaces.find(kWaterListener) == interfaces.end()) continue;
-
-            auto entityIt = instanceToEntity.find(instanceId);
-            bool isSelf = entityIt != instanceToEntity.end() && entityIt->second.id == entity.id;
-
-            auto objIt = instanceToObject.find(instanceId);
-            if (objIt == instanceToObject.end()) continue;
-
-            try
-            {
-                AmbientScriptContext ctx(
-                    entityIt != instanceToEntity.end() ? entityIt->second
-                                                       : ::services::EntityHandle::invalid(),
-                    instanceId);
-
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                if (isSelf)
-                {
-                    interpreter->callMethod(instance, "onWaterExit", {});
-                }
-                interpreter->callMethod(instance, "onEntityWaterExit",
-                                        {value::Value(static_cast<int>(entity.id))});
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptOceanEventBridge] onWaterExit callback error: {}", e.what());
-            }
+            if (listener.entity == entity)
+                listeners.call(*interpreter, listener, "onWaterExit", std::vector<value::Value>{});
+            listeners.call(*interpreter, listener, "onEntityWaterExit", args);
         }
     }
 }

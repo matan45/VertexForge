@@ -3,7 +3,6 @@
 #include <value/ValueShim.hpp>
 
 #include "ScriptInputActionEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/input/InputEvents.hpp"
 #include "events/input/ActionMappingEvents.hpp"
 #include "data/ActionMappingTypes.hpp"
@@ -19,9 +18,7 @@ namespace core
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity,
         const std::unordered_map<uint64_t, int>& instanceToPriority)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptInputActionEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
         , instanceToPriority(instanceToPriority)
     {
     }
@@ -129,29 +126,16 @@ namespace core
         consumedQuery.actionName = actionName;
         if (dispatcher.query(consumedQuery)) return;
 
-        const std::string requiredInterface = kInputActionListener;
-
-        // Collect eligible instances with priority
         struct DispatchEntry
         {
-            uint64_t instanceId;
+            ScriptListener listener;
             int priority;
         };
         std::vector<DispatchEntry> entries;
-
-        for (const auto& [instanceId, interfaces] : instanceToInterfaces)
+        for (const ScriptListener& listener : listeners.everywhere(kInputActionListener))
         {
-            if (interfaces.find(requiredInterface) == interfaces.end())
-                continue;
-            if (instanceToObject.find(instanceId) == instanceToObject.end())
-                continue;
-            if (instanceToEntity.find(instanceId) == instanceToEntity.end())
-                continue;
-
-            int priority = 0;
-            auto prioIt = instanceToPriority.find(instanceId);
-            if (prioIt != instanceToPriority.end()) priority = prioIt->second;
-            entries.push_back({instanceId, priority});
+            const auto priority = instanceToPriority.find(listener.instanceId);
+            entries.push_back({listener, priority != instanceToPriority.end() ? priority->second : 0});
         }
 
         // Sort by priority descending (higher priority dispatched first)
@@ -161,29 +145,18 @@ namespace core
                 return a.priority > b.priority;
             });
 
-        for (const auto& [instanceId, priority] : entries)
+        for (const DispatchEntry& entry : entries)
         {
-            auto objIt = instanceToObject.find(instanceId);
-            auto entityIt = instanceToEntity.find(instanceId);
+            const auto result = listeners.call(*interpreter, entry.listener, methodName,
+                                               std::vector{value::Value(actionName)});
 
-            try
+            // If callback returns true, consume the action and stop propagation
+            if (result && value::isBool(*result) && value::asBool(*result))
             {
-                AmbientScriptContext ctx(entityIt->second, instanceId);
-                auto& instance = std::any_cast<value::Value&>(objIt->second);
-                auto result = interpreter->callMethod(instance, methodName, {value::Value(actionName)});
-
-                // If callback returns true, consume the action and stop propagation
-                if (value::isBool(result) && value::asBool(result))
-                {
-                    ::events::input::ConsumeActionCommand cmd;
-                    cmd.actionName = actionName;
-                    dispatcher.execute(cmd);
-                    return;
-                }
-            }
-            catch (const std::exception& e)
-            {
-                vfLogWarning("[ScriptInputActionEventBridge] {} callback error: {}", methodName, e.what());
+                ::events::input::ConsumeActionCommand cmd;
+                cmd.actionName = actionName;
+                dispatcher.execute(cmd);
+                return;
             }
         }
     }

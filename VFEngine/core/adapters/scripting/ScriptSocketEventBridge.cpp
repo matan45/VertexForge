@@ -2,7 +2,6 @@
 #include <services/ScriptInterpreter.hpp>
 
 #include "ScriptSocketEventBridge.hpp"
-#include "NativeAPIRegistry.hpp"
 #include "events/physics/SocketEvents.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
@@ -16,9 +15,7 @@ namespace core
         std::unordered_map<uint64_t, std::any>& instanceToObject,
         const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity)
         : interpreter(interpreter)
-        , instanceToInterfaces(instanceToInterfaces)
-        , instanceToObject(instanceToObject)
-        , instanceToEntity(instanceToEntity)
+        , listeners("ScriptSocketEventBridge", instanceToInterfaces, instanceToObject, instanceToEntity)
     {
     }
 
@@ -68,33 +65,11 @@ namespace core
                 !registry.all_of<components::ScriptComponent>(entity))
                 continue;
 
-            for (const auto& [instanceId, entityHandle] : instanceToEntity)
-            {
-                if (entityHandle.id != targetEntity.id) continue;
-
-                auto interfaceIt = instanceToInterfaces.find(instanceId);
-                if (interfaceIt == instanceToInterfaces.end() ||
-                    interfaceIt->second.find(kSocketAttachmentListener) == interfaceIt->second.end())
-                    continue;
-
-                auto objIt = instanceToObject.find(instanceId);
-                if (objIt == instanceToObject.end()) continue;
-
-                try
-                {
-                    AmbientScriptContext ctx(targetEntity, instanceId);
-                    auto& instance = std::any_cast<value::Value&>(objIt->second);
-                    // Args: (childId, parentId, socketName)
-                    interpreter->callMethod(instance, methodName,
-                                            {value::Value(static_cast<int64_t>(childEntity.id)),
-                                             value::Value(static_cast<int64_t>(parentEntity.id)),
-                                             value::Value(socketName)});
-                }
-                catch (const std::exception& e)
-                {
-                    vfLogWarning("[ScriptSocketEventBridge] {} callback error: {}", methodName, e.what());
-                }
-            }
+            // Args: (childId, parentId, socketName)
+            listeners.callEach(*interpreter, listeners.onEntity(targetEntity, kSocketAttachmentListener), methodName,
+                               std::vector{value::Value(static_cast<int64_t>(childEntity.id)),
+                                           value::Value(static_cast<int64_t>(parentEntity.id)),
+                                           value::Value(socketName)});
         }
     }
 }

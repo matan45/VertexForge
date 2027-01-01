@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "ScriptListeners.hpp"
 #include "../../services/events/EventTypes.hpp"
 #include "../../services/data/EntityHandle.hpp"
 #include <unordered_map>
@@ -39,9 +40,7 @@ namespace core
 
     private:
         ::services::ScriptInterpreter* interpreter;
-        const std::unordered_map<uint64_t, std::unordered_set<std::string>>& instanceToInterfaces;
-        std::unordered_map<uint64_t, std::any>& instanceToObject;
-        const std::unordered_map<uint64_t, ::services::EntityHandle>& instanceToEntity;
+        ScriptListeners listeners;
 
         std::vector<::events::SubscriptionToken> tokens;
     };
