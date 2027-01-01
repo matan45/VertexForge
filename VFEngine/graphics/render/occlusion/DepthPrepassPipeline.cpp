@@ -33,7 +33,7 @@ namespace render::occlusion
         // albedo targets (VK-1397). Both prepass pipelines must agree on the count so
         // they stay compatible with the shared prepass render pass.
         std::vector<vk::Format> formats{DepthPrepass::getNormalFormat()};
-        if (albedoEnabled)
+        if (mode.albedo)
         {
             formats.push_back(DepthPrepass::getAlbedoFormat());
             formats.push_back(DepthPrepass::getAlbedoFormat());
@@ -41,9 +41,9 @@ namespace render::occlusion
         return formats;
     }
 
-    void DepthPrepassPipeline::setAlbedoMode(bool enabled)
+    void DepthPrepassPipeline::setMode(const DepthPrepassMode& wanted)
     {
-        if (!initialized || enabled == albedoEnabled)
+        if (!initialized || wanted == mode)
             return;
 
         vk::Device vkDevice = device.getLogicalDevice();
@@ -56,7 +56,7 @@ namespace render::occlusion
         if (sceneShader) { sceneShader->cleanUp(); sceneShader.reset(); }
         if (terrainShader) { terrainShader->cleanUp(); terrainShader.reset(); }
 
-        albedoEnabled = enabled;
+        mode = wanted;
         createScenePipeline(cachedInfo);
         createTerrainPipeline(cachedInfo);
     }
@@ -117,8 +117,10 @@ namespace render::occlusion
         sceneShader = std::make_unique<core::Shader>(device);
         // VK-1397: the albedo permutation emits diffuse/specular albedo guides for DLSS-D
         // Ray Reconstruction (extra MRT outputs in mesh + fragment).
-        if (albedoEnabled)
+        if (mode.albedo)
             sceneShader->addMacroDefinition("ALBEDO_PREPASS");
+        if (mode.albedo && mode.pagedAlbedo)
+            sceneShader->addMacroDefinition("SVT_ENABLED"); // set 1, bindings 3 and 5
         sceneShader->readShader("../../resources/shaders/depthprepass/task_depth_prepass.glsl");
         sceneShader->readShader("../../resources/shaders/depthprepass/mesh_depth_prepass.glsl");
         sceneShader->readShader("../../resources/shaders/depthprepass/frag_depth_prepass.glsl");

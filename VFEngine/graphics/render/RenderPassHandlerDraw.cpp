@@ -840,6 +840,15 @@ namespace render
 
         vk::DescriptorSet iblDescriptorSet = meshPipeline->getIBLDescriptorSet(imageIndex);
 
+        // VK-1209: stream + upload requested material SVT pages, and clear feedback, before meshes sample.
+        // Before the depth prepass: with Ray Reconstruction it samples the same pages.
+        if (gpuDrivenRenderer->isSVTActive())
+        {
+            uint32_t vtSvtScope = vtScopeBegin(commandBuffer, imageIndex, "VT/SVT Update");
+            gpuDrivenRenderer->updateAndUploadSVT(commandBuffer);
+            vtScopeEnd(commandBuffer, imageIndex, vtSvtScope);
+        }
+
         if (gpuDrivenRenderer->isMeshletOcclusionCullingEnabled())
         {
             uint32_t prepassScope = vtScopeBegin(commandBuffer, imageIndex, "Depth Prepass + HiZ");
@@ -889,7 +898,7 @@ namespace render
         if (oceanRenderProvider && oceanRenderProvider->hasWaterToRender())
             gpuDrivenRenderer->dispatchWaterRipples(commandBuffer, currentTime);
 
-        // VK-1480: the raw VT commands below (RVT bake, SVT update, feedback copies) run
+        // VK-1480: the raw VT commands (the SVT update above, RVT bake, feedback copies) run
         // outside the RenderGraph passes, so bracket them with the aux timestamp pool —
         // the scopes surface as rows in the Task Graph Profiler. All no-ops when the
         // profiler is off. The pool reset happens at the top of this function.
@@ -901,14 +910,6 @@ namespace render
             uint32_t vtBakeScope = vtScopeBegin(commandBuffer, imageIndex, "VT/RVT Bake");
             gpuDrivenRenderer->bakeTerrainRVT(commandBuffer);
             vtScopeEnd(commandBuffer, imageIndex, vtBakeScope);
-        }
-
-        // VK-1209: stream + upload requested material SVT pages, and clear feedback, before meshes sample.
-        if (gpuDrivenRenderer->isSVTActive())
-        {
-            uint32_t vtSvtScope = vtScopeBegin(commandBuffer, imageIndex, "VT/SVT Update");
-            gpuDrivenRenderer->updateAndUploadSVT(commandBuffer);
-            vtScopeEnd(commandBuffer, imageIndex, vtSvtScope);
         }
 
         // VK-1493: upload any dirtied toon profile rows before the scene meshes sample the

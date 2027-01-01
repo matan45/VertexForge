@@ -1,6 +1,7 @@
 #type FRAGMENT
 #version 460 core
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in float inRoughness;
@@ -29,6 +30,38 @@ bool isValidTexture(uint index) {
     return index < MAX_BINDLESS_TEXTURES;
 }
 
+#ifdef SVT_ENABLED
+#include "../common/vt_types.glsl"
+// Set 1 is the scene pass's. No feedback: the scene pass asks for the pages.
+layout(std430, set = 1, binding = 3) readonly buffer SVTPageTable { uint svtPageTable[]; };
+layout(std430, set = 1, binding = 5) readonly buffer SVTImageInfoBuffer { VTImageInfo svtImageInfo[]; };
+#define VT_PAGE_TABLE svtPageTable
+#include "../common/vt_sampling.glsl"
+
+const uint SVT_TAG_BIT = 0x80000000u;
+const uint INVALID_TEXTURE_INDEX = 0xFFFFFFFFu;
+#endif
+
+// The base colour as the scene pass samples it (sampleMaterialTex in mesh_shader_gpudriven.glsl).
+vec3 sampleAlbedo(uint index, vec2 uv, vec3 baseColor) {
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
+#ifdef SVT_ENABLED
+    if (index != INVALID_TEXTURE_INDEX && (index & SVT_TAG_BIT) != 0u) {
+        VTImageInfo img = svtImageInfo[index & ~SVT_TAG_BIT];
+        // vtDesiredMip, but with derivatives from outside the branch.
+        float texels = float(img.pagesX0 * VT_PAGE_INTERIOR) * max(length(dx), length(dy));
+        VTSample s = vtLookup(img, fract(uv), uint(log2(max(texels, 1.0))));
+        if (s.valid)
+            return textureLod(bindlessTextures[nonuniformEXT(img.pad0)], s.uv, 0.0).rgb;
+        return textureGrad(bindlessTextures[nonuniformEXT(img.pad1)], uv, dx, dy).rgb;
+    }
+#endif
+    if (isValidTexture(index))
+        return textureGrad(bindlessTextures[nonuniformEXT(index)], uv, dx, dy).rgb;
+    return baseColor;
+}
+
 // Karis' analytic environment BRDF approximation (UE4 mobile). Produces the
 // pre-integrated specular reflectance Ray Reconstruction expects as the
 // specular-albedo guide (equivalent to the SDK's EnvBRDFApprox2 helper).
@@ -46,10 +79,7 @@ void main() {
     outNormal = vec4(normalize(inWorldNormal), inRoughness);
 
 #ifdef ALBEDO_PREPASS
-    vec3 albedo = inBaseColor;
-    if (isValidTexture(inAlbedoIdx)) {
-        albedo = texture(bindlessTextures[nonuniformEXT(inAlbedoIdx)], inTexCoord).rgb;
-    }
+    vec3 albedo = sampleAlbedo(inAlbedoIdx, inTexCoord, inBaseColor);
     vec3 F0 = mix(vec3(0.04), albedo, inMetallic);
     outDiffuseAlbedo = vec4(albedo * (1.0 - inMetallic), 1.0);
     outSpecularAlbedo = vec4(envBRDFApprox(F0, inRoughness, inNoV), 1.0);

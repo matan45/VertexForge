@@ -41,6 +41,14 @@ namespace render::occlusion
         vk::DescriptorSetLayout terrainDataLayout;
     };
 
+    struct DepthPrepassMode
+    {
+        bool albedo = false;      // the guides of DLSS-D Ray Reconstruction (VK-1397)
+        bool pagedAlbedo = false; // the scene materials may name SVT pages (VK-1962); only with albedo
+
+        bool operator==(const DepthPrepassMode&) const = default;
+    };
+
     class DepthPrepassPipeline
     {
     private:
@@ -56,7 +64,7 @@ namespace render::occlusion
         vk::PipelineLayout terrainPipelineLayout;
 
         DepthPrepassInitInfo cachedInfo{};
-        bool albedoEnabled = false;   // VK-1397: scene prepass emits RR albedo guides
+        DepthPrepassMode mode;
         bool initialized = false;
 
     public:
@@ -69,11 +77,10 @@ namespace render::occlusion
         void init(const DepthPrepassInitInfo& info);
         void cleanup();
 
-        // Rebuild the scene/terrain prepass pipelines with or without the Ray
-        // Reconstruction albedo MRT outputs (VK-1397). Idles the device since it
-        // recreates live pipelines; cheap and rare (only on RR toggle).
-        void setAlbedoMode(bool enabled);
-        bool isAlbedoMode() const { return albedoEnabled; }
+        // Rebuilds both pipelines. Idles the device since it recreates live pipelines;
+        // cheap and rare (only when Ray Reconstruction or SVT is toggled).
+        void setMode(const DepthPrepassMode& wanted);
+        const DepthPrepassMode& getMode() const { return mode; }
 
         void bindScenePipeline(vk::CommandBuffer cmd) const;
         void pushSceneConstants(vk::CommandBuffer cmd, const DepthPrepassPushConstants& pc) const;
@@ -102,7 +109,7 @@ namespace render::occlusion
         void createTerrainPipeline(const DepthPrepassInitInfo& info);
 
         // Color attachment formats for the current mode: just the normal target by
-        // default, plus the two RR albedo targets when albedoEnabled.
+        // default, plus the two RR albedo targets.
         std::vector<vk::Format> colorFormatsForMode() const;
     };
 }

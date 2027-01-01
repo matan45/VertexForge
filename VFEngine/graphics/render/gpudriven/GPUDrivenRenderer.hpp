@@ -16,6 +16,7 @@
 #include "scene/MeshShaderPipeline.hpp"
 #include "scene/MeshletBuffer.hpp"
 #include "scene/TextureStreamManager.hpp"
+#include "scene/TextureView.hpp"
 #include "scene/BoneMatrixManager.hpp"
 #include "scene/ShadowPageBinner.hpp"
 #include "scene/StaticCasters.hpp"
@@ -32,6 +33,7 @@
 #include <glm/glm.hpp>
 #include <memory>
 #include <array>
+#include <span>
 #include <string_view>
 #include <vector>
 #include <unordered_map>
@@ -187,9 +189,6 @@ namespace render::gpudriven
         std::unique_ptr<SelectionMaskPipeline> selectionMaskPipeline;
         std::unique_ptr<occlusion::HiZBuffer> prepassHiZ;
         uint32_t prepassHiZMipLevels = 0;
-        // VK-1397: tracks whether the prepass is currently producing DLSS-D Ray
-        // Reconstruction albedo guides, so a change in RR state rebuilds the prepass.
-        bool prepassAlbedoActive = false;
         std::unique_ptr<volumetric::VolumetricPipeline> volumetricPipeline;
         std::unique_ptr<volumetric::FogVolumeBufferManager> fogVolumeBufferManager;
         ::postprocess::VolumetricFogSettings cachedVolumetricSettings;
@@ -367,6 +366,7 @@ namespace render::gpudriven
         detail::MaterialState materials;
         detail::CullingConfig culling;
         detail::CachedCamera cachedCamera;
+        std::vector<TextureView> otherViews; // render textures, for the mips of what only they show
         double shaderTime = 0.0; // Timer::getShaderTime(), set once per frame on the main thread
         bool wireframeMode = false;
 
@@ -395,6 +395,7 @@ namespace render::gpudriven
             const glm::mat4& view,
             const glm::mat4& projection,
             const glm::vec3& cameraPosition,
+            std::span<const TextureView> otherTextureViews,
             float nearPlane,
             float farPlane,
             float time = 0.0f
@@ -902,7 +903,8 @@ namespace render::gpudriven
         // Lets SVT page the rewritten file: the atlas holds tiles of the old one.
         void renewSVTRegistration(const core::TextureKey& key);
         static MaterialDistances nearestMaterialDistances(const std::vector<mesh::MeshRenderData>& opaqueObjects,
-                                                          const glm::vec3& cameraPosition);
+                                                          const glm::vec3& cameraPosition,
+                                                          std::span<const TextureView> views);
         void reportMaterialDistances(const MaterialDistances& drawnMaterials);
         void registerTerrainLayerTextures(const std::string& materialPath);
         void registerTextureDependencies(const std::string& materialPath,

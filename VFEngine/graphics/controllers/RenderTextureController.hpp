@@ -77,6 +77,7 @@ namespace controllers
         const glm::mat4& getViewMatrix() const { return viewMatrix; }
         const glm::mat4& getProjectionMatrix() const { return projectionMatrix; }
         const glm::vec3& getCameraPosition() const { return cameraPosition; }
+        uint32_t getCullingMask() const { return cullingMask; }
 
         void setTextureKey(const std::string& key) { textureKey = key; }
         const std::string& getTextureKey() const { return textureKey; }

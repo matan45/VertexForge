@@ -19,6 +19,8 @@ More rules, each in its own folder: `graphics/render/upscaling/CLAUDE.md` (DLSS,
   - A slot that submitted frames may name goes back through `BindlessTextureManager::releaseTexture`, and its image lives as long as the slot. A slot in use gets another image only right after a wait for the graphics queue.
   - Whoever draws a streamed texture calls `reportUse` with its distance, every frame. Without that it counts as unused and is evicted first. Whoever bakes from it registers it `Pinned` and unpins it later.
   - What is resident follows `planResidency` alone. It must stay a fixed point: a second rule for reads or evictions brings back the endless reading. `Pinned` textures may exceed the budget, and the others still share half of it.
+  - The mips of a streamed texture follow the nearest view that draws it. A view other than the main one (a render texture) counts through a `TextureView`, with its size, zoom and layer mask: hand it to `RenderPassHandler::addOtherView`, never compare plain distances (VK-1962). Reflection probes do not count: they bake at once, at 128 pixels.
+  - `updateAndUploadSVT` runs before the first pass that samples materials. That is the depth prepass: it samples the albedo for Ray Reconstruction (VK-1962, `test_texture_slots`).
   - A release finds its entries with `core::TextureFileMatch` and the GUID beside each, never with `asset::isSameAsset` per entry: several come per frame, and each call looks up two GUIDs.
   - Who keeps a slot index across frames asks for it again every frame (the foliage palette does), because a release gives the next registration another slot.
   - The sampleable range in the shaders is `MAX_BINDLESS_TEXTURES`; bit 31 marks an SVT index.

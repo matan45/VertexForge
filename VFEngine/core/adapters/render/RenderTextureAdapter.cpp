@@ -100,7 +100,7 @@ namespace core
             return;
         }
 
-        // Hold the mutex for the full body: the local `enabled`/`toRender` vectors hold raw
+        // Hold the mutex for the full body: the local `drawn`/`toRender` vectors hold raw
         // RenderTextureController* into the map's owned unique_ptrs, and we call render() on
         // each. render() submits and does not wait for that submission, only for the texture's
         // last one into the same image. If we released the lock between snapshot and
@@ -111,15 +111,15 @@ namespace core
         std::lock_guard lock(controllersMutex);
         submittedLastFrame.clear();
 
-        std::vector<std::pair<rendertexture::RenderTextureId, ::controllers::RenderTextureController*>> enabled;
+        std::vector<std::pair<rendertexture::RenderTextureId, ::controllers::RenderTextureController*>> drawn;
         std::vector<std::pair<rendertexture::RenderTextureId, ::controllers::RenderTextureController*>> toRender;
-        enabled.reserve(controllers.size());
+        drawn.reserve(controllers.size());
 
         for (auto& [id, ctrl] : controllers)
         {
             if (ctrl && ctrl->isEnabled())
             {
-                enabled.emplace_back(id, ctrl.get());
+                drawn.emplace_back(id, ctrl.get());
 
                 if (ctrl->shouldRenderThisFrame(deltaTime))
                 {
@@ -128,15 +128,15 @@ namespace core
             }
         }
 
-        // Register RTT camera frustums for ALL enabled cameras so terrain
-        // tiles are loaded even when the camera is between renders (FixedInterval).
+        // Every camera that is drawn, also between two renders (FixedInterval), or its terrain tiles and texture mips
+        // would leave and come back with each render.
         if (mainOffScreen)
         {
-            mainOffScreen->clearAdditionalTerrainFrustums();
-            for (auto& [id, ctrl] : enabled)
+            mainOffScreen->clearOtherViews();
+            for (auto& [id, ctrl] : drawn)
             {
-                glm::mat4 vp = ctrl->getProjectionMatrix() * ctrl->getViewMatrix();
-                mainOffScreen->addTerrainFrustum(vp, ctrl->getCameraPosition());
+                mainOffScreen->addOtherView(ctrl->getViewMatrix(), ctrl->getProjectionMatrix(),
+                                            ctrl->getCameraPosition(), ctrl->getHeight(), ctrl->getCullingMask());
             }
         }
 

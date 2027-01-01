@@ -17,6 +17,7 @@
 #include "raytracing/GPUTimestampQueryPool.hpp"
 #include "stats/GpuTimingMath.hpp"
 #include "gpudriven/billboard/BillboardGPUTypes.hpp"
+#include "gpudriven/scene/TextureView.hpp"
 #include <glm/glm.hpp>
 #include <memory>
 #include <string_view>
@@ -324,9 +325,14 @@ namespace render
         // Plugin-owned 2D textures + world-space mask binding (handle-based)
         std::unique_ptr<custom::PluginTextureManager> pluginTextureManager;
 
-        // Additional frustums for RTT cameras — merged with main when loading terrain tiles.
+        // The render textures' cameras: their terrain tiles are loaded and their textures streamed like the main view's.
         // Mutable because they are consumed (cleared) inside the const updateGPUDrivenSceneData().
-        mutable std::vector<std::pair<math::Frustum, glm::vec3>> additionalTerrainFrustums;
+        struct OtherView
+        {
+            math::Frustum frustum;
+            gpudriven::TextureView textures;
+        };
+        mutable std::vector<OtherView> otherViews;
 
         // Render graph
         std::unique_ptr<graph::RenderGraph> frameGraph;
@@ -605,8 +611,8 @@ namespace render
         void setSelectedTerrainTile(int32_t coordX, int32_t coordZ);
         void clearSelectedTerrainTile();
 
-        void addTerrainFrustum(const math::Frustum& frustum, const glm::vec3& cameraPos);
-        void clearAdditionalTerrainFrustums();
+        void addOtherView(const math::Frustum& frustum, const gpudriven::TextureView& textures);
+        void clearOtherViews();
 
         void setGrassRenderProvider(services::IGrassRenderProvider* provider);
         void setVegetationRenderProvider(services::IVegetationRenderProvider* provider);

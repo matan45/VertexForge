@@ -253,7 +253,9 @@ namespace controllers
                                                      plugin::RenderHookCallback callback);
         void unregisterRenderHook(plugin::RenderHookHandle handle);
 
-        void addTerrainFrustum(const glm::mat4& viewProjection, const glm::vec3& cameraPos);
-        void clearAdditionalTerrainFrustums();
+        // The camera of a render texture that the next frame loads terrain tiles and texture mips for.
+        void addOtherView(const glm::mat4& view, const glm::mat4& projection, const glm::vec3& position,
+                          uint32_t heightPixels, uint32_t cullingMask);
+        void clearOtherViews();
     };
 }

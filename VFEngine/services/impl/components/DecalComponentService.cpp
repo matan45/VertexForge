@@ -3,6 +3,7 @@
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/scene/ComponentMediaEvents.hpp"
@@ -35,7 +36,8 @@ namespace services {
 
         scene::Entity sceneEntity(internal::fromHandle(entity));
         if (sceneEntity.hasComponent<components::DecalComponent>()) {
-            sceneEntity.removeComponent<components::DecalComponent>();
+            resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                       [&] { sceneEntity.removeComponent<components::DecalComponent>(); });
             return true;
         }
         return false;
@@ -93,9 +95,12 @@ namespace services {
         auto& comp = sceneEntity.getComponent<components::DecalComponent>();
         comp.shape = components::toDecalShape(decalData.shape);
         comp.halfExtents = decalData.halfExtents;
-        comp.albedoTextureRef = decalData.albedoTextureRef;
-        comp.normalTextureRef = decalData.normalTextureRef;
-        comp.ormTextureRef = decalData.ormTextureRef;
+        resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(), [&]
+        {
+            comp.albedoTextureRef = decalData.albedoTextureRef;
+            comp.normalTextureRef = decalData.normalTextureRef;
+            comp.ormTextureRef = decalData.ormTextureRef;
+        });
         comp.color = decalData.color;
         comp.angleFadeStart = decalData.angleFadeStart;
         comp.angleFadeEnd = std::min(decalData.angleFadeEnd, decalData.angleFadeStart - 0.001f);

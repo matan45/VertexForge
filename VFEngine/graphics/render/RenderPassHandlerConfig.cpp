@@ -119,8 +119,8 @@ namespace render
     void RenderPassHandler::evictTerrainTile(int32_t coordX, int32_t coordZ) { if (gpuDrivenRenderer) gpuDrivenRenderer->evictTerrainTile(coordX, coordZ); }
     void RenderPassHandler::setSelectedTerrainTile(int32_t coordX, int32_t coordZ) { if (gpuDrivenRenderer) gpuDrivenRenderer->setSelectedTerrainTile(coordX, coordZ); }
     void RenderPassHandler::clearSelectedTerrainTile() { if (gpuDrivenRenderer) gpuDrivenRenderer->clearSelectedTerrainTile(); }
-    void RenderPassHandler::addTerrainFrustum(const math::Frustum& frustum, const glm::vec3& cameraPos) { additionalTerrainFrustums.emplace_back(frustum, cameraPos); }
-    void RenderPassHandler::clearAdditionalTerrainFrustums() { additionalTerrainFrustums.clear(); }
+    void RenderPassHandler::addOtherView(const math::Frustum& frustum, const gpudriven::TextureView& textures) { otherViews.push_back({frustum, textures}); }
+    void RenderPassHandler::clearOtherViews() { otherViews.clear(); }
     void RenderPassHandler::clearWaterData() { if (gpuDrivenRenderer) gpuDrivenRenderer->clearWaterData(); }
 
     void RenderPassHandler::reinitMeshPipelineWithDefaults()

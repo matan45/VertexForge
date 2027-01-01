@@ -3,6 +3,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/PhysicsAnimationComponent.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/project/SceneEvents.hpp"
@@ -562,7 +563,8 @@ namespace services
         scene::Entity sceneEntity(internal::fromHandle(entity));
         if (sceneEntity.hasComponent<components::PhysicsAnimationComponent>())
         {
-            sceneEntity.removeComponent<components::PhysicsAnimationComponent>();
+            ::resource::editEntityAssets(sceneEntity, ::resource::AssetLifecycleManager::instance(),
+                                         [&] { sceneEntity.removeComponent<components::PhysicsAnimationComponent>(); });
             // VK-1437: tear down any provider-side ragdoll/kinematic state so it doesn't leak when the
             // component is removed at runtime. The handler no-ops if no state exists, so this is safe.
             events::physicsAnimation::DestroyPhysicsAnimationCommand destroyCmd;
@@ -621,7 +623,8 @@ namespace services
         }
 
         auto& comp = sceneEntity.getComponent<components::PhysicsAnimationComponent>();
-        comp.physicsAnimationRef = data.physicsAnimationRef;
+        ::resource::editEntityAssets(sceneEntity, ::resource::AssetLifecycleManager::instance(),
+                                     [&] { comp.physicsAnimationRef = data.physicsAnimationRef; });
         comp.config = data.config;
         return true;
     }

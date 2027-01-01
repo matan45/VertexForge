@@ -8,6 +8,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "asset/AssetRef.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "data/EntityConversion.hpp"
 #include "time/Timer.hpp"
 #include "render/FlipbookMath.hpp"
@@ -89,7 +90,8 @@ namespace core::api
                 if (!registry.valid(entity) || !registry.all_of<components::BillboardComponent>(entity))
                     return value::Value(false);
 
-                registry.remove<components::BillboardComponent>(entity);
+                resource::editEntityAssets(scene::Entity(entity), resource::AssetLifecycleManager::instance(),
+                                           [&] { registry.remove<components::BillboardComponent>(entity); });
                 return value::Value(true);
             }});
 
@@ -104,7 +106,10 @@ namespace core::api
                 // A non-empty texturePath wins over the atlas icon in the billboard
                 // renderer (BillboardPipeline keys on texturePath presence), so no
                 // iconType change is needed here.
-                comp->textureRef = asset::AssetRef::fromPath(path);
+                const auto entity = services::internal::fromHandle(
+                    services::EntityHandle{static_cast<uint64_t>(extractInt64(args[0]))});
+                resource::editEntityAssets(scene::Entity(entity), resource::AssetLifecycleManager::instance(),
+                                           [&] { comp->textureRef = asset::AssetRef::fromPath(path); });
                 return value::Value(std::monostate{});
             }});
 

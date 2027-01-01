@@ -47,9 +47,12 @@ namespace render
         if (!gpuDrivenRendererInitialized || !meshPipelineInitialized)
             return;
 
+        std::vector<gpudriven::TextureView> textureViews;
+        textureViews.reserve(otherViews.size());
+        for (const OtherView& view : otherViews) textureViews.push_back(view.textures);
         gpuDrivenRenderer->updateScene(
             currentMeshDrawList, currentView, currentProjection,
-            currentCameraPosition, currentNearPlane, currentFarPlane, currentTime);
+            currentCameraPosition, textureViews, currentNearPlane, currentFarPlane, currentTime);
 
         if (terrainRenderProvider && terrainRenderProvider->hasActiveTerrain() && currentFrustum)
         {
@@ -83,12 +86,12 @@ namespace render
             auto visibleTiles = terrainRenderProvider->getVisibleTiles(*currentFrustum, currentCameraPosition);
 
             std::unordered_set<::terrain::TerrainTile*> terrainSeen(visibleTiles.begin(), visibleTiles.end());
-            for (const auto& [rttFrustum, rttCameraPos] : additionalTerrainFrustums)
+            for (const OtherView& view : otherViews)
             {
                 // VK-1336: queryVisibleTiles is now non-mutating (preserves the main camera's
                 // tile->isVisible flags). Re-mark RTT-only tiles as visible here so they get
                 // uploaded for the minimap/RTT pass to render them.
-                for (auto* tile : terrainRenderProvider->queryVisibleTiles(rttFrustum, rttCameraPos))
+                for (auto* tile : terrainRenderProvider->queryVisibleTiles(view.frustum, view.textures.position))
                 {
                     if (terrainSeen.insert(tile).second)
                     {
@@ -237,7 +240,7 @@ namespace render
             }
         }
 
-        additionalTerrainFrustums.clear();
+        otherViews.clear();
     }
 
     void RenderPassHandler::executeOcclusionPasses(const vk::CommandBuffer& commandBuffer) const

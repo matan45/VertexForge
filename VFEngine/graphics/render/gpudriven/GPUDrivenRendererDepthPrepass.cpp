@@ -78,14 +78,16 @@ namespace render::gpudriven
         // VK-1397: produce DLSS-D Ray Reconstruction albedo guides from the prepass only
         // while Ray Reconstruction is the active upscaler. A change rebuilds the small,
         // self-contained prepass pipeline + (de)allocates the albedo targets.
-        bool wantAlbedo = false;
+        occlusion::DepthPrepassMode wanted;
         if (auto* um = device.getUpscaleManager())
-            wantAlbedo = um->isDLSSRRActive();
-        if (wantAlbedo != prepassAlbedoActive)
+            wanted.albedo = um->isDLSSRRActive();
+        // SVT's bindings in the scene's set 1 are written only then.
+        wanted.pagedAlbedo = wanted.albedo && isSVTActive() && meshShaderPipeline &&
+            meshShaderPipeline->isSVTSampleEnabled();
+        if (wanted != depthPrepassPipeline->getMode())
         {
-            depthPrepass->setAlbedoEnabled(wantAlbedo);
-            depthPrepassPipeline->setAlbedoMode(wantAlbedo);
-            prepassAlbedoActive = wantAlbedo;
+            depthPrepass->setAlbedoEnabled(wanted.albedo);
+            depthPrepassPipeline->setMode(wanted);
         }
 
         auto extent = swapChain.getSwapchainExtent();
@@ -93,7 +95,7 @@ namespace render::gpudriven
         // The guide targets sit in SHADER_READ between frames (sampled by Streamline at
         // upscale time). Bring them to COLOR_ATTACHMENT for this frame's writes; the pass
         // clears + rewrites them. The normal target doubles as RR's normal-roughness guide.
-        if (prepassAlbedoActive)
+        if (wanted.albedo)
         {
             core::ImageUtilities::transitionImageLayout(cmd, depthPrepass->getNormalImage(),
                 vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eColorAttachmentOptimal,
@@ -212,7 +214,7 @@ namespace render::gpudriven
         // Hand the guide targets to Streamline's expected SHADER_READ layout for the
         // upscale evaluate later this frame (VK-1397; also closes the VK-1245 normal
         // -roughness layout gap, since the normal target is now explicitly transitioned).
-        if (prepassAlbedoActive)
+        if (wanted.albedo)
         {
             core::ImageUtilities::transitionImageLayout(cmd, depthPrepass->getNormalImage(),
                 vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,

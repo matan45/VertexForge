@@ -58,7 +58,13 @@ namespace render::gpudriven
         {
             if (!tile || tile->billboardInstances.empty()) continue;
             const float size = tile->config.worldTileSize;
-            distance = std::min(distance, distanceToSquare(camera, glm::vec2(tile->coord.x, tile->coord.z) * size, size));
+            const glm::vec2 corner = glm::vec2(tile->coord.x, tile->coord.z) * size;
+            distance = std::min(distance, distanceToSquare(camera, corner, size));
+            for (const TextureView& view : otherViews)
+            {
+                const glm::vec2 position(view.position.x, view.position.z);
+                distance = std::min(distance, detailDistance(view, distanceToSquare(position, corner, size)));
+            }
         }
 
         bool slotsChanged = false;

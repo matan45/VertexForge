@@ -684,22 +684,24 @@ namespace controllers
             handler->unregisterRenderHook(handle);
     }
 
-    void OffScreenController::addTerrainFrustum(const glm::mat4& viewProjection, const glm::vec3& cameraPos)
+    void OffScreenController::addOtherView(const glm::mat4& view, const glm::mat4& projection,
+                                           const glm::vec3& position, uint32_t heightPixels, uint32_t cullingMask)
     {
         auto* handler = offScreen ? offScreen->getRenderPassHandler() : nullptr;
         if (handler)
         {
             math::Frustum frustum;
-            frustum.extractFromMatrix(viewProjection);
-            handler->addTerrainFrustum(frustum, cameraPos);
+            frustum.extractFromMatrix(projection * view);
+            handler->addOtherView(frustum,
+                                  render::gpudriven::textureView(projection, position, heightPixels, cullingMask));
         }
     }
 
-    void OffScreenController::clearAdditionalTerrainFrustums()
+    void OffScreenController::clearOtherViews()
     {
         auto* handler = offScreen ? offScreen->getRenderPassHandler() : nullptr;
         if (handler)
-            handler->clearAdditionalTerrainFrustums();
+            handler->clearOtherViews();
     }
 
 }

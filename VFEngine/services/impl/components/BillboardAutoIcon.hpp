@@ -3,6 +3,7 @@
 #include "../../data/EntityConversion.hpp"
 #include "../../data/EntityHandle.hpp"
 #include "components/Components.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 
@@ -47,7 +48,8 @@ namespace services::components_helpers
         {
             auto& billboard = sceneEntity.getComponent<components::BillboardComponent>();
             if (billboard.iconType == iconType)
-                sceneEntity.removeComponent<components::BillboardComponent>();
+                resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                           [&] { sceneEntity.removeComponent<components::BillboardComponent>(); });
         }
     }
 }

@@ -4,6 +4,7 @@
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/project/SceneEvents.hpp"
@@ -36,7 +37,8 @@ namespace services {
 
         scene::Entity sceneEntity(internal::fromHandle(entity));
         if (sceneEntity.hasComponent<components::VFXSequenceComponent>()) {
-            sceneEntity.removeComponent<components::VFXSequenceComponent>();
+            resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                       [&] { sceneEntity.removeComponent<components::VFXSequenceComponent>(); });
             components_helpers::autoDetachBillboard(
                 entity,
                 components::BillboardIconType::Particle,
@@ -96,19 +98,22 @@ namespace services {
         }
 
         auto& comp = sceneEntity.getComponent<components::VFXSequenceComponent>();
-        comp.sequenceRef = vfxSequenceData.sequenceRef;
         comp.autoPlay = vfxSequenceData.autoPlay;
         comp.loop = vfxSequenceData.loop;
         comp.socketName = vfxSequenceData.socketName;
-        comp.triggers.clear();
-        comp.triggers.reserve(vfxSequenceData.triggers.size());
-        for (const auto& td : vfxSequenceData.triggers) {
-            components::VFXSequenceTrigger trigger;
-            trigger.eventName = td.eventName;
-            trigger.sequenceRef = td.sequenceRef;
-            trigger.socketName = td.socketName;
-            comp.triggers.push_back(std::move(trigger));
-        }
+        resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(), [&]
+        {
+            comp.sequenceRef = vfxSequenceData.sequenceRef;
+            comp.triggers.clear();
+            comp.triggers.reserve(vfxSequenceData.triggers.size());
+            for (const auto& td : vfxSequenceData.triggers) {
+                components::VFXSequenceTrigger trigger;
+                trigger.eventName = td.eventName;
+                trigger.sequenceRef = td.sequenceRef;
+                trigger.socketName = td.socketName;
+                comp.triggers.push_back(std::move(trigger));
+            }
+        });
         // runtimeComboId is transient — never written from the DTO path.
         return true;
     }

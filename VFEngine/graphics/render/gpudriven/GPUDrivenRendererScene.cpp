@@ -84,6 +84,7 @@ namespace render::gpudriven
         const glm::mat4& view,
         const glm::mat4& projection,
         const glm::vec3& cameraPosition,
+        std::span<const TextureView> otherTextureViews,
         float nearPlane,
         float farPlane,
         float time)
@@ -92,6 +93,7 @@ namespace render::gpudriven
         {
             return;
         }
+        otherViews.assign(otherTextureViews.begin(), otherTextureViews.end());
 
         if (bindlessTextures)
         {
@@ -105,7 +107,7 @@ namespace render::gpudriven
 
         updateMeshStreaming(opaqueObjects);
 
-        const MaterialDistances drawnMaterials = nearestMaterialDistances(opaqueObjects, cameraPosition);
+        const MaterialDistances drawnMaterials = nearestMaterialDistances(opaqueObjects, cameraPosition, otherViews);
         registerSceneMaterialTextures(drawnMaterials);
         if (textureStreamManager)
         {
@@ -563,7 +565,8 @@ namespace render::gpudriven
     }
 
     GPUDrivenRenderer::MaterialDistances GPUDrivenRenderer::nearestMaterialDistances(
-        const std::vector<mesh::MeshRenderData>& opaqueObjects, const glm::vec3& cameraPosition)
+        const std::vector<mesh::MeshRenderData>& opaqueObjects, const glm::vec3& cameraPosition,
+        std::span<const TextureView> views)
     {
         MaterialDistances nearest;
         const auto add = [&nearest](const std::string& materialPath, float distance)
@@ -574,8 +577,8 @@ namespace render::gpudriven
         };
         for (const auto& meshRender : opaqueObjects)
         {
-            const float distance = nearestDistance(meshRender.modelMatrix, meshRender.effectiveInstanceTransforms(),
-                                                   cameraPosition);
+            const float distance = nearestDetailDistance(meshRender.modelMatrix, meshRender.effectiveInstanceTransforms(),
+                                                         meshRender.renderLayer, cameraPosition, views);
             add(meshRender.defaultMaterialPath, distance);
             for (const auto& [submeshName, subMat] : meshRender.submeshMaterials) add(subMat.materialPath, distance);
         }

@@ -25,9 +25,10 @@ namespace render::gpudriven
     }
 
     // The distance of a draw. Instanced draws keep modelMatrix at identity, so theirs is the nearest instance's. Stops
-    // at the first instance that wants all mips anyway.
+    // at the first instance below `enough`: it wants all mips anyway.
     template <typename Instances>
-    float nearestDistance(const glm::mat4& modelMatrix, const Instances& instances, const glm::vec3& camera)
+    float nearestDistance(const glm::mat4& modelMatrix, const Instances& instances, const glm::vec3& camera,
+                          float enough = FULL_DETAIL_DISTANCE)
     {
         if (instances.empty()) return glm::length(glm::vec3(modelMatrix[3]) - camera);
 
@@ -35,7 +36,7 @@ namespace render::gpudriven
         for (const auto& instance : instances)
         {
             nearest = std::min(nearest, glm::length(glm::vec3(instance.modelMatrix[3]) - camera));
-            if (nearest < FULL_DETAIL_DISTANCE) break;
+            if (nearest < enough) break;
         }
         return nearest;
     }

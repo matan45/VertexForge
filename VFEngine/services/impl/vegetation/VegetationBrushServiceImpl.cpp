@@ -2,6 +2,7 @@
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "components/TerrainComponents.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/vegetation/VegetationBrushEvents.hpp"
 #include "../../events/vegetation/GrassEvents.hpp"

@@ -3,6 +3,7 @@
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/project/SceneEvents.hpp"
@@ -52,7 +53,8 @@ namespace services {
         if (sceneEntity.hasComponent<components::BillboardComponent>()) {
             auto& billboard = sceneEntity.getComponent<components::BillboardComponent>();
             if (!billboard.editorOnly) {
-                sceneEntity.removeComponent<components::BillboardComponent>();
+                resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                           [&] { sceneEntity.removeComponent<components::BillboardComponent>(); });
                 return true;
             }
         }
@@ -129,7 +131,8 @@ namespace services {
             return false;
         }
 
-        comp.textureRef = billboardData.textureRef;
+        resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                   [&] { comp.textureRef = billboardData.textureRef; });
         comp.size = billboardData.size;
         comp.colorTint = billboardData.colorTint;
         comp.renderTextureSourceName = billboardData.renderTextureSourceName;

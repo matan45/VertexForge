@@ -7,6 +7,7 @@
 #include "terrain/TerrainTypes.hpp"
 #include "terrain/TerrainTile.hpp"
 #include "terrain/HeightmapLoader.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "resource/ResourceManager.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
@@ -17,6 +18,15 @@
 
 namespace services
 {
+    namespace
+    {
+        void releaseTreeAssets(const scene::Entity& entity)
+        {
+            resource::releaseEntityAssets(entity, resource::AssetLifecycleManager::instance());
+            for (const scene::Entity& child : entity.getChildren()) releaseTreeAssets(child);
+        }
+    }
+
     EntityHandle TerrainService::createTerrain(const TerrainCreationData& config)
     {
         terrain::TerrainTileConfig tileConfig;
@@ -169,6 +179,9 @@ namespace services
         plantFiles.erase(terrainEntity.id);
 
         scene::Entity terrainEnt(entity);
+        // No EntityDeletedNotification does it. While a scene loads nobody has counted.
+        if (!scene::EntityRegistry::isSceneTransitioning())
+            releaseTreeAssets(terrainEnt);
         sceneGraph->removeEntity(terrainEnt);
 
         events::terrain::TerrainDeletedNotification notification;

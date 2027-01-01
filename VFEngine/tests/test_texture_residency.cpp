@@ -1,11 +1,15 @@
 #include <doctest.h>
 
 #include <render/gpudriven/scene/TextureResidencyPlan.hpp>
+#include <render/gpudriven/scene/TextureView.hpp>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
 #include <random>
 #include <vector>
@@ -183,6 +187,25 @@ namespace
             return std::nullopt;
         }
     };
+
+    struct Instance
+    {
+        glm::mat4 modelMatrix{1.0f};
+    };
+
+    glm::mat4 at(float x)
+    {
+        glm::mat4 matrix(1.0f);
+        matrix[3] = glm::vec4(x, 0.0f, 0.0f, 1.0f);
+        return matrix;
+    }
+
+    TextureView perspectiveView(float degrees, uint32_t pixels, float x, uint32_t mask = 0xFFFFFFFFu)
+    {
+        glm::mat4 projection = glm::perspective(glm::radians(degrees), 1.0f, 0.1f, 1000.0f);
+        projection[1][1] *= -1.0f; // as the cameras do for Vulkan
+        return textureView(projection, glm::vec3(x, 0.0f, 0.0f), pixels, mask);
+    }
 }
 
 TEST_SUITE("TextureResidency")
@@ -332,16 +355,6 @@ TEST_SUITE("TextureResidency")
 
     TEST_CASE("VK-1927: an instanced draw is as near as its nearest instance")
     {
-        struct Instance
-        {
-            glm::mat4 modelMatrix{1.0f};
-        };
-        const auto at = [](float x)
-        {
-            glm::mat4 matrix(1.0f);
-            matrix[3] = glm::vec4(x, 0.0f, 0.0f, 1.0f);
-            return matrix;
-        };
         const glm::vec3 camera(1000.0f, 0.0f, 0.0f);
         const std::vector<Instance> none;
         CHECK(nearestDistance(at(400.0f), none, camera) == doctest::Approx(600.0f));
@@ -357,5 +370,64 @@ TEST_SUITE("TextureResidency")
         CHECK(distanceToSquare({40.0f, 70.0f}, corner, 32.0f) == 0.0f);
         CHECK(distanceToSquare({22.0f, 70.0f}, corner, 32.0f) == doctest::Approx(10.0f));
         CHECK(distanceToSquare({67.0f, 100.0f}, corner, 32.0f) == doctest::Approx(5.0f)); // 3 and 4 from the corner
+    }
+
+    TEST_CASE("VK-1962: a view asks for mips by its size and its zoom")
+    {
+        CHECK(perspectiveView(90.0f, 1080, 0.0f).detailScale == doctest::Approx(1.0f)); // the main view
+        CHECK(textureView(glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 10.0f), glm::vec3(0.0f), 1080, 1u)
+                  .detailScale == doctest::Approx(1.0f)); // without the flip
+        CHECK(perspectiveView(90.0f, 256, 0.0f).detailScale == doctest::Approx(4.21875f));
+        CHECK(perspectiveView(10.0f, 1024, 0.0f).detailScale == doctest::Approx(0.0923f).epsilon(0.01));
+
+        const TextureView small = perspectiveView(90.0f, 256, 0.0f);
+        CHECK_FALSE(small.orthographic);
+        CHECK(detailDistance(small, 80.0f) == doctest::Approx(337.5f));
+
+        // 1024 pixels over 200 m, the same at every distance.
+        const TextureView map = textureView(glm::ortho(-100.0f, 100.0f, -100.0f, 100.0f, 0.1f, 1000.0f),
+                                            glm::vec3(0.0f), 1024, 1u);
+        CHECK(map.orthographic);
+        CHECK(detailDistance(map, 1.0f) == doctest::Approx(105.46875f));
+        CHECK(detailDistance(map, 900.0f) == detailDistance(map, 1.0f));
+
+        // A camera that nobody has set up yet.
+        CHECK(textureView(glm::mat4(0.0f), glm::vec3(0.0f), 256, 1u).detailScale < std::numeric_limits<float>::max());
+    }
+
+    TEST_CASE("VK-1962: a view counts only for the layers that it draws")
+    {
+        TextureView view;
+        view.cullingMask = 0x80000001u;
+        CHECK(drawsLayer(view, 0));
+        CHECK_FALSE(drawsLayer(view, 1));
+        CHECK(drawsLayer(view, 31));
+        view.cullingMask = 0u;
+        CHECK_FALSE(drawsLayer(view, 0));
+    }
+
+    TEST_CASE("VK-1962: an object that only a render texture sees up close gets its mips")
+    {
+        const std::vector<Instance> single;
+        const glm::vec3 player(0.0f);
+        const glm::mat4 wall = at(5000.0f);
+        CHECK(nearestDetailDistance(wall, single, 0, player, {}) == doctest::Approx(5000.0f));
+
+        const std::vector<TextureView> monitor{perspectiveView(90.0f, 1080, 4950.0f, 1u)};
+        CHECK(nearestDetailDistance(wall, single, 0, player, monitor) == doctest::Approx(50.0f));
+        CHECK(nearestDetailDistance(wall, single, 3, player, monitor) == doctest::Approx(5000.0f)); // not its layer
+        CHECK(nearestDetailDistance(at(20.0f), single, 0, player, monitor) == doctest::Approx(20.0f)); // the player is nearer
+
+        // Several views: the one that needs the finest mips.
+        const std::vector<TextureView> views{perspectiveView(90.0f, 256, 4950.0f), perspectiveView(90.0f, 1080, 4880.0f)};
+        CHECK(nearestDetailDistance(wall, single, 0, player, views) == doctest::Approx(120.0f));
+    }
+
+    TEST_CASE("VK-1962: a small view does not stop at an instance that is near only in metres")
+    {
+        const std::vector<Instance> instances{{at(99.0f)}, {at(10.0f)}};
+        const glm::vec3 player(10000.0f, 0.0f, 0.0f);
+        const std::vector<TextureView> small{perspectiveView(90.0f, 256, 0.0f)};
+        CHECK(nearestDetailDistance(glm::mat4(1.0f), instances, 0, player, small) == doctest::Approx(42.1875f));
     }
 }

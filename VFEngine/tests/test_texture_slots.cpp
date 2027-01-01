@@ -309,6 +309,29 @@ TEST_SUITE("TextureSlots")
                        "gpuDriven->autoLoadBillboardPaletteFromECS();"));
     }
 
+    TEST_CASE("VK-1962: the depth prepass reads paged textures, after this frame's pages are there")
+    {
+        const std::string shader = compactFile("resources/shaders/depthprepass/frag_depth_prepass.glsl");
+        // The terrain compiles the same file without either macro: another set 1.
+        const std::string paged = bodyOf(bodyOf(shader, "#ifdefALBEDO_PREPASS", "voidmain("), "#ifdefSVT_ENABLED", "#endif");
+        CHECK(contains(paged, "layout(std430,set=1,binding=3)readonlybufferSVTPageTable"));
+        CHECK(contains(paged, "layout(std430,set=1,binding=5)readonlybufferSVTImageInfoBuffer"));
+        CHECK(contains(shader, "if(index!=INVALID_TEXTURE_INDEX&&(index&SVT_TAG_BIT)!=0u)")); // no texture has the bit too
+        CHECK_FALSE(contains(shader, "VT_FEEDBACK"));
+
+        const std::string pipeline = compactFile("VFEngine/graphics/render/occlusion/DepthPrepassPipeline.cpp");
+        CHECK(contains(bodyOf(pipeline, "voidDepthPrepassPipeline::createScenePipeline(", "voidDepthPrepassPipeline::"),
+                       "if(mode.albedo&&mode.pagedAlbedo)sceneShader->addMacroDefinition(\"SVT_ENABLED\");"));
+        CHECK_FALSE(contains(bodyOf(pipeline, "voidDepthPrepassPipeline::createTerrainPipeline(",
+                                    "voidDepthPrepassPipeline::"), "SVT_ENABLED"));
+
+        const std::string draw = compactFile("VFEngine/graphics/render/RenderPassHandlerDraw.cpp");
+        const size_t upload = draw.find("updateAndUploadSVT(");
+        REQUIRE(upload != std::string::npos);
+        CHECK(draw.find("updateAndUploadSVT(", upload + 1) == std::string::npos);
+        CHECK(upload < draw.find("renderDepthPrepass("));
+    }
+
     TEST_CASE("VK-1927: the shaders sample every slot that the table can hand out")
     {
         const std::string limit =

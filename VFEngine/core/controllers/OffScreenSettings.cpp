@@ -119,16 +119,17 @@ namespace controllers {
 			offScreenController->unregisterRenderHook(handle);
 	}
 
-	void OffScreen::addTerrainFrustum(const glm::mat4& viewProjection, const glm::vec3& cameraPos)
+	void OffScreen::addOtherView(const glm::mat4& view, const glm::mat4& projection, const glm::vec3& position,
+	                             uint32_t heightPixels, uint32_t cullingMask)
 	{
 		if (offScreenController)
-			offScreenController->addTerrainFrustum(viewProjection, cameraPos);
+			offScreenController->addOtherView(view, projection, position, heightPixels, cullingMask);
 	}
 
-	void OffScreen::clearAdditionalTerrainFrustums()
+	void OffScreen::clearOtherViews()
 	{
 		if (offScreenController)
-			offScreenController->clearAdditionalTerrainFrustums();
+			offScreenController->clearOtherViews();
 	}
 
 	void OffScreen::applyAtmosphereSettings(const render::atmosphere::AtmosphereSettings& settings)

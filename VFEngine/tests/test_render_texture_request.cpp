@@ -89,6 +89,31 @@ TEST_SUITE("RenderTextureRequest")
         CHECK_FALSE(contains(render.substr(wait, submitted - wait), "return"));
     }
 
+    TEST_CASE("VK-1962: a texture that is not drawn asks for no terrain, no mips and no picture")
+    {
+        const std::string header = compactSource("graphics/controllers/RenderTextureController.hpp");
+        CHECK(contains(header, "boolactive=true;boolhasCamera=false;"));
+        CHECK(contains(header, "boolisDrawn()const{returnenabled&&active&&hasCamera;}"));
+
+        const std::string controller = compactSource("graphics/controllers/RenderTextureController.cpp");
+        // Also the camera that a script hands over, without a camera entity.
+        CHECK(contains(between(controller, "voidRenderTextureController::updateCamera(",
+                               "void*RenderTextureController::render("),
+                       "hasCamera=true;"));
+        CHECK(contains(between(controller, "boolRenderTextureController::shouldRenderThisFrame(",
+                               "voidRenderTextureController::resize("),
+                       "{if(!isDrawn())returnfalse;"));
+
+        const std::string adapter = compactSource("core/adapters/render/RenderTextureAdapter.cpp");
+        const std::string renderAll = between(adapter, "voidRenderTextureAdapter::renderAll(",
+                                              "voidRenderTextureAdapter::showLatestImages(");
+        // The loop that adds the views, and the one that draws, see only what this lets through.
+        CHECK(contains(renderAll, "if(ctrl&&ctrl->isDrawn()){drawn.emplace_back(id,ctrl.get());"
+                                  "if(ctrl->shouldRenderThisFrame(deltaTime)){toRender.emplace_back(id,ctrl.get());}}"));
+        CHECK(contains(renderAll, "for(auto&[id,ctrl]:drawn){mainOffScreen->addOtherView("));
+        CHECK(contains(renderAll, "for(auto&[id,ctrl]:toRender){ctrl->render(passHandler);"));
+    }
+
     TEST_CASE("the report names the textures of the last frame only")
     {
         const std::string adapter = compactSource("core/adapters/render/RenderTextureAdapter.cpp");

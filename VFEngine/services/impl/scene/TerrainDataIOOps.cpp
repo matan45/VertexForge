@@ -9,6 +9,7 @@
 #include "vegetation/VegetationSerializer.hpp"
 #include "vegetation/ScatterProfileSerialization.hpp" // VK-1585 foliage scatter sidecar
 #include "foliage/FoliageSerializer.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "resource/VirtualFileSystem.hpp"
 #include <asset/AssetRef.hpp>
 #include "../../data/EntityConversion.hpp"
@@ -252,7 +253,13 @@ namespace services
                 {
                     if (!registry.all_of<components::GrassComponent>(terrainEntity))
                         registry.emplace<components::GrassComponent>(terrainEntity);
-                    registry.get<components::GrassComponent>(terrainEntity).billboardPalette = palette;
+                    auto& grass = registry.get<components::GrassComponent>(terrainEntity);
+                    if (scene::EntityRegistry::isSceneTransitioning())
+                        grass.billboardPalette = palette; // SceneLoadedNotification counts the whole scene
+                    else
+                        resource::editEntityAssets(scene::Entity(terrainEntity),
+                                                   resource::AssetLifecycleManager::instance(),
+                                                   [&] { grass.billboardPalette = palette; });
                     vfLogInfo("TerrainService: Loaded billboard palette ({} entries)", palette.size());
                 }
             }

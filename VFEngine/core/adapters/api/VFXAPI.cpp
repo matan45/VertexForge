@@ -8,6 +8,7 @@
 #include "events/EventDispatcher.hpp"
 #include "events/vfx/VFXRuntimeEvents.hpp"
 #include "events/vfx/VFXSequenceRuntimeEvents.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
 #include "data/EntityConversion.hpp"
@@ -340,7 +341,8 @@ namespace core::api
                 }
 
                 auto& vfxComp = registry.get<components::VFXComponent>(entity);
-                vfxComp.vfxRef = asset::AssetRef::fromPath(path);
+                resource::editEntityAssets(scene::Entity(entity), resource::AssetLifecycleManager::instance(),
+                                           [&] { vfxComp.vfxRef = asset::AssetRef::fromPath(path); });
 
                 return value::Value(std::monostate{});
             }});

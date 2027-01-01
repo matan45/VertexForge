@@ -4,6 +4,7 @@
 #include "scene/Entity.hpp"
 #include "scene/EntityRegistry.hpp"
 #include "components/Components.hpp"
+#include "resource/AssetLifecycleHelpers.hpp"
 #include "../../data/EntityConversion.hpp"
 #include "../../events/EventDispatcher.hpp"
 #include "../../events/project/SceneEvents.hpp"
@@ -36,7 +37,8 @@ namespace services {
 
         scene::Entity sceneEntity(internal::fromHandle(entity));
         if (sceneEntity.hasComponent<components::VFXComponent>()) {
-            sceneEntity.removeComponent<components::VFXComponent>();
+            resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                       [&] { sceneEntity.removeComponent<components::VFXComponent>(); });
             components_helpers::autoDetachBillboard(
                 entity,
                 components::BillboardIconType::Particle,
@@ -102,7 +104,8 @@ namespace services {
         }
 
         auto& comp = sceneEntity.getComponent<components::VFXComponent>();
-        comp.vfxRef = vfxData.vfxRef;
+        resource::editEntityAssets(sceneEntity, resource::AssetLifecycleManager::instance(),
+                                   [&] { comp.vfxRef = vfxData.vfxRef; });
         comp.autoPlay = vfxData.autoPlay;
         comp.loop = vfxData.loop;
         comp.overrides = vfxData.overrides;

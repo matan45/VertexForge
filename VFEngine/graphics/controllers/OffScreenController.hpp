@@ -340,8 +340,9 @@ namespace controllers
                                                      plugin::RenderHookCallback callback);
         void unregisterRenderHook(plugin::RenderHookHandle handle);
 
-        void addTerrainFrustum(const glm::mat4& viewProjection, const glm::vec3& cameraPos);
-        void clearAdditionalTerrainFrustums();
+        void addOtherView(const glm::mat4& view, const glm::mat4& projection, const glm::vec3& position,
+                          uint32_t heightPixels, uint32_t cullingMask);
+        void clearOtherViews();
 
             // GI settings
         void applyGISettings(const render::gi::GISettings& settings);
