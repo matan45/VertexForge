@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <system_error>
 
 namespace mcp::http
 {
@@ -37,6 +38,39 @@ namespace mcp::http
                 remaining -= static_cast<std::size_t>(sent);
             }
             return true;
+        }
+
+        // Ends a recv() or send() that waits on another thread; it fails with WSAEINTR there. On Windows shutdown()
+        // alone wakes neither (VK-1987), and closesocket() would free the handle's number while that thread uses it.
+        void cancelWaiting(SOCKET s)
+        {
+            ::CancelIoEx(reinterpret_cast<HANDLE>(s), nullptr);
+        }
+
+        // Closing a socket that has unread bytes resets the connection, and a client that has sent its next request
+        // already loses what it has not read of the reply. So this reads until the client closes its end, but not for
+        // long, and not more than `maxBytes`. stop() ends it like every other recv().
+        void readUntilPeerCloses(SOCKET s, std::size_t maxBytes)
+        {
+            const auto giveUp = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+            char buffer[16 * 1024];
+            while (maxBytes > 0)
+            {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    giveUp - std::chrono::steady_clock::now());
+                if (left.count() <= 0)
+                {
+                    return;
+                }
+                DWORD timeoutMs = static_cast<DWORD>(left.count());
+                ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+                int received = ::recv(s, buffer, static_cast<int>(std::min(maxBytes, sizeof(buffer))), 0);
+                if (received <= 0)
+                {
+                    return;
+                }
+                maxBytes -= static_cast<std::size_t>(received);
+            }
         }
 
         std::string lastSocketError(const char* what)
@@ -131,6 +165,14 @@ namespace mcp::http
             error = "server already running";
             return false;
         }
+        {
+            std::lock_guard<std::mutex> lock(connectionsMutex);
+            if (!connections.empty())
+            {
+                error = "the server has not stopped yet";
+                return false;
+            }
+        }
 
         WSADATA wsaData{};
         if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0)
@@ -193,42 +235,88 @@ namespace mcp::http
         return true;
     }
 
-    void HttpServer::stop()
+    void HttpServer::beginStop()
     {
-        if (!running.exchange(false, std::memory_order_acq_rel))
+        if (!running.exchange(false))  // sequentially consistent, pairs with Connection::busy
         {
             return;
         }
 
         // Closing the listener unblocks accept().
         ::closesocket(asSocket(listenSocket));
-        listenSocket = static_cast<uintptr_t>(INVALID_SOCKET);
         if (acceptThread.joinable())
         {
             acceptThread.join();
         }
+        listenSocket = static_cast<uintptr_t>(INVALID_SOCKET);  // after the join: acceptLoop() reads it
+        wakeIdleConnections();
+    }
 
-        // Shut every connection down so blocking recv() calls return, then join.
-        // A connection blocked inside the handler (waiting on the main thread)
-        // returns once the MainThreadQueue is shut down by the owner first.
+    void HttpServer::wakeIdleConnections()
+    {
+        std::lock_guard<std::mutex> lock(connectionsMutex);
+        for (auto& connection : connections)
+        {
+            // A recv() that starts right after this is cancelled by the owner's next call. shutdown(SD_RECEIVE) would
+            // refuse it, but also reset a connection with unread bytes and lose a reply that is still on its way.
+            if (!connection->busy.load())
+            {
+                cancelWaiting(asSocket(connection->socket));
+            }
+        }
+    }
+
+    bool HttpServer::tryFinishStop()
+    {
+        if (running.load())
+        {
+            return false;
+        }
+        wakeIdleConnections();
+        reapFinished();
+        {
+            std::lock_guard<std::mutex> lock(connectionsMutex);
+            if (!connections.empty())
+            {
+                return false;
+            }
+        }
+        releaseWinsock();
+        return true;
+    }
+
+    void HttpServer::stop()
+    {
+        beginStop();
+
         std::vector<std::unique_ptr<Connection>> toJoin;
         {
             std::lock_guard<std::mutex> lock(connectionsMutex);
-            for (auto& connection : connections)
-            {
-                ::shutdown(asSocket(connection->socket), SD_BOTH);
-            }
             toJoin.swap(connections);
+        }
+        for (auto& connection : toJoin)
+        {
+            ::shutdown(asSocket(connection->socket), SD_BOTH);
         }
         for (auto& connection : toJoin)
         {
             if (connection->thread.joinable())
             {
+                // Repeated: the thread can start its last send() after the first cancel.
+                do
+                {
+                    cancelWaiting(asSocket(connection->socket));
+                }
+                while (::WaitForSingleObject(connection->thread.native_handle(), 10) == WAIT_TIMEOUT);
                 connection->thread.join();
             }
             ::closesocket(asSocket(connection->socket));
         }
+        releaseWinsock();
+    }
 
+    void HttpServer::releaseWinsock()
+    {
         if (winsockStarted)
         {
             WSACleanup();
@@ -275,7 +363,7 @@ namespace mcp::http
             {
                 if (!running.load(std::memory_order_acquire))
                 {
-                    break;  // stop() closed the listener
+                    break;  // beginStop() closed the listener
                 }
                 // Transient failure (WSAEMFILE, WSAENOBUFS, ...): back off instead of spinning.
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -293,6 +381,9 @@ namespace mcp::http
 
             DWORD timeoutMs = static_cast<DWORD>(opts.idleTimeout.count());
             ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+            DWORD sendTimeoutMs = static_cast<DWORD>(opts.sendTimeout.count());
+            ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sendTimeoutMs),
+                         sizeof(sendTimeoutMs));
             BOOL noDelay = TRUE;
             ::setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
 
@@ -303,7 +394,14 @@ namespace mcp::http
                 std::lock_guard<std::mutex> lock(connectionsMutex);
                 connections.push_back(std::move(connection));
             }
-            raw->thread = std::thread([this, raw]() { serveConnection(*raw); });
+            try
+            {
+                raw->thread = std::thread([this, raw]() { serveConnection(*raw); });
+            }
+            catch (const std::system_error&)
+            {
+                raw->finished.store(true, std::memory_order_release);  // no thread to be had: reapFinished() closes it
+            }
         }
     }
 
@@ -312,6 +410,7 @@ namespace mcp::http
         // Nothing may escape this thread: an uncaught exception would terminate
         // the editor.
         SOCKET s = asSocket(connection.socket);
+        bool clientCloses = false;
         try
         {
             HttpRequestParser parser(opts.maxBodyBytes);
@@ -326,7 +425,7 @@ namespace mcp::http
                     int received = ::recv(s, buffer, sizeof(buffer), 0);
                     if (received <= 0)
                     {
-                        break;  // closed, idle timeout, or shutdown by stop()
+                        break;  // closed, idle timeout, or woken by beginStop() or stop()
                     }
                     parser.feed(std::string_view(buffer, static_cast<std::size_t>(received)));
                     continue;
@@ -340,6 +439,16 @@ namespace mcp::http
 
                 HttpRequest request = parser.take();
                 bool keepAlive = request.keepAlive();
+                clientCloses = !keepAlive;
+
+                // From here beginStop() lets this request finish. Set before `running` is read again: either this
+                // thread sees the stop, or the stop sees that it is busy. Both sides are sequentially consistent.
+                connection.busy.store(true);
+                if (!running.load())
+                {
+                    break;
+                }
+
                 HttpResponse response;
                 try
                 {
@@ -379,11 +488,12 @@ namespace mcp::http
                     break;
                 }
 
-                if (!sendAll(s, response.serialize(keepAlive)))
+                open = keepAlive && running.load();
+                if (!sendAll(s, response.serialize(open)))
                 {
                     break;
                 }
-                open = keepAlive;
+                connection.busy.store(false);
             }
         }
         catch (...)
@@ -391,8 +501,13 @@ namespace mcp::http
         }
 
         // The handle is closed by the owner after join (reapFinished / stop), so
-        // stop() can never shutdown() a handle that was already recycled.
+        // a stop can never shutdown() or cancel a handle that was already recycled.
+        connection.busy.store(true);
         ::shutdown(s, SD_SEND);
+        if (!clientCloses)  // it sends nothing more, and must not hold one of the few places meanwhile
+        {
+            readUntilPeerCloses(s, opts.maxBodyBytes);
+        }
         connection.finished.store(true, std::memory_order_release);
     }
 }

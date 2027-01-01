@@ -20,9 +20,12 @@ namespace mcp::http
     // expose the editor to the network.
     //
     // A handler may return a streamed response (HttpResponse::stream); it then
-    // owns the connection thread until it returns. stop() shuts the sockets down
-    // so its writes fail, but a stream blocked waiting for data must be woken by
-    // its owner first (McpService closes the EventStreamHub before stop()).
+    // owns the connection thread until it returns. stop() ends what waits on the
+    // sockets, but a stream blocked waiting for data, or a handler blocked waiting
+    // for the main thread, must be woken by its owner first (McpService closes the
+    // EventStreamHub and the MainThreadQueue before stop()).
+    //
+    // start(), beginStop(), tryFinishStop() and stop() belong to one owner thread.
     class HttpServer
     {
     public:
@@ -33,6 +36,7 @@ namespace mcp::http
             uint16_t port = 7878;  // 0 = ephemeral (tests)
             int maxConnections = 6;  // room for 2 SSE streams next to the POSTs
             std::chrono::milliseconds idleTimeout{60000};  // keep-alive idle before close
+            std::chrono::milliseconds sendTimeout{30000};  // a client that does not read its reply loses its connection
             std::size_t maxBodyBytes = 4u * 1024u * 1024u;
         };
 
@@ -46,7 +50,12 @@ namespace mcp::http
         // reason in `error`) when the port is taken or winsock fails.
         bool start(const Options& options, Handler handler, std::string& error);
 
-        // Closes the listener and every open connection, joins all threads.
+        // Stops listening and returns at once (VK-1956). A connection that waits for a request ends; one whose request
+        // is being handled sends its reply first. The owner then calls tryFinishStop() until it returns true, or stop().
+        void beginStop();
+        // After beginStop(): joins the connections that have ended. True when none is left. Never waits for a handler.
+        bool tryFinishStop();
+        // beginStop(), then waits for the handlers that still run; what they send is cut off.
         void stop();
 
         bool isRunning() const { return running.load(std::memory_order_acquire); }
@@ -58,12 +67,15 @@ namespace mcp::http
         {
             uintptr_t socket = 0;
             std::thread thread;
+            std::atomic<bool> busy{false};  // not waiting for a request: beginStop() leaves it alone
             std::atomic<bool> finished{false};
         };
 
         void acceptLoop();
         void serveConnection(Connection& connection);
         void reapFinished();
+        void wakeIdleConnections();
+        void releaseWinsock();
 
         Options opts;
         Handler handler;
